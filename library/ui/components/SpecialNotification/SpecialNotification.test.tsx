@@ -35,6 +35,25 @@ describe('SpecialNotification', () => {
     })
   })
 
+  describe('when the title names someone', () => {
+    it('should set the title in its own span, not as strong text, and keep the name inside it', () => {
+      const { container } = render(
+        <SpecialNotification
+          title={
+            <>
+              <b>Mojito</b> sent you something!
+            </>
+          }
+        />
+      )
+      const title = container.querySelector('.title') as HTMLElement
+      expect(title.tagName).toBe('SPAN')
+      expect(title).toHaveTextContent('Mojito sent you something!')
+      expect(title.querySelector('b')).toHaveTextContent('Mojito')
+      expect(container.querySelector('strong')).toBeNull()
+    })
+  })
+
   describe('when it arrives', () => {
     it('should draw the shine inside the decorative frame, behind the artwork', () => {
       const { container } = render(<SpecialNotification title="New Badge Unlocked!" image="/badge.png" />)
@@ -85,6 +104,19 @@ describe('SpecialNotification shine stylesheet', () => {
     expect(beyond).toBeGreaterThanOrEqual(12)
     expect(beyond).toBeLessThanOrEqual(19)
     expect(alpha).toBeGreaterThanOrEqual(0.3)
+  })
+
+  it('should be the fixed 300px pill, narrower only inside a narrower host', () => {
+    expect(block(css, /\.toast \{/)).toMatch(/inline-size: min\(300px, 100%\);/)
+  })
+
+  it('should darken an open action on hover, only where a pointer hovers', () => {
+    expect(block(block(css, /@media \(hover: hover\)/), /button\.toast:hover \{/)).toMatch(/^\s*filter: brightness\(0\.92\);\s*$/)
+  })
+
+  it('should set the title at 12px semibold and a name in it at 900 with its shadow', () => {
+    expect(block(css, /\.title \{/)).toMatch(/font-size: var\(--dcl-font-size-body-xs\);\s*font-weight: 600;/)
+    expect(block(css, /\.title :is\(b, strong\) \{/)).toMatch(/font-weight: 900;\s*text-shadow:/)
   })
 
   it('should leave the shine out under reduced motion', () => {

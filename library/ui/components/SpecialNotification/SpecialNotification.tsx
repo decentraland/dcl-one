@@ -41,7 +41,7 @@ export function SpecialNotification({
         )}
       </span>
       <span className={styles.copy}>
-        <strong>{title}</strong>
+        <span className={styles.title}>{title}</span>
         {description && <span>{description}</span>}
       </span>
     </>
