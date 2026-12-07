@@ -32,7 +32,7 @@ use common::util::TaskCompat;
 use dcl_component::proto_components::sdk::components::common::Font as ProtoFont;
 use ipfs::{ipfs_path::IpfsPath, IpfsAssetServer};
 use serde::Deserialize;
-use ui_core::{user_font, FontName, WeightName};
+use ui_core::{user_font, EmojiFont, FontName, WeightName};
 
 use crate::{renderer_context::RendererSceneContext, SceneSets};
 
@@ -214,9 +214,15 @@ pub struct SceneFontServer<'w, 's> {
     families: ResMut<'w, SceneFonts>,
     assets: ResMut<'w, Assets<Font>>,
     ipfas: IpfsAssetServer<'w, 's>,
+    emoji: Option<Res<'w, EmojiFont>>,
 }
 
 impl SceneFontServer<'_, '_> {
+    /// The colour emoji font, in an app that has one (`ui_core` makes it at startup).
+    pub fn emoji_face(&self) -> Option<Handle<Font>> {
+        self.emoji.as_ref().map(|emoji| emoji.0.clone())
+    }
+
     pub fn assets(&self) -> &Assets<Font> {
         &self.assets
     }
@@ -441,6 +447,7 @@ fn update_scene_fonts(mut fonts: SceneFontServer, scenes: Query<(), With<Rendere
         families,
         assets,
         ipfas,
+        ..
     } = &mut fonts;
     families
         .families
@@ -547,7 +554,7 @@ fn update_scene_fonts(mut fonts: SceneFontServer, scenes: Query<(), With<Rendere
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::sync::OnceLock;
 
     use bevy::text::CosmicFontSystem;
@@ -557,7 +564,7 @@ mod tests {
 
     /// The built-in fonts' assets. `init_fonts` fills a process-wide table once, so every test
     /// that reads a built-in face shares this one set.
-    fn builtin_fonts() -> &'static Assets<Font> {
+    pub(crate) fn builtin_fonts() -> &'static Assets<Font> {
         static FONTS: OnceLock<Assets<Font>> = OnceLock::new();
         FONTS.get_or_init(|| {
             let mut fonts = Assets::default();
@@ -566,11 +573,15 @@ mod tests {
         })
     }
 
+    /// The file of a built-in face.
+    fn face(name: FontName, weight: WeightName) -> &'static Font {
+        let font = builtin_fonts().get(user_font(name, weight).id());
+        font.expect("a built-in face")
+    }
+
     /// The weight class and the italic flag of a built-in face.
     fn style(name: FontName, weight: WeightName) -> (u16, bool) {
-        let font = builtin_fonts().get(user_font(name, weight).id());
-        let font = font.expect("a built-in face");
-        let face = ttf_parser::Face::parse(&font.data, 0).expect("a font file");
+        let face = ttf_parser::Face::parse(&face(name, weight).data, 0).expect("a font file");
         (face.weight().to_number(), face.is_italic())
     }
 
@@ -597,9 +608,9 @@ mod tests {
     }
 
     #[test]
-    fn the_sans_serif_font_keeps_the_reference_line_height() {
-        let font = builtin_fonts().get(user_font(FontName::SceneSans, WeightName::Regular).id());
-        let face = font.and_then(FaceMetrics::parse).expect("a built-in face");
+    fn the_sans_serif_font_is_no_taller_than_the_reference_line_height() {
+        let face = FaceMetrics::parse(face(FontName::SceneSans, WeightName::Regular));
+        let face = face.expect("a font file");
 
         assert_eq!(
             FamilyMetrics::from_face(&face).line_height,

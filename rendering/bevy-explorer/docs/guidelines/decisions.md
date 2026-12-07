@@ -1783,8 +1783,23 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   labels look thin beside it. The engine's own UI keeps Noto Sans (`FontName::Sans`), so the two
   families give `Regular` and `Bold` different weights on purpose. A `fontSrc` that gives no face
   falls back to the same family as its `font`. `F_SERIF` is Noto Serif in both clients.
-  `F_MONOSPACE` is Noto Sans Mono here and Atkinson Hyperlegible Mono in the Unity client, so
-  monospace text still differs between them.
+  Inter is one more face in the font database every text falls back through, and for a
+  character a text's own face lacks cosmic-text tries the faces nearest the asked weight first,
+  by face id among those. Two effects are accepted. A character Inter lacks and Noto Sans has
+  (Cyrillic Supplement, phonetic and Latin Extended-C and D letters, letter-like symbols such as
+  ℝ, some combining marks: 914 code points) is drawn in sans-serif scene text from a bold Noto
+  face, Noto Sans Mono Bold first, because 700 is the weight nearest 600. And in bold text of
+  any family, the engine's UI included, a character no bold Noto face has and Inter Bold has
+  (⌘, ①) is drawn from Inter Bold, ahead of the regular faces and the colour emoji face.
+- **Scene text draws emoji from the colour emoji font, whatever its own face has.**
+  `build_text_spans` puts emoji in spans of their own, untinted, and gives those spans the
+  colour emoji font (`Drawn::Emoji` in `update_world/text_shape.rs`). Left to glyph fallback, an
+  emoji is drawn by the text's face where that face has the character, in one colour: Inter has
+  ❤, ⚠, ☀ and ▶, and Noto Serif has ♥, so which emoji came out in colour would depend on the
+  text's `font` and weight. Five emoji that are characters of ordinary text (©, ®, ™, ‼, ⁉) stay
+  in the text's face unless a variation selector asks for the emoji. The engine's own UI does
+  not split emoji out: in its bold text, the emoji characters Inter Bold has and no bold Noto
+  face has (❤, ⚠ and ☀ among fourteen) are drawn from Inter Bold in the text's colour.
 - **glTF occlusion textures are ignored.** Scene materials drop a glTF's occlusion texture, so
   baked ambient occlusion does not darken the ambient light. The Unity client's scene shader
   does not sample it either, and content is authored against that look.

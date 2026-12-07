@@ -148,8 +148,10 @@ pub fn init_fonts(fonts: &mut Assets<Font>, font_system: &mut CosmicFontSystem) 
             (Serif, BoldItalic),
             load(include_bytes!("fonts/NotoSerif-BoldItalic.ttf")),
         ),
-        // after the Noto faces, which keep the lowest face ids: in glyph fallback they still win
-        // wherever both cover a glyph, and Inter draws only what no earlier face has
+        // after the Noto faces. For a glyph a text's own face lacks, cosmic-text tries the faces
+        // nearest the asked weight first, and by face id among those: Inter comes after the Noto
+        // faces at its weight distance and before every face further off. In bold text of any
+        // family, Inter Bold so fills a gap before a regular face or the colour emoji face does
         (
             (SceneSans, Regular),
             load(include_bytes!("fonts/Inter_24pt-SemiBold.ttf")),
