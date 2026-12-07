@@ -18,7 +18,7 @@
 use std::collections::HashMap;
 use std::hash::Hash;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 
 use bytes::Bytes;
@@ -126,9 +126,11 @@ impl<K: Eq + Hash + Clone> Memo<K> {
 }
 
 type Key = (String, ImageKind);
+/// A production in flight: where its answer arrives, and whether a reader waits for it.
+type Inflight = (watch::Receiver<Option<Answer>>, Arc<AtomicBool>);
 
 pub struct Producer {
-    inflight: Mutex<HashMap<Key, watch::Receiver<Option<Answer>>>>,
+    inflight: Mutex<HashMap<Key, Inflight>>,
     permits: Semaphore,
     budget: Duration,
     not_found: Memo<Key>,
@@ -176,9 +178,20 @@ struct Held {
     replaced: bool,
 }
 
+/// Who asks for a picture.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Asker {
+    /// A request that waits for the answer.
+    Reader,
+    /// A warm-up: a response is about to point at the picture, nobody waits.
+    Warm,
+}
+
 /// What waiting for the worker came to.
 enum Drawn {
     Image(Bytes),
+    /// Queued for a warm-up, which does not wait.
+    Queued,
     /// The job closed without pictures: nothing to draw.
     Nothing,
     /// The job failed, or could not be queued or read.
@@ -189,6 +202,10 @@ impl ProfileImagesState {
     /// The image for (`entity`, `kind`), `entity` a canonical CID the store
     /// does not withhold.
     pub async fn image(self: &Arc<Self>, entity: &str, kind: ImageKind) -> Answer {
+        self.image_for(entity, kind, Asker::Reader).await
+    }
+
+    async fn image_for(self: &Arc<Self>, entity: &str, kind: ImageKind, asker: Asker) -> Answer {
         let counters = &self.producer.counters;
         let mut store_unavailable = false;
         match snapshot_from_content(&self.pool, &self.storage, entity, kind).await {
@@ -210,7 +227,7 @@ impl ProfileImagesState {
         let answer = if self.producer.not_found.hit(&key) {
             Answer::NotFound
         } else {
-            self.produce_shared(key).await
+            self.produce_shared(key, asker).await
         };
         match answer {
             Answer::NotFound if store_unavailable => Answer::Unavailable,
@@ -218,17 +235,21 @@ impl ProfileImagesState {
         }
     }
 
-    async fn produce_shared(self: &Arc<Self>, key: Key) -> Answer {
+    async fn produce_shared(self: &Arc<Self>, key: Key, asker: Asker) -> Answer {
         let mut rx = {
             let mut inflight = self.producer.inflight.lock();
             match inflight.get(&key) {
-                Some(rx) => {
+                Some((rx, waited)) => {
                     bump(&self.producer.counters.joined);
+                    if asker == Asker::Reader {
+                        waited.store(true, Ordering::Relaxed);
+                    }
                     rx.clone()
                 }
                 None => {
                     let (tx, rx) = watch::channel(None);
-                    inflight.insert(key.clone(), rx.clone());
+                    let waited = Arc::new(AtomicBool::new(asker == Asker::Reader));
+                    inflight.insert(key.clone(), (rx.clone(), waited.clone()));
                     bump(&self.producer.counters.produced);
                     let guard = InflightGuard {
                         state: self.clone(),
@@ -238,15 +259,26 @@ impl ProfileImagesState {
                         let state = guard.state.clone();
                         let (entity, kind) = (guard.key.0.clone(), guard.key.1);
                         let deadline = Instant::now() + state.producer.budget;
-                        let answer = tokio::time::timeout_at(
+                        let answer = match tokio::time::timeout_at(
                             deadline,
-                            state.produce(&entity, kind, deadline),
+                            state.produce(&entity, kind, deadline, &waited),
                         )
                         .await
-                        .unwrap_or_else(|_| {
-                            tracing::warn!(entity, kind = ?kind, "profile image budget ran out");
-                            Answer::Unavailable
-                        });
+                        {
+                            Ok(answer) => answer,
+                            Err(_) => {
+                                tracing::warn!(entity, kind = ?kind, "profile image budget ran out");
+                                // Its readers were answered 503: the job they
+                                // raised goes back to the deployment line
+                                // until one of them asks again.
+                                if state.settings.render_enabled
+                                    && let Err(e) = jobs::demote(&state.pool, &entity).await
+                                {
+                                    tracing::error!(entity, error = %e, "lowering a profile image job failed");
+                                }
+                                Answer::Unavailable
+                            }
+                        };
                         drop(guard);
                         let _ = tx.send(Some(answer));
                     });
@@ -267,7 +299,13 @@ impl ProfileImagesState {
         answer
     }
 
-    async fn produce(self: &Arc<Self>, entity: &str, kind: ImageKind, deadline: Instant) -> Answer {
+    async fn produce(
+        self: &Arc<Self>,
+        entity: &str,
+        kind: ImageKind,
+        deadline: Instant,
+        waited: &AtomicBool,
+    ) -> Answer {
         let Ok(_permit) = self.producer.permits.acquire().await else {
             return Answer::Unavailable;
         };
@@ -347,11 +385,13 @@ impl ProfileImagesState {
             self.settings.render_enabled,
             profile.filter(|held| !held.replaced),
         ) {
-            match self.drawn_by_the_worker(entity, kind, held).await {
+            match self.drawn_by_the_worker(entity, kind, held, waited).await {
                 Drawn::Image(bytes) => {
                     bump(&counters.render);
                     return Answer::Image(bytes);
                 }
+                // Not drawn yet, and not "no image": a reader's request waits for it.
+                Drawn::Queued => return Answer::Unavailable,
                 Drawn::Nothing => {}
                 Drawn::Failed => failed = true,
             }
@@ -363,22 +403,32 @@ impl ProfileImagesState {
         }
     }
 
-    /// Queues the entity's pictures as a reader's job and waits until the
-    /// worker stored this one or closed the job without it. The production's
-    /// budget ends the wait; the job stays queued, so a later request finds
-    /// the picture stored.
-    async fn drawn_by_the_worker(&self, entity: &str, kind: ImageKind, held: &Held) -> Drawn {
-        if let Err(e) = jobs::enqueue(
-            &self.pool,
-            entity,
-            &held.pointer,
-            held.timestamp,
-            jobs::PRIORITY_READER,
-        )
-        .await
+    /// Queues the entity's pictures and, for a reader, waits until the
+    /// worker stored this one or closed the job without it. Only a reader
+    /// who waits jumps the queue: a warm-up queues its job in the deployment
+    /// line and does not wait. The production's budget ends a reader's wait;
+    /// the job stays queued, so a later request finds the picture stored.
+    async fn drawn_by_the_worker(
+        &self,
+        entity: &str,
+        kind: ImageKind,
+        held: &Held,
+        waited: &AtomicBool,
+    ) -> Drawn {
+        let reader = waited.load(Ordering::Relaxed);
+        let priority = if reader {
+            jobs::PRIORITY_READER
+        } else {
+            jobs::PRIORITY_DEPLOYMENT
+        };
+        if let Err(e) =
+            jobs::enqueue(&self.pool, entity, &held.pointer, held.timestamp, priority).await
         {
             tracing::error!(entity, error = %e, "queueing a profile image job failed");
             return Drawn::Failed;
+        }
+        if !reader {
+            return Drawn::Queued;
         }
         loop {
             if let Some(bytes) = self.cache.get(entity, kind).await {
@@ -478,7 +528,7 @@ impl ProfileImagesState {
                     let Some(entity) = next else { break };
                     // A face already stored is warm: no need to read its blob.
                     if !state.cache.holds(&entity, ImageKind::Face).await {
-                        let _ = state.image(&entity, ImageKind::Face).await;
+                        let _ = state.image_for(&entity, ImageKind::Face, Asker::Warm).await;
                     }
                     bump(&state.producer.counters.warmed);
                 }

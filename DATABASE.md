@@ -3958,7 +3958,10 @@ Writers, all through `social.enqueue_profile_image_job`:
   `PROFILE_IMAGES_RENDER_ENABLED` is set, priority 0, and only for the profile its address has
   now (`deleter_deployment IS NULL`): anyone can name the entity id of a replaced profile, so
   one is served while its pictures are stored or the origin has them and queues nothing after
-  that. It raises a queued job's priority and reopens a closed one. A `failed` one it reopens
+  that. It raises a queued job's priority and reopens a closed one. When the reader's budget
+  ends without a picture, `serve` returns the queued job to priority 1, and a reader who asks
+  again raises it again. The warm-up of listed faces queues at priority 1 and does not wait.
+  A `failed` one it reopens
   for one more attempt, and only an hour after it failed, twice as long after each further
   failure (`failures`, up to about ten days; a job that closes starts the count again);
 - `catalyst profile-images-backfill`, priority 2: it pages `content.active_pointers` by `pointer`

@@ -44,7 +44,10 @@ event bus and no separate service for social events.
   so it runs where it can open the node's `STORAGE_ROOT_FOLDER`.
 - **`serve` never starts a renderer.** With `PROFILE_IMAGES_RENDER_ENABLED`, a request that
   finds nothing stored queues a job at the readers' priority and waits for the stored
-  picture within its budget. It queues only for the profile an address has now: a replaced
+  picture within its budget. Only a reader who waits is ahead of deployments: when the budget
+  ends without a picture the job returns to the deployment line until a reader asks again,
+  and the warm-up of listed faces queues there and does not wait. It queues only for the
+  profile an address has now: a replaced
   profile is served while its pictures are stored or the origin has them, and is a 404
   after that, since anyone can name an old entity id. The two routes, their status codes and the URLs that profile
   `snapshots` name are unchanged.
@@ -139,6 +142,12 @@ event bus and no separate service for social events.
   kinds, oldest first, and a picture it drops is drawn again when it is next asked for.
   That budget is unbounded by default, so a node that runs a worker should set it, on the
   worker as well as on `serve`: each process sweeps only after its own writes.
+- A known gap, left open on 2026-12-07: a reader's wait holds one of `serve`'s 16 picture
+  productions for up to 25 s. Sixteen readers waiting on profiles nobody drew therefore
+  answer 503 for every other picture that is not stored, those the origin could serve
+  included. Releasing the production before the wait would leave waiting readers uncapped,
+  each reading the job and the store every 250 ms. The candidates are a separate, larger cap
+  for waiting readers, and no wait while no worker was seen recently.
 - A reader can reopen a failed job only an hour after it failed, and twice as long after
   each further failure, so profiles the renderer cannot draw cannot be used to keep the
   renderers busy.

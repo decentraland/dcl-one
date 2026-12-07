@@ -203,11 +203,15 @@ def main():
                 try:
                     body = wait_until(drawn, f'the {label} profile {kind}', timeout=args.timeout)
                 except RuntimeError:
-                    # A profile that failed to draw still ran the renderer: say what its runs left.
-                    zombies, first = worker_processes()
-                    runs = sql("SELECT COALESCE(sum(attempts), 0) FROM social.profile_image_jobs")
-                    print(f'After {runs} renderer runs: {zombies} zombie processes in the worker container, '
-                          f'its process 1 is {first}.', flush=True)
+                    # A profile that failed to draw still ran the renderer: say what its runs left,
+                    # and never let this report replace the failure.
+                    try:
+                        zombies, first = worker_processes()
+                        runs = sql("SELECT COALESCE(sum(attempts), 0) FROM social.profile_image_jobs")
+                        print(f'After {runs} renderer runs of both profiles: {zombies} zombie processes in the '
+                              f'worker container, its process 1 is {first}.', flush=True)
+                    except Exception as error:
+                        print(f'The worker container could not be inspected: {error}', flush=True)
                     raise
                 assert body.startswith(PNG), f'The {label} {kind} is not a PNG'
                 sizes[label, kind] = len(body)
@@ -240,6 +244,7 @@ def main():
         worker_tmp = (f"{', '.join(names) or 'nothing'}; Mesa's cache folder holds {cached} files"
                       if listing.returncode == 0 else f'not readable ({listing.stderr.strip()[:200]})')
         zombies, first = worker_processes()
+        assert first == 'tini', f'Process 1 of the worker container is {first}, not the image\'s init'
         assert not zombies, f'{zombies} zombie processes in the worker container (process 1 is {first})'
         # From each job's row: queued (by the trigger or by the route) to its pictures stored.
         seconds = dict(line.split('|') for line in sql(

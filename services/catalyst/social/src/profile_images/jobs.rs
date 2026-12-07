@@ -133,6 +133,21 @@ pub async fn enqueue(
     Ok(())
 }
 
+/// Returns a reader's job that nobody waits for any more to the deployment
+/// line. A reader who asks again raises it again. True when a job moved.
+pub async fn demote(pool: &PgPool, entity: &str) -> Result<bool, sqlx::Error> {
+    let moved = sqlx::query(
+        "UPDATE social.profile_image_jobs SET priority = $2 \
+         WHERE entity_id = $1 AND status = 'queued' AND priority < $2",
+    )
+    .bind(entity)
+    .bind(PRIORITY_DEPLOYMENT)
+    .execute(pool)
+    .await?
+    .rows_affected();
+    Ok(moved > 0)
+}
+
 /// The claim, for one kind of job. The kind is spelled out in each statement
 /// and not bound, so the planner can use it: a reader's claim is a probe of
 /// `profile_image_jobs_open_idx` at priority 0, a retry's a probe of
@@ -571,6 +586,43 @@ mod tests {
             .await
             .expect("a message within five seconds")
             .unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_readers_job_nobody_waits_for_returns_to_the_deployment_line() {
+        let Some(pool) = pool().await else { return };
+        let asked = entity("p");
+        deploy(&pool, &asked, "profile", "0xabc", 1_700_000_000).await;
+        enqueue(&pool, &asked, "0xabc", now(), PRIORITY_READER)
+            .await
+            .unwrap();
+        let priority = |pool: PgPool, entity: String| async move {
+            sqlx::query_scalar::<_, i16>(
+                "SELECT priority FROM social.profile_image_jobs WHERE entity_id = $1",
+            )
+            .bind(entity)
+            .fetch_one(&pool)
+            .await
+            .unwrap()
+        };
+        assert_eq!(priority(pool.clone(), asked.clone()).await, PRIORITY_READER);
+        assert!(demote(&pool, &asked).await.unwrap());
+        assert_eq!(
+            priority(pool.clone(), asked.clone()).await,
+            PRIORITY_DEPLOYMENT
+        );
+        // Already there: nothing moves, and a backfill job is never raised to it.
+        assert!(!demote(&pool, &asked).await.unwrap());
+        // A job being drawn keeps its place.
+        enqueue(&pool, &asked, "0xabc", now(), PRIORITY_READER)
+            .await
+            .unwrap();
+        let claimed = claim(&pool, now(), Duration::from_secs(120), Take::Reader, 1)
+            .await
+            .unwrap();
+        assert_eq!(claimed.len(), 1);
+        assert!(!demote(&pool, &asked).await.unwrap());
+        assert_eq!(priority(pool.clone(), asked.clone()).await, PRIORITY_READER);
     }
 
     #[tokio::test]

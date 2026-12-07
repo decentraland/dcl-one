@@ -94,7 +94,9 @@ are external. Explorer images: pipeline.
   `PROFILE_IMAGES_RENDER_ENABLED=true` on `serve` only where such a worker runs: `serve` then queues a
   picture nobody stored and waits for the worker, and answers 503 while none draws it. Each such wait holds
   one of `serve`'s 16 picture productions for up to 25 s, so with the switch on and the worker down,
-  pictures the origin could serve and the warming of listed faces answer 503 too. A drawn picture does not
+  16 waiting readers make every other picture that is not stored answer 503, those the origin could serve
+  included (a known gap, in the decision record). The warming of listed faces queues its jobs and does not
+  wait. A drawn picture does not
   age out, so set `PROFILE_IMAGES_CACHE_MAX_BYTES` on the worker as well as on `serve` (0, the default,
   keeps every picture ever drawn): each process evicts only after its own writes, the worker after the
   pictures it draws and `serve` after the origin's pictures it copies. Several workers on

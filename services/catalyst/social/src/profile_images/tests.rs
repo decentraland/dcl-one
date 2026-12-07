@@ -1182,6 +1182,59 @@ async fn a_reader_is_answered_with_the_picture_the_worker_draws_for_it() {
 }
 
 #[tokio::test]
+async fn a_warm_up_queues_in_the_deployment_line_and_a_reader_who_waits_jumps_it() {
+    let Some(f) = drawing::fixture(Stub::default(), 8).await else {
+        return;
+    };
+    let scratch = Scratch::default();
+    let entity = drawing::entity("w");
+    drawing::deploy(&f.pool, &entity, Some(&drawing::avatar()), 1).await;
+    // The deployment's own job, as the trigger queued it, is not this test's subject.
+    sqlx::query("DELETE FROM social.profile_image_jobs")
+        .execute(&f.pool)
+        .await
+        .unwrap();
+    let (app, state) = app_state(
+        f.pool.clone(),
+        f.storage.clone(),
+        worker_settings(&scratch, 20),
+    );
+
+    // The warm-up queues the job and is done long before the 20 s a reader may wait.
+    state.warm([entity.clone()]);
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        while count(&state.producer.counters.warmed) < 1 {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the warm-up did not wait for the worker");
+    assert_eq!(
+        job_of(&f.pool, &entity).await,
+        Some(("queued".into(), jobs::PRIORITY_DEPLOYMENT))
+    );
+
+    // A reader who waits raises it, and is answered once a worker runs.
+    let path = format!("/entities/{entity}/face.png");
+    let cancel = CancellationToken::new();
+    let mut running = None;
+    let ((status, ..), ()) = tokio::join!(get_image(&app, &path), async {
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            while job_of(&f.pool, &entity).await != Some(("queued".into(), jobs::PRIORITY_READER)) {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("the reader raised the warm-up's job");
+        running = Some(tokio::spawn(f.worker.clone().run(cancel.clone())));
+    });
+    assert_eq!(status, StatusCode::OK);
+
+    cancel.cancel();
+    running.expect("the worker was started").await.unwrap();
+}
+
+#[tokio::test]
 async fn without_a_running_worker_a_reader_gets_a_503_and_the_job_waits() {
     let Some(f) = drawing::fixture(Stub::default(), 8).await else {
         return;
@@ -1199,9 +1252,11 @@ async fn without_a_running_worker_a_reader_gets_a_503_and_the_job_waits() {
     let (status, _, retry_after, _) = get_image(&app, &path).await;
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
     assert_eq!(retry_after.as_deref(), Some("5"));
+    // Its reader was answered: the job waits in the deployment line until a
+    // reader asks again.
     assert_eq!(
         job_of(&f.pool, &entity).await,
-        Some(("queued".into(), jobs::PRIORITY_READER))
+        Some(("queued".into(), jobs::PRIORITY_DEPLOYMENT))
     );
 
     // Once a worker runs, the waiting job is drawn and the retry is served
