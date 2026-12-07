@@ -597,11 +597,16 @@ impl Builder {
         self.placeholder()
     }
     pub fn bind_strings(&mut self, v: &[String]) -> String {
-        self.args.add(v.to_vec()).expect("add string[] arg");
-        self.placeholder()
+        self.bind_text_array(v)
     }
     /// A `text[]` whose elements may be NULL.
     pub fn bind_opt_strings(&mut self, v: &[Option<String>]) -> String {
+        self.bind_text_array(v)
+    }
+    fn bind_text_array<T: Clone>(&mut self, v: &[T]) -> String
+    where
+        Vec<T>: for<'q> sqlx::Encode<'q, sqlx::Postgres> + sqlx::Type<sqlx::Postgres>,
+    {
         self.args.add(v.to_vec()).expect("add string[] arg");
         self.placeholder()
     }
