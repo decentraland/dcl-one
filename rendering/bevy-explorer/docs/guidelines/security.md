@@ -173,18 +173,8 @@ engine and the scene runtime apply one route (`common::storage_route`) to a scen
 fetch or WebSocket to those hosts before anything reads its URL: a fetch goes to the storage
 service's origin with its path and query, or is refused, and a WebSocket is refused. The signature
 covers the final path, the address checks and the Fetch permission see the final URL, and a
-storage delegation is attached only at exactly the storage service's scheme, host and port. The
-scene's `Response.url`, and the error text it receives, name the URL it requested.
-
-The storage service may be an in-cluster service over plain HTTP
-(`http://<name>.<namespace>.svc.cluster.local[:port]`, see [running](running.md)); its requests
-travel over plain HTTP inside the cluster network. Only a request the route rewrote to it uses a
-separate client: redirects off, its own connections, and a resolver that answers only for that
-host and only when every address is private (RFC 1918 or IPv6 unique-local). Loopback,
-link-local, shared and public answers are refused before the request and again at connect. Every
-other request, including one the scene addresses to the in-cluster URL itself, uses the
-public-only client, and a scene's own `createHttpClient` client never carries a rewritten
-request. Clients and servers on the hardcoded hosts delegate over https only.
+storage delegation is attached only to https at exactly the storage service's host and port. The
+scene's `Response.url` stays the URL it requested.
 
 A service that relies on a signed body must require `hashPayload` and compare it
 with the SHA-256 of the bytes it receives before it processes the request.

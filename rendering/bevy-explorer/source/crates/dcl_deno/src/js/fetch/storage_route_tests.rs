@@ -2,15 +2,10 @@ use super::*;
 use common::sync::MutexExt;
 use dcl_types::SceneId;
 use deno_core::{ascii_str, JsRuntime};
-use std::{
-    net::SocketAddr,
-    sync::{Arc, Mutex},
-};
+use std::sync::{Arc, Mutex};
 use tokio::{io::AsyncReadExt, net::TcpListener};
 
 const STORAGE: &str = "https://storage.example";
-const INTERNAL: &str = "http://gateway-storage.catalyst.svc.cluster.local:8081";
-const INTERNAL_HOST: &str = "gateway-storage.catalyst.svc.cluster.local";
 
 fn runtime(is_server: bool, preview: bool, storage: Option<&str>) -> JsRuntime {
     let (runtime, _) =
@@ -52,8 +47,6 @@ struct Built {
     requested_url: String,
     is_storage: bool,
     request_url: String,
-    /// The host of the in-cluster transport, when it carries the request.
-    in_cluster: Option<String>,
 }
 
 fn build(
@@ -61,28 +54,13 @@ fn build(
     storage: Option<&str>,
     url: &str,
 ) -> (Result<Built, String>, SceneResourceCounters) {
-    build_with(is_server, storage, url, false)
-}
-
-/// [`build`], through a scene's own `createHttpClient` client when `custom_client`.
-fn build_with(
-    is_server: bool,
-    storage: Option<&str>,
-    url: &str,
-    custom_client: bool,
-) -> (Result<Built, String>, SceneResourceCounters) {
     let mut runtime = runtime(is_server, false, storage);
-    let client = if custom_client {
-        "Deno.core.ops.op_fetch_custom_client({ caCerts: [] })"
-    } else {
-        "null"
-    };
     runtime
         .execute_script(
             "<test>",
             format!(
                 r#"try {{
-                    globalThis.__rid = Deno.core.ops.op_fetch("GET", {url:?}, [], {client}, false, null, null).requestRid;
+                    globalThis.__rid = Deno.core.ops.op_fetch("GET", {url:?}, [], null, false, null, null).requestRid;
                 }} catch (e) {{
                     globalThis.__error = String(e);
                 }}"#
@@ -106,10 +84,6 @@ fn build_with(
         requested_url: resource.requested_url.clone(),
         is_storage: resource.is_storage,
         request_url: request.url().to_string(),
-        in_cluster: resource
-            .in_cluster
-            .as_ref()
-            .map(|target| target.host.clone()),
     };
     (Ok(built), counters)
 }
@@ -125,7 +99,6 @@ async fn server_builds_the_rerouted_request() {
             requested_url: asked.into(),
             is_storage: true,
             request_url: "https://storage.example/values/k?x=1".into(),
-            in_cluster: None,
         }
     );
     assert_eq!(counters.storage_requests, 1);
@@ -249,43 +222,16 @@ async fn client_and_hardcoded_storage_service_keep_todays_request() {
 /// Only a Fetch permission for `storage` is granted, so a request that was not rerouted never
 /// leaves. Returns the outcome and the origins the permission was asked for.
 async fn fetch_rerouted(preview: bool, storage: &str) -> (String, Vec<String>) {
-    fetch_rerouted_with(preview, storage, None, false).await
-}
-
-/// [`fetch_rerouted`], resolving the in-cluster transport with `lookup`, and passing the scene's
-/// own `createHttpClient` client when `custom_client`.
-async fn fetch_rerouted_with(
-    preview: bool,
-    storage: &str,
-    lookup: Option<in_cluster::StorageLookup>,
-    custom_client: bool,
-) -> (String, Vec<String>) {
     let mut runtime = runtime(true, preview, Some(storage));
-    if let Some(lookup) = lookup {
-        runtime.op_state().borrow_mut().put(lookup);
-    }
     let allowed = common::util::prompt_origin(&deno_core::url::Url::parse(storage).unwrap());
     runtime
         .execute_script(
             "<test>",
-            if custom_client {
-                ascii_str!(
-                    r#"const { HttpClientPrototype } =
-                        Deno.core.loadExtScript("ext:deno_fetch/22_http_client.js");
-                    const client = Object.create(HttpClientPrototype);
-                    client[Deno.core.internalRidSymbol] =
-                        Deno.core.ops.op_fetch_custom_client({ caCerts: [] });
-                    fetch("https://storage.decentraland.org/values/k", { client })
-                    .then((r) => `status ${r.status}`, (e) => `error ${e}`)
-                    .then((s) => globalThis.__outcome = s);"#
-                )
-            } else {
-                ascii_str!(
-                    r#"fetch("https://storage.decentraland.org/values/k")
-                    .then((r) => `status ${r.status}`, (e) => `error ${e}`)
-                    .then((s) => globalThis.__outcome = s);"#
-                )
-            },
+            ascii_str!(
+                r#"fetch("https://storage.decentraland.org/values/k")
+                .then((r) => `status ${r.status}`, (e) => `error ${e}`)
+                .then((s) => globalThis.__outcome = s);"#
+            ),
         )
         .unwrap();
     let op_state = runtime.op_state();
@@ -367,151 +313,8 @@ async fn rerouted_request_dials_the_storage_service_only_when_its_address_is_all
 }
 
 #[tokio::test]
-async fn rerouted_request_to_a_private_https_storage_service_is_refused() {
+async fn rerouted_request_to_a_private_storage_service_is_refused() {
     let (outcome, asked) = fetch_rerouted(false, "https://10.0.0.5").await;
     assert_eq!(asked, vec!["https://10.0.0.5:443".to_owned()]);
     assert!(outcome.starts_with("error "), "{outcome}");
-}
-
-/// A lookup that answers `answer` and records each host it is asked for. Past `answers` calls it
-/// fails, so a test stops before any connection.
-fn recording_lookup(
-    answer: SocketAddr,
-    answers: usize,
-) -> (in_cluster::StorageLookup, Arc<Mutex<Vec<String>>>) {
-    let asked = Arc::new(Mutex::new(Vec::new()));
-    let record = asked.clone();
-    let lookup = in_cluster::StorageLookup(Arc::new(move |host| {
-        let mut asked = record.lock_ignore_poison();
-        asked.push(host);
-        let result = if asked.len() <= answers {
-            Ok(vec![answer])
-        } else {
-            Err(std::io::Error::other("stop before connecting"))
-        };
-        Box::pin(async move { result })
-    }));
-    (lookup, asked)
-}
-
-#[tokio::test]
-async fn rerouted_request_to_an_in_cluster_storage_service_resolves_to_a_private_address() {
-    // the pre-flight check accepts the private answer and the connect resolver is asked next,
-    // with or without a scene's own client: only the in-cluster client resolves through it
-    for custom_client in [true, false] {
-        let (lookup, looked_up) = recording_lookup("10.0.0.5:0".parse().unwrap(), 1);
-        let (outcome, asked) =
-            fetch_rerouted_with(false, INTERNAL, Some(lookup), custom_client).await;
-        assert_eq!(asked, vec![INTERNAL.to_owned()], "{outcome}");
-        assert_eq!(
-            *looked_up.lock_ignore_poison(),
-            vec![INTERNAL_HOST.to_owned(), INTERNAL_HOST.to_owned()],
-            "{custom_client}"
-        );
-        assert!(outcome.starts_with("error "), "{outcome}");
-    }
-    let (lookup, _) = recording_lookup("10.0.0.5:0".parse().unwrap(), 1);
-    let (outcome, _) = fetch_rerouted_with(false, INTERNAL, Some(lookup), false).await;
-    assert!(outcome.starts_with("error "), "{outcome}");
-    // the scene sees the URL it asked for
-    assert!(!outcome.contains(INTERNAL_HOST), "{outcome}");
-    assert!(
-        outcome.contains("https://storage.decentraland.org/values/k"),
-        "{outcome}"
-    );
-}
-
-#[tokio::test]
-async fn rerouted_request_to_an_in_cluster_storage_service_is_refused_off_the_cluster_network() {
-    // refused at the pre-flight check: the connect resolver is never asked, so nothing is dialled
-    for answer in [
-        "127.0.0.1:0",
-        "169.254.169.254:0",
-        "100.64.0.1:0",
-        "8.8.8.8:0",
-    ] {
-        let (lookup, looked_up) = recording_lookup(answer.parse().unwrap(), usize::MAX);
-        let (outcome, _) = fetch_rerouted_with(false, INTERNAL, Some(lookup), false).await;
-        assert_eq!(
-            *looked_up.lock_ignore_poison(),
-            vec![INTERNAL_HOST.to_owned()],
-            "{answer}"
-        );
-        assert!(outcome.starts_with("error "), "{answer}: {outcome}");
-        assert!(!outcome.contains(INTERNAL_HOST), "{answer}: {outcome}");
-    }
-}
-
-#[tokio::test]
-async fn only_a_rewritten_request_takes_the_in_cluster_transport() {
-    let hardcoded = "https://storage.decentraland.org/values/k?x=1";
-    let (built, counters) = build(true, Some(INTERNAL), hardcoded);
-    assert_eq!(
-        built.unwrap(),
-        Built {
-            url: format!("{INTERNAL}/values/k?x=1"),
-            requested_url: hardcoded.into(),
-            is_storage: true,
-            request_url: format!("{INTERNAL}/values/k?x=1"),
-            in_cluster: Some(INTERNAL_HOST.into()),
-        }
-    );
-    assert_eq!(counters.storage_requests, 1);
-
-    // a scene's own client does not carry a rewritten request
-    let (built, _) = build_with(true, Some(INTERNAL), hardcoded, true);
-    assert_eq!(built.unwrap().in_cluster.as_deref(), Some(INTERNAL_HOST));
-
-    // the internal URL fetched directly keeps the public-only transport, with or without a
-    // client of its own
-    for custom_client in [false, true] {
-        let direct = format!("{INTERNAL}/values/k");
-        let (built, _) = build_with(true, Some(INTERNAL), &direct, custom_client);
-        let built = built.unwrap();
-        assert_eq!(built.url, direct);
-        assert_eq!(built.in_cluster, None);
-    }
-    // an https storage service keeps the public-only transport
-    let (built, _) = build(true, Some(STORAGE), hardcoded);
-    assert_eq!(built.unwrap().in_cluster, None);
-}
-
-#[tokio::test]
-async fn a_direct_private_request_on_an_in_cluster_server_is_refused() {
-    // the in-cluster lookup would accept the address; the public-only transport never reads it
-    let (lookup, looked_up) = recording_lookup("10.0.0.5:0".parse().unwrap(), usize::MAX);
-    let mut runtime = runtime(true, false, Some(INTERNAL));
-    runtime.op_state().borrow_mut().put(lookup);
-    runtime
-        .execute_script(
-            "<test>",
-            ascii_str!(
-                r#"fetch("http://10.0.0.5:8081/values/k")
-                .then((r) => `status ${r.status}`, (e) => `error ${e}`)
-                .then((s) => globalThis.__outcome = s);"#
-            ),
-        )
-        .unwrap();
-    let op_state = runtime.op_state();
-    let answer = async move {
-        loop {
-            tokio::time::sleep(Duration::from_millis(10)).await;
-            let calls = std::mem::take(&mut **op_state.borrow_mut().borrow_mut::<RpcCalls>());
-            for call in calls {
-                if let RpcCall::RequestGenericPermission { response, .. } = call {
-                    tokio::task::spawn_blocking(move || response.send(true));
-                }
-            }
-        }
-    };
-    tokio::select! {
-        r = tokio::time::timeout(
-            Duration::from_secs(10),
-            runtime.run_event_loop(deno_core::PollEventLoopOptions::default()),
-        ) => r.expect("fetch did not settle").unwrap(),
-        _ = answer => unreachable!(),
-    }
-    let outcome = global_string(&mut runtime, "__outcome");
-    assert!(outcome.starts_with("error "), "{outcome}");
-    assert!(looked_up.lock_ignore_poison().is_empty());
 }
