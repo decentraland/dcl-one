@@ -5,7 +5,7 @@ import { Animator, Pose } from '../src/animator'
 import { CHARACTER_ANIMATOR } from '../src/character-animator'
 import { engine } from '@dcl/sdk/ecs'
 import { GLIDE_CLOSE_TIME } from '../src/constants'
-import { GLIDER_FADE_TIME, GLIDER_LOOPS, GliderSound, GliderSoundFrame, gliderLoopSources } from '../src/glider-sound'
+import { GLIDER_FADE_TIME, GLIDER_LOOPS, GliderLoop, GliderLoopName, GliderSound, GliderSoundFrame, gliderLoopSources, gliderLoopWrites } from '../src/glider-sound'
 import { AvatarSounds, GLIDER_CLOSE_SOUND, GLIDER_OPEN_SOUND } from '../src/sounds'
 import { GlideProp } from '../src/vertical'
 import { DT, Player } from './player'
@@ -210,4 +210,83 @@ test('the loops play at the player, around the glider over its head, not at cons
     assert.equal(transform.position.z, 0)
     assert.ok(transform.position.y > 1 && transform.position.y < 3, `loop at ${transform.position.y} m above the feet`)
   }
+})
+
+// The loops' sources as the scene writes them (index.ts): stopped and silent at first, then each tick's writes.
+class LoopSources {
+  readonly written: Record<GliderLoopName, GliderLoop> = { idle: { playing: false, volume: 0 }, moving: { playing: false, volume: 0 } }
+  writes = 0
+
+  write(frame: GliderSoundFrame) {
+    for (const [name, loop] of gliderLoopWrites(frame, this.written)) {
+      this.written[name] = loop
+      this.writes++
+    }
+  }
+}
+
+const frame = (idle: GliderLoop, moving: GliderLoop): GliderSoundFrame => ({ idle, moving })
+
+test('the loops are written in hundredths of volume', () => {
+  const written = { idle: { playing: true, volume: 0.12 }, moving: { playing: true, volume: 0.88 } }
+  assert.deepEqual(gliderLoopWrites(frame({ playing: true, volume: 0.4449 }, { playing: true, volume: 0.5551 }), written), [
+    ['idle', { playing: true, volume: 0.44 }],
+    ['moving', { playing: true, volume: 0.56 }],
+  ])
+})
+
+test('a loop is written only when its playing or its volume in hundredths changes', () => {
+  const written = { idle: { playing: true, volume: 0.12 }, moving: { playing: true, volume: 0.88 } }
+  // within half a hundredth of what was written: nothing to write
+  assert.deepEqual(gliderLoopWrites(frame({ playing: true, volume: 0.1249 }, { playing: true, volume: 0.8751 }), written), [])
+  // one loop's volume moves by a hundredth: that loop alone
+  assert.deepEqual(gliderLoopWrites(frame({ playing: true, volume: 0.12 }, { playing: true, volume: 0.87 }), written), [
+    ['moving', { playing: true, volume: 0.87 }],
+  ])
+  // one loop stops at the same volume: that loop alone
+  assert.deepEqual(gliderLoopWrites(frame({ playing: false, volume: 0.12 }, { playing: true, volume: 0.88 }), written), [
+    ['idle', { playing: false, volume: 0.12 }],
+  ])
+})
+
+test('a glide writes the loops only while their volumes move, and leaves them stopped once the glider has closed', () => {
+  const player = pressedToGlide()
+  const sources = new LoopSources()
+  const tick = () => {
+    player.tick(false)
+    sources.write(player.frame!)
+  }
+  for (let i = 0; i < 120 && player.s.prop !== GlideProp.GLIDING; i++) tick()
+  player.vx = 6
+  for (let i = 0; i < 90; i++) tick()
+  assert.deepEqual(sources.written, { idle: { playing: true, volume: 0 }, moving: { playing: true, volume: 1 } })
+  let writes = sources.writes
+  for (let i = 0; i < 30; i++) tick()
+  assert.equal(sources.writes, writes, 'no write while the glide holds its speed')
+  player.release()
+  for (let i = 0; i < 120 && player.s.prop !== GlideProp.CLOSED; i++) tick()
+  assert.equal(player.s.prop, GlideProp.CLOSED)
+  assert.deepEqual(sources.written, { idle: { playing: false, volume: 0 }, moving: { playing: false, volume: 0 } })
+  writes = sources.writes
+  for (let i = 0; i < 30; i++) tick()
+  assert.equal(sources.writes, writes, 'no write while the glider stays closed')
+})
+
+// The level is the larger horizontal axis over full speed, whatever the heading: 4.5 m/s back along z and 3 m/s along x
+// is three quarters of full speed.
+test('a glide across both axes sets the loops from the larger axis', () => {
+  const player = pressedToGlide()
+  const sources = new LoopSources()
+  for (let i = 0; i < 120 && player.s.prop !== GlideProp.GLIDING; i++) {
+    player.tick(false)
+    sources.write(player.frame!)
+  }
+  player.vx = 3
+  player.vz = -4.5
+  for (let i = 0; i < 90; i++) {
+    player.tick(false)
+    sources.write(player.frame!)
+  }
+  assert.equal(player.s.prop, GlideProp.GLIDING)
+  assert.deepEqual(sources.written, { idle: { playing: true, volume: 0.25 }, moving: { playing: true, volume: 0.75 } })
 })

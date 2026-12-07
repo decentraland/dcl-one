@@ -1,7 +1,8 @@
 // The glider's loops, idle and moving, that play from the opening until the glider has closed. While it glides, the
 // loops fade in and the moving loop takes over from the idle one as the glide speeds up. Its opening and closing
 // sounds go out with the avatar's other sounds (sounds.ts).
-// No ECS writes here: the scene (index.ts) creates the loops' sources (gliderLoopSources) and writes their volumes.
+// No ECS writes here: the scene (index.ts) creates the loops' sources (gliderLoopSources) and writes what
+// gliderLoopWrites says.
 import { PBAudioSource, TransformType, engine } from '@dcl/sdk/ecs'
 import { GlideProp } from './glide-prop'
 import { moveTowards } from './math'
@@ -19,9 +20,11 @@ export const GLIDER_LOOPS: Record<GliderLoopName, string> = {
 const GLIDER_FULL_SPEED = 6;
 // s for the engine level (0 idle, 1 full speed) to move all the way
 const GLIDER_LEVEL_TIME = 1;
-// s for the loops to fade all the way in once the glider glides, or out once it stops gliding. The loops reach silence
-// before they stop, when the glider has closed, only while this is no longer than the closing (GLIDE_CLOSE_TIME in
-// constants.ts); a test pins that.
+// s for the loops to fade all the way in once the glider glides, or out once it stops gliding. The fade moves only on
+// ticks that end with the glider out, and the loops stop on the first tick that ends with it closed, so they reach
+// silence before they stop only while this is no longer than the closing (GLIDE_CLOSE_TIME in constants.ts; a test pins
+// that) and the ticks through the close are short. The time of a long tick that ends with the glider closed is not
+// faded: such a hitch stops the loops at the volume the fade had reached, which can still be audible.
 export const GLIDER_FADE_TIME = 0.25;
 
 // m above the player's origin, at its feet, at which the loops play: around the glider over the avatar's head
@@ -43,6 +46,20 @@ function gliderLoopSource(audioClipUrl: string): GliderLoopSource {
   };
 }
 export type GliderSoundFrame = Record<GliderLoopName, GliderLoop>;
+
+// What a tick writes to the loops' sources, in GLIDER_LOOP_NAMES order, from this tick's frame and what was last written
+// to each source: the loops whose playing or volume differs. Volumes go in hundredths, so a tick writes to the engine
+// only when a volume moves by one.
+export function gliderLoopWrites(frame: GliderSoundFrame, written: Record<GliderLoopName, GliderLoop>): [GliderLoopName, GliderLoop][] {
+  const writes: [GliderLoopName, GliderLoop][] = [];
+  for (const name of GLIDER_LOOP_NAMES) {
+    const { playing } = frame[name];
+    const volume = Math.round(frame[name].volume * 100) / 100;
+    if (written[name].playing === playing && written[name].volume === volume) continue;
+    writes.push([name, { playing, volume }]);
+  }
+  return writes;
+}
 
 export class GliderSound {
   // engine level, eased toward the glide speed over full speed
