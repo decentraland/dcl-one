@@ -93,6 +93,7 @@ pub mod ethereum_sales;
 pub mod features;
 pub mod federation;
 mod historical;
+pub mod item_offer;
 pub mod items;
 pub mod lambdas_catalog;
 pub mod lambdas_crypto;

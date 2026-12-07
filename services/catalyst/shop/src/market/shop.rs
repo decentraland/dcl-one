@@ -36,6 +36,7 @@ pub use queries::{
     build_related_items_sql, build_shop_listings_sql, build_unified_items_sql,
     build_unified_listings_sql,
 };
+pub(crate) use queries::{TRADE_ITEM_AVAILABLE, TRADE_ITEM_KEY, store_items_predicate};
 #[cfg(test)]
 use queries::{
     id_contracts, named_contracts, related_rarity_sort_key, unified_branch, unified_selection,
@@ -2084,6 +2085,10 @@ mod items_by_keys_parity;
 #[cfg(test)]
 #[path = "discounted_scope_parity.rs"]
 mod discounted_scope_parity;
+
+#[cfg(test)]
+#[path = "item_offer_tests.rs"]
+mod item_offer_tests;
 
 #[cfg(test)]
 mod tests {

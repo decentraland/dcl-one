@@ -26,7 +26,7 @@ fn branch_base(
             } else {
                 ""
             };
-            const ITEM_KEY: &str = "i.contract_address = u.contract_address_sent AND i.item_id = u.item_id AND i.network = lower(u.network)";
+            const ITEM_KEY: &str = TRADE_ITEM_KEY;
             // A creator or item-key filter can discard the item within its index scan.
             // Otherwise keep the decoded ID inside the per-trade lookup:
             // OFFSET 0 prevents flattening it into a collection-wide join.
@@ -48,7 +48,7 @@ fn branch_base(
                         CASE WHEN u.token_id IS NOT NULL THEN mod(u.token_id::numeric, {shift}::numeric)::text END AS issued_id \
                  FROM unified_trades u \
                  {item_join} \
-                 WHERE u.received_asset_type = {asset_type} AND (u.type <> 'public_item_order' OR i.available > 0){primary}{keys}",
+                 WHERE u.received_asset_type = {asset_type} AND {TRADE_ITEM_AVAILABLE}{primary}{keys}",
                 source = source.as_str(),
                 shift = ITEM_ID_SHIFT,
             )
@@ -61,11 +61,28 @@ fn branch_base(
                     NULL::integer AS chain_id, NULL::text AS trade_contract, \
                     NULL::text AS seller, NULL::text AS issued_id \
              FROM shop.items i \
-             WHERE i.search_is_store_minter = true AND i.search_is_collection_approved = true AND i.available > 0 AND i.price > 0 \
-               AND i.price <> {sentinel}::numeric AND i.emote_outcome_type IS NULL AND i.network <> 'ethereum'{keys}",
-            sentinel = MAX_NUMERIC_NUMBER,
+             WHERE {store}{keys}",
+            store = store_items_predicate(),
         ),
     }
+}
+
+/// The `shop.items` row `i` a row `u` of `unified_trades` sells: the item
+/// of its sent leg, on the trade's own network.
+pub(crate) const TRADE_ITEM_KEY: &str = "i.contract_address = u.contract_address_sent AND i.item_id = u.item_id AND i.network = lower(u.network)";
+
+/// A trade row `u` of an item `i` is offered: an item order only while the
+/// item has supply left.
+pub(crate) const TRADE_ITEM_AVAILABLE: &str = "(u.type <> 'public_item_order' OR i.available > 0)";
+
+/// The items `i` a CollectionStore offers: minted by the store, approved, in
+/// supply, priced (not the unpriced sentinel), not a social emote, and off
+/// Ethereum.
+pub(crate) fn store_items_predicate() -> String {
+    format!(
+        "i.search_is_store_minter = true AND i.search_is_collection_approved = true AND i.available > 0 AND i.price > 0 \
+         AND i.price <> {MAX_NUMERIC_NUMBER}::numeric AND i.emote_outcome_type IS NULL AND i.network <> 'ethereum'"
+    )
 }
 
 const GENDER_EXPR: &str = "CASE WHEN mv.item_type = 'emote_v1' THEN NULL \
@@ -779,6 +796,29 @@ pub fn build_unified_listings_sql(
     clock: FeedClock,
 ) -> Builder {
     unified_listings_sql(f, rate, clock, CouponScope::Live)
+}
+
+/// Every row the branches of `f` keep at `now`, before the item core
+/// collapses them, over `unified_trades` read live from `shop.trades` with
+/// no trades floor: the item offers' oracle.
+#[cfg(test)]
+pub(crate) fn unified_rows_live_sql(
+    f: &UnifiedCatalogFilters,
+    rate: ManaUsdRate,
+    now: chrono::NaiveDateTime,
+) -> Builder {
+    let mut b = Builder::new();
+    let now_p = b.bind_time(now);
+    let since_p = b.bind_opt_time(None);
+    b.push("WITH ");
+    b.push(&crate::market::catalog::unified_trades_live_cte_sql(
+        &now_p,
+        &since_p,
+        &|kind| trades_read_by(f, kind),
+    ));
+    let inner = unified_inner(&mut b, f, rate, &now_p, None);
+    b.push(&format!(" SELECT u.* FROM ({inner}) u"));
+    b
 }
 
 /// [`build_unified_listings_sql`] over every open trade: the parity oracle

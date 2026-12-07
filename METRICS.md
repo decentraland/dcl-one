@@ -1189,6 +1189,26 @@ Each statement made 63,102 `trades_pkey` probes before. After, a primary read ma
 
 **Size.** `idx_trades_type_expires` is 952 kB and built in 61 ms with the heap cached; `idx_trade_assets_received_usd` is 40 kB and built in 8 ms.
 
+### Item offers: the refresh and its revisit gauges (2026-12-07)
+
+The item offers (DATABASE.md, "The item offers") keep the grouped item reads' offers decided; no reader serves them yet. The index process exports:
+
+| Family | Kind | What it counts |
+| --- | --- | --- |
+| `catalyst_shop_item_offer_refreshes_total{reason}` | counter | publications, by reason (`state`, `rebuild`, `keys`: a full build; `journal`: the mapped keys), and `stood_down` |
+| `catalyst_shop_item_offer_refresh_failures_total` | counter | passes that failed and rolled back |
+| `catalyst_shop_item_offer_copied_total{kind}` | counter | identities the legs drains copied into the journal (`trade`, `asset`, `nft`, `rebuild`) |
+| `catalyst_shop_item_offer_keys_redecided_total` | counter | item keys a keyed refresh re-decided |
+| `catalyst_shop_item_offer_journal_entries` | gauge | entries the last pass consumed |
+| `catalyst_shop_item_offer_heap_pages` | gauge | `shop.item_offer`'s heap pages after the last publication: what every grouped read will scan |
+| `catalyst_shop_item_offer_nft_offers` | gauge | stored NFT offers after the last publication |
+
+**Revisit thresholds; alert on both gauges.** About 250 heap pages and 0 stored NFT offers on the dev database today. Revisit the design when the heap passes 2,000 pages (about 2,000 buffers hot and 72 ms of sequential scan cold per read) or the stored NFT offers pass 16: each costs every grouped read up to four random touches of its token's checks, and about 25 would take the worst read the gate admits past a second cold. `CatalystItemOfferHeapLarge` and `CatalystItemOfferNftOffersHigh` (`infra/monitoring/index.rules.yml`) warn the operators once either gauge stays past its threshold for 15 minutes.
+
+**The journal's input rate, on the dev database.** In three snapshots of every item and collection 76 s apart, 0 changed a column the offers decide on or store, 438 items and 42 collections changed other columns only (which journal nothing), and 9 items and 1 collection were inserted. In 119 of 120 one-second samples the legs journal held no visible entry.
+
+**The mapping's reads.** `the_mappings_read_only_open_accepted_legs` seeds a contract with 50 expired item orders, 1 open one and 2,000 legacy resales: its `collection` entry reads `trade_listing_legs_offer_item` and fetches at most 9 legs from the heap, since the expired ones are skipped inside the index. After deploy, the dev database measures the `nft` and `collection` mappings on its busiest contract and heaviest tokens, against 24 touches each.
+
 ## Trade verdict fold (2026-12-05)
 
 **The fault.** Each trade-events pass on the dev database, about four a minute per network, tested every trade of the network against its verdict to find the ones never folded. On December 5 that arm found none, yet it read 274,481 buffers on Polygon (186 ms) and 66,553 on Ethereum. All 81,420 verdicts were folded, and the trades without one name no walked network. The signature arm, a join, also hashed every trade when the planner expected many events past the cursor: 7,670 buffers on Ethereum with a custom plan, and 12,265 on each network with a generic plan (189 ms on Polygon, 4,600 blocks read from disk).

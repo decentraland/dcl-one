@@ -85,6 +85,7 @@ fn registry() -> anyhow::Result<dcl_metrics::Registry> {
         crate::shop::market::SALES_REPAIR_METRICS,
         crate::shop::market::TRADE_LISTING_METRICS,
         crate::shop::market::land_listing::FAMILIES,
+        crate::shop::market::item_offer::FAMILIES,
         crate::shop::market::mirrors::FAMILIES,
         crate::shop::market::collections_v1::FAMILIES,
         metrics::FAMILIES,

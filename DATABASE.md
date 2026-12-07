@@ -7116,8 +7116,12 @@ which the journal-depth metric below shows. Per network, each on its own:
    On Ethereum, the same transaction copies what it consumed into the LAND
    on-sale offers' journal (below, "The LAND on-sale offers"): the trades the
    batch names and its leg ids, or one `rebuild` for a rebuild of any kind.
-   Predicate version 2 is the first that copies; the offers' readers require
-   it. Their own job refreshes those offers; the drain never waits on it.
+   On both networks, it also copies into the item offers' journal (below,
+   "The item offers"): the trades the batch names, its leg ids and its
+   `shop.nft` keys, each under the drained network, or one `rebuild` of that
+   network. Predicate version 2 is the first that copies to LAND, version 3
+   the first that copies the items; the offers' readers require the version.
+   Their own jobs refresh those offers; the drain never waits on them.
 5. A failure rolls the drain back, the consumed entries included. A
    committed rebuild is followed by `ANALYZE shop.trade_listing_legs`; a
    failed `ANALYZE` is logged and leaves the rebuild counted.
@@ -11491,7 +11495,7 @@ A failure rolls everything back, the consumed entries included.
 | `land_cursor` | the LAND cursor's `rewrites` is the build's and its `folded_block` is at or past `land_stamp` |
 | `land_events` | no LAND event lies past `land_stamp` |
 | `trade_events` | the Ethereum trade-event log is caught up on its cursor |
-| `legs_state` | the listing legs are this predicate version's (`trade_listing_state`, version 2) for the served chain |
+| `legs_state` | the listing legs are this predicate version's (`trade_listing_state`, version 3) for the served chain |
 | `land_journal` | no visible entry of `land_listing_dirty` matters, at most 256 resolved |
 | `legs_journal` | no visible Ethereum entry of `trade_listing_dirty` matters, at most 256 resolved |
 | `clock` | the request's clock is at or after `cutoff` |
@@ -11530,6 +11534,58 @@ Version 2 adds `map_mana`: step `0121_shop_land_listing_map_mana` (`ALTER TABLE 
 Version 3 adds the geography: step `0123_shop_land_listing_geography` (`ALTER TABLE IF EXISTS … ADD COLUMN IF NOT EXISTS`, `NOT NULL` with the constant defaults -1 and false, so no rewrite; a database that predates the table gets it from the object pass), then the `shop.land_proximity` triggers in the object pass. The rows keep the defaults until the first version-3 refresh, which rewrites every token whose geography differs from them; until then the LAND page and the map read live. A version-2 binary still running during a rollout writes rows without geography and its version on the state, so version-3 readers read live again until a version-3 refresh publishes; a version-3 refresh within 10 minutes makes the older one stand down.
 
 Version 4 adds the mint time: step `0125_shop_land_listing_minted_at` (`ALTER TABLE IF EXISTS … ADD COLUMN IF NOT EXISTS minted_at bigint NOT NULL DEFAULT 0`, no rewrite; a database that predates the table gets it from the object pass). Readers read live until the first version-4 refresh, which rewrites every token whose mint time differs from the default, and an older binary's refresh stands down while a version-4 refresh is fresh.
+
+### The item offers: what the grouped item reads will read
+
+The grouped item reads (the catalogue grid, the home rails) verify every open trade of the catalogue per request: 16 to 35 buffers per offer, past a second cold. A job of its own keeps the offers decided instead, so that a read will pay about 0.05 buffers per stored offer and take the winners, the count and the page from all of them on its own snapshot. No reader serves them yet; the grouped reads read live.
+
+**What is stored** (`shop.item_offer`, published with `shop.item_offer_state`):
+- One row per offer today's grouped read could serve: native and legacy item orders, NFT orders received in USD-pegged MANA, and CollectionStore items (`acquisition = 'store'`). Legacy MANA resales are not stored: only `includeLegacySecondary=true`, which no client sends, reads them.
+- The trade's columns under the listing legs' names, so the read-time fragments apply to a stored row unchanged: both legs' ids, network and `network_key`, chain, type, signer, trade contract, created, expiry and `effective_since`, the mirror columns, the verdict's height (`verdict_block`), the received asset's type and amount, the token and, for an NFT order, the legs' copy of its `shop.nft` row (`nft_present`, `nft_owner`, `nft_transferred_block`).
+- The item key `(network_key, contract_address, item_id)` and every item column the read filters, sorts or returns: name, image, rarity, item type, category, body shapes, the emote columns, creator, availability, approval, store minter, price, created time and chain.
+- `generation` from the sequence `shop.item_offer_generation`, which never goes back. On a row: the publication that wrote it as it stands. On the state: the latest publication that changed a row, and `base_generation`, the publication that created the state row.
+- The state names the decision's `VERSION` (1), the SHA-256 of the full decision statement (`decision_sha256`, which inlines the watched deployments, the served chains, `ITEM_ID_SHIFT` and the unpriced sentinel), the served chains, and `cutoff`: an offer that expired at or before it was left out. `refreshed_at` is the last pass of that version's refresh, idle or not. A test pins the fingerprint beside `VERSION`, so a change to the statement or a constant it inlines fails until the version is bumped.
+- Size on dcl.dev (2026-12): about 5,000 rows, about 250 heap pages. The table has its own autovacuum settings (scale factors 0, thresholds 500), so the dead tuples of re-decided keys don't stretch the scan every read will make.
+
+**The decision.** The open-trade builder in the item decision mode (`catalog::item_offers_decision_cte`), over the listing legs' composition (legs, journaled trades live, stale networks live), at `cutoff`, the refresh's clock less 10 minutes:
+- expiry at `cutoff`; no `effective_since`, trades floor or trade-events publication. The listable check runs on a build cursor per served network at every height, so every open, settled verdict from a watched venue on either network is kept, with its height;
+- an item order: its creator's signature and its marketplace among the collection's minters, on the trade's chain, and supply left;
+- an NFT order: only its static clauses (the trade's shape, one ERC-721 sent, a parseable token, a served chain), with the legs' copy of its token's `shop.nft` row. The NFT cursor's readiness, the fold, the tail, `shop.nft_contract` and testnet collections are the reader's;
+- no LAND branch: no LAND or Estate token joins `shop.items`;
+- none of the clock, the trades floor, the trade-events publication, NFT ownership, coupons or the MANA rate, which the reader applies on its own snapshot.
+
+**What owes a refresh** (`shop.item_offer_dirty`), each written in the writer's own transaction; every statement-level trigger counts its rows first and journals one `rebuild` past 10,000:
+- `shop.trade_chain_state`: each row's trade on either side, on both networks, unfiltered (`trade`);
+- `shop.trade_cancellations`: any row (`rebuild`), since a cancellation names a signature, not a trade;
+- `shop.items`: an inserted or deleted row's key, and an update's key (both keys when it moves) only when a decided or stored column changes (`item`). The row-level `WHEN` lists the key, name, image, rarity, item type, category, body shapes, the four emote columns, creator, availability, approval, store minter, price, created time, chain and testnet flag. The items mirror upserts every row on every tick and the indexers rewrite `updated_at`, `owners`, the listing aggregates and `mirrored_at`: those writes pay the `WHEN` comparison and journal nothing. On dcl.dev, three snapshots 76 s apart found 438 items and 42 collections changed in unlisted columns only, 0 in a listed one;
+- `shop.collections`: an inserted or deleted row, and an update of its minters, chain or testnet flag, the item orders' checks (`collection`);
+- the listing-legs drain of each network, in its own transaction: every trade its batch names, every leg id and `shop.nft` key it consumed, under the drained network, or one `rebuild` of that network;
+- an offline `TRUNCATE` of those sources (`rebuild`). Online, `shop.items` now refuses it too (`shop.refuse_online_truncate`, under `shop.trade_listing_offline_reset`), as the verdicts, the cancellations and `shop.collections` already did.
+
+Whether an entry changes an offer is decided only by the refresh, on its own snapshot, by mapping it to the item keys it can change (`item_offer::mapped_keys_sql`, at the pass's cutoff):
+- `item`: its key;
+- `collection`: the keys of its stored item orders, and of its legs open at the cutoff that the decision accepts;
+- `trade`, and an `asset`'s current trade and the trades of the legs that held it: the keys of the offers the trade fed, and the key it sells while open at the cutoff;
+- `asset`: the keys of the offers it fed;
+- `nft`: the keys of the stored NFT offers on the token, and the token's item while an accepted NFT order open at the cutoff sells it.
+
+The refresh maps every entry it consumes, uncapped. A `collection` entry costs its contract's open accepted legs: on dcl.dev, at most 29 open on one contract (2026-12).
+
+**The accepted legs' index.** `trade_listing_legs_offer_item` is `(lower(network), contract_address_sent, item_id, expires_at) INCLUDE (type, token_num)`, partial on the legs the decision accepts (`type = 'public_item_order' OR received_asset_type <> 1`): on dcl.dev 1,871 of 63,355 legs rows (3%), all item orders today. Its expiry is a key, so a read of a contract's or an item's open legs skips the expired ones inside the index, without a heap fetch: the legs keep every expired trade. A drain's write of any other legs row doesn't touch it. The object pass builds it `CONCURRENTLY` (`schema_migrate::CONCURRENT_INDEXES`).
+
+**The refresh** is the fleet-wide leased job `item-offer-refresh`, every second, apart from the legs drains: a held lock or a slow decision delays only the offers. A failed pass rolls back and is counted (`catalyst_shop_item_offer_refresh_failures_total`), and the job retries after 1 s, doubling while passes keep failing up to every 10 s. Each pass runs in its own READ COMMITTED transaction, holding `shop.item_offer`'s advisory lock from consuming the journal to publishing, so two refreshes never interleave:
+1. It consumes the journal with one `DELETE … RETURNING`. It then stands down, rolling back, while a newer version owns the offers: the legs of either network are a newer predicate version drained within 10 minutes, or the state is a newer decision version refreshed within 10 minutes.
+2. It re-decides every key on a `rebuild`, a missing state or one of another version, fingerprint or served chains, or more than 1,000 mapped keys; otherwise only the keys the entries map to. A pass with nothing owed records itself in `refreshed_at`.
+3. It stages the candidates in one statement, then deletes the stored rows in scope that no candidate equals in every column, and inserts the candidates no stored row equals. A keyed scope also covers any stored row of a candidate's trade leg under another key. When no row changes, the generation stays; otherwise both writes take a new one.
+4. The state takes the generation and `cutoff = GREATEST(cutoff, the pass's)`. A host whose clock lags decides at an earlier cutoff, a superset the reader's clock filters, and never publishes a cutoff below one a stored row was decided at.
+
+A failure rolls everything back, the consumed entries included. An entry committed after step 1 stays for the next pass.
+
+A full build is the decision over every key: on dcl.dev the comparable live grouped read touched about 86,000 buffers, 0.3 s hot and 3.7 s cold. It runs on deploy, after a legs rebuild or a cancellation, and in the background.
+
+**Known limit.** Every grouped read that serves from the offers will scan all of them: about 0.05 buffers per stored offer, 230 today. `catalyst_shop_item_offer_heap_pages` exports the heap's size and `catalyst_shop_item_offer_nft_offers` the stored NFT offers, each of which will cost a read up to four random touches of its token's checks. Revisit the design when the heap passes 2,000 pages, or the stored NFT offers pass 16 (0 today; about 25 would take the worst admitted read past a second cold). `CatalystItemOfferHeapLarge` and `CatalystItemOfferNftOffersHigh` alert on both.
+
+**Migration.** New objects only, in the object pass: the sequence, the three tables, the trigger functions, the triggers and the partial legs index. The legs' predicate version moves to 3, so each network's legs rebuild once after deploy; LAND's gate reads the same version, so the LAND page and the map read live until its legs and offers rebuild too. The first refresh after deploy builds every key. A version-2 legs drain still running during a rollout consumes without copying into this journal; it stands down while a version-3 drain has passed in the last 10 minutes.
 
 ### Fold-written projections and their publication
 

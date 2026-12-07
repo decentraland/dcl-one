@@ -1,0 +1,728 @@
+//! The item offers (`shop.item_offer`): what the grouped item reads (the
+//! catalogue grid, the home rails) will read instead of verifying every
+//! open trade per request.
+//!
+//! - **The decision.** [`refresh`] stores every offer today's grouped read
+//!   could serve, decided by the open-trade builder in the item decision
+//!   mode (`catalog::item_offers_decision_cte`): expiry at a cutoff, both
+//!   networks' trades checked as listable on a build cursor, NFT orders kept
+//!   on their static clauses with their token's `shop.nft` facts, and none
+//!   of the clock, the trades floor, the trade-events publication, NFT
+//!   ownership, coupons or the MANA rate, which the reader applies. Item
+//!   orders (USD-pegged MANA and ERC-20 MANA), NFT orders received in
+//!   USD-pegged MANA, and CollectionStore items; legacy MANA resales are not
+//!   stored.
+//! - **What owes a refresh.** The schema's triggers journal verdict,
+//!   cancellation, item and collection writes into `shop.item_offer_dirty`;
+//!   the listing-legs drain of each network copies every identity it
+//!   consumes into the same journal, in its own transaction
+//!   ([`copy_consumed`]).
+//! - **The refresh** is its own fleet-wide job ([`spawn`]). It consumes the
+//!   journal under its lock, maps each entry to the item keys it can change
+//!   ([`mapped_keys_sql`]), re-decides only those keys and publishes the
+//!   rows that differ, comparing whole rows; a `rebuild`, a state of another
+//!   version or decision, or more than [`FULL_BUILD_PAST_KEYS`] keys
+//!   re-decides every key. The published `cutoff` never moves back.
+//!
+//! No reader serves the offers yet: the grouped reads read live.
+
+use chrono::NaiveDateTime;
+use sqlx::{PgConnection, PgPool, Row};
+use uuid::Uuid;
+
+use super::catalog::{ITEM_ID_SHIFT, ItemKeysSql, served_chains, uint_or_null};
+use super::chain_walk::ChainNet;
+
+/// The version of the decision the offers are built by: the refresh
+/// rebuilds offers another version built, and an older version's refresh
+/// stands down while this one runs. Bump it, and the fingerprint's pin,
+/// whenever the decision statement changes ([`decision_sha256`]).
+pub const VERSION: i32 = 1;
+
+/// How far before the refresh's clock an offer must have expired to be left
+/// out (`cutoff`). A reader whose clock precedes the cutoff reads live, so
+/// the margin only absorbs clock skew between the hosts.
+const CUTOFF_MARGIN_MS: i64 = 10 * 60 * 1000;
+
+/// Past this many mapped keys, a refresh re-decides every key: one keyed
+/// statement costs about its keys' rows, and a full build about 86k buffers
+/// on dcl.dev (2026-12), which a thousand keys' rows approach.
+pub(crate) const FULL_BUILD_PAST_KEYS: usize = 1_000;
+
+/// How often the refresh job runs: as often as the legs drains whose copies
+/// it consumes. A pass with nothing owed reads the journal and records
+/// itself.
+const REFRESH_EVERY: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// The longest wait between failed refresh passes (1, 2, 4, 8, then every
+/// 10 s). The legs drains keep their own cadence meanwhile.
+const REFRESH_BACKOFF: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// The columns of an offer, in `shop.item_offer`'s and the staging table's
+/// spelling.
+const OFFER_COLUMNS: &str = "source, acquisition, network_key, contract_address, item_id, trade_id, sent_asset_id, \
+    received_asset_id, network, chain_id, type, signer, trade_contract, created_at, expires_at, effective_since, \
+    mirrored_from, mirrored_at, verdict_block, contract_address_sent, received_asset_type, amount_received, token_id, \
+    token_num, nft_present, nft_owner, nft_transferred_block, name, image, rarity, item_type, category, body_shapes, \
+    emote_loop, emote_has_sound, emote_has_geometry, emote_outcome_type, creator, available, approved, store_minter, \
+    price, item_created_at, item_chain_id";
+
+/// The item's columns of an offer, from `shop.items i`, in
+/// [`OFFER_COLUMNS`]' order.
+const ITEM_COLUMNS: &str = "i.name, i.image, i.rarity, i.item_type, i.category, i.body_shapes, i.emote_loop, \
+    i.emote_has_sound, i.emote_has_geometry, i.emote_outcome_type, i.creator, i.available, \
+    i.search_is_collection_approved AS approved, i.search_is_store_minter AS store_minter, i.price, \
+    i.created_at AS item_created_at, i.chain_id AS item_chain_id";
+
+/// The decision: every offer, or with `keyed` only those of the item keys
+/// bound as `$2` (networks), `$3` (contracts) and `$4` (item IDs, canonical
+/// decimal), three `text[]` of one length. `$1` is the cutoff. Trade rows
+/// are the decision rows of `unified_trades` whose item is mirrored and, for
+/// an item order, in supply; store rows are the items a CollectionStore
+/// offers (`shop::store_items_predicate`), as the grouped read's branches
+/// take them.
+pub(crate) fn decision_sql(keyed: bool) -> String {
+    let keys = keyed.then_some(ItemKeysSql {
+        networks: "$2",
+        contracts: "$3",
+        items: "$4",
+    });
+    let key_filter = if keyed {
+        " AND (i.network, i.contract_address, i.item_id) IN (\
+         SELECT k.network, k.contract_address, k.item_id::numeric \
+         FROM unnest($2::text[], $3::text[], $4::text[]) AS k(network, contract_address, item_id))"
+    } else {
+        ""
+    };
+    format!(
+        "WITH {trades} \
+         SELECT CASE WHEN u.received_asset_type = {usd} THEN 'native' ELSE 'legacy' END::text AS source, \
+                'trade'::text AS acquisition, i.network AS network_key, i.contract_address, i.item_id, \
+                u.id AS trade_id, u.sent_asset_id, u.received_asset_id, u.network::text AS network, \
+                u.chain_id::integer AS chain_id, u.type::text AS type, u.signer::varchar(42) AS signer, \
+                u.trade_contract::text AS trade_contract, u.created_at, u.expires_at, u.effective_since, u.mirrored_from, \
+                u.mirrored_at, u.verdict_block, u.contract_address_sent::varchar(42) AS contract_address_sent, \
+                u.received_asset_type, u.amount_received::numeric(78,0) AS amount_received, u.token_id::text AS token_id, \
+                u.token_num, u.nft_present, u.nft_owner::varchar(42) AS nft_owner, u.nft_transferred_block, {ITEM_COLUMNS} \
+         FROM unified_trades u JOIN shop.items i ON {item_key} \
+         WHERE {available}{key_filter} \
+         UNION ALL \
+         SELECT 'legacy', 'store', i.network, i.contract_address, i.item_id, NULL, NULL, NULL, NULL, NULL, NULL, NULL, \
+                NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, {ITEM_COLUMNS} \
+         FROM shop.items i WHERE {store}{key_filter}",
+        trades = super::catalog::item_offers_decision_cte("$1", keys),
+        usd = crate::types::ASSET_TYPE_USD_PEGGED_MANA,
+        item_key = super::shop::TRADE_ITEM_KEY,
+        available = super::shop::TRADE_ITEM_AVAILABLE,
+        store = super::shop::store_items_predicate(),
+    )
+}
+
+/// The SHA-256 of the full decision statement ([`decision_sql`]): it
+/// inlines the watched deployments, the served chains, `ITEM_ID_SHIFT` and
+/// the unpriced sentinel, so a state whose fingerprint differs was decided
+/// by another rule, and is rebuilt.
+pub(crate) fn decision_sha256() -> String {
+    use sha2::{Digest, Sha256};
+    hex::encode(Sha256::digest(decision_sql(false).as_bytes()))
+}
+
+/// The item keys the journal entries bound as arrays (`$1` kind, `$2`
+/// network, `$3` trade, `$4` asset, `$5` contract, `$6` token, `$7` item, of
+/// one length) can change the decision of, at the cutoff `$8`:
+/// - `item`: its key;
+/// - `collection`: the keys of its stored item orders, and of its legs open
+///   at the cutoff that the decision accepts (`trade_listing_legs_offer_item`);
+/// - `trade`, and an `asset`'s current trade and the trades of the legs that
+///   held it: the keys of the offers the trade fed, and the key of its sent
+///   leg while it is open at the cutoff and is an item order or an NFT order
+///   not received in ERC-20 MANA;
+/// - `asset`: the keys of the offers it fed;
+/// - `nft`: the keys of the stored NFT offers on that token, and the token's
+///   item while an accepted NFT order open at the cutoff sells it.
+///
+/// A trade not drained into the legs yet is covered by the legs journal,
+/// whose drain copies it here. Uncapped: the refresh maps every entry it
+/// consumes (a reader's mapping caps its own reads).
+pub(crate) fn mapped_keys_sql() -> String {
+    let token_num = uint_or_null("sent_erc721.token_id");
+    let item_num = uint_or_null("sent_item.item_id");
+    let shift = ITEM_ID_SHIFT;
+    format!(
+        "WITH d AS MATERIALIZED ( \
+           SELECT * FROM unnest($1::text[], $2::text[], $3::uuid[], $4::uuid[], $5::text[], $6::text[], $7::text[]) \
+             AS d(kind, network, trade_id, asset_id, contract_address, token_id, item_id)), \
+         named AS MATERIALIZED ( \
+           SELECT d.trade_id AS id FROM d WHERE d.kind = 'trade' \
+           UNION SELECT a.trade_id FROM d JOIN shop.trade_assets a ON a.id = d.asset_id WHERE d.kind = 'asset' \
+           UNION SELECT l.trade_id FROM d JOIN shop.trade_listing_legs l ON l.sent_asset_id = d.asset_id \
+                 WHERE d.kind = 'asset' \
+           UNION SELECT l.trade_id FROM d JOIN shop.trade_listing_legs l ON l.received_asset_id = d.asset_id \
+                 WHERE d.kind = 'asset') \
+         SELECT DISTINCT k.network_key, k.contract_address::text, k.item_id::text FROM ( \
+           SELECT d.network AS network_key, d.contract_address, d.item_id::numeric AS item_id FROM d WHERE d.kind = 'item' \
+           UNION ALL \
+           SELECT o.network_key, o.contract_address, o.item_id FROM d \
+           JOIN shop.item_offer o ON o.network_key = d.network AND o.contract_address = d.contract_address \
+                AND o.acquisition = 'trade' AND o.type = 'public_item_order' \
+           WHERE d.kind = 'collection' \
+           UNION ALL \
+           SELECT lower(l.network), l.contract_address_sent, l.item_id FROM d \
+           JOIN shop.trade_listing_legs l ON lower(l.network) = d.network AND l.contract_address_sent = d.contract_address \
+                AND l.expires_at > $8 AND (l.type = 'public_item_order' OR l.received_asset_type <> 1) \
+           WHERE d.kind = 'collection' \
+           UNION ALL \
+           SELECT o.network_key, o.contract_address, o.item_id FROM named n \
+           JOIN shop.item_offer o ON o.trade_id = n.id AND o.acquisition = 'trade' \
+           UNION ALL \
+           SELECT lower(t.network), sent.contract_address, COALESCE({item_num}, div({token_num}, {shift}::numeric)) \
+           FROM named n JOIN shop.trades t ON t.id = n.id \
+           JOIN shop.trade_assets sent ON sent.trade_id = t.id AND sent.direction = 'sent' \
+           LEFT JOIN shop.trade_assets_item sent_item ON sent_item.asset_id = sent.id \
+           LEFT JOIN shop.trade_assets_erc721 sent_erc721 ON sent_erc721.asset_id = sent.id \
+           WHERE t.expires_at > $8 AND (t.type = 'public_item_order' OR (t.type = 'public_nft_order' AND EXISTS ( \
+                   SELECT 1 FROM shop.trade_assets recv WHERE recv.trade_id = t.id AND recv.direction = 'received' \
+                     AND recv.asset_type <> 1))) \
+           UNION ALL \
+           SELECT o.network_key, o.contract_address, o.item_id FROM d \
+           JOIN shop.item_offer o ON o.acquisition = 'trade' AND (o.sent_asset_id = d.asset_id OR o.received_asset_id = d.asset_id) \
+           WHERE d.kind = 'asset' \
+           UNION ALL \
+           SELECT o.network_key, o.contract_address, o.item_id FROM d \
+           JOIN shop.item_offer o ON o.network_key = d.network AND o.contract_address_sent = d.contract_address \
+                AND o.token_num = d.token_id::numeric \
+           WHERE d.kind = 'nft' \
+           UNION ALL \
+           SELECT d.network, d.contract_address, div(d.token_id::numeric, {shift}::numeric) FROM d \
+           WHERE d.kind = 'nft' AND EXISTS ( \
+             SELECT 1 FROM shop.trade_listing_legs l \
+             WHERE lower(l.network) = d.network AND l.contract_address_sent = d.contract_address \
+               AND l.item_id = div(d.token_id::numeric, {shift}::numeric) AND l.expires_at > $8 \
+               AND (l.type = 'public_item_order' OR l.received_asset_type <> 1) \
+               AND l.type = 'public_nft_order' AND l.token_num = d.token_id::numeric) \
+         ) k(network_key, contract_address, item_id) \
+         WHERE k.item_id IS NOT NULL AND k.contract_address IS NOT NULL AND k.network_key IN ('ethereum', 'matic')"
+    )
+}
+
+const REFRESHES: dcl_metrics::CounterFamily<1> = dcl_metrics::CounterFamily::new(
+    "catalyst_shop_item_offer_refreshes_total",
+    "Refreshes of the item offers that published (by reason) or stood down.",
+    Some(dcl_metrics::Unit::Count),
+    &["reason"],
+);
+
+const REFRESH_FAILURES: dcl_metrics::CounterFamily<0> = dcl_metrics::CounterFamily::new(
+    "catalyst_shop_item_offer_refresh_failures_total",
+    "Refresh passes of the item offers that failed and rolled back.",
+    Some(dcl_metrics::Unit::Count),
+    &[],
+);
+
+const COPIED: dcl_metrics::CounterFamily<1> = dcl_metrics::CounterFamily::new(
+    "catalyst_shop_item_offer_copied_total",
+    "Identities the listing-legs drains copied into the item offers' journal, by kind.",
+    Some(dcl_metrics::Unit::Count),
+    &["kind"],
+);
+
+const KEYS_REDECIDED: dcl_metrics::CounterFamily<0> = dcl_metrics::CounterFamily::new(
+    "catalyst_shop_item_offer_keys_redecided_total",
+    "Item keys a keyed refresh of the item offers re-decided.",
+    Some(dcl_metrics::Unit::Count),
+    &[],
+);
+
+const JOURNAL_ENTRIES: dcl_metrics::GaugeFamily<0> = dcl_metrics::GaugeFamily::new(
+    "catalyst_shop_item_offer_journal_entries",
+    "Journal entries the last refresh pass of the item offers consumed.",
+    Some(dcl_metrics::Unit::Count),
+    &[],
+);
+
+const HEAP_PAGES: dcl_metrics::GaugeFamily<0> = dcl_metrics::GaugeFamily::new(
+    "catalyst_shop_item_offer_heap_pages",
+    "Heap pages of shop.item_offer after the last publication: what every grouped read will scan.",
+    Some(dcl_metrics::Unit::Count),
+    &[],
+);
+
+const NFT_OFFERS: dcl_metrics::GaugeFamily<0> = dcl_metrics::GaugeFamily::new(
+    "catalyst_shop_item_offer_nft_offers",
+    "Stored NFT offers after the last publication: each costs every grouped read its token's checks.",
+    Some(dcl_metrics::Unit::Count),
+    &[],
+);
+
+/// The offers' metric families, declared in the index process's registry.
+pub const FAMILIES: &[dcl_metrics::Descriptor] = &[
+    REFRESHES.descriptor,
+    REFRESH_FAILURES.descriptor,
+    COPIED.descriptor,
+    KEYS_REDECIDED.descriptor,
+    JOURNAL_ENTRIES.descriptor,
+    HEAP_PAGES.descriptor,
+    NFT_OFFERS.descriptor,
+];
+
+/// What a refresh did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Refreshed {
+    /// Nothing owed: no entry was consumed, or none maps to a key.
+    Idle,
+    /// Every key was re-decided, for `reason` (`state`, `rebuild` or
+    /// `keys`); `offers` are stored.
+    Built { reason: &'static str, offers: u64 },
+    /// The keys the journal named were re-decided (`keys` of them).
+    Keyed { keys: u64 },
+    /// A newer version owns the offers: nothing consumed or written.
+    StoodDown,
+}
+
+/// Refreshes the offers ([`refresh_at`]) with the cutoff
+/// [`CUTOFF_MARGIN_MS`] before this host's clock.
+pub async fn refresh(pool: &PgPool) -> anyhow::Result<Refreshed> {
+    let now = chrono::Utc::now().timestamp_millis() - CUTOFF_MARGIN_MS;
+    let cutoff = chrono::DateTime::from_timestamp_millis(now)
+        .unwrap_or_default()
+        .naive_utc();
+    refresh_at(pool, cutoff, AfterStaging::Publish).await
+}
+
+/// Spawns the refresh as the fleet-wide job `item-offer-refresh`, every
+/// [`REFRESH_EVERY`], apart from the legs drains (`trade_listing::spawn`):
+/// a held refresh lock or a slow decision delays only the offers. The
+/// drains' copies stay in their own transactions, so nothing they consumed
+/// is lost while the refresh waits.
+pub fn spawn(jobs: &crate::jobs::Jobs, pool: PgPool) -> tokio_util::sync::CancellationToken {
+    jobs.spawn_periodic_leased(
+        "item-offer-refresh",
+        crate::jobs::PeriodicCfg::every(REFRESH_EVERY).with_error_backoff(REFRESH_BACKOFF),
+        move |_| {
+            let pool = pool.clone();
+            async move { refresh_pass(&pool).await }
+        },
+    )
+}
+
+/// One pass of the job: [`refresh`], its failure counted and returned, so
+/// the job runner reports it and waits its backoff.
+async fn refresh_pass(pool: &PgPool) -> anyhow::Result<()> {
+    match refresh(pool).await {
+        Ok(_) => Ok(()),
+        Err(e) => {
+            REFRESH_FAILURES.handle([]).increment(1);
+            Err(e.context("item offers: the refresh failed"))
+        }
+    }
+}
+
+/// What a refresh does between staging and publishing.
+pub(crate) enum AfterStaging {
+    /// Publishes.
+    Publish,
+    /// Stops with an error, rolling everything back (tests).
+    #[cfg(test)]
+    Fail,
+    /// Signals `staged`, waits for `resume`, then publishes (tests: a
+    /// refresh held between its decision and its publication).
+    #[cfg(test)]
+    Wait {
+        staged: std::sync::Arc<tokio::sync::Notify>,
+        resume: std::sync::Arc<tokio::sync::Notify>,
+    },
+}
+
+/// The consumed journal, as the arrays [`mapped_keys_sql`] binds.
+#[derive(Default)]
+struct Batch {
+    entries: i64,
+    rebuild: bool,
+    kinds: Vec<String>,
+    networks: Vec<Option<String>>,
+    trades: Vec<Option<Uuid>>,
+    assets: Vec<Option<Uuid>>,
+    contracts: Vec<Option<String>>,
+    tokens: Vec<Option<String>>,
+    items: Vec<Option<String>>,
+}
+
+/// One refresh at the cutoff `c_pass`, in its own READ COMMITTED
+/// transaction, under `shop.item_offer`'s lock from consuming the journal to
+/// publishing (two refreshes never interleave, so an older decision never
+/// lands over a newer one):
+///
+/// 1. consumes `shop.item_offer_dirty` with one `DELETE … RETURNING`;
+/// 2. stands down, rolling back, while a newer version's refresh or legs
+///    drain ran within `trade_listing::NEWER_STALE_AFTER`;
+/// 3. re-decides every key on a `rebuild`, a missing state or one of
+///    another version, decision fingerprint or served chains, or more than
+///    [`FULL_BUILD_PAST_KEYS`] mapped keys; otherwise only the keys the
+///    entries map to at `c_pass` ([`mapped_keys_sql`]), in later statements
+///    (a snapshot no older than the batch's);
+/// 4. stages the candidates in one statement, then deletes the stored rows
+///    of those keys that no candidate equals in every column (and any row of
+///    a candidate's trade leg under another key), inserts the candidates no
+///    stored row equals, both at a new generation when any row changes, and
+///    sets the state's `cutoff` to the greater of its own and `c_pass`.
+///
+/// Mapping at `c_pass` is sound because the publication's cutoff is at or
+/// after it. An entry committed after step 1 stays for the next refresh. A
+/// failure rolls everything back, the consumed entries included.
+pub(crate) async fn refresh_at(
+    pool: &PgPool,
+    c_pass: NaiveDateTime,
+    after_staging: AfterStaging,
+) -> anyhow::Result<Refreshed> {
+    let (eth, matic) = served_chains();
+    let fingerprint = decision_sha256();
+    let mut tx = pool.begin().await?;
+    sqlx::query("SET TRANSACTION ISOLATION LEVEL READ COMMITTED")
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query(
+        "SELECT set_config('lock_timeout', '5s', true), set_config('statement_timeout', '300s', true)",
+    )
+    .execute(&mut *tx)
+    .await?;
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('shop.item_offer', 0))")
+        .execute(&mut *tx)
+        .await?;
+    let row = sqlx::query(
+        "WITH gone AS (DELETE FROM shop.item_offer_dirty \
+                       RETURNING kind, network, trade_id, asset_id, contract_address, token_id, item_id) \
+         SELECT count(*) AS entries, COALESCE(bool_or(kind = 'rebuild'), false) AS rebuild, \
+                COALESCE(array_agg(kind), '{}') AS kinds, COALESCE(array_agg(network), '{}') AS networks, \
+                COALESCE(array_agg(trade_id), '{}') AS trades, COALESCE(array_agg(asset_id), '{}') AS assets, \
+                COALESCE(array_agg(contract_address::text), '{}') AS contracts, \
+                COALESCE(array_agg(token_id::text), '{}') AS tokens, COALESCE(array_agg(item_id::text), '{}') AS items \
+         FROM gone",
+    )
+    .fetch_one(&mut *tx)
+    .await?;
+    let batch = Batch {
+        entries: row.try_get("entries")?,
+        rebuild: row.try_get("rebuild")?,
+        kinds: row.try_get("kinds")?,
+        networks: row.try_get("networks")?,
+        trades: row.try_get("trades")?,
+        assets: row.try_get("assets")?,
+        contracts: row.try_get("contracts")?,
+        tokens: row.try_get("tokens")?,
+        items: row.try_get("items")?,
+    };
+    #[allow(clippy::cast_precision_loss, reason = "a bounded count")]
+    JOURNAL_ENTRIES.handle([]).set(batch.entries as f64);
+    // Under the lock, after consuming: a newer version's worker owns the
+    // offers while its legs drain or its refresh ran within
+    // `trade_listing::NEWER_STALE_AFTER`. Rolling back leaves what this pass
+    // consumed, and the state that worker wrote, to it.
+    let superseded: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM shop.trade_listing_state WHERE predicate_version > $1 \
+                        AND drained_at > timezone('UTC', clock_timestamp()) - make_interval(secs => $3)) \
+             OR EXISTS (SELECT 1 FROM shop.item_offer_state WHERE version > $2 \
+                        AND refreshed_at > timezone('UTC', clock_timestamp()) - make_interval(secs => $3))",
+    )
+    .bind(super::trade_listing::PREDICATE_VERSION)
+    .bind(VERSION)
+    .bind(super::trade_listing::NEWER_STALE_AFTER.as_secs_f64())
+    .fetch_one(&mut *tx)
+    .await?;
+    if superseded {
+        tx.rollback().await?;
+        REFRESHES.handle(["stood_down"]).increment(1);
+        return Ok(Refreshed::StoodDown);
+    }
+    let state = sqlx::query(
+        "SELECT version, decision_sha256, ethereum_chain_id, matic_chain_id, generation FROM shop.item_offer_state",
+    )
+    .fetch_optional(&mut *tx)
+    .await?;
+    let current = match &state {
+        Some(s) => {
+            s.try_get::<i32, _>("version")? == VERSION
+                && s.try_get::<String, _>("decision_sha256")? == fingerprint
+                && s.try_get::<i64, _>("ethereum_chain_id")? == eth
+                && s.try_get::<i64, _>("matic_chain_id")? == matic
+        }
+        None => false,
+    };
+    let generation: Option<i64> = match &state {
+        Some(s) => Some(s.try_get("generation")?),
+        None => None,
+    };
+    let (reason, keys) = if !current {
+        ("state", None)
+    } else if batch.rebuild {
+        ("rebuild", None)
+    } else if batch.entries == 0 {
+        (record_idle(&mut tx).await?, None)
+    } else {
+        let keys: Vec<(String, String, String)> =
+            sqlx::query_as(sqlx::AssertSqlSafe(mapped_keys_sql()))
+                .bind(&batch.kinds)
+                .bind(&batch.networks)
+                .bind(&batch.trades)
+                .bind(&batch.assets)
+                .bind(&batch.contracts)
+                .bind(&batch.tokens)
+                .bind(&batch.items)
+                .bind(c_pass)
+                .fetch_all(&mut *tx)
+                .await?;
+        if keys.is_empty() {
+            (record_idle(&mut tx).await?, None)
+        } else if keys.len() > FULL_BUILD_PAST_KEYS {
+            ("keys", None)
+        } else {
+            ("journal", Some(keys))
+        }
+    };
+    if reason == "idle" {
+        tx.commit().await?;
+        return Ok(Refreshed::Idle);
+    }
+    // Stage the candidates: every offer, or the keys' offers.
+    let staging = format!(
+        "CREATE TEMP TABLE item_offer_next ON COMMIT DROP AS {}",
+        decision_sql(keys.is_some())
+    );
+    let staged = match &keys {
+        None => sqlx::query(sqlx::AssertSqlSafe(staging))
+            .bind(c_pass)
+            .execute(&mut *tx)
+            .await?
+            .rows_affected(),
+        Some(keys) => {
+            let (networks, contracts, items) = split_keys(keys);
+            sqlx::query(sqlx::AssertSqlSafe(staging))
+                .bind(c_pass)
+                .bind(&networks)
+                .bind(&contracts)
+                .bind(&items)
+                .execute(&mut *tx)
+                .await?
+                .rows_affected()
+        }
+    };
+    match after_staging {
+        AfterStaging::Publish => {}
+        #[cfg(test)]
+        AfterStaging::Fail => anyhow::bail!("the refresh was stopped after staging"),
+        #[cfg(test)]
+        AfterStaging::Wait { staged, resume } => {
+            staged.notify_one();
+            resume.notified().await;
+        }
+    }
+    // The rows to replace: every stored row (a full build), or the keys'
+    // rows and any row of a candidate's trade leg (a leg sells one item, so
+    // under another key it is stale); kept when a candidate equals it.
+    let scope = match &keys {
+        None => "TRUE".to_string(),
+        Some(_) => "(o.network_key, o.contract_address, o.item_id) IN (\
+                    SELECT k.network, k.contract_address, k.item_id::numeric \
+                    FROM unnest($1::text[], $2::text[], $3::text[]) AS k(network, contract_address, item_id)) \
+                    OR (o.acquisition = 'trade' AND (o.trade_id, o.sent_asset_id, o.received_asset_id) IN (\
+                    SELECT n.trade_id, n.sent_asset_id, n.received_asset_id FROM item_offer_next n \
+                    WHERE n.acquisition = 'trade'))"
+            .to_string(),
+    };
+    let delete = format!(
+        "DELETE FROM shop.item_offer o WHERE ({scope}) \
+         AND NOT EXISTS (SELECT 1 FROM item_offer_next n WHERE {same})",
+        same = same_offer_sql("o", "n"),
+    );
+    let deleted = match &keys {
+        None => sqlx::query(sqlx::AssertSqlSafe(delete))
+            .execute(&mut *tx)
+            .await?
+            .rows_affected(),
+        Some(keys) => {
+            let (networks, contracts, items) = split_keys(keys);
+            sqlx::query(sqlx::AssertSqlSafe(delete))
+                .bind(&networks)
+                .bind(&contracts)
+                .bind(&items)
+                .execute(&mut *tx)
+                .await?
+                .rows_affected()
+        }
+    };
+    let new = format!(
+        "FROM item_offer_next n WHERE NOT EXISTS (SELECT 1 FROM shop.item_offer o WHERE {same})",
+        same = same_offer_sql("o", "n"),
+    );
+    let inserting: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT count(*) {new}")))
+        .fetch_one(&mut *tx)
+        .await?;
+    // No row changes when every stored row in scope equals one candidate
+    // and every candidate one row: the generation stays.
+    let generation = match generation {
+        Some(generation) if deleted == 0 && inserting == 0 => generation,
+        _ => {
+            sqlx::query_scalar::<_, i64>("SELECT nextval('shop.item_offer_generation')")
+                .fetch_one(&mut *tx)
+                .await?
+        }
+    };
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        "INSERT INTO shop.item_offer ({OFFER_COLUMNS}, generation) SELECT {columns}, $1 {new}",
+        columns = OFFER_COLUMNS
+            .split(',')
+            .map(|c| format!("n.{}", c.trim()))
+            .collect::<Vec<_>>()
+            .join(", "),
+    )))
+    .bind(generation)
+    .execute(&mut *tx)
+    .await?;
+    sqlx::query(
+        "INSERT INTO shop.item_offer_state (singleton, version, decision_sha256, ethereum_chain_id, matic_chain_id, cutoff, \
+                                            built_at, refreshed_at, generation, base_generation) \
+         VALUES (true, $1, $2, $3, $4, $5, timezone('UTC', clock_timestamp()), timezone('UTC', clock_timestamp()), $6, $6) \
+         ON CONFLICT (singleton) DO UPDATE SET version = EXCLUDED.version, decision_sha256 = EXCLUDED.decision_sha256, \
+             ethereum_chain_id = EXCLUDED.ethereum_chain_id, matic_chain_id = EXCLUDED.matic_chain_id, \
+             cutoff = GREATEST(shop.item_offer_state.cutoff, EXCLUDED.cutoff), \
+             built_at = CASE WHEN $7 THEN EXCLUDED.built_at ELSE shop.item_offer_state.built_at END, \
+             refreshed_at = EXCLUDED.refreshed_at, generation = EXCLUDED.generation",
+    )
+    .bind(VERSION)
+    .bind(&fingerprint)
+    .bind(eth)
+    .bind(matic)
+    .bind(c_pass)
+    .bind(generation)
+    .bind(keys.is_none())
+    .execute(&mut *tx)
+    .await?;
+    let sizes = sqlx::query(
+        "SELECT pg_relation_size('shop.item_offer') / current_setting('block_size')::bigint AS pages, \
+                (SELECT count(*) FROM shop.item_offer WHERE token_num IS NOT NULL) AS nft_offers",
+    )
+    .fetch_one(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    let pages: i64 = sizes.try_get("pages")?;
+    let nft_offers: i64 = sizes.try_get("nft_offers")?;
+    #[allow(clippy::cast_precision_loss, reason = "bounded counts")]
+    {
+        HEAP_PAGES.handle([]).set(pages as f64);
+        NFT_OFFERS.handle([]).set(nft_offers as f64);
+    }
+    REFRESHES.handle([reason]).increment(1);
+    Ok(match keys {
+        None => Refreshed::Built {
+            reason,
+            offers: staged,
+        },
+        Some(keys) => {
+            let keys = u64::try_from(keys.len()).unwrap_or(u64::MAX);
+            KEYS_REDECIDED.handle([]).increment(keys);
+            Refreshed::Keyed { keys }
+        }
+    })
+}
+
+/// Records an idle pass of this version (`refreshed_at`), which an older
+/// version's refresh reads before it stands down; answers `idle`.
+async fn record_idle(conn: &mut PgConnection) -> sqlx::Result<&'static str> {
+    sqlx::query(
+        "UPDATE shop.item_offer_state SET refreshed_at = timezone('UTC', clock_timestamp()) WHERE version = $1",
+    )
+    .bind(VERSION)
+    .execute(conn)
+    .await?;
+    Ok("idle")
+}
+
+/// The keys as the three `text[]` the keyed statements bind.
+fn split_keys(keys: &[(String, String, String)]) -> (Vec<String>, Vec<String>, Vec<String>) {
+    let mut networks = Vec::with_capacity(keys.len());
+    let mut contracts = Vec::with_capacity(keys.len());
+    let mut items = Vec::with_capacity(keys.len());
+    for (n, c, i) in keys {
+        networks.push(n.clone());
+        contracts.push(c.clone());
+        items.push(i.clone());
+    }
+    (networks, contracts, items)
+}
+
+/// `a` and `b` hold the same offer in every column ([`OFFER_COLUMNS`]).
+fn same_offer_sql(a: &str, b: &str) -> String {
+    let side = |p: &str| {
+        OFFER_COLUMNS
+            .split(',')
+            .map(|c| format!("{p}.{}", c.trim()))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    format!("ROW({}) IS NOT DISTINCT FROM ROW({})", side(a), side(b))
+}
+
+/// A legs drain's copy, in its transaction (`trade_listing::drain`), for
+/// the network it drained: every trade its batch names, every leg id and
+/// `shop.nft` key it consumed (`nfts`: contract and token pairs), or one
+/// `rebuild` when it rebuilt the legs. Unfiltered: the refresh maps them.
+pub(super) async fn copy_consumed(
+    conn: &mut PgConnection,
+    net: ChainNet,
+    trades: &[Uuid],
+    assets: &[Uuid],
+    nfts: &[(String, String)],
+    rebuilt: bool,
+) -> sqlx::Result<()> {
+    let network = net.db_name();
+    if rebuilt {
+        sqlx::query("INSERT INTO shop.item_offer_dirty (kind, network) VALUES ('rebuild', $1)")
+            .bind(network)
+            .execute(&mut *conn)
+            .await?;
+        COPIED.handle(["rebuild"]).increment(1);
+        return Ok(());
+    }
+    if !trades.is_empty() {
+        sqlx::query(
+            "INSERT INTO shop.item_offer_dirty (kind, network, trade_id) \
+             SELECT 'trade', $1, t FROM unnest($2::uuid[]) t",
+        )
+        .bind(network)
+        .bind(trades)
+        .execute(&mut *conn)
+        .await?;
+        COPIED
+            .handle(["trade"])
+            .increment(u64::try_from(trades.len()).unwrap_or(u64::MAX));
+    }
+    if !assets.is_empty() {
+        sqlx::query(
+            "INSERT INTO shop.item_offer_dirty (kind, network, asset_id) \
+             SELECT 'asset', $1, a FROM unnest($2::uuid[]) a",
+        )
+        .bind(network)
+        .bind(assets)
+        .execute(&mut *conn)
+        .await?;
+        COPIED
+            .handle(["asset"])
+            .increment(u64::try_from(assets.len()).unwrap_or(u64::MAX));
+    }
+    if !nfts.is_empty() {
+        let (contracts, tokens): (Vec<&str>, Vec<&str>) =
+            nfts.iter().map(|(c, t)| (c.as_str(), t.as_str())).unzip();
+        sqlx::query(
+            "INSERT INTO shop.item_offer_dirty (kind, network, contract_address, token_id) \
+             SELECT 'nft', $1, c, t::numeric FROM unnest($2::text[], $3::text[]) AS k(c, t)",
+        )
+        .bind(network)
+        .bind(&contracts)
+        .bind(&tokens)
+        .execute(&mut *conn)
+        .await?;
+        COPIED
+            .handle(["nft"])
+            .increment(u64::try_from(nfts.len()).unwrap_or(u64::MAX));
+    }
+    Ok(())
+}
