@@ -51,6 +51,7 @@ pub mod socket_policy;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod socket_transport;
 mod source_places;
+mod subscription;
 pub mod system_api;
 pub mod testing;
 pub mod web_socket;

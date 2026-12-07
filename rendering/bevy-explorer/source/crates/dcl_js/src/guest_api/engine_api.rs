@@ -4,13 +4,15 @@ use super::prelude::*;
 use crate::{engine, events};
 
 pub const METHODS: &[&str] = &["Subscribe", "Unsubscribe", "SendBatch", "IsServer"];
-pub const SYNC: &[&str] = METHODS;
+pub const SYNC: &[&str] = &["Unsubscribe", "SendBatch", "IsServer"];
 
 pub async fn call(state: Rc<RefCell<impl State>>, method: &str, request: &[u8]) -> Reply {
     match method {
         "Subscribe" => {
             let request = decode::<proto::SubscribeRequest>(request)?;
-            events::op_subscribe(&mut *state.borrow_mut(), &request.event_id).map_err(text)?;
+            events::op_subscribe_checked(state, request.event_id)
+                .await
+                .map_err(text)?;
             Ok(proto::SubscribeResponse {}.encode_to_vec())
         }
         "Unsubscribe" => {

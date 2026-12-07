@@ -10,12 +10,7 @@ pub const METHODS: &[&str] = &[
     "PublishData",
     "ConsumeMessages",
 ];
-pub const SYNC: &[&str] = &[
-    "SubscribeToTopic",
-    "UnsubscribeFromTopic",
-    "PublishData",
-    "ConsumeMessages",
-];
+pub const SYNC: &[&str] = &["UnsubscribeFromTopic", "PublishData", "ConsumeMessages"];
 
 pub async fn call(state: Rc<RefCell<impl State>>, method: &str, request: &[u8]) -> Reply {
     match method {

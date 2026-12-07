@@ -1,11 +1,13 @@
 #![forbid(unsafe_code)]
 
 use bevy::{platform::collections::HashSet, prelude::Entity};
-use common::rpc::{CompareSnapshot, RpcCall};
+use common::rpc::{CompareSnapshot, RpcCall, RpcOverloaded};
 
 use dcl_component::{SceneComponentId, SceneEntityId};
 use serde::{Deserialize, Serialize};
+use std::sync::{atomic::AtomicBool, Arc};
 pub use system_bridge::ClearableColor3;
+use tokio::sync::{mpsc, OwnedSemaphorePermit, Semaphore};
 
 use self::interface::CrdtStore;
 
@@ -149,11 +151,90 @@ pub use response_channel::*;
 pub struct SceneResponseSender {
     scene_id: SceneId,
     channel: TaggedSceneResponseSender,
+    native_rpc: Option<NativeRpcTransport>,
+}
+
+/// A native subscription registration and its outstanding per-scene ingress charge.
+pub struct SceneRegistration {
+    scene_id: SceneId,
+    call: RpcCall,
+    _permit: OwnedSemaphorePermit,
+}
+
+impl SceneRegistration {
+    /// Transfers the request to the writer, freeing a slot in the scene's ingress budget.
+    pub fn into_response(self) -> (SceneId, SceneResponse) {
+        (self.scene_id, SceneResponse::ImmediateRpcCall(self.call))
+    }
+}
+
+const MAX_PENDING_REGISTRATIONS_PER_SCENE: usize = 32;
+
+#[derive(Clone)]
+struct NativeRpcTransport {
+    registrations: mpsc::Sender<SceneRegistration>,
+    registration_slots: Arc<Semaphore>,
+    live: Arc<AtomicBool>,
 }
 
 impl SceneResponseSender {
     pub fn new(scene_id: SceneId, channel: TaggedSceneResponseSender) -> Self {
-        Self { scene_id, channel }
+        Self {
+            scene_id,
+            channel,
+            native_rpc: None,
+        }
+    }
+
+    pub fn for_native_ipc(
+        scene_id: SceneId,
+        channel: TaggedSceneResponseSender,
+        registrations: mpsc::Sender<SceneRegistration>,
+        live: Arc<AtomicBool>,
+    ) -> Self {
+        Self {
+            scene_id,
+            channel,
+            native_rpc: Some(NativeRpcTransport {
+                registrations,
+                registration_slots: Arc::new(Semaphore::new(MAX_PENDING_REGISTRATIONS_PER_SCENE)),
+                live,
+            }),
+        }
+    }
+
+    pub fn native_rpc_liveness(&self) -> Option<&Arc<AtomicBool>> {
+        self.native_rpc.as_ref().map(|transport| &transport.live)
+    }
+
+    pub fn supports_native_rpc_admission(&self) -> bool {
+        self.native_rpc.is_some()
+    }
+
+    /// The native writer receives subscription registrations on a dedicated bounded lane.
+    pub fn try_send_registration(&self, call: RpcCall) -> anyhow::Result<()> {
+        let transport = self
+            .native_rpc
+            .as_ref()
+            .ok_or_else(|| anyhow::anyhow!("scene response sender has no registration lane"))?;
+        let permit = transport
+            .registration_slots
+            .clone()
+            .try_acquire_owned()
+            .map_err(|_| RpcOverloaded)?;
+        transport
+            .registrations
+            .try_send(SceneRegistration {
+                scene_id: self.scene_id,
+                call,
+                _permit: permit,
+            })
+            .map_err(|error| match error {
+                mpsc::error::TrySendError::Full(_) => RpcOverloaded.into(),
+                mpsc::error::TrySendError::Closed(_) => {
+                    anyhow::anyhow!("scene subscription closed before admission")
+                }
+            })
     }
 
     pub fn channel(&self) -> &TaggedSceneResponseSender {

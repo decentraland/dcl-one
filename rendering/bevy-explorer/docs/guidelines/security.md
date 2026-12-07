@@ -77,8 +77,9 @@ the app page anything derived from the key, and do not let scene-supplied metada
 signature.
 
 **The engine validates each host's frames and authority.** A frame over the size limit, cut
-short, read too slowly, or undecodable ends the connection. The engine decodes with MessagePack's bounded default nesting. The bundled host ends a scene that exceeds
-its reply-channel limit or produces a response above the frame size bound.
+short, read too slowly, or undecodable ends the connection. The engine decodes with
+MessagePack's bounded default nesting. The bundled host ends an ordinary scene that exceeds
+its 4,096 open reply-channel limit. An oversized or unencodable response ends its source scene.
 
 Host readers reserve twice the frame length against a 3 GiB accounting budget before reading
 its body. Capacity is released when the decoded message is handed on or its read is abandoned.
@@ -95,6 +96,40 @@ A per-scene host waits for space in the renderer's bounded response queue. Share
 a response when the queue is full. Desktop ends the shared connection. The engine also ends a
 host that takes more than 10 seconds to read a frame.
 `crates/dcl_deno_ipc/src/engine_ipc_tests.rs` checks the engine side of the connection.
+
+Opening more reply channels than the connection can hold ends the connection. When the
+shared allowance is full, the host defers unpublished reply-bearing RPCs. They become
+ineligible for dispatch after two seconds in the deferred queue. A blocked pipe can delay
+the writer's next check. The queue holds at most 32 RPCs and 1 MiB of encoded requests per scene, and
+1024 RPCs and 8 MiB across ordinary scenes in each host. The system scene has a separate
+queue with the same per-scene limit of 32 RPCs and 1 MiB and first access to reserved reply
+capacity. The renderer limits each host connection to 65,536 reply
+channels. The bundled host limits ordinary scenes to the first 61,440 slots so 4,096 remain
+available for the system scene. The system scene may use any otherwise available slot.
+The host reclaims capacity when the renderer acknowledges dropping the sender.
+
+The byte and call bounds cover deferred calls. The ordinary and system registration queues
+hold up to 1,024 and 64 registrations respectively. Each scene can have at most 32
+registrations waiting in ingress. The writer releases the ingress permit when it takes the
+registration. A scene at its limit leaves room for other scenes, and tick queues use separate
+capacity. System API submissions and channel-close notices use
+separate unbounded ingress queues.
+The host serves queued scenes in turn and preserves each scene's deferred RPC order. Tick
+frames retain their channel-free RPCs in order and can carry the earliest reply-bearing RPCs
+that fit. The host queues surplus reply-bearing calls separately. Notifications in a tick can
+reach the renderer before an earlier call held in that queue. If a standalone channel-free
+call needs room in a full queue, the host can refuse still-unpublished calls
+in that scene's queue to keep the channel-free call in order. On timeout or queue overflow,
+the host reports overload before dispatch. It discards queued calls whose scene unloads
+or whose caller cancels. An already deferred request can be refused if its scene reaches
+the per-scene reply limit while it waits. Trusted system streams report overload when first read.
+
+A native subscription receipt confirms the host wrote the registration to the renderer
+pipe. The engine validates and delivers that frame separately. Its response channel uses
+the shared or per-scene delivery policy above. Registrations after the pipe write share that
+downstream response queue and the ordinary reply-channel accounting. There is no separate
+registration pacing budget between pipe write and renderer dequeue. Permission checks,
+subscription installation, and stream delivery follow those steps.
 
 **On web, the HUD never touches `localStorage`.** The app page and the sandbox workers share an
 origin with the shell page that holds the key. The first `localStorage` read loads the origin's

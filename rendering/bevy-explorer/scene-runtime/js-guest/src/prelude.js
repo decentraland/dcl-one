@@ -170,7 +170,6 @@
     // These few are answered before the call returns, which saves leaving the scene and coming
     // back for something the scene asks every tick.
     const answeredAtOnce = new Set([
-        'EngineApi/Subscribe',
         'EngineApi/Unsubscribe',
         'EngineApi/SendBatch',
         'EngineApi/IsServer',

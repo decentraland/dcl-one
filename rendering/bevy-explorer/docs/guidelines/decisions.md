@@ -1756,6 +1756,36 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   tile identity and sets the per-mesh color tag. Session-only forward wrappers delegate
   sampling, lighting and depth to boimp, keeping its render and bake shaders general-purpose.
   Turning the tint off restores the original shaders.
+- **Native host reply-channel overload rejects the new RPC.** A full shared host can defer a
+  reply-bearing RPC for two seconds of queue eligibility. If the host cannot queue it or the
+  deadline has expired when the writer checks it, the call rejects with
+  `scene host RPC capacity exhausted; retry later`. The deadline governs dispatch eligibility.
+  A blocked pipe can delay when the writer checks it and when the caller receives the error.
+  Admitted calls keep running. The affected reads and actions include player queries, movement,
+  realm and external URL requests, portable listing, `readFile`, active video streams, and the legacy texture
+  size request. An unrelated closed channel keeps its existing return value, such as an empty
+  player list or `false`.
+  Native subscriptions use bounded registration queues separate from tick responses and reject
+  with overload if their queue is full. A scene can await registration during startup before
+  it flushes its tick buffer, so registration needs a path that proceeds before the flush.
+  A successful receipt confirms the host wrote the
+  registration to the pipe. Renderer validation, delivery through the renderer's bounded
+  queue, and event delivery follow separately. Per-scene hosts wait for space in the renderer
+  queue. Shared placement uses nonblocking delivery. A closed response before receipt
+  returns `scene subscription closed before admission`. A failed registration can be retried.
+  Trusted system stream factories return a handle and report overload on the first read. A scene that awaits
+  binary receive can wait for the deadline before the SDK call settles. The host does not replay
+  refused operations. In the composite legacy `CommunicationsController.sendBinary` call, sends
+  already queued before a receive error may still run, so a caller must not blindly replay the
+  whole operation. Web keeps its existing relay limit and subscription behavior.
+  For `SceneCredits.grantCredits`, host refusal before dispatch returns `RateLimited`. If a
+  dispatched payment loses its reply, the API returns `Unavailable`. The payment may
+  have gone through, so retry the same program, recipient, and outcome ID.
+  Deferred RPCs stay in order within a scene's pending lane. Tick data and channel-free calls
+  can advance while earlier reply-bearing calls wait. Keeping those calls in the tick prevents
+  one response from becoming a burst of renderer messages. A native subscription can arrive
+  ahead of an RPC still in the scene's tick buffer. See [security.md](security.md) for limits.
+
 - **Fog does not hide the loading edge.** The fog is the sky preset's: one exponential density
   (0.0005 per metre) and a colour by time of day, as the Unity client renders it. It does not
   thicken with a shorter scene load distance, so the edge of the loaded scenes shows through it,
