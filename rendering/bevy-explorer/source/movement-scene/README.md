@@ -113,8 +113,9 @@ a box for every streak a glide holds at once on ticks up to the longest the scen
 streak tweens, the engine writes its `Transform` and `TweenState` back to the scene every frame.
 
 Every emitter hangs under the player's entity or under an entity attached to the avatar. Where an
-avatar modifier area hides the avatar, the effects still show; hiding them with it needs an engine
-change.
+avatar modifier area hides the avatar, the effects still show until the engine hides the player's
+children and avatar attachments with the avatar
+([#3484](https://github.com/decentraland/dcl-one/pull/3484)).
 
 Other players get no effects: the scene does not see when they jump, land, step or glide.
 
