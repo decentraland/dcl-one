@@ -11,6 +11,7 @@ use common::sync::MutexExt;
 #[cfg(not(target_arch = "wasm32"))]
 use common::sync::RwLockExt;
 use download::{InFlightDownloads, RequestMetrics};
+pub use failed_remotes::{may_pass_on_retry, DownloadFailed};
 use failed_remotes::{FailedRemotes, Repeat};
 mod priority_gate;
 pub use priority_gate::{PriorityGate, Ticket};
@@ -249,13 +250,11 @@ impl AssetLoader for SceneJsLoader {
     ) -> Result<Self::Asset, Self::Error> {
         let mut bytes = Vec::default();
         reader.read_to_end(&mut bytes).await?;
-        Ok(SceneJsFile(Arc::new(String::from_utf8(bytes).map_err(
-            |e| std::io::Error::new(ErrorKind::InvalidData, e),
-        )?)))
+        SceneJsFile::from_bytes(bytes).map_err(|e| std::io::Error::new(ErrorKind::InvalidData, e))
     }
 
     fn extensions(&self) -> &[&str] {
-        &["js"]
+        &["js", "wasm"]
     }
 }
 
@@ -2430,23 +2429,25 @@ impl IpfsIo {
                     failed.forget(&remote);
                     None
                 } else {
-                    failed.repeat(
-                        &remote,
-                        Instant::now(),
-                        matches!(cache_key, Some(CacheKey::Content(_))),
-                    )
+                    // the answer may pass when the failure it repeats may
+                    failed
+                        .repeat(
+                            &remote,
+                            Instant::now(),
+                            matches!(cache_key, Some(CacheKey::Content(_))),
+                        )
+                        .map(|repeat| (repeat, failed.may_pass(&remote)))
                 }
             };
-            if let Some(repeat) = repeat {
+            if let Some((repeat, may_pass)) = repeat {
                 let message = match repeat {
                     Repeat::Recent => format!("(repeat request for failed `{remote}`)"),
                     Repeat::Session(status) => format!(
                         "(repeat request for `{remote}`, which answered {status} earlier this session)"
                     ),
                 };
-                return ipfs_io_read_state.send_failure(Err(AssetReaderError::Io(Arc::new(
-                    std::io::Error::other(message),
-                ))));
+                return ipfs_io_read_state
+                    .send_failure(Err(DownloadFailed::reader_error(message, may_pass)));
             }
 
             // the scene the file belongs to decides its place in the request slot queue

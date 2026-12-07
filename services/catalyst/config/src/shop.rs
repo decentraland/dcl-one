@@ -386,11 +386,12 @@ pub struct MarketplaceConfig {
     #[arg(long, env = "ACCOUNT_LISTINGS", default_value = "serve", value_parser = ["serve", "build", "off"])]
     pub account_listings: String,
 
-    /// Between two rebuilds of the co-ownership neighbours (min 600).
+    /// From one build of the co-ownership neighbours to the next, counted from
+    /// the last build's `built_at`, so a restart does not rebuild (min 600).
     #[arg(
         long,
         env = "MARKETPLACE_NEIGHBOURS_INTERVAL_SECS",
-        default_value_t = 21_600
+        default_value_t = 86_400
     )]
     pub marketplace_neighbours_interval_secs: u64,
 
@@ -800,6 +801,11 @@ pub struct ShopConfig {
     )]
     pub credits_studio_grant_max_cents: Option<i64>,
 
+    /// Scene reward programs pay new rewards to the players a scene's
+    /// authoritative server names; receipts already paid are answered either way.
+    #[arg(long, env = "CREDITS_SCENE_REWARDS_ENABLED", default_value_t = false, action = clap::ArgAction::Set)]
+    pub credits_scene_rewards_enabled: bool,
+
     /// Attach the CreditUsed index (credits.usages, over RPC_ENDPOINT_POLYGON
     /// and CREDITS_MANAGER_CONTRACT); POST /credits/authorize mints only while it is ready.
     #[arg(long, env = "CREDITS_USAGE_INDEX_ENABLED", default_value_t = false, action = clap::ArgAction::Set)]
@@ -983,7 +989,7 @@ mod tests {
                 c.marketplace.marketplace_neighbours_interval_secs,
                 c.marketplace.marketplace_coupon_refresh_interval_secs
             ),
-            (21_600, 300)
+            (86_400, 300)
         );
 
         let cli = parse(&[

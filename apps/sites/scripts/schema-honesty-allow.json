@@ -27,7 +27,7 @@
     "file": "src/data/lib/catalyst/landings/referral.server.ts",
     "rule": "fabricated-default",
     "text": "fetchReferrerProfile(address, { signal }).catch(() => referrerFromAddress(address))",
-    "why": "`referrerFromAddress` is the no-profile state, not a profile: `name: null`, `hasClaimedName: false` and `resolved: false`, the same value `fetchReferrerProfile` gives an address with no Catalyst profile. The invite page reads `name: null` as decentraland.org does when its profile query has no data (sites@17b3535a InvitePage.tsx: `getInviterName(null)` falls back to the generic title), so a failed read shows the page without a name and never an invented one."
+    "why": "`referrerFromAddress` is the no-profile state, not a profile: `name: null` and `resolved: false`, the same value `fetchReferrerProfile` gives an address with no Catalyst profile. The invite page reads `name: null` as decentraland.org does when its profile query has no data (sites@17b3535a InvitePage.tsx: `getInviterName(null)` falls back to the generic title), so a failed read shows the page without a name and never an invented one."
   },
   {
     "file": "src/data/lib/creators/auth/transactions.ts",
