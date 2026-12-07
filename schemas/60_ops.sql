@@ -463,9 +463,10 @@ CREATE TABLE credits.checkouts (
 CREATE INDEX checkouts_address_id_idx ON credits.checkouts (address, id DESC);
 CREATE INDEX checkouts_reversing_idx ON credits.checkouts (id) WHERE status = 'reversing';
 
--- The fulfilment outbox: one row per charged UNIT (a line of qty N is N
--- rows, one broker buy each), drained by the `credits-fulfillment` job.
--- `mode` selects the economy broker path; `token_id` + `basis_wei` pin a
+-- The fulfilment outbox of the retired server cart: one row per charged UNIT
+-- (a line of qty N is N rows, one broker buy each). No code writes or drains
+-- it any more; it stays until a release drops it. `mode` selected the economy
+-- broker path; `token_id` + `basis_wei` pin a
 -- secondary listing (MarketplaceV2 binds both on-chain, so fulfilment can
 -- never pay a different amount than the buyer was charged for), `trade_id`
 -- pins a v3 signed trade (re-fetched from shop.trades and checked
@@ -503,7 +504,7 @@ CREATE TABLE credits.fulfillment_outbox (
 CREATE INDEX fulfillment_outbox_pending_idx ON credits.fulfillment_outbox (id) WHERE status = 'pending';
 -- A checkout's lines (the checkout view, compensation, the confirmed sum the reconciler checks).
 CREATE INDEX fulfillment_outbox_checkout_idx ON credits.fulfillment_outbox (checkout_id, id);
--- The escrow grant lookup by broker reference (/admin/grants/{escrow_ref}/*, the reconciler's escrow pass).
+-- The escrow grant lookup by broker reference, from the retired server cart; nothing reads it now.
 CREATE INDEX fulfillment_outbox_external_ref_idx ON credits.fulfillment_outbox (external_ref)
     WHERE external_ref IS NOT NULL;
 
