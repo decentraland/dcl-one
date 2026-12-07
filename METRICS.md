@@ -598,6 +598,41 @@ nodes ran. The full hint rows and pending counts matched the previous
 updates for empty, legacy, recorded, wrong-address and future-height cases
 in both plan modes.
 
+On 2026-12-06 the same-sized PostgreSQL 17.6 fixture compared the released
+pending guard with the maintained factory slots. Counts below include the
+writes from all proof updates. A full table hash and the number of pending
+hints agreed in all 15 cases under both generic and custom plans.
+
+| Work per pass | Released guard, generic | Maintained slots, generic |
+| --- | ---: | ---: |
+| Empty | 8 | 4 |
+| One newly written recorded hint | 168 | 19 |
+| One newly written legacy hint | 164 | 19 |
+| One displaced ordinal | 304 | 17 |
+| Eight newly written recorded hints | 240 | 76 |
+| Eight displaced ordinals | 374 | 61 |
+| 32 scattered pending hints across two factories | 572 | 391 |
+| 6,250 hints beyond the full-history cursor | 57,105 | 4 |
+| All 6,250 eligible | 75,595 | 62,597 |
+
+Across two factories, two and eight scattered hints used 32 and 98
+buffers. After a server restart, one newly written match or displacement
+used 18 or 16. When the hint was already pending at restart the first
+update used 27 or 25, exceeding the single-hint budget of 20. The persisted match took
+1.55 ms and the displacement 0.49 ms with the OS cache retained. Eight persisted hints used 84 or
+69 against 104. A full backlog took 196–226 ms with the slots and 101–124 ms
+with the guard.
+
+With 6,250 pending heights, the RPC fallback read the five heights beyond
+the cursor in 3 buffers, fetched the two sampled hashes in 3 and demoted
+one orphan in 9 under either plan mode. All three predicates use the
+network and proof height as index conditions.
+
+The source triggers made a single append cost 39 buffers (previously 7),
+eight batched appends 112 (previously 56) and one historical insertion
+displacing the tail 82 (previously 7). A batch of 1,000 ordinary events
+used 3,045 in both versions.
+
 ## Ethereum collections-v1 first walk
 
 On 2026-11-26 the Ethereum `collections` walk (`shop::market::collections_v1`) ran its first history over `rpc.decentraland.org/mainnet`, which takes at most 10,000 blocks per `eth_getLogs`, with the default settings (10,000-block windows, a budget of 100 `eth_getLogs` per pass) and an empty scratch database. It walked from block 8,828,687 to the head, 17,671,095 blocks, in 18 passes run back to back, with 7,108 HTTP requests in all: `eth_getLogs` plus the headers of each window's bracket and of the blocks holding logs. That run recorded only the total. A two-pass rerun over the same start counted the requests by kind. Each pass spent its 100-request budget on `eth_getLogs`, about one per 10,000-block window: 989,704 and 1,000,000 blocks. Each pass also sent about 300 other requests, for the chain, the head, each window's bracket and the blocks holding logs: 299 and 302. So the full walk's `eth_getLogs` came to about 1,770, one per window, and the rest were headers. It took 2,198 s, plus the pause between passes a job adds (`MARKETPLACE_INDEX_INTERVAL_SECS`, 5 s, or 30 s under the mirror posture). It kept 438 `add_item`, 73,506 `issue` and 52 `ownership_transferred` rows. The 438 items and the 73,506 mints equal the collections subgraph's v1 items and their total supply at block 26,499,473. After the catch-up, each pass reads the same 42-address filter over the new blocks only. The command is in the `measure_the_first_walk` test, which prints each pass's `eth_getLogs` and other requests (`COLLECTIONS_V1_MEASURE_PASSES` stops it early).
