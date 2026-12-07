@@ -1,10 +1,11 @@
 import type { Entity, IEngine, LastWriteWinElementSetComponentDefinition } from '@dcl/ecs';
 import { getComponentEntityTree, Name as NameEngine, Transform as TransformEngine } from '@dcl/ecs';
 
+import { markOwnWrite } from '../logic/own-writes';
 import type { Operations } from '../sdk/operations';
-import type { EditorComponents } from '../sdk/components';
 import { EditorComponentNames } from '../sdk/components';
 import { getLatestVersionName } from '../sdk/components/versioning/registry';
+import { resolveActiveSceneComponent } from '../sdk/components/scene-metadata-version';
 import type { RendererToolSurface } from '../renderer/types';
 import type { ToolManifest } from './manifest';
 import { assertComponentAllowed, assertFileAllowed, ToolPermissionError } from './manifest';
@@ -19,7 +20,11 @@ export type ToolDataLayer = {
     basePath: string;
     assetPackageName: string;
   }): Promise<unknown>;
+  /** Housekeeping deletes; a host may skip them when an undo step could need the file. */
   removeFiles(req: { filePaths: string[] }): Promise<unknown>;
+  /** Deletes files no undo step knows (written with `saveFile`), on every host. */
+  discardFiles(req: { filePaths: string[] }): Promise<unknown>;
+  saveFile(req: { path: string; content: Uint8Array }): Promise<unknown>;
 };
 
 type AnyComponent = LastWriteWinElementSetComponentDefinition<any>;
@@ -52,6 +57,7 @@ export function createToolContext(options: {
   surface: RendererToolSurface | null;
 }): ToolContext {
   const { manifest, engine, operations, dataLayer, surface } = options;
+  const writtenUntracked = new Set<string>();
 
   const component = (name: string): AnyComponent => {
     assertComponentAllowed(manifest, name);
@@ -145,8 +151,12 @@ export function createToolContext(options: {
     surface,
     scene: {
       async layout() {
-        const Scene = engine.getComponent(EditorComponentNames.Scene) as EditorComponents['Scene'];
-        const { base, parcels } = Scene.get(engine.RootEntity).layout;
+        // The Bevy host may speak an older SceneMetadata version than this editor's latest.
+        const Scene = resolveActiveSceneComponent(engine);
+        const { base, parcels } = Scene.get(engine.RootEntity).layout as {
+          base: { x: number; y: number };
+          parcels: { x: number; y: number }[];
+        };
         return { base: { ...base }, parcels: parcels.map(p => ({ x: p.x, y: p.y })) };
       },
       async query(name) {
@@ -208,14 +218,32 @@ export function createToolContext(options: {
           return [];
         }
       },
+      async writeUntracked(files) {
+        const entries = Object.entries(files).map(
+          ([path, bytes]) => [assertFileAllowed(manifest, path), bytes] as const,
+        );
+        // The bundler may name these files as rebuild triggers; they are not code edits.
+        for (const [path] of entries) {
+          markOwnWrite(path);
+          writtenUntracked.add(path);
+        }
+        await Promise.all(entries.map(([path, content]) => dataLayer.saveFile({ path, content })));
+      },
       async removeUntracked(paths) {
         const normalized = paths.map(p => assertFileAllowed(manifest, p));
-        if (normalized.length > 0) await dataLayer.removeFiles({ filePaths: normalized });
+        // What this context wrote outside the undo history no undo step can point at.
+        const own = normalized.filter(p => writtenUntracked.has(p));
+        const other = normalized.filter(p => !writtenUntracked.has(p));
+        for (const path of own) writtenUntracked.delete(path);
+        if (own.length > 0) await dataLayer.discardFiles({ filePaths: own });
+        if (other.length > 0) await dataLayer.removeFiles({ filePaths: other });
       },
     },
     async commit(commit) {
       validate(commit);
       const files = Object.entries(commit.files ?? {});
+      // A file saved here is in the undo history from now on.
+      for (const [path] of files) writtenUntracked.delete(assertFileAllowed(manifest, path));
       if (files.length > 0) {
         await dataLayer.importAsset({
           content: new Map(

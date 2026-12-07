@@ -205,7 +205,17 @@ export type AgentToPage =
   // Session-recorder activity, sent only while the host has turned reporting on
   // (`set-activity-reporting`). Wrapped rather than flattened so its own `kind`
   // can't collide with the bus message kinds.
-  | { kind: 'activity'; activity: BusActivity };
+  | { kind: 'activity'; activity: BusActivity }
+  // An editor tool's pointer ray, streamed while the host asks for it
+  // (`set-tool-pointer`): the ray under the pointer in scene-local coordinates, sent
+  // each frame it changes. The host reads the buttons from the DOM.
+  | { kind: 'tool-ray'; origin: BusVec3; direction: BusVec3 };
+
+/** A line an editor tool draws over the scene (scene-local points, linear RGB). */
+export interface ToolOverlayLine {
+  points: BusVec3[];
+  color: [number, number, number];
+}
 
 /** One selected entity's world pose, supplied by the inspector (the agent can't
  * read the inspected scene's Transform from its own engine). */
@@ -354,7 +364,14 @@ export type PageToScene =
   // costs a hover raycast every few frames even while editing, so the agent only
   // runs it while the host has a recorder subscribed. Not persisted — an agent
   // reboot comes back off, so the host re-sends it on `editor-ready`.
-  | { kind: 'set-activity-reporting'; enabled: boolean };
+  | { kind: 'set-activity-reporting'; enabled: boolean }
+  // An editor tool (terrain) works in the viewport. `stream` sends `tool-ray`
+  // messages; `capture` keeps the primary button from picking or grabbing the gizmo,
+  // so it goes to the tool alone. The camera keeps working. Not persisted — the host
+  // re-sends it on `editor-ready`.
+  | { kind: 'set-tool-pointer'; capture: boolean; stream: boolean }
+  // Draw an editor tool's lines under an id it owns; an empty list removes them.
+  | { kind: 'set-tool-overlay'; id: string; lines: ToolOverlayLine[] };
 
 /** Every message is wrapped so a peer ignores its own posts / the wrong direction. */
 export interface BusEnvelope {

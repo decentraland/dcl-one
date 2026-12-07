@@ -61,9 +61,11 @@ function dataLayerFor(): ToolDataLayer {
     getFile: req => dataLayer.getFile(req),
     getFilesSizes: req => dataLayer.getFilesSizes(req),
     importAsset: req => dataLayer.importAsset(req),
+    saveFile: req => dataLayer.saveFile(req),
     // A WS host keeps its undo history across editor reloads, so an "orphan" there may
     // still be what an undo step points back to.
     removeFiles: async req => (onWsHost ? undefined : dataLayer.removeFiles(req)),
+    discardFiles: req => dataLayer.removeFiles(req),
   };
 }
 

@@ -49,6 +49,7 @@ async function main() {
     minify: PRODUCTION,
     loader: {
       '.png': 'dataurl',
+      '.jpg': 'dataurl',
       '.svg': 'dataurl',
       '.eot': 'dataurl',
       '.woff': 'dataurl',

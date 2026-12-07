@@ -5,11 +5,19 @@ import type { EcsEdit, ToolContext, ToolSession } from '../types';
 import type { Coords, EdgeSettings } from './field';
 import { CELLS_PER_PARCEL, TerrainField, parcelKey } from './field';
 import type { Brush, BrushKind } from './brush';
-import { applyBrush, fillHeight } from './brush';
+import { applyBrush, applyPaint, fillHeight } from './brush';
 import { raycastTerrain } from './ray';
-import { buildChunkMesh, chunkOrigin, triangleCount } from './mesh';
+import {
+  VISIBLE_LIFT,
+  buildChunkMesh,
+  chunkOrigin,
+  chunkUvs,
+  splitByPaint,
+  triangleCount,
+} from './mesh';
 import { bakeChunk } from './bake';
-import type { TerrainSettings } from './codec';
+import type { PaintLayer, TerrainSettings } from './codec';
+import { STARTER_LAYERS, starterTextureBytes } from './layers';
 import {
   CHUNK_DIR,
   SETTINGS_PATH,
@@ -18,6 +26,7 @@ import {
   encodeParcel,
   encodeSettings,
   parcelOfChunkPath,
+  quantizeParcels,
   sourcePath,
 } from './codec';
 
@@ -34,6 +43,8 @@ const PREVIEW_HANDOVER_MS = 700;
 /** Longest brush step: a stall (a tab switch) must not dump seconds of brush at once. */
 const MAX_STEP_SECONDS = 0.25;
 const CURSOR_SEGMENTS = 48;
+/** Shortest time between two model previews of a stroke, in a viewport that loads files. */
+const MODEL_PREVIEW_INTERVAL_MS = 150;
 const CURSOR_COLOR: [number, number, number] = [1, 0.85, 0.3];
 
 type GltfValue = {
@@ -42,13 +53,23 @@ type GltfValue = {
   invisibleMeshesCollisionMask?: number;
 };
 
-export type TerrainBrushSettings = { kind: BrushKind; radius: number; strength: number };
+export type TerrainBrushSettings = {
+  kind: BrushKind;
+  radius: number;
+  strength: number;
+  /** The layer the paint brush lays down, an index into `layers`. */
+  layer: number;
+};
+
+/** A paint layer as the panel shows it. */
+export type TerrainLayerView = { id: string; name: string; url: string };
 
 export type TerrainState = {
   status: 'loading' | 'empty' | 'ready' | 'error';
   saving: boolean;
   error: string | null;
   brush: TerrainBrushSettings;
+  layers: TerrainLayerView[];
   edges: EdgeSettings;
   /** False when the viewport can't host the brush (the terrain can still be created and baked). */
   canSculpt: boolean;
@@ -68,7 +89,8 @@ export type TerrainAction =
   | { type: 'sync' }
   | { type: 'setBrush'; brush: Partial<TerrainBrushSettings> }
   | { type: 'setEdges'; edges: EdgeSettings }
-  | { type: 'fill'; height: number };
+  | { type: 'fill'; height: number }
+  | { type: 'reload' };
 
 /** Every chunk a terrain saves points its GltfContainer at one of its baked files. */
 const chunkValue = (src: string): GltfValue => ({
@@ -80,6 +102,20 @@ const chunkValue = (src: string): GltfValue => ({
 /** Orphaned chunk files are deleted once per editor load: by then no undo step can need them. */
 let orphansSwept = false;
 
+/**
+ * The baked shade as preview vertex colours. The model multiplies it in linear space; the
+ * preview's material works on display values, so it is encoded the same way to match.
+ */
+function previewShade(shade: Float32Array | undefined): Float32Array | undefined {
+  if (!shade) return undefined;
+  const colors = new Float32Array(shade.length * 4);
+  shade.forEach((s, v) => {
+    const display = (Math.round(s * 255) / 255) ** (1 / 2.2);
+    colors.set([display, display, display, 1], v * 4);
+  });
+  return colors;
+}
+
 export async function startTerrainSession(
   ctx: ToolContext,
 ): Promise<ToolSession<TerrainState, TerrainAction>> {
@@ -88,7 +124,8 @@ export async function startTerrainSession(
     status: 'loading',
     saving: false,
     error: null,
-    brush: { kind: 'raise', radius: 4, strength: 0.5 },
+    brush: { kind: 'raise', radius: 4, strength: 0.5, layer: 1 },
+    layers: [],
     edges: { lock: true, falloff: 2 },
     canSculpt: !!ctx.surface,
     hasGround: false,
@@ -108,6 +145,10 @@ export async function startTerrainSession(
   let root: Entity | null = null;
   /** Chunk entity and the src this session last saw or wrote, by parcel key. */
   let chunks = new Map<string, { entity: Entity; parcel: Coords; src: string }>();
+  /** Editor URL of each layer's texture, and textures the scene folder lacks. */
+  let layerUrls: string[] = [];
+  let missingTextures: PaintLayer[] = [];
+  const blobUrls: string[] = [];
   let disposed = false;
   let queue: Promise<void> = Promise.resolve();
 
@@ -120,10 +161,24 @@ export async function startTerrainSession(
   const previewed = new Map<string, Coords>();
   const handovers = new Map<string, ReturnType<typeof setTimeout>>();
 
+  // A viewport that can only draw model files (Bevy) previews a stroke with baked chunks
+  // written outside the undo history, at most every MODEL_PREVIEW_INTERVAL_MS.
+  const modelPreview = ctx.surface?.preview === 'model';
+  /** Parcels changed since their last model preview. */
+  const modelDirty = new Map<string, Coords>();
+  /** Chunk entities drawn with a preview model, by parcel key. */
+  const modelShown = new Map<string, Entity>();
+  let modelPump: Promise<void> | null = null;
+  /** Chunk files on disk or saved by this session: an undo step may point at any of them. */
+  const keptFiles = new Set<string>();
+  /** Chunk files written only for a preview, deleted once the stroke is saved. */
+  const previewFiles = new Set<string>();
+
   const enqueue = (job: () => Promise<void>) => {
     const run = queue.then(async () => {
       if (disposed) return;
-      setState({ saving: true, error: null });
+      // A failed load's message stays until the creator retries.
+      setState(state.status === 'error' ? { saving: true } : { saving: true, error: null });
       try {
         await job();
       } catch (e) {
@@ -186,11 +241,59 @@ export async function startTerrainSession(
     previewed.clear();
   };
 
+  /** Load, and on failure leave the panel in its error state instead of loading forever. */
+  const loadOrFail = async () => {
+    try {
+      await load();
+    } catch (e) {
+      field = null;
+      setState({ status: 'error', error: e instanceof Error ? e.message : String(e) });
+    }
+  };
+
+  /** Where each layer's texture loads from: the scene's file, else the editor's copy. */
+  const loadLayers = async () => {
+    for (const url of blobUrls.splice(0)) URL.revokeObjectURL(url);
+    const urls: string[] = [];
+    const missing: PaintLayer[] = [];
+    for (const layer of settings.layers) {
+      const bytes = await ctx.files.read(layer.texture);
+      const starter = STARTER_LAYERS.find(s => s.texture === layer.texture);
+      if (bytes) {
+        const type = layer.texture.endsWith('.png') ? 'image/png' : 'image/jpeg';
+        const url = URL.createObjectURL(new Blob([bytes as BlobPart], { type }));
+        blobUrls.push(url);
+        urls.push(url);
+      } else {
+        if (starter) missing.push(layer);
+        urls.push(starter?.url ?? '');
+      }
+    }
+    layerUrls = urls;
+    missingTextures = missing;
+    setState({
+      layers: settings.layers.map((layer, i) => ({ id: layer.id, name: layer.name, url: urls[i] })),
+      brush: { ...state.brush, layer: Math.min(state.brush.layer, settings.layers.length - 1) },
+    });
+  };
+
+  /** The starter textures the scene folder lacks, for the next commit to write. */
+  const textureFiles = async (layers: PaintLayer[]) => {
+    const files: Record<string, Uint8Array> = {};
+    for (const layer of layers) {
+      const starter = STARTER_LAYERS.find(s => s.texture === layer.texture);
+      if (starter) files[layer.texture] = await starterTextureBytes(starter);
+    }
+    return files;
+  };
+
   const load = async () => {
     clearPreviews();
     const layout = await ctx.scene.layout();
     settings = decodeSettings(await ctx.files.read(SETTINGS_PATH));
+    await loadLayers();
     chunks = await readChunks();
+    if (modelPreview) for (const path of await ctx.files.list(CHUNK_DIR)) keptFiles.add(path);
     const ground = await ctx.scene.query(GROUND);
     root = null;
     if (chunks.size === 0) {
@@ -224,17 +327,20 @@ export async function startTerrainSession(
     await ctx.files.removeUntracked(orphans);
   };
 
-  /** Files and edits that save the given parcels' current heights. */
-  const saveParcels = (parcels: Coords[]) => {
+  /** Files and edits that save the given parcels' current heights and paint. */
+  const saveParcels = async (parcels: Coords[]) => {
     if (!field) return { files: {}, ecs: [] as EcsEdit[] };
-    const files: Record<string, Uint8Array> = {};
+    const files: Record<string, Uint8Array> = await textureFiles(missingTextures);
+    missingTextures = [];
     const ecs: EcsEdit[] = [];
+    quantizeParcels(field, parcels);
     for (const parcel of parcels) {
       const chunk = chunks.get(parcelKey(parcel));
       if (!chunk) continue;
       const baked = bakeChunk(field, parcel, settings);
       files[sourcePath(parcel)] = encodeParcel(field, parcel);
       files[baked.path] = baked.bytes;
+      keptFiles.add(baked.path);
       if (baked.path !== chunk.src) {
         ecs.push({
           op: 'put',
@@ -272,19 +378,87 @@ export async function startTerrainSession(
     if (!field || !ctx.surface) return;
     for (const parcel of parcels) {
       const key = parcelKey(parcel);
-      const mesh = buildChunkMesh(field, parcel);
+      const mesh = buildChunkMesh(field, parcel, 1, VISIBLE_LIFT);
       const origin = chunkOrigin(field, parcel);
       for (let v = 0; v < mesh.positions.length; v += 3) {
         mesh.positions[v] += origin.x;
         mesh.positions[v + 2] += origin.z;
       }
-      ctx.surface.setPreviewMesh(`terrain:${key}`, { ...mesh, color: settings.color });
+      const parts = splitByPaint(field, parcel, mesh, settings.layers.length).map(part => ({
+        indices: part.indices,
+        texture: layerUrls[part.layer] || undefined,
+      }));
+      ctx.surface.setPreviewMesh(`terrain:${key}`, {
+        ...mesh,
+        color: [1, 1, 1, 1],
+        colors: previewShade(mesh.shade),
+        uvs: chunkUvs(),
+        parts,
+      });
       if (!previewed.has(key)) {
         previewed.set(key, parcel);
         const entity = chunks.get(key)?.entity;
         if (entity !== undefined) ctx.surface.setEntitiesHidden([entity], true);
       }
     }
+  };
+
+  /** Bake as a save would (heights rounded to 1 cm), so a stroke's last preview is the saved file. */
+  const bakePreview = (parcel: Coords) => {
+    const exact = field!.heights.slice();
+    quantizeParcels(field!, field!.layout.parcels);
+    try {
+      return bakeChunk(field!, parcel, settings);
+    } finally {
+      field!.heights.set(exact);
+    }
+  };
+
+  const pumpModelPreview = async () => {
+    while (modelDirty.size > 0 && field && ctx.surface?.setPreviewModel && !disposed) {
+      const started = performance.now();
+      const shown: Array<{ key: string; entity: Entity; path: string }> = [];
+      const files: Record<string, Uint8Array> = {};
+      for (const [key, parcel] of modelDirty) {
+        const chunk = chunks.get(key);
+        if (!chunk) continue;
+        const baked = bakePreview(parcel);
+        if (!keptFiles.has(baked.path)) {
+          files[baked.path] = baked.bytes;
+          previewFiles.add(baked.path);
+        }
+        shown.push({ key, entity: chunk.entity, path: baked.path });
+      }
+      modelDirty.clear();
+      await ctx.files.writeUntracked(files);
+      if (disposed) return;
+      for (const { key, entity, path } of shown) {
+        ctx.surface.setPreviewModel(entity, path);
+        modelShown.set(key, entity);
+      }
+      const wait = MODEL_PREVIEW_INTERVAL_MS - (performance.now() - started);
+      if (wait > 0) await new Promise(resolve => setTimeout(resolve, wait));
+    }
+  };
+
+  const queueModelPreview = (parcels: Iterable<Coords>) => {
+    for (const parcel of parcels) modelDirty.set(parcelKey(parcel), parcel);
+    modelPump ??= pumpModelPreview()
+      .catch(e => setState({ error: e instanceof Error ? e.message : String(e) }))
+      .finally(() => {
+        modelPump = null;
+      });
+  };
+
+  /** After a save: draw the saved models again and delete the preview files nothing uses. */
+  const endModelPreview = async () => {
+    modelDirty.clear();
+    await modelPump;
+    for (const entity of modelShown.values()) ctx.surface?.setPreviewModel?.(entity, null);
+    modelShown.clear();
+    const stale = [...previewFiles].filter(path => !keptFiles.has(path));
+    previewFiles.clear();
+    if (stale.length > 0) await ctx.files.removeUntracked(stale);
   };
 
   const drawCursor = () => {
@@ -310,10 +484,15 @@ export async function startTerrainSession(
     const dt = Math.min(MAX_STEP_SECONDS, Math.max(0, now - lastFrame) / 1000);
     lastFrame = now;
     if (field && hit) {
-      const brush: Brush = { ...state.brush, target: flattenTarget };
-      const changed = applyBrush(field, brush, hit, dt);
+      const { layer, ...sculpt } = state.brush;
+      const brush: Brush = { ...sculpt, target: flattenTarget };
+      const changed =
+        brush.kind === 'paint'
+          ? applyPaint(field, hit, brush.radius, layer)
+          : applyBrush(field, brush, hit, dt);
       for (const parcel of changed) strokeDirty.set(parcelKey(parcel), parcel);
-      drawPreview(changed);
+      if (modelPreview) queueModelPreview(changed);
+      else drawPreview(changed);
       hit = { ...hit, y: field.sample(hit.x, hit.z) };
       drawCursor();
     }
@@ -330,9 +509,11 @@ export async function startTerrainSession(
     strokeDirty.clear();
     if (parcels.length === 0) return;
     void enqueue(async () => {
-      const commit = saveParcels(parcels);
+      const commit = await saveParcels(parcels);
+      if (modelPreview) modelDirty.clear();
       await ctx.commit(commit);
-      handOver(parcels);
+      if (modelPreview) await endModelPreview();
+      else handOver(parcels);
     });
   };
 
@@ -367,7 +548,7 @@ export async function startTerrainSession(
       const unchanged =
         current.size === chunks.size &&
         [...current].every(([key, chunk]) => chunks.get(key)?.src === chunk.src);
-      if (!unchanged) await enqueue(load); // undo, redo, or an edit from elsewhere
+      if (!unchanged) await enqueue(loadOrFail); // undo, redo, or an edit from elsewhere
     })();
   });
 
@@ -386,7 +567,10 @@ export async function startTerrainSession(
         name: 'Terrain',
         components: { [LOCK]: { value: true } },
       });
-      const files: Record<string, Uint8Array> = { [SETTINGS_PATH]: encodeSettings(settings) };
+      const files: Record<string, Uint8Array> = {
+        [SETTINGS_PATH]: encodeSettings(settings),
+        ...(await textureFiles(settings.layers)),
+      };
       for (const parcel of layout.parcels) {
         const baked = bakeChunk(field, parcel, settings);
         const origin = chunkOrigin(field, parcel);
@@ -435,8 +619,9 @@ export async function startTerrainSession(
         }
       }
       const next = loaded.field;
+      quantizeParcels(next, layout.parcels);
       const ecs: EcsEdit[] = [];
-      const files: Record<string, Uint8Array> = {};
+      const files: Record<string, Uint8Array> = await textureFiles(missingTextures);
       const wanted = new Set(layout.parcels.map(parcelKey));
       for (const [key, chunk] of chunks) {
         if (!wanted.has(key)) ecs.push({ op: 'removeEntity', entity: chunk.entity });
@@ -485,9 +670,9 @@ export async function startTerrainSession(
     async fill(height: number) {
       if (!field) return;
       const parcels = fillHeight(field, height).filter(p => chunks.has(parcelKey(p)));
-      drawPreview(parcels);
-      await ctx.commit(saveParcels(parcels));
-      handOver(parcels);
+      if (!modelPreview) drawPreview(parcels);
+      await ctx.commit(await saveParcels(parcels));
+      if (!modelPreview) handOver(parcels);
     },
   };
 
@@ -513,6 +698,9 @@ export async function startTerrainSession(
           return enqueue(() => actions.setEdges(action.edges));
         case 'fill':
           return enqueue(() => actions.fill(action.height));
+        case 'reload':
+          setState({ status: 'loading', error: null });
+          return enqueue(loadOrFail);
       }
     },
     dispose() {
@@ -525,11 +713,14 @@ export async function startTerrainSession(
       ctx.surface?.capturePointer(false);
       ctx.surface?.setOverlay('terrain:cursor', null);
       clearPreviews();
+      for (const entity of modelShown.values()) ctx.surface?.setPreviewModel?.(entity, null);
+      modelShown.clear();
+      for (const url of blobUrls.splice(0)) URL.revokeObjectURL(url);
       listeners.clear();
     },
   };
 
-  await enqueue(load);
+  await enqueue(loadOrFail);
   void enqueue(sweepOrphans);
   return session;
 }

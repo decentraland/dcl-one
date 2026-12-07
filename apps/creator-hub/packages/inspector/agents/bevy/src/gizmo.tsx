@@ -35,6 +35,7 @@ import {
 import type { ActivityHit } from './activity';
 import { bus } from './bus';
 import { isGizmoActive } from './gizmo-visibility';
+import { isToolCapturingPointer } from './tool-capture';
 import { shiftSelectionToOffset } from './scene-origin';
 import { getSpawnMarkerTarget } from './spawn-markers';
 import { AVATAR_HITBOX_MESH, resolveAvatarHitbox } from './avatar-hitbox-owners';
@@ -1045,7 +1046,7 @@ function cameraDistanceScale(pos: Vector3): number {
 
 type PointerRay = { origin: Vector3; dir: Vector3 };
 
-function pointerRay(): PointerRay | null {
+export function pointerRay(): PointerRay | null {
   const p = PrimaryPointerInfo.getOrNull(engine.RootEntity);
   const camT = Transform.getOrNull(engine.CameraEntity);
   const dir = p?.worldRayDirection;
@@ -1358,7 +1359,7 @@ function gizmoSystemInner(): void {
   // screen-scaled handles (it lands offset, camera-dependently). If no axis is
   // grabbed, fall through to an engine raycast for entity picking. Skipped entirely
   // when editing is disabled (#1458) so the click reaches the running scene.
-  if (editingEnabled && drag === null && !grabPending && down) {
+  if (editingEnabled && !isToolCapturingPointer() && drag === null && !grabPending && down) {
     const ray = pointerRay();
     if (ray !== null && picker !== null) {
       const grabbedAxis = pickHandleAtRay(ray);

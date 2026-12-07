@@ -54,6 +54,11 @@ export interface ToolContext {
     read(path: string): Promise<Uint8Array | null>;
     /** Paths of the files under a folder. */
     list(folder: string): Promise<string[]>;
+    /**
+     * Write files outside the undo history: a live preview a viewport loads from the
+     * scene folder (see `RendererToolSurface.preview`). The tool deletes them when done.
+     */
+    writeUntracked(files: Record<string, Uint8Array>): Promise<void>;
     /** Delete files outside the undo history (housekeeping such as orphaned outputs). */
     removeUntracked(paths: string[]): Promise<void>;
   };

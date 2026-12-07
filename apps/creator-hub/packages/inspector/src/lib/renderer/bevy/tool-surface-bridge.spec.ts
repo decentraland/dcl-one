@@ -1,0 +1,252 @@
+import type { Entity } from '@dcl/ecs';
+
+import type { ToolPointerEvent } from '../types';
+import { createBevyToolSurface } from './tool-surface-bridge';
+
+/**
+ * Bevy's tool surface: the editor agent streams pointer rays and draws overlay lines
+ * over the editor bus, the page's DOM supplies the buttons, and preview models and
+ * hiding go through the forward bridge. Driven with a fake channel and event targets.
+ */
+describe('createBevyToolSurface', () => {
+  let posted: any[];
+  let onmessage: ((ev: { data: unknown }) => void) | null;
+  let forward: {
+    setGltfOverride: ReturnType<typeof vi.fn>;
+    setToolHidden: ReturnType<typeof vi.fn>;
+  };
+  let engineWindow: EventTarget;
+  let hostWindow: EventTarget;
+  let iframe: EventTarget;
+  let events: ToolPointerEvent[];
+  let surface: ReturnType<typeof createBevyToolSurface>;
+
+  const channel = {
+    postMessage: (m: unknown) => posted.push(m),
+    set onmessage(fn: ((ev: { data: unknown }) => void) | null) {
+      onmessage = fn;
+    },
+    get onmessage() {
+      return onmessage;
+    },
+    close() {},
+  };
+
+  const ray = { origin: { x: 1, y: 10, z: 2 }, direction: { x: 0, y: -1, z: 0 } };
+  const sendRay = () => onmessage?.({ data: { to: 'page', msg: { kind: 'tool-ray', ...ray } } });
+  const press = (target: EventTarget, type: string, button = 0) =>
+    target.dispatchEvent(Object.assign(new Event(type), { button }));
+  const sent = (kind: string) => posted.map(p => p.msg).filter(m => m.kind === kind);
+
+  beforeEach(() => {
+    posted = [];
+    onmessage = null;
+    events = [];
+    forward = { setGltfOverride: vi.fn(), setToolHidden: vi.fn() };
+    engineWindow = new EventTarget();
+    hostWindow = new EventTarget();
+    iframe = new EventTarget();
+    surface = createBevyToolSurface({
+      forward: () => forward,
+      modifiers: () => ({ shift: true, ctrl: false, alt: false }),
+      engineWindow: engineWindow as unknown as Window,
+      hostWindow: hostWindow as unknown as Window,
+      iframe: iframe as unknown as HTMLElement,
+      channel,
+    });
+  });
+
+  afterEach(() => {
+    surface.disconnect();
+  });
+
+  it('should ask for model previews', () => {
+    expect(surface.preview).toBe('model');
+  });
+
+  describe('when a tool listens to the pointer', () => {
+    beforeEach(() => {
+      surface.onPointer(e => events.push(e));
+    });
+
+    it('should ask the agent to stream rays', () => {
+      expect(sent('set-tool-pointer')).toEqual([
+        { kind: 'set-tool-pointer', capture: false, stream: true },
+      ]);
+    });
+
+    it('should report each ray as a move with the live modifiers', () => {
+      sendRay();
+      expect(events).toEqual([
+        { phase: 'move', ray, button: -1, modifiers: { shift: true, ctrl: false, alt: false } },
+      ]);
+    });
+
+    it('should turn a press and a release in the engine into down and up at the last ray', () => {
+      sendRay();
+      press(engineWindow, 'pointerdown');
+      press(engineWindow, 'pointerup');
+      expect(events.map(e => [e.phase, e.button, e.ray])).toEqual([
+        ['move', -1, ray],
+        ['down', 0, ray],
+        ['up', 0, ray],
+      ]);
+    });
+
+    it('should ignore a press before any ray arrived', () => {
+      press(engineWindow, 'pointerdown');
+      expect(events).toEqual([]);
+    });
+
+    it('should end a stroke released outside the viewport', () => {
+      sendRay();
+      press(engineWindow, 'pointerdown');
+      press(hostWindow, 'pointerup');
+      expect(events.map(e => e.phase)).toEqual(['move', 'down', 'up']);
+    });
+
+    it('should end a stroke when the engine loses focus', () => {
+      sendRay();
+      press(engineWindow, 'pointerdown', 2);
+      engineWindow.dispatchEvent(new Event('blur'));
+      expect(events.at(-1)).toMatchObject({ phase: 'up', button: 2 });
+    });
+
+    it('should not report a release it never saw pressed', () => {
+      sendRay();
+      press(hostWindow, 'pointerup');
+      expect(events.map(e => e.phase)).toEqual(['move']);
+    });
+
+    it('should report leave when the pointer leaves the viewport', () => {
+      iframe.dispatchEvent(new Event('pointerleave'));
+      expect(events.map(e => e.phase)).toEqual(['leave']);
+    });
+
+    it('should listen to a rebooted engine window instead of the old one', () => {
+      const next = new EventTarget();
+      surface.retarget(next as unknown as Window);
+      sendRay();
+      press(engineWindow, 'pointerdown');
+      press(next, 'pointerdown');
+      expect(events.map(e => e.phase)).toEqual(['move', 'down']);
+    });
+  });
+
+  describe('when the last listener leaves', () => {
+    it('should ask the agent to stop streaming', () => {
+      const off = surface.onPointer(() => {});
+      off();
+      expect(sent('set-tool-pointer').at(-1)).toEqual({
+        kind: 'set-tool-pointer',
+        capture: false,
+        stream: false,
+      });
+    });
+  });
+
+  describe('when drawing overlays', () => {
+    it('should send a ring as a closed polyline', () => {
+      surface.setOverlay('brush', [
+        { kind: 'ring', center: { x: 0, y: 1, z: 0 }, radius: 2, color: [1, 1, 0] },
+      ]);
+      const [msg] = sent('set-tool-overlay');
+      expect(msg.id).toBe('brush');
+      const { points } = msg.lines[0];
+      expect(points[0].x).toBeCloseTo(points.at(-1).x);
+      expect(points[0].z).toBeCloseTo(points.at(-1).z);
+      for (const p of points) {
+        expect(Math.hypot(p.x, p.z)).toBeCloseTo(2);
+        expect(p.y).toBe(1);
+      }
+    });
+
+    it('should clear an overlay once and not again', () => {
+      surface.setOverlay('brush', [
+        {
+          kind: 'polyline',
+          points: [
+            { x: 0, y: 0, z: 0 },
+            { x: 1, y: 0, z: 0 },
+          ],
+          color: [1, 1, 1],
+        },
+      ]);
+      surface.setOverlay('brush', null);
+      surface.setOverlay('brush', null);
+      expect(sent('set-tool-overlay').map(m => m.lines.length)).toEqual([1, 0]);
+    });
+  });
+
+  describe('when showing preview models and hiding entities', () => {
+    const entity = 512 as Entity;
+
+    it('should pass them to the forward bridge', () => {
+      surface.setPreviewModel!(entity, 'assets/terrain/chunks/0_0.abc.glb');
+      surface.setEntitiesHidden([entity], true);
+      expect(forward.setGltfOverride).toHaveBeenCalledWith(
+        entity,
+        'assets/terrain/chunks/0_0.abc.glb',
+      );
+      expect(forward.setToolHidden).toHaveBeenCalledWith([entity], true);
+    });
+
+    it('should send them again, with the pointer mode and overlays, to a rebooted agent', () => {
+      surface.onPointer(() => {});
+      surface.setOverlay('brush', [
+        {
+          kind: 'polyline',
+          points: [
+            { x: 0, y: 0, z: 0 },
+            { x: 1, y: 0, z: 0 },
+          ],
+          color: [1, 1, 1],
+        },
+      ]);
+      surface.setPreviewModel!(entity, 'a.glb');
+      surface.setEntitiesHidden([entity], true);
+      posted = [];
+      forward.setGltfOverride.mockClear();
+      forward.setToolHidden.mockClear();
+
+      surface.resend();
+
+      expect(sent('set-tool-pointer')).toHaveLength(1);
+      expect(sent('set-tool-overlay')).toHaveLength(1);
+      expect(forward.setGltfOverride).toHaveBeenCalledWith(entity, 'a.glb');
+      expect(forward.setToolHidden).toHaveBeenCalledWith([entity], true);
+    });
+
+    it('should not resend a preview model the tool reset', () => {
+      surface.setPreviewModel!(entity, 'a.glb');
+      surface.setPreviewModel!(entity, null);
+      forward.setGltfOverride.mockClear();
+      surface.resend();
+      expect(forward.setGltfOverride).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('when disconnected', () => {
+    it('should clear its overlays and stop the agent streaming', () => {
+      surface.onPointer(() => {});
+      surface.setOverlay('brush', [
+        {
+          kind: 'polyline',
+          points: [
+            { x: 0, y: 0, z: 0 },
+            { x: 1, y: 0, z: 0 },
+          ],
+          color: [1, 1, 1],
+        },
+      ]);
+      posted = [];
+      surface.disconnect();
+      expect(sent('set-tool-pointer')).toEqual([
+        { kind: 'set-tool-pointer', capture: false, stream: false },
+      ]);
+      expect(sent('set-tool-overlay')).toEqual([
+        { kind: 'set-tool-overlay', id: 'brush', lines: [] },
+      ]);
+    });
+  });
+});

@@ -1,0 +1,10 @@
+# Starter terrain textures
+
+The terrain tool's starter paint layers. Each is the colour map of a Poly Haven or ambientCG material, scaled to 512 × 512 and saved as JPEG. All are CC0 1.0 Universal (https://creativecommons.org/publicdomain/zero/1.0/), so they may ship in the editor and in creators' scenes without conditions.
+
+| File        | Source                                                 | Author             |
+| ----------- | ------------------------------------------------------ | ------------------ |
+| `grass.jpg` | "Grass 001", https://ambientcg.com/a/Grass001          | ambientCG          |
+| `dirt.jpg`  | "Dirt", https://polyhaven.com/a/dirt                   | Charlotte Baglioni |
+| `rock.jpg`  | "Rock 06", https://polyhaven.com/a/rock_06             | Rob Tuytel         |
+| `sand.jpg`  | "Coast Sand 02", https://polyhaven.com/a/coast_sand_02 | Rob Tuytel         |

@@ -486,9 +486,29 @@ export type ToolPreviewMesh = {
   indices: Uint32Array;
   /** Linear RGBA. */
   color: [number, number, number, number];
+  /** Per-vertex RGBA, 4 values per vertex, multiplied with `color`. */
+  colors?: Float32Array;
+  /** Texture coordinates, 2 per vertex, for `parts` that carry a texture. */
+  uvs?: Float32Array;
+  /**
+   * The triangles split into parts, each with its own repeating texture (a URL the editor
+   * can load). Without it, every triangle of `indices` is drawn with `color` alone.
+   */
+  parts?: Array<{ indices: Uint32Array; texture?: string }>;
 };
 
 export interface RendererToolSurface {
+  /**
+   * How the viewport shows a tool's live preview. `mesh` (the default): it draws what
+   * {@link setPreviewMesh} hands it. `model`: it cannot draw a raw mesh, so the tool writes
+   * a model file and shows it with {@link setPreviewModel}; `setPreviewMesh` does nothing.
+   */
+  readonly preview?: 'mesh' | 'model';
+  /**
+   * `model` viewports: draw an entity with another model file (scene-relative) without
+   * touching the scene; null draws the scene's own model again.
+   */
+  setPreviewModel?(entity: Entity, src: string | null): void;
   /**
    * While on, a left-button press goes to the tool instead of selecting or starting a
    * gizmo drag. Camera controls keep working.

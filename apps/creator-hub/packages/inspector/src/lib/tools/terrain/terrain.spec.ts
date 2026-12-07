@@ -2,9 +2,9 @@ import { describe, expect, it } from 'vitest';
 import { WebIO } from '@gltf-transform/core';
 
 import { TerrainField, CELLS_PER_PARCEL, sceneHeightLimit } from './field';
-import { applyBrush, fillHeight } from './brush';
+import { applyBrush, applyPaint, fillHeight } from './brush';
 import { raycastTerrain } from './ray';
-import { buildChunkMesh, triangleCount, COLLIDER_STRIDE } from './mesh';
+import { buildChunkMesh, triangleCount, COLLIDER_STRIDE, VISIBLE_LIFT } from './mesh';
 import { contentHash, toGltfSpace } from './glb';
 import { bakeChunk } from './bake';
 import {
@@ -16,6 +16,7 @@ import {
   encodeSettings,
   parcelOfChunkPath,
   chunkPath,
+  quantizeParcels,
 } from './codec';
 
 const twoByTwo = {
@@ -29,6 +30,19 @@ const twoByTwo = {
 };
 
 const raise = { kind: 'raise' as const, radius: 4, strength: 1 };
+
+/** A baked chunk as a glTF document, with stand-in bytes for the textures it names. */
+async function readChunk(bytes: Uint8Array) {
+  const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const jsonLength = dv.getUint32(12, true);
+  const json = JSON.parse(new TextDecoder().decode(bytes.subarray(20, 20 + jsonLength)));
+  const binStart = 20 + jsonLength;
+  const bin = bytes.slice(binStart + 8, binStart + 8 + dv.getUint32(binStart, true));
+  const resources: Record<string, Uint8Array> = { '@glb.bin': bin };
+  for (const image of json.images ?? []) resources[image.uri] = new Uint8Array([0]);
+  json.buffers[0].uri = '@glb.bin';
+  return { json, document: await new WebIO().readJSON({ json, resources }) };
+}
 
 describe('TerrainField', () => {
   it('spans the bounding box of the parcels with one shared vertex row between them', () => {
@@ -98,6 +112,25 @@ describe('applyBrush', () => {
     fillHeight(field, 3);
     expect(field.sample(16, 16)).toBeCloseTo(3);
     expect(field.heightAt(0, 0)).toBe(0);
+  });
+});
+
+describe('parcels a change affects', () => {
+  const keys = (parcels: { x: number; y: number }[]) => parcels.map(p => `${p.x},${p.y}`).sort();
+
+  it('includes the neighbour whose border normal reads a vertex one cell inside', () => {
+    const field = new TerrainField(twoByTwo, { lock: false, falloff: 0 });
+    // One cell west of the line between the two southern parcels.
+    const col = CELLS_PER_PARCEL - 1;
+    expect(keys(field.parcelsAffectedBy(col, col, 10, 10))).toEqual(['10,20', '11,20']);
+    expect(keys(field.parcelsAffectedBy(5, 5, 5, 5))).toEqual(['10,20']);
+  });
+
+  it('is what a stroke reports, so a stroke never leaves a neighbour stale', () => {
+    const field = new TerrainField(twoByTwo, { lock: false, falloff: 0 });
+    // A brush that reaches the vertex half a metre short of the line between the southern parcels.
+    const changed = applyBrush(field, { ...raise, radius: 2 }, { x: 13.75, z: 8 }, 1);
+    expect(keys(changed)).toEqual(['10,20', '11,20']);
   });
 });
 
@@ -173,18 +206,63 @@ describe('baked chunk', () => {
     const chunk = bakeChunk(field, twoByTwo.parcels[0], DEFAULT_SETTINGS);
     expect(chunk.path).toBe(chunkPath(twoByTwo.parcels[0], contentHash(chunk.bytes)));
 
-    const document = await new WebIO().readBinary(chunk.bytes);
+    const { document } = await readChunk(chunk.bytes);
     const nodes = document
       .getRoot()
       .listNodes()
       .map(n => n.getName());
     expect(nodes).toEqual(['terrain', 'terrain_collider']);
     const visible = document.getRoot().listMeshes()[0].listPrimitives()[0];
-    expect(visible.getMaterial()?.getName()).toBe('terrain_ground');
+    expect(visible.getMaterial()?.getName()).toBe('terrain_grass');
     expect(visible.getIndices()!.getCount()).toBe(2048 * 3);
     const max = visible.getAttribute('POSITION')!.getMax([]);
     expect(max[1]).toBeCloseTo(field.sample(8, 8), 1);
     expect(document.getRoot().listMeshes()[1].listPrimitives()[0].getMaterial()).toBeNull();
+  });
+
+  it('raises the flat visible ground off the floor and keeps the collider at the heights', async () => {
+    const field = new TerrainField(twoByTwo);
+    const { document } = await readChunk(
+      bakeChunk(field, twoByTwo.parcels[0], DEFAULT_SETTINGS).bytes,
+    );
+    const [visible, collider] = document.getRoot().listMeshes();
+    const heights = (mesh: typeof visible) => {
+      const position = mesh.listPrimitives()[0].getAttribute('POSITION')!;
+      return [position.getMin([])[1], position.getMax([])[1]];
+    };
+    expect(VISIBLE_LIFT).toBeGreaterThan(0);
+    for (const y of heights(visible)) expect(y).toBeCloseTo(VISIBLE_LIFT, 5);
+    for (const y of heights(collider)) expect(y).toBeCloseTo(0, 5);
+  });
+
+  it('shades slopes facing away from the sun darker than flat ground, in COLOR_0', async () => {
+    const field = new TerrainField(twoByTwo);
+    applyBrush(field, { ...raise, radius: 6 }, { x: 8, z: 8 }, 1);
+    const mesh = buildChunkMesh(field, twoByTwo.parcels[0]);
+    const side = CELLS_PER_PARCEL + 1;
+    const at = (i: number, j: number) => mesh.shade![j * side + i];
+    // The sun is in the north-west: the hill's south-east face is the dark one.
+    expect(at(18, 14)).toBeLessThan(at(31, 31));
+    expect(at(14, 18)).toBeGreaterThan(at(18, 14));
+
+    const { document } = await readChunk(
+      bakeChunk(field, twoByTwo.parcels[0], DEFAULT_SETTINGS).bytes,
+    );
+    const [visible, collider] = document.getRoot().listMeshes();
+    expect(visible.listPrimitives()[0].getAttribute('COLOR_0')!.getCount()).toBe(side * side);
+    expect(collider.listPrimitives()[0].getAttribute('COLOR_0')).toBeNull();
+  });
+
+  it('bakes the same model before and after its heights go through a file', () => {
+    const field = new TerrainField(twoByTwo);
+    applyBrush(field, { ...raise, strength: 0.37 }, { x: 9.3, z: 7.1 }, 0.73);
+    quantizeParcels(field, twoByTwo.parcels);
+    const parcel = twoByTwo.parcels[0];
+    const saved = bakeChunk(field, parcel, DEFAULT_SETTINGS);
+
+    const reloaded = new TerrainField(twoByTwo);
+    for (const p of twoByTwo.parcels) decodeParcelInto(reloaded, p, encodeParcel(field, p));
+    expect(bakeChunk(reloaded, parcel, DEFAULT_SETTINGS).path).toBe(saved.path);
   });
 
   it('changes its name when the terrain changes and keeps it otherwise', () => {
@@ -193,6 +271,64 @@ describe('baked chunk', () => {
     expect(bakeChunk(field, twoByTwo.parcels[0], DEFAULT_SETTINGS).path).toBe(first);
     applyBrush(field, raise, { x: 8, z: 8 }, 1);
     expect(bakeChunk(field, twoByTwo.parcels[0], DEFAULT_SETTINGS).path).not.toBe(first);
+  });
+});
+
+describe('paint layers', () => {
+  it('paints the cells under the brush, only on the scene, and reports their parcels', () => {
+    const field = new TerrainField(twoByTwo);
+    const changed = applyPaint(field, { x: 16, z: 16 }, 1, 2);
+    expect(changed).toHaveLength(4);
+    expect(field.paint[field.cellIndex(CELLS_PER_PARCEL, CELLS_PER_PARCEL)]).toBe(2);
+    expect(field.paint[field.cellIndex(0, 0)]).toBe(0);
+    expect(applyPaint(field, { x: 16, z: 16 }, 1, 2)).toEqual([]);
+  });
+
+  it('bakes one textured primitive per layer a parcel uses', async () => {
+    const field = new TerrainField(twoByTwo);
+    applyPaint(field, { x: 8, z: 8 }, 3, 1);
+    const { json, document } = await readChunk(
+      bakeChunk(field, twoByTwo.parcels[0], DEFAULT_SETTINGS).bytes,
+    );
+    const [visible] = document.getRoot().listMeshes();
+    const primitives = visible.listPrimitives();
+    expect(primitives.map(p => p.getMaterial()?.getName())).toEqual([
+      'terrain_grass',
+      'terrain_dirt',
+    ]);
+    const triangles = primitives.reduce((n, p) => n + p.getIndices()!.getCount() / 3, 0);
+    expect(triangles).toBe(2048);
+    expect(primitives[1].getAttribute('TEXCOORD_0')).not.toBeNull();
+    expect(json.images.map((i: { uri: string }) => i.uri)).toEqual([
+      'textures/grass.jpg',
+      'textures/dirt.jpg',
+    ]);
+    expect(json.samplers[0]).toMatchObject({ wrapS: 10497, wrapT: 10497 });
+  });
+
+  it('keeps paint through a parcel file, and reads an unknown layer as the first', () => {
+    const field = new TerrainField(twoByTwo);
+    applyPaint(field, { x: 4, z: 4 }, 2, 3);
+    const bytes = encodeParcel(field, twoByTwo.parcels[0]);
+    const back = new TerrainField(twoByTwo);
+    decodeParcelInto(back, twoByTwo.parcels[0], bytes);
+    expect(Array.from(back.paint)).toEqual(Array.from(field.paint));
+
+    bytes[bytes.length - 1] = 9;
+    decodeParcelInto(back, twoByTwo.parcels[0], bytes);
+    expect(back.paint[back.cellIndex(CELLS_PER_PARCEL - 1, CELLS_PER_PARCEL - 1)]).toBe(0);
+  });
+
+  it('only accepts layer textures inside the terrain texture folder', () => {
+    const layers = (texture: string) =>
+      decodeSettings(
+        encodeSettings({ ...DEFAULT_SETTINGS, layers: [{ id: 'x', name: 'X', texture }] }),
+      ).layers;
+    expect(layers('assets/terrain/chunks/textures/x.png')).toHaveLength(1);
+    expect(layers('assets/terrain/chunks/textures/../../../main.ts')).toEqual(
+      DEFAULT_SETTINGS.layers,
+    );
+    expect(layers('assets/other/x.png')).toEqual(DEFAULT_SETTINGS.layers);
   });
 });
 

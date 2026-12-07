@@ -1,8 +1,10 @@
 import type { ChunkMesh } from './mesh';
 
 /**
- * A minimal binary glTF (GLB) writer: named nodes, one mesh each, an optional
- * metallic-roughness colour. Enough for baked terrain; no dependency.
+ * A minimal binary glTF (GLB) writer: named nodes, one mesh each, split into primitives
+ * that share its vertices, each with a metallic-roughness material and an optional
+ * external texture; optional vertex colours and texture coordinates. Enough for baked
+ * terrain; no dependency.
  *
  * Meshes come in scene axes. glTF is right-handed and every Decentraland client mirrors
  * x when it loads a model (Babylon's loader wraps it in a `__root__` that does exactly
@@ -10,28 +12,48 @@ import type { ChunkMesh } from './mesh';
  * glTF space.
  */
 
+export type GlbTexture = {
+  /** Path relative to the model file. No `..`: older Bevy builds can't resolve it. */
+  uri: string;
+  mimeType: 'image/png' | 'image/jpeg';
+};
+
 export type GlbMaterial = {
   name: string;
-  /** Linear RGBA, 0..1. */
+  /** Linear RGBA, 0..1. Multiplies the texture when there is one. */
   baseColor: [number, number, number, number];
   roughness: number;
   metallic: number;
+  texture?: GlbTexture;
 };
+
+/** Some of a node's triangles, drawn with one material. */
+export type GlbPart = { indices: Uint32Array; material?: GlbMaterial };
 
 export type GlbNode = {
   name: string;
   mesh: ChunkMesh;
+  /** The mesh's triangles split by material; without it, all of them with `material`. */
+  parts?: GlbPart[];
   material?: GlbMaterial;
+  /** Write the mesh's shade as grey vertex colours (`COLOR_0`), which glTF multiplies in. */
+  vertexShade?: boolean;
+  /** Texture coordinates (`TEXCOORD_0`), two per vertex. */
+  uvs?: Float32Array;
 };
 
 const GLB_MAGIC = 0x46546c67;
 const CHUNK_JSON = 0x4e4f534a;
 const CHUNK_BIN = 0x004e4942;
 const FLOAT = 5126;
+const UNSIGNED_BYTE = 5121;
 const UNSIGNED_SHORT = 5123;
 const UNSIGNED_INT = 5125;
 const ARRAY_BUFFER = 34962;
 const ELEMENT_ARRAY_BUFFER = 34963;
+const REPEAT = 10497;
+const LINEAR = 9729;
+const LINEAR_MIPMAP_LINEAR = 9987;
 
 const align4 = (n: number) => (n + 3) & ~3;
 
@@ -51,14 +73,27 @@ export function writeGlb(
     buffers: [],
   };
   const materials: GlbMaterial[] = [];
+  const textures: GlbTexture[] = [];
 
   const addView = (bytes: Uint8Array, target: number) => {
     views.push({ bytes, target });
     return views.length - 1;
   };
 
+  const materialIndex = (material: GlbMaterial) => {
+    let index = materials.findIndex(m => m.name === material.name);
+    if (index < 0) {
+      materials.push(material);
+      index = materials.length - 1;
+      if (material.texture && !textures.some(t => t.uri === material.texture!.uri)) {
+        textures.push(material.texture);
+      }
+    }
+    return index;
+  };
+
   for (const node of nodes) {
-    const { positions, normals, indices } = toGltfSpace(node.mesh);
+    const { positions, normals } = toGltfSpace(node.mesh);
     const vertexCount = positions.length / 3;
     const min = [Infinity, Infinity, Infinity];
     const max = [-Infinity, -Infinity, -Infinity];
@@ -68,7 +103,8 @@ export function writeGlb(
         max[a] = Math.max(max[a], positions[v + a]);
       }
     }
-    const positionAccessor = json.accessors.length;
+    const attributes: Record<string, number> = {};
+    attributes.POSITION = json.accessors.length;
     json.accessors.push({
       bufferView: addView(new Uint8Array(positions.buffer), ARRAY_BUFFER),
       componentType: FLOAT,
@@ -77,51 +113,82 @@ export function writeGlb(
       min,
       max,
     });
-    const normalAccessor = json.accessors.length;
+    attributes.NORMAL = json.accessors.length;
     json.accessors.push({
       bufferView: addView(new Uint8Array(normals.buffer), ARRAY_BUFFER),
       componentType: FLOAT,
       count: vertexCount,
       type: 'VEC3',
     });
-    const small = vertexCount <= 0xffff;
-    const indexArray = small ? Uint16Array.from(indices) : indices;
-    const indexAccessor = json.accessors.length;
-    json.accessors.push({
-      bufferView: addView(
-        new Uint8Array(indexArray.buffer, indexArray.byteOffset, indexArray.byteLength),
-        ELEMENT_ARRAY_BUFFER,
-      ),
-      componentType: small ? UNSIGNED_SHORT : UNSIGNED_INT,
-      count: indices.length,
-      type: 'SCALAR',
-    });
-
-    const primitive: any = {
-      attributes: { POSITION: positionAccessor, NORMAL: normalAccessor },
-      indices: indexAccessor,
-    };
-    if (node.material) {
-      let materialIndex = materials.findIndex(m => m.name === node.material!.name);
-      if (materialIndex < 0) {
-        materials.push(node.material);
-        materialIndex = materials.length - 1;
-      }
-      primitive.material = materialIndex;
+    if (node.uvs) {
+      attributes.TEXCOORD_0 = json.accessors.length;
+      json.accessors.push({
+        bufferView: addView(
+          new Uint8Array(node.uvs.buffer, node.uvs.byteOffset, node.uvs.byteLength),
+          ARRAY_BUFFER,
+        ),
+        componentType: FLOAT,
+        count: vertexCount,
+        type: 'VEC2',
+      });
     }
-    json.meshes.push({ name: node.name, primitives: [primitive] });
+    if (node.vertexShade && node.mesh.shade) {
+      const colors = new Uint8Array(vertexCount * 4);
+      node.mesh.shade.forEach((shade, v) => {
+        const value = Math.round(Math.min(1, Math.max(0, shade)) * 255);
+        colors.set([value, value, value, 255], v * 4);
+      });
+      attributes.COLOR_0 = json.accessors.length;
+      json.accessors.push({
+        bufferView: addView(colors, ARRAY_BUFFER),
+        componentType: UNSIGNED_BYTE,
+        normalized: true,
+        count: vertexCount,
+        type: 'VEC4',
+      });
+    }
+
+    const parts = node.parts ?? [{ indices: node.mesh.indices, material: node.material }];
+    const primitives = parts.map(part => {
+      const indices = windUp(positions, part.indices);
+      const small = vertexCount <= 0xffff;
+      const indexArray = small ? Uint16Array.from(indices) : indices;
+      const primitive: any = { attributes: { ...attributes }, indices: json.accessors.length };
+      json.accessors.push({
+        bufferView: addView(
+          new Uint8Array(indexArray.buffer, indexArray.byteOffset, indexArray.byteLength),
+          ELEMENT_ARRAY_BUFFER,
+        ),
+        componentType: small ? UNSIGNED_SHORT : UNSIGNED_INT,
+        count: indices.length,
+        type: 'SCALAR',
+      });
+      if (part.material) primitive.material = materialIndex(part.material);
+      return primitive;
+    });
+    json.meshes.push({ name: node.name, primitives });
     json.nodes.push({ name: node.name, mesh: json.meshes.length - 1 });
   }
 
   if (materials.length > 0) {
-    json.materials = materials.map(m => ({
-      name: m.name,
-      pbrMetallicRoughness: {
+    json.materials = materials.map(m => {
+      const pbr: any = {
         baseColorFactor: m.baseColor,
         metallicFactor: m.metallic,
         roughnessFactor: m.roughness,
-      },
-    }));
+      };
+      if (m.texture) {
+        pbr.baseColorTexture = { index: textures.findIndex(t => t.uri === m.texture!.uri) };
+      }
+      return { name: m.name, pbrMetallicRoughness: pbr };
+    });
+  }
+  if (textures.length > 0) {
+    json.samplers = [
+      { magFilter: LINEAR, minFilter: LINEAR_MIPMAP_LINEAR, wrapS: REPEAT, wrapT: REPEAT },
+    ];
+    json.images = textures.map(t => ({ uri: t.uri, mimeType: t.mimeType }));
+    json.textures = textures.map((_, i) => ({ sampler: 0, source: i }));
   }
 
   let offset = 0;
@@ -164,7 +231,12 @@ export function toGltfSpace(mesh: ChunkMesh): ChunkMesh {
     positions[v] = -positions[v];
     normals[v] = -normals[v];
   }
-  const indices = mesh.indices.slice();
+  return { ...mesh, positions, normals, indices: windUp(positions, mesh.indices) };
+}
+
+/** A copy of `indices` with every triangle facing +y over `positions`. */
+function windUp(positions: Float32Array, source: Uint32Array): Uint32Array {
+  const indices = source.slice();
   for (let t = 0; t < indices.length; t += 3) {
     const a = indices[t] * 3;
     const b = indices[t + 1] * 3;
@@ -175,11 +247,11 @@ export function toGltfSpace(mesh: ChunkMesh): ChunkMesh {
     const acz = positions[c + 2] - positions[a + 2];
     // y of (b - a) × (c - a)
     if (abz * acx - abx * acz < 0) {
-      indices[t + 1] = mesh.indices[t + 2];
-      indices[t + 2] = mesh.indices[t + 1];
+      indices[t + 1] = source[t + 2];
+      indices[t + 2] = source[t + 1];
     }
   }
-  return { positions, normals, indices };
+  return indices;
 }
 
 /** FNV-1a over the bytes, as 8 hex digits: names a baked file after its content. */

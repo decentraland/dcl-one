@@ -23,6 +23,9 @@ export type EdgeSettings = { lock: boolean; falloff: number };
 
 export const DEFAULT_EDGES: EdgeSettings = { lock: true, falloff: 2 };
 
+/** Paint layers a terrain can hold: each is one textured primitive per chunk. */
+export const MAX_PAINT_LAYERS = 4;
+
 export const parcelKey = (p: Coords) => `${p.x},${p.y}`;
 
 /** The highest point a scene may reach: `log2(n + 1) * 20` metres, as the explorers apply it. */
@@ -40,6 +43,11 @@ export class TerrainField {
   readonly columns: number;
   readonly rows: number;
   readonly heights: Float32Array;
+  /** Cells along x and z (one fewer than vertices). */
+  readonly cellColumns: number;
+  readonly cellRows: number;
+  /** Per cell, the paint layer it shows (0..MAX_PAINT_LAYERS - 1). */
+  readonly paint: Uint8Array;
   readonly maxHeight: number;
   /** Per vertex: 1 inside the scene, falling to 0 on its outer border (see `computeEdgeWeights`). */
   edgeWeights: Float32Array;
@@ -60,6 +68,9 @@ export class TerrainField {
     this.columns = this.widthParcels * CELLS_PER_PARCEL + 1;
     this.rows = this.depthParcels * CELLS_PER_PARCEL + 1;
     this.heights = new Float32Array(this.columns * this.rows);
+    this.cellColumns = this.columns - 1;
+    this.cellRows = this.rows - 1;
+    this.paint = new Uint8Array(this.cellColumns * this.cellRows);
     this.maxHeight = sceneHeightLimit(layout.parcels.length);
     this.edgeWeights = this.computeEdgeWeights(edges);
   }
@@ -90,6 +101,18 @@ export class TerrainField {
     };
   }
 
+  cellIndex(cellCol: number, cellRow: number): number {
+    return cellRow * this.cellColumns + cellCol;
+  }
+
+  /** The parcel a cell lies in; cells never straddle a parcel line. */
+  parcelOfCell(cellCol: number, cellRow: number): Coords {
+    return {
+      x: Math.floor(cellCol / CELLS_PER_PARCEL) + this.minOffset.x + this.layout.base.x,
+      y: Math.floor(cellRow / CELLS_PER_PARCEL) + this.minOffset.y + this.layout.base.y,
+    };
+  }
+
   /** The parcels whose area contains a vertex (one, two on an edge, up to four on a corner). */
   parcelsOfVertex(col: number, row: number): Coords[] {
     const result: Coords[] = [];
@@ -111,6 +134,35 @@ export class TerrainField {
       }
     }
     return result;
+  }
+
+  /**
+   * The scene's parcels whose meshes a change to the vertices in a range touches. A
+   * vertex's normal and shade read its neighbours, so the range grows by one vertex.
+   */
+  parcelsAffectedBy(colMin: number, colMax: number, rowMin: number, rowMax: number): Coords[] {
+    const c0 = Math.max(0, colMin - 1);
+    const c1 = Math.min(this.columns - 1, colMax + 1);
+    const r0 = Math.max(0, rowMin - 1);
+    const r1 = Math.min(this.rows - 1, rowMax + 1);
+    const result = new Map<string, Coords>();
+    const parcelCol = (col: number) =>
+      Math.min(this.widthParcels - 1, Math.floor(col / CELLS_PER_PARCEL));
+    const parcelRow = (row: number) =>
+      Math.min(this.depthParcels - 1, Math.floor(row / CELLS_PER_PARCEL));
+    // A vertex on a parcel line also belongs to the parcel before it.
+    const firstCol = Math.max(0, Math.floor((c0 - 1) / CELLS_PER_PARCEL));
+    const firstRow = Math.max(0, Math.floor((r0 - 1) / CELLS_PER_PARCEL));
+    for (let pr = firstRow; pr <= parcelRow(r1); pr++) {
+      for (let pc = firstCol; pc <= parcelCol(c1); pc++) {
+        const parcel = {
+          x: pc + this.minOffset.x + this.layout.base.x,
+          y: pr + this.minOffset.y + this.layout.base.y,
+        };
+        if (this.isOwned(parcel)) result.set(parcelKey(parcel), parcel);
+      }
+    }
+    return [...result.values()];
   }
 
   heightAt(col: number, row: number): number {

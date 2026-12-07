@@ -20,6 +20,7 @@ import type {
   RendererInteraction,
   RendererMetrics,
   RendererSceneRun,
+  RendererToolSurface,
   RendererViewport,
   SpawnPointController,
   SpawnPointTarget,
@@ -81,6 +82,9 @@ export class BevyRenderer implements IRenderer {
   readonly interaction: RendererInteraction;
   readonly audio: RendererAudio;
   readonly activity: RendererActivityTracking;
+  // Editor tools' viewport pieces, attached by `register` once the engine is mounted
+  // (absent in the conformance path, which has no engine).
+  tools?: RendererToolSurface;
 
   // In-memory camera pose. No wasm camera yet; this exists so the pose getters
   // are coherent (setPose → getPose) as the contract requires.

@@ -222,6 +222,11 @@ export interface ForwardEditBridge {
    * re-`new_entity` → no id collision) and replays placeholder/visibility/pickable/
    * animation overrides so they survive the reload. */
   reconcileAfterReload(): void;
+  /** Draw an entity with another model file, or with null its own again, without
+   * touching the scene: an editor tool's live preview. */
+  setGltfOverride(entity: Entity, src: string | null): void;
+  /** Hide entities for an editor tool, on top of the editor's own visibility rules. */
+  setToolHidden(entities: Entity[], hidden: boolean): void;
 }
 
 export function createForwardEditBridge(options: ForwardEditBridgeOptions): ForwardEditBridge {
@@ -398,7 +403,8 @@ export function createForwardEditBridge(options: ForwardEditBridgeOptions): Forw
         | { value?: boolean }
         | null
         | undefined;
-      const hidden = !!hideValue?.value || hiddenCameraAttachments.has(entity);
+      const hidden =
+        !!hideValue?.value || hiddenCameraAttachments.has(entity) || toolHidden.has(entity);
       const runtime = runtimeVisibility.get(entity);
       if (!hidden) runtimeVisibility.delete(entity);
       await ensureInstantiated(entity);
@@ -422,6 +428,20 @@ export function createForwardEditBridge(options: ForwardEditBridgeOptions): Forw
   // model back, colliders included. A Pause changes nothing: the invisible wall
   // stays invisible and keeps blocking the player.
   const GLTF_CONTAINER = 'core::GltfContainer';
+  // An editor tool's preview model per entity (setGltfOverride), and entities it hides.
+  const gltfOverrides = new Map<Entity, string>();
+  const toolHidden = new Set<Entity>();
+  const forwardGltf = (entity: Entity) => {
+    const gltf = context.getForwardableComponent(GLTF_CONTAINER) as {
+      getOrNull?: (e: Entity) => unknown;
+    } | null;
+    const current = gltf?.getOrNull?.(entity);
+    if (current == null && !gltfOverrides.has(entity)) return;
+    enqueue(entity, async () => {
+      await ensureInstantiated(entity);
+      await forwardSet(entity, 'GltfContainer', current ?? {});
+    });
+  };
   // Whether the engine may hold placeholder GLTFs that the next Play must swap out.
   let placeholdersShown = false;
   const shownPlaceholderSrc = (entity: Entity, stopped = isStopped()): string | null => {
@@ -903,7 +923,9 @@ export function createForwardEditBridge(options: ForwardEditBridgeOptions): Forw
       // it (matching Babylon, where every visible mesh is pickable). CL_POINTER is
       // bit 1; OR it into visibleMeshesCollisionMask. Editor-only — the CRDT keeps
       // the authored mask, so preview/live collision is unchanged.
-      const g = (current ?? {}) as { visibleMeshesCollisionMask?: number; src?: string };
+      const authored = (current ?? {}) as { visibleMeshesCollisionMask?: number; src?: string };
+      const override = gltfOverrides.get(entity);
+      const g = override === undefined ? authored : { ...authored, src: override };
       payload = {
         ...g,
         visibleMeshesCollisionMask: (g.visibleMeshesCollisionMask ?? 0) | CL_POINTER,
@@ -1087,6 +1109,7 @@ export function createForwardEditBridge(options: ForwardEditBridgeOptions): Forw
       instantiated.add(entity);
     }
     reconcileEditorOverridesOnArm();
+    for (const entity of gltfOverrides.keys()) forwardGltf(entity);
   };
 
   return {
@@ -1112,5 +1135,22 @@ export function createForwardEditBridge(options: ForwardEditBridgeOptions): Forw
       reloadStartSerial = lightingEditSerial;
     },
     reconcileAfterReload,
+    setGltfOverride: (entity, src) => {
+      if (src === null) {
+        if (!gltfOverrides.delete(entity)) return;
+      } else {
+        if (gltfOverrides.get(entity) === src) return;
+        gltfOverrides.set(entity, src);
+      }
+      forwardGltf(entity);
+    },
+    setToolHidden: (entities, hidden) => {
+      for (const entity of entities) {
+        if (toolHidden.has(entity) === hidden) continue;
+        if (hidden) toolHidden.add(entity);
+        else toolHidden.delete(entity);
+        forwardEditorVisibility(entity);
+      }
+    },
   };
 }

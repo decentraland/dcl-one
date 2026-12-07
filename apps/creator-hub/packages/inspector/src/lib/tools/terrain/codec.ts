@@ -1,38 +1,61 @@
 import type { Coords, EdgeSettings, TerrainField } from './field';
-import { CELL_SIZE, CELLS_PER_PARCEL, DEFAULT_EDGES, VERTICES_PER_PARCEL } from './field';
+import { STARTER_LAYERS } from './layers';
+import { CHUNK_DIR, SOURCE_DIR, TEXTURE_DIR } from './paths';
+import {
+  CELL_SIZE,
+  CELLS_PER_PARCEL,
+  DEFAULT_EDGES,
+  MAX_PAINT_LAYERS,
+  VERTICES_PER_PARCEL,
+} from './field';
 
 /**
  * The terrain's files in the scene folder:
  *  - `assets/terrain/terrain.json`: the settings (`TerrainSettings`).
  *  - `assets/terrain/src/<x>_<y>.bin`: one parcel's heights and paint (`encodeParcel`).
  *  - `assets/terrain/chunks/<x>_<y>.<hash>.glb`: the model baked from them.
+ *  - `assets/terrain/chunks/textures/<id>.<ext>`: the paint layers' tiled textures. They sit
+ *    beside the chunks so a model names them without `..`, which older Bevy builds can't
+ *    resolve.
  *
  * Settings live in a file rather than an `inspector::` component because the data-layer
  * host bundled in older `sdk-commands` (the Bevy viewport's) keeps only the components it
  * knows when it saves the composite, and would drop a new one.
  */
 
-export const TERRAIN_DIR = 'assets/terrain';
-export const SETTINGS_PATH = `${TERRAIN_DIR}/terrain.json`;
-export const SOURCE_DIR = `${TERRAIN_DIR}/src`;
-export const CHUNK_DIR = `${TERRAIN_DIR}/chunks`;
+export { TERRAIN_DIR, SETTINGS_PATH, SOURCE_DIR, CHUNK_DIR, TEXTURE_DIR } from './paths';
+
+export type PaintLayer = {
+  id: string;
+  name: string;
+  /** Scene path of the layer's tiled texture, under `TEXTURE_DIR`. */
+  texture: string;
+};
 
 export type TerrainSettings = {
   version: 1;
   edges: EdgeSettings;
-  /** Linear RGBA of the ground material until paint layers arrive. */
-  color: [number, number, number, number];
+  /** One to `MAX_PAINT_LAYERS` layers; a cell's paint byte indexes this list. */
+  layers: PaintLayer[];
 };
 
 export const DEFAULT_SETTINGS: TerrainSettings = {
   version: 1,
   edges: DEFAULT_EDGES,
-  color: [0.29, 0.38, 0.2, 1],
+  layers: STARTER_LAYERS.map(({ id, name, texture }) => ({ id, name, texture })),
 };
+
+const LAYER_ID = /^[a-z0-9][a-z0-9_-]*$/;
+const TEXTURE_PATH = new RegExp(`^${TEXTURE_DIR}/[a-z0-9][a-z0-9_-]*\\.(png|jpg)$`);
+
+/** A layer's texture as its models name it: relative to the chunk folder. */
+export const textureUri = (texturePath: string) => texturePath.slice(CHUNK_DIR.length + 1);
 
 const MAGIC = 0x544c4344; // "DCLT", little-endian
 const FORMAT_VERSION = 1;
 const HEIGHT_SCALE = 0.01;
+/** The scale as the file stores it (a float32), so rounding and decoding give equal values. */
+const STORED_SCALE = Math.fround(HEIGHT_SCALE);
 const HEADER_BYTES = 16;
 const HEIGHT_BYTES = VERTICES_PER_PARCEL * VERTICES_PER_PARCEL * 2;
 const PAINT_BYTES = CELLS_PER_PARCEL * CELLS_PER_PARCEL;
@@ -47,6 +70,28 @@ const CHUNK_PATTERN = /^assets\/terrain\/chunks\/(-?\d+)_(-?\d+)\.[0-9a-f]{8}\.g
 export function parcelOfChunkPath(path: string): Coords | null {
   const match = CHUNK_PATTERN.exec(path);
   return match ? { x: Number(match[1]), y: Number(match[2]) } : null;
+}
+
+/**
+ * A height rounded to the 1 cm step a parcel file keeps, exactly as decoding gives it back.
+ * Rounding before baking keeps a baked model equal to the one a reload would bake.
+ */
+export function quantizeHeight(height: number, maxHeight: number): number {
+  const steps = Math.min(0xffff, Math.max(0, Math.round(height / HEIGHT_SCALE)));
+  return Math.min(maxHeight, steps * STORED_SCALE);
+}
+
+/** Round every height of the given parcels to what their files will hold. */
+export function quantizeParcels(field: TerrainField, parcels: Coords[]): void {
+  for (const parcel of parcels) {
+    const { col, row } = field.parcelOrigin(parcel);
+    for (let j = 0; j < VERTICES_PER_PARCEL; j++) {
+      for (let i = 0; i < VERTICES_PER_PARCEL; i++) {
+        const index = field.index(col + i, row + j);
+        field.heights[index] = quantizeHeight(field.heights[index], field.maxHeight);
+      }
+    }
+  }
 }
 
 /** A parcel's heights (1 cm steps) and paint layers as a little-endian binary file. */
@@ -66,7 +111,12 @@ export function encodeParcel(field: TerrainField, parcel: Coords): Uint8Array {
       dv.setUint16(HEADER_BYTES + (j * VERTICES_PER_PARCEL + i) * 2, quantized, true);
     }
   }
-  // Paint bytes stay 0 (the first layer) until painting lands.
+  for (let j = 0; j < CELLS_PER_PARCEL; j++) {
+    for (let i = 0; i < CELLS_PER_PARCEL; i++) {
+      bytes[HEADER_BYTES + HEIGHT_BYTES + j * CELLS_PER_PARCEL + i] =
+        field.paint[field.cellIndex(col + i, row + j)];
+    }
+  }
   return bytes;
 }
 
@@ -79,12 +129,19 @@ export function decodeParcelInto(field: TerrainField, parcel: Coords, bytes: Uin
   if (version !== FORMAT_VERSION) throw new Error(`Unsupported terrain parcel version ${version}`);
   if (dv.getUint16(6, true) !== VERTICES_PER_PARCEL)
     throw new Error('Unsupported terrain grid size');
-  const scale = dv.getFloat32(12, true);
+  if (dv.getFloat32(12, true) !== STORED_SCALE) throw new Error('Unsupported terrain height step');
   const { col, row } = field.parcelOrigin(parcel);
   for (let j = 0; j < VERTICES_PER_PARCEL; j++) {
     for (let i = 0; i < VERTICES_PER_PARCEL; i++) {
-      const h = dv.getUint16(HEADER_BYTES + (j * VERTICES_PER_PARCEL + i) * 2, true) * scale;
+      const h = dv.getUint16(HEADER_BYTES + (j * VERTICES_PER_PARCEL + i) * 2, true) * STORED_SCALE;
       field.heights[field.index(col + i, row + j)] = Math.min(field.maxHeight, h);
+    }
+  }
+  for (let j = 0; j < CELLS_PER_PARCEL; j++) {
+    for (let i = 0; i < CELLS_PER_PARCEL; i++) {
+      const layer = bytes[HEADER_BYTES + HEIGHT_BYTES + j * CELLS_PER_PARCEL + i];
+      // A layer this version doesn't know shows as the first.
+      field.paint[field.cellIndex(col + i, row + j)] = layer < MAX_PAINT_LAYERS ? layer : 0;
     }
   }
 }
@@ -102,12 +159,23 @@ export function decodeSettings(bytes: Uint8Array | null): TerrainSettings {
     const falloff = Number.isFinite(raw?.edges?.falloff)
       ? Math.max(0, raw.edges.falloff)
       : DEFAULT_EDGES.falloff;
-    const color =
-      Array.isArray(raw?.color) && raw.color.length === 4 && raw.color.every(Number.isFinite)
-        ? (raw.color as TerrainSettings['color'])
-        : DEFAULT_SETTINGS.color;
-    return { version: 1, edges: { lock, falloff }, color };
+    return { version: 1, edges: { lock, falloff }, layers: decodeLayers(raw?.layers) };
   } catch {
     return DEFAULT_SETTINGS;
   }
+}
+
+function decodeLayers(raw: unknown): PaintLayer[] {
+  if (!Array.isArray(raw) || raw.length === 0 || raw.length > MAX_PAINT_LAYERS) {
+    return DEFAULT_SETTINGS.layers;
+  }
+  const layers: PaintLayer[] = [];
+  for (const item of raw) {
+    const { id, name, texture } = (item ?? {}) as Record<string, unknown>;
+    if (typeof id !== 'string' || !LAYER_ID.test(id)) return DEFAULT_SETTINGS.layers;
+    if (typeof texture !== 'string' || !TEXTURE_PATH.test(texture)) return DEFAULT_SETTINGS.layers;
+    if (layers.some(l => l.id === id)) return DEFAULT_SETTINGS.layers;
+    layers.push({ id, name: typeof name === 'string' ? name : id, texture });
+  }
+  return layers;
 }

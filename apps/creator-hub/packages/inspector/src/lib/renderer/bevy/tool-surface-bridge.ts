@@ -1,0 +1,199 @@
+import type { Entity } from '@dcl/ecs';
+
+import { EDITOR_BUS_CHANNEL } from '@dcl/inspector-bevy-protocol';
+import type { BusEnvelope, PageToScene, ToolOverlayLine } from '@dcl/inspector-bevy-protocol';
+import type { RendererToolSurface, ToolPointerEvent, Unsubscribe } from '../types';
+
+/**
+ * Bevy's {@link RendererToolSurface}. The engine runs in an iframe and a scene there can
+ * draw only primitives and model files, so the pieces split three ways:
+ *  - pointer rays and lines: the editor agent (`agents/bevy/src/tool.ts`) streams the ray
+ *    under the pointer and draws polylines as thin boxes, over the editor bus;
+ *  - preview models and hiding: editor-only engine writes through the forward bridge;
+ *  - raw preview meshes: not drawable, so `preview` is `model` and a tool writes model
+ *    files instead (`setPreviewMesh` does nothing).
+ * Buttons, modifiers and `pointerleave` come from the DOM (the engine iframe is
+ * same-origin): a button release the engine missed would leave a stroke running.
+ */
+
+interface Channel {
+  postMessage(msg: unknown): void;
+  onmessage: ((ev: { data: unknown }) => void) | null;
+  close(): void;
+}
+
+export interface BevyToolSurfaceOptions {
+  /** The forward bridge's editor-only writes; a getter, since an engine reboot replaces it. */
+  forward: () => {
+    setGltfOverride(entity: Entity, src: string | null): void;
+    setToolHidden(entities: Entity[], hidden: boolean): void;
+  } | null;
+  /** Live modifier keys (the agent cannot read them). */
+  modifiers: () => { shift: boolean; ctrl: boolean; alt: boolean };
+  /** The engine iframe, for `pointerleave`. */
+  iframe?: Pick<HTMLElement, 'addEventListener' | 'removeEventListener'>;
+  /** The engine's window, for its button presses (`retarget` after a reboot). */
+  engineWindow?: Pick<Window, 'addEventListener' | 'removeEventListener'>;
+  /** The host's window: a release outside the viewport still ends a stroke. */
+  hostWindow?: Pick<Window, 'addEventListener' | 'removeEventListener'>;
+  /** Test seam: the channel to use. Defaults to a real BroadcastChannel. */
+  channel?: Channel;
+}
+
+export type BevyToolSurface = RendererToolSurface & {
+  /** Re-send the pointer mode and overlays to a (re)booted agent. */
+  resend(): void;
+  /** Listen to a rebooted engine's window. */
+  retarget(engineWindow: Pick<Window, 'addEventListener' | 'removeEventListener'>): void;
+  disconnect(): void;
+};
+
+export function createBevyToolSurface(options: BevyToolSurfaceOptions): BevyToolSurface {
+  const channel =
+    options.channel ?? (new BroadcastChannel(EDITOR_BUS_CHANNEL) as unknown as Channel);
+  const listeners = new Set<(event: ToolPointerEvent) => void>();
+  const overlays = new Map<string, ToolOverlayLine[]>();
+  const previewModels = new Map<Entity, string>();
+  const hidden = new Set<Entity>();
+  let capture = false;
+  /** The latest ray the agent reported; a button event carries it. */
+  let ray: ToolPointerEvent['ray'] | null = null;
+  /** Buttons pressed over the viewport, so a release elsewhere still reaches the tool. */
+  const pressed = new Set<number>();
+
+  const post = (msg: PageToScene) => {
+    const envelope: BusEnvelope = { to: 'scene', msg };
+    channel.postMessage(envelope);
+  };
+  const postPointerMode = () =>
+    post({ kind: 'set-tool-pointer', capture, stream: listeners.size > 0 });
+
+  const emit = (event: ToolPointerEvent) => {
+    for (const listener of listeners) listener(event);
+  };
+
+  channel.onmessage = ({ data }) => {
+    const env = data as Partial<BusEnvelope> | null;
+    if (!env || env.to !== 'page' || !env.msg) return;
+    const msg = env.msg;
+    if (msg.kind !== 'tool-ray') return;
+    ray = { origin: { ...msg.origin }, direction: { ...msg.direction } };
+    emit({ phase: 'move', ray, button: -1, modifiers: options.modifiers() });
+  };
+
+  const NO_RAY: ToolPointerEvent['ray'] = {
+    origin: { x: 0, y: 0, z: 0 },
+    direction: { x: 0, y: -1, z: 0 },
+  };
+  const onDown = (event: Event) => {
+    const { button } = event as MouseEvent;
+    if (listeners.size === 0 || !ray) return;
+    pressed.add(button);
+    emit({ phase: 'down', ray, button, modifiers: options.modifiers() });
+  };
+  const onUp = (event: Event) => {
+    const { button } = event as MouseEvent;
+    if (!pressed.delete(button)) return;
+    emit({ phase: 'up', ray: ray ?? NO_RAY, button, modifiers: options.modifiers() });
+  };
+  const onCancel = () => {
+    for (const button of [...pressed]) onUp({ button } as unknown as Event);
+  };
+  const onLeave = () => {
+    ray = null;
+    emit({ phase: 'leave', ray: NO_RAY, button: -1, modifiers: options.modifiers() });
+  };
+
+  let engineWindow = options.engineWindow;
+  const listenEngine = (on: boolean) => {
+    const method = on ? 'addEventListener' : 'removeEventListener';
+    engineWindow?.[method]('pointerdown', onDown, true);
+    engineWindow?.[method]('pointerup', onUp, true);
+    engineWindow?.[method]('pointercancel', onCancel, true);
+    engineWindow?.[method]('blur', onCancel);
+  };
+  listenEngine(true);
+  options.hostWindow?.addEventListener('pointerup', onUp, true);
+  options.iframe?.addEventListener('pointerleave', onLeave);
+
+  return {
+    preview: 'model',
+    capturePointer(on) {
+      capture = on;
+      postPointerMode();
+    },
+    onPointer(cb): Unsubscribe {
+      listeners.add(cb);
+      if (listeners.size === 1) postPointerMode();
+      return () => {
+        if (listeners.delete(cb) && listeners.size === 0) postPointerMode();
+      };
+    },
+    setOverlay(id, shapes) {
+      const lines: ToolOverlayLine[] = (shapes ?? []).map(shape => {
+        if (shape.kind === 'polyline') {
+          return {
+            points: shape.points.map(p => ({ x: p.x, y: p.y, z: p.z })),
+            color: shape.color,
+          };
+        }
+        const points = [];
+        const segments = 48;
+        for (let i = 0; i <= segments; i++) {
+          const angle = (i / segments) * Math.PI * 2;
+          points.push({
+            x: shape.center.x + Math.cos(angle) * shape.radius,
+            y: shape.center.y,
+            z: shape.center.z + Math.sin(angle) * shape.radius,
+          });
+        }
+        return { points, color: shape.color };
+      });
+      if (lines.length === 0) {
+        if (!overlays.delete(id)) return;
+      } else {
+        overlays.set(id, lines);
+      }
+      post({ kind: 'set-tool-overlay', id, lines });
+    },
+    setPreviewMesh() {},
+    setPreviewModel(entity, src) {
+      if (src === null) previewModels.delete(entity);
+      else previewModels.set(entity, src);
+      options.forward()?.setGltfOverride(entity, src);
+    },
+    setEntitiesHidden(entities, hide) {
+      for (const entity of entities) {
+        if (hide) hidden.add(entity);
+        else hidden.delete(entity);
+      }
+      options.forward()?.setToolHidden(entities, hide);
+    },
+    retarget(next) {
+      listenEngine(false);
+      engineWindow = next;
+      listenEngine(true);
+      pressed.clear();
+      ray = null;
+    },
+    resend() {
+      postPointerMode();
+      for (const [id, lines] of overlays) post({ kind: 'set-tool-overlay', id, lines });
+      const forward = options.forward();
+      for (const [entity, src] of previewModels) forward?.setGltfOverride(entity, src);
+      forward?.setToolHidden([...hidden], true);
+    },
+    disconnect() {
+      capture = false;
+      listeners.clear();
+      postPointerMode();
+      for (const id of overlays.keys()) post({ kind: 'set-tool-overlay', id, lines: [] });
+      overlays.clear();
+      options.iframe?.removeEventListener('pointerleave', onLeave);
+      options.hostWindow?.removeEventListener('pointerup', onUp, true);
+      listenEngine(false);
+      channel.onmessage = null;
+      channel.close();
+    },
+  };
+}

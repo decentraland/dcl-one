@@ -118,7 +118,46 @@ describe('createToolContext', () => {
       })),
       importAsset: vi.fn(async () => ({})),
       removeFiles: vi.fn(async () => ({})),
+      discardFiles: vi.fn(async () => ({})),
+      saveFile: vi.fn(async () => ({})),
     };
+  });
+
+  describe('when a tool writes files outside the undo history', () => {
+    it('should save them without an undo step', async () => {
+      const ctx = build();
+      await ctx.files.writeUntracked({ 'assets/test/p.glb': new Uint8Array([7]) });
+      expect(dataLayer.saveFile).toHaveBeenCalledWith({
+        path: 'assets/test/p.glb',
+        content: new Uint8Array([7]),
+      });
+      expect(dataLayer.importAsset).not.toHaveBeenCalled();
+    });
+
+    it('should refuse a path outside the manifest', async () => {
+      const ctx = build();
+      await expect(
+        ctx.files.writeUntracked({ 'assets/other/p.glb': new Uint8Array([7]) }),
+      ).rejects.toThrow();
+      expect(dataLayer.saveFile).not.toHaveBeenCalled();
+    });
+
+    it('should delete its own files on every host and leave others to the housekeeping delete', async () => {
+      const ctx = build();
+      await ctx.files.writeUntracked({ 'assets/test/p.glb': new Uint8Array([7]) });
+      await ctx.files.removeUntracked(['assets/test/p.glb', 'assets/test/old.glb']);
+      expect(dataLayer.discardFiles).toHaveBeenCalledWith({ filePaths: ['assets/test/p.glb'] });
+      expect(dataLayer.removeFiles).toHaveBeenCalledWith({ filePaths: ['assets/test/old.glb'] });
+    });
+
+    it('should not discard a file a commit has since put in the undo history', async () => {
+      const ctx = build();
+      await ctx.files.writeUntracked({ 'assets/test/p.glb': new Uint8Array([7]) });
+      await ctx.commit({ files: { 'assets/test/p.glb': new Uint8Array([7]) } });
+      await ctx.files.removeUntracked(['assets/test/p.glb']);
+      expect(dataLayer.discardFiles).not.toHaveBeenCalled();
+      expect(dataLayer.removeFiles).toHaveBeenCalledWith({ filePaths: ['assets/test/p.glb'] });
+    });
   });
 
   it('reads the layout and files, null for a missing file', async () => {

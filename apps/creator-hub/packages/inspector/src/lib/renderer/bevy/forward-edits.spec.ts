@@ -1649,6 +1649,112 @@ describe('createForwardEditBridge', () => {
     });
   });
 
+  describe('when an editor tool shows a preview model (setGltfOverride)', () => {
+    const settle = () => new Promise(r => setTimeout(r, 0));
+    const gltfWrites = (entity: number) =>
+      sent
+        .filter(
+          s =>
+            s.cmd === 'set_component' &&
+            s.args[0] === String(entity) &&
+            s.args[1] === 'GltfContainer',
+        )
+        .map(s => JSON.parse(s.args[2]));
+
+    it('should draw the preview file with the authored settings and leave the scene alone', async () => {
+      const GltfContainer = components.GltfContainer(ctx.engine);
+      const entity = ctx.engine.addEntity();
+      GltfContainer.create(entity, {
+        src: 'assets/terrain/0_0.a.glb',
+        visibleMeshesCollisionMask: 2,
+      });
+      await ctx.engine.update(1);
+      await settle();
+
+      bridge.setGltfOverride(entity, 'assets/terrain/0_0.b.glb');
+      await settle();
+
+      const last = gltfWrites(entity).at(-1);
+      expect(last.src).toBe('assets/terrain/0_0.b.glb');
+      expect(last.visibleMeshesCollisionMask & 2).toBe(2);
+      expect(GltfContainer.get(entity).src).toBe('assets/terrain/0_0.a.glb');
+    });
+
+    it('should keep the preview when the authored model is written meanwhile', async () => {
+      const GltfContainer = components.GltfContainer(ctx.engine);
+      const entity = ctx.engine.addEntity();
+      GltfContainer.create(entity, { src: 'a.glb' });
+      await ctx.engine.update(1);
+      bridge.setGltfOverride(entity, 'preview.glb');
+      GltfContainer.getMutable(entity).src = 'c.glb';
+      await ctx.engine.update(1);
+      await settle();
+
+      expect(gltfWrites(entity).at(-1).src).toBe('preview.glb');
+    });
+
+    it('should draw the authored model again when the preview is reset', async () => {
+      const GltfContainer = components.GltfContainer(ctx.engine);
+      const entity = ctx.engine.addEntity();
+      GltfContainer.create(entity, { src: 'a.glb' });
+      await ctx.engine.update(1);
+      bridge.setGltfOverride(entity, 'preview.glb');
+      await settle();
+      bridge.setGltfOverride(entity, null);
+      await settle();
+
+      expect(gltfWrites(entity).at(-1).src).toBe('a.glb');
+    });
+
+    it('should send nothing for a reset with no preview shown', async () => {
+      const entity = ctx.engine.addEntity();
+      sent = [];
+      bridge.setGltfOverride(entity, null);
+      await settle();
+      expect(sent).toEqual([]);
+    });
+  });
+
+  describe('when an editor tool hides entities (setToolHidden)', () => {
+    const settle = () => new Promise(r => setTimeout(r, 0));
+    const visibility = (entity: number) =>
+      sent
+        .filter(
+          s =>
+            s.cmd === 'set_component' &&
+            s.args[0] === String(entity) &&
+            s.args[1] === 'VisibilityComponent',
+        )
+        .map(s => JSON.parse(s.args[2]).visible);
+
+    it('should hide them and show them again', async () => {
+      const entity = ctx.engine.addEntity();
+      bridge.setToolHidden([entity], true);
+      await settle();
+      bridge.setToolHidden([entity], false);
+      await settle();
+      expect(visibility(entity)).toEqual([false, true]);
+    });
+
+    it('should keep an editor-hidden entity hidden when the tool shows it', async () => {
+      const entity = ctx.engine.addEntity();
+      ctx.editorComponents.Hide.create(entity, { value: true });
+      await ctx.engine.update(1);
+      await settle();
+      bridge.setToolHidden([entity], true);
+      bridge.setToolHidden([entity], false);
+      await settle();
+      expect(visibility(entity).at(-1)).toBe(false);
+    });
+
+    it('should send nothing when the state does not change', async () => {
+      const entity = ctx.engine.addEntity();
+      bridge.setToolHidden([entity], false);
+      await settle();
+      expect(visibility(entity)).toEqual([]);
+    });
+  });
+
   describe('when a console command fails', () => {
     it('should report via onError and not throw into the change loop', async () => {
       const errors: string[] = [];

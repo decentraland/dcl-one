@@ -13,6 +13,7 @@ const BRUSHES: { kind: BrushKind; label: string; hint: string }[] = [
   { kind: 'lower', label: 'Lower', hint: 'Dig the ground under the brush' },
   { kind: 'smooth', label: 'Smooth', hint: 'Even out bumps' },
   { kind: 'flatten', label: 'Flatten', hint: 'Level to the height where the stroke starts' },
+  { kind: 'paint', label: 'Paint', hint: 'Cover the ground under the brush with a layer' },
 ];
 
 const numberOf = (e: { target: unknown }) => Number((e.target as HTMLInputElement).value);
@@ -26,6 +27,23 @@ const TerrainPanel: React.FC<Props> = ({ state, perform }) => {
 
   if (state.status === 'loading') {
     return <div className={styles.root}>Loading terrain…</div>;
+  }
+
+  if (state.status === 'error') {
+    return (
+      <div className={styles.root}>
+        <h2 className={styles.title}>Terrain</h2>
+        <p className={styles.error}>The terrain could not be loaded: {state.error}</p>
+        <Button
+          variant="secondary"
+          size="sm"
+          disabled={busy}
+          onClick={() => void perform({ type: 'reload' })}
+        >
+          Try again
+        </Button>
+      </div>
+    );
   }
 
   if (state.status === 'empty') {
@@ -59,6 +77,7 @@ const TerrainPanel: React.FC<Props> = ({ state, perform }) => {
   }
 
   const overBudget = state.triangles > state.triangleBudget;
+  const painting = state.brush.kind === 'paint';
 
   return (
     <div className={styles.root}>
@@ -82,95 +101,130 @@ const TerrainPanel: React.FC<Props> = ({ state, perform }) => {
         </div>
       )}
 
-      <section className={styles.section}>
-        <span className={styles.label}>Brush</span>
-        <div
-          className={styles.brushes}
-          role="radiogroup"
-          aria-label="Brush"
-        >
-          {BRUSHES.map(brush => (
-            <button
-              key={brush.kind}
-              type="button"
-              role="radio"
-              aria-checked={state.brush.kind === brush.kind}
-              title={brush.hint}
-              className={styles.brush}
-              onClick={() => void perform({ type: 'setBrush', brush: { kind: brush.kind } })}
+      {state.canSculpt && (
+        <>
+          <section className={styles.section}>
+            <span className={styles.label}>Brush</span>
+            <div
+              className={styles.brushes}
+              role="radiogroup"
+              aria-label="Brush"
             >
-              {brush.label}
-            </button>
-          ))}
-        </div>
-        <RangeField
-          label="Size (m)"
-          min={0.5}
-          max={16}
-          step={0.5}
-          value={state.brush.radius}
-          onChange={e => void perform({ type: 'setBrush', brush: { radius: numberOf(e) } })}
-        />
-        <RangeField
-          label="Strength"
-          min={0.05}
-          max={1}
-          step={0.05}
-          value={state.brush.strength}
-          onChange={e => void perform({ type: 'setBrush', brush: { strength: numberOf(e) } })}
-        />
-        <p className={styles.hint}>
-          Drag with the left mouse button to sculpt. Right or middle drag moves the camera. Esc
-          leaves the tool.
-        </p>
-      </section>
+              {BRUSHES.map(brush => (
+                <button
+                  key={brush.kind}
+                  type="button"
+                  role="radio"
+                  aria-checked={state.brush.kind === brush.kind}
+                  title={brush.hint}
+                  className={styles.brush}
+                  onClick={() => void perform({ type: 'setBrush', brush: { kind: brush.kind } })}
+                >
+                  {brush.label}
+                </button>
+              ))}
+            </div>
+            <RangeField
+              label="Size (m)"
+              min={0.5}
+              max={16}
+              step={0.5}
+              value={state.brush.radius}
+              onChange={e => void perform({ type: 'setBrush', brush: { radius: numberOf(e) } })}
+            />
+            {painting ? (
+              <div
+                className={styles.layers}
+                role="radiogroup"
+                aria-label="Paint layer"
+              >
+                {state.layers.map((layer, index) => (
+                  <button
+                    key={layer.id}
+                    type="button"
+                    role="radio"
+                    aria-checked={state.brush.layer === index}
+                    className={styles.layer}
+                    onClick={() => void perform({ type: 'setBrush', brush: { layer: index } })}
+                  >
+                    <span
+                      className={styles.swatch}
+                      style={{ backgroundImage: layer.url ? `url("${layer.url}")` : undefined }}
+                    />
+                    {layer.name}
+                  </button>
+                ))}
+              </div>
+            ) : (
+              <RangeField
+                label="Strength"
+                min={0.05}
+                max={1}
+                step={0.05}
+                value={state.brush.strength}
+                onChange={e => void perform({ type: 'setBrush', brush: { strength: numberOf(e) } })}
+              />
+            )}
+            <p className={styles.hint}>
+              Drag with the left mouse button to {painting ? 'paint' : 'sculpt'}. Right or middle
+              drag moves the camera. Esc leaves the tool.
+            </p>
+          </section>
 
-      <section className={styles.section}>
-        <span className={styles.label}>Scene edges</span>
-        <CheckboxField
-          label="Keep the scene's outer edge at ground level"
-          checked={state.edges.lock}
-          disabled={busy}
-          onChange={e =>
-            void perform({ type: 'setEdges', edges: { ...state.edges, lock: e.target.checked } })
-          }
-        />
-        {state.edges.lock && (
-          <RangeField
-            label="Edge slope width (m)"
-            min={0}
-            max={8}
-            step={0.5}
-            value={state.edges.falloff}
-            disabled={busy}
-            onChange={e =>
-              void perform({ type: 'setEdges', edges: { ...state.edges, falloff: numberOf(e) } })
-            }
-          />
-        )}
-      </section>
+          <section className={styles.section}>
+            <span className={styles.label}>Scene edges</span>
+            <CheckboxField
+              label="Keep the scene's outer edge at ground level"
+              checked={state.edges.lock}
+              disabled={busy}
+              onChange={e =>
+                void perform({
+                  type: 'setEdges',
+                  edges: { ...state.edges, lock: e.target.checked },
+                })
+              }
+            />
+            {state.edges.lock && (
+              <RangeField
+                label="Edge slope width (m)"
+                min={0}
+                max={8}
+                step={0.5}
+                value={state.edges.falloff}
+                disabled={busy}
+                onChange={e =>
+                  void perform({
+                    type: 'setEdges',
+                    edges: { ...state.edges, falloff: numberOf(e) },
+                  })
+                }
+              />
+            )}
+          </section>
 
-      <section className={styles.section}>
-        <span className={styles.label}>Fill</span>
-        <div className={styles.row}>
-          <RangeField
-            label="Height (m)"
-            min={0}
-            max={Math.max(1, Math.floor(state.maxHeight))}
-            step={0.5}
-            value={fill}
-            onChange={e => setFill(numberOf(e))}
-          />
-          <Button
-            variant="secondary"
-            size="sm"
-            disabled={busy || !state.canSculpt}
-            onClick={() => void perform({ type: 'fill', height: fill })}
-          >
-            Fill
-          </Button>
-        </div>
-      </section>
+          <section className={styles.section}>
+            <span className={styles.label}>Fill</span>
+            <div className={styles.row}>
+              <RangeField
+                label="Height (m)"
+                min={0}
+                max={Math.max(1, Math.floor(state.maxHeight))}
+                step={0.5}
+                value={fill}
+                onChange={e => setFill(numberOf(e))}
+              />
+              <Button
+                variant="secondary"
+                size="sm"
+                disabled={busy}
+                onClick={() => void perform({ type: 'fill', height: fill })}
+              >
+                Fill
+              </Button>
+            </div>
+          </section>
+        </>
+      )}
 
       <section className={styles.section}>
         <span className={styles.label}>Limits</span>

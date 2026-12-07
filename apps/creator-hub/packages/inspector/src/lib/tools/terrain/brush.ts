@@ -1,7 +1,7 @@
 import type { Coords, TerrainField } from './field';
 import { CELL_SIZE, parcelKey } from './field';
 
-export type BrushKind = 'raise' | 'lower' | 'smooth' | 'flatten';
+export type BrushKind = 'raise' | 'lower' | 'smooth' | 'flatten' | 'paint';
 
 export type Brush = {
   kind: BrushKind;
@@ -51,7 +51,10 @@ export function applyBrush(
 
   // Smoothing reads the heights before this step, so the result doesn't depend on loop order.
   const before = brush.kind === 'smooth' ? heights.slice() : heights;
-  const changed = new Map<string, Coords>();
+  let changedColMin = Infinity;
+  let changedColMax = -Infinity;
+  let changedRowMin = Infinity;
+  let changedRowMax = -Infinity;
 
   for (let row = rowMin; row <= rowMax; row++) {
     for (let col = colMin; col <= colMax; col++) {
@@ -83,16 +86,20 @@ export function applyBrush(
           next = h + (target - h) * Math.min(1, BLEND_SPEED * amount * dt);
           break;
         }
+        case 'paint':
+          break;
       }
       next = Math.min(maxHeight, Math.max(0, next));
       if (next === h) continue;
       heights[i] = next;
-      for (const parcel of field.parcelsOfVertex(col, row)) {
-        if (field.isOwned(parcel)) changed.set(parcelKey(parcel), parcel);
-      }
+      changedColMin = Math.min(changedColMin, col);
+      changedColMax = Math.max(changedColMax, col);
+      changedRowMin = Math.min(changedRowMin, row);
+      changedRowMax = Math.max(changedRowMax, row);
     }
   }
-  return [...changed.values()];
+  if (changedColMin > changedColMax) return [];
+  return field.parcelsAffectedBy(changedColMin, changedColMax, changedRowMin, changedRowMax);
 }
 
 function neighbourAverage(field: TerrainField, heights: Float32Array, col: number, row: number) {
@@ -120,4 +127,37 @@ export function fillHeight(field: TerrainField, height: number): Coords[] {
     field.heights[i] = clamped * field.edgeWeights[i];
   }
   return field.layout.parcels;
+}
+
+/**
+ * Paint every cell of the scene whose centre lies within the brush with `layer`. Painting
+ * moves no vertex, so only the parcels holding a changed cell need a new model.
+ */
+export function applyPaint(
+  field: TerrainField,
+  center: { x: number; z: number },
+  radius: number,
+  layer: number,
+): Coords[] {
+  const changed = new Map<string, Coords>();
+  const reach = (value: number, origin: number, limit: number, round: (n: number) => number) =>
+    Math.min(limit - 1, Math.max(0, round((value - origin) / CELL_SIZE - 0.5)));
+  const colMin = reach(center.x - radius, field.xOf(0), field.cellColumns, Math.floor);
+  const colMax = reach(center.x + radius, field.xOf(0), field.cellColumns, Math.ceil);
+  const rowMin = reach(center.z - radius, field.zOf(0), field.cellRows, Math.floor);
+  const rowMax = reach(center.z + radius, field.zOf(0), field.cellRows, Math.ceil);
+  for (let row = rowMin; row <= rowMax; row++) {
+    for (let col = colMin; col <= colMax; col++) {
+      const x = field.xOf(col) + CELL_SIZE / 2;
+      const z = field.zOf(row) + CELL_SIZE / 2;
+      if (Math.hypot(x - center.x, z - center.z) > radius) continue;
+      const parcel = field.parcelOfCell(col, row);
+      if (!field.isOwned(parcel)) continue;
+      const i = field.cellIndex(col, row);
+      if (field.paint[i] === layer) continue;
+      field.paint[i] = layer;
+      changed.set(parcelKey(parcel), parcel);
+    }
+  }
+  return [...changed.values()];
 }

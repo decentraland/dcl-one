@@ -26,6 +26,16 @@ export function isToolPointerCaptured(): boolean {
 
 const RING_SEGMENTS = 64;
 
+function concat(arrays: Uint32Array[]): Uint32Array {
+  const out = new Uint32Array(arrays.reduce((n, a) => n + a.length, 0));
+  let offset = 0;
+  for (const a of arrays) {
+    out.set(a, offset);
+    offset += a.length;
+  }
+  return out;
+}
+
 export function createBabylonToolSurface(
   context: SceneContext,
   getCamera: () => BABYLON.Camera,
@@ -34,7 +44,6 @@ export function createBabylonToolSurface(
   const listeners = new Set<(event: ToolPointerEvent) => void>();
   const overlays = new Map<string, BABYLON.Mesh[]>();
   const previews = new Map<string, BABYLON.Mesh>();
-  let previewMaterial: BABYLON.StandardMaterial | null = null;
 
   const emit = (phase: ToolPointerEvent['phase'], event: PointerEvent | MouseEvent | null) => {
     if (listeners.size === 0) return;
@@ -113,13 +122,40 @@ export function createBabylonToolSurface(
     return lineMesh(id, points, shape.color);
   };
 
-  const material = () => {
-    if (!previewMaterial) {
-      previewMaterial = new BABYLON.StandardMaterial('tool-preview', scene);
-      previewMaterial.backFaceCulling = false;
-      previewMaterial.specularColor = BABYLON.Color3.Black();
+  /** Textures parts share, by URL; they live until the surface goes. */
+  const textures = new Map<string, BABYLON.Texture>();
+  const texture = (url: string) => {
+    let found = textures.get(url);
+    if (!found) {
+      // glTF's texture space, so a preview lines up with the model baked from it.
+      found = new BABYLON.Texture(url, scene, false, false);
+      found.wrapU = BABYLON.Texture.WRAP_ADDRESSMODE;
+      found.wrapV = BABYLON.Texture.WRAP_ADDRESSMODE;
+      textures.set(url, found);
     }
-    return previewMaterial;
+    return found;
+  };
+
+  /** What each preview's material was built for, so a redraw rebuilds it only on change. */
+  const materialKeys = new Map<string, string>();
+
+  const newMaterial = (name: string, color: ToolPreviewMesh['color'], url?: string) => {
+    const material = new BABYLON.StandardMaterial(name, scene);
+    material.backFaceCulling = false;
+    material.specularColor = BABYLON.Color3.Black();
+    material.diffuseColor = new BABYLON.Color3(color[0], color[1], color[2]);
+    material.alpha = color[3];
+    if (url) material.diffuseTexture = texture(url);
+    return material;
+  };
+
+  const disposeMaterial = (mesh: BABYLON.Mesh) => {
+    const material = mesh.material;
+    if (material instanceof BABYLON.MultiMaterial) {
+      for (const sub of material.subMaterials) sub?.dispose();
+    }
+    material?.dispose();
+    mesh.material = null;
   };
 
   const applyPreview = (id: string, preview: ToolPreviewMesh) => {
@@ -127,24 +163,56 @@ export function createBabylonToolSurface(
     if (!mesh) {
       mesh = new BABYLON.Mesh(`tool-preview:${id}`, scene);
       mesh.isPickable = false;
-      const own = material().clone(`tool-preview:${id}`);
-      mesh.material = own;
       previews.set(id, mesh);
     }
+    const parts = preview.parts ?? [{ indices: preview.indices }];
     const data = new BABYLON.VertexData();
     data.positions = preview.positions;
-    data.indices = preview.indices;
+    data.indices = parts.length === 1 ? parts[0].indices : concat(parts.map(p => p.indices));
     if (preview.normals) {
       data.normals = preview.normals;
     } else {
       const normals: number[] = [];
-      BABYLON.VertexData.ComputeNormals(preview.positions, preview.indices, normals);
+      BABYLON.VertexData.ComputeNormals(preview.positions, data.indices, normals);
       data.normals = normals;
     }
+    if (preview.colors) data.colors = preview.colors;
+    if (preview.uvs) data.uvs = preview.uvs;
     data.applyToMesh(mesh, true);
-    const own = mesh.material as BABYLON.StandardMaterial;
-    own.diffuseColor = new BABYLON.Color3(preview.color[0], preview.color[1], preview.color[2]);
-    own.alpha = preview.color[3];
+    if (!preview.colors) mesh.removeVerticesData(BABYLON.VertexBuffer.ColorKind);
+
+    const key = JSON.stringify([preview.color, parts.map(p => p.texture ?? '')]);
+    if (materialKeys.get(id) !== key) {
+      disposeMaterial(mesh);
+      materialKeys.set(id, key);
+      if (parts.length === 1) {
+        mesh.material = newMaterial(`tool-preview:${id}`, preview.color, parts[0].texture);
+      } else {
+        const multi = new BABYLON.MultiMaterial(`tool-preview:${id}`, scene);
+        parts.forEach((part, i) =>
+          multi.subMaterials.push(
+            newMaterial(`tool-preview:${id}:${i}`, preview.color, part.texture),
+          ),
+        );
+        mesh.material = multi;
+      }
+    }
+    mesh.subMeshes = [];
+    const vertexCount = preview.positions.length / 3;
+    let start = 0;
+    parts.forEach((part, i) => {
+      new BABYLON.SubMesh(i, 0, vertexCount, start, part.indices.length, mesh!);
+      start += part.indices.length;
+    });
+  };
+
+  const removePreview = (id: string) => {
+    const mesh = previews.get(id);
+    if (!mesh) return;
+    disposeMaterial(mesh);
+    mesh.dispose();
+    previews.delete(id);
+    materialKeys.delete(id);
   };
 
   return {
@@ -164,14 +232,8 @@ export function createBabylonToolSurface(
       );
     },
     setPreviewMesh(id, preview) {
-      if (!preview) {
-        const mesh = previews.get(id);
-        mesh?.material?.dispose();
-        mesh?.dispose();
-        previews.delete(id);
-        return;
-      }
-      applyPreview(id, preview);
+      if (preview) applyPreview(id, preview);
+      else removePreview(id);
     },
     setEntitiesHidden(entities: Entity[], hidden: boolean) {
       for (const entity of entities) {
@@ -184,13 +246,9 @@ export function createBabylonToolSurface(
       scene.onPointerObservable.remove(pointerObserver);
       canvas?.removeEventListener('pointerleave', onLeave);
       for (const id of [...overlays.keys()]) clearOverlay(id);
-      for (const mesh of previews.values()) {
-        mesh.material?.dispose();
-        mesh.dispose();
-      }
-      previews.clear();
-      previewMaterial?.dispose();
-      previewMaterial = null;
+      for (const id of [...previews.keys()]) removePreview(id);
+      for (const t of textures.values()) t.dispose();
+      textures.clear();
     },
   };
 }
