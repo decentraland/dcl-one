@@ -9576,6 +9576,10 @@
           "kind": "directory"
         },
         {
+          "name": "NavArrow",
+          "kind": "directory"
+        },
+        {
           "name": "NavBar",
           "kind": "directory"
         },
@@ -10644,6 +10648,27 @@
         },
         {
           "name": "ModalCard.tsx",
+          "kind": "regular"
+        }
+      ]
+    },
+    {
+      "path": "library/ui/components/NavArrow",
+      "entries": [
+        {
+          "name": "NavArrow.figma.ts",
+          "kind": "regular"
+        },
+        {
+          "name": "NavArrow.module.css",
+          "kind": "regular"
+        },
+        {
+          "name": "NavArrow.test.tsx",
+          "kind": "regular"
+        },
+        {
+          "name": "NavArrow.tsx",
           "kind": "regular"
         }
       ]
@@ -15977,11 +16002,11 @@
     },
     {
       "path": "library/ui/apps/hud/features/lobby/LobbyRail.module.css",
-      "sha256": "daa6683d3b4763bfe5dc6491b982cf3d7a72488acf770f67457f7ab3813afde5"
+      "sha256": "02634336f1a5ce5efe956a26368d6225313a599fc321945ee3b61cc3d72a5e77"
     },
     {
       "path": "library/ui/apps/hud/features/lobby/LobbyRail.tsx",
-      "sha256": "1b9e452426f1f8fad54af59e8472abd10049ba1ab22b7083e44f0e319211f48f"
+      "sha256": "6d42ea99d8dc633d02be4f6c63368ec4e1b740aac24711e36c962153e3efece4"
     },
     {
       "path": "library/ui/apps/hud/features/lobby/LobbyWidgets.module.css",
@@ -17357,7 +17382,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/lobbyRailDots.test.tsx",
-      "sha256": "c51757f3659c2128f8b66eaa6d0d2f506efcfd6594692001d87b3029cd704363"
+      "sha256": "bbb23f1900e26ede001fbfe101afa65224bf8c5bfa52c903972915c61474def2"
     },
     {
       "path": "library/ui/apps/hud/test/loginMusic.test.tsx",
@@ -19077,11 +19102,11 @@
     },
     {
       "path": "library/ui/apps/sites/events/LiveNow.module.css",
-      "sha256": "6599567bcfa8a2b575c61d112ac647b6b43788307922e534070eb9c91e5a0648"
+      "sha256": "c85d85975f7fed354667f47b2a440395f0e28ecd88ec5c8657f9b2908b7bc9e7"
     },
     {
       "path": "library/ui/apps/sites/events/LiveNow.tsx",
-      "sha256": "1a8ccbb8ef102c908ad07ab23e6f754efacf9d348824d0082eb6328feed49ac1"
+      "sha256": "7982f4df8408d0bb8606ed02f5f053c60c9c9591cbdcf2d1c14ad682ec74d273"
     },
     {
       "path": "library/ui/apps/sites/events/MyEvents.module.css",
@@ -19113,11 +19138,11 @@
     },
     {
       "path": "library/ui/apps/sites/events/Rail.module.css",
-      "sha256": "38ccb1de052a240249f9417708ac78d3dc2085dcaca899357a7ddcf47e3d098a"
+      "sha256": "9ac516b7896fde55d19b24347211c747d60096cecdeba762826f2d2e54b61c44"
     },
     {
       "path": "library/ui/apps/sites/events/Rail.tsx",
-      "sha256": "f0cdb8161734c5540ee799d86656b7934280565b6dd671fb824f0d3239234a10"
+      "sha256": "0647782a44eb8d544bc8866228a9d50032127cd72cff3a4c268f9d93a6daf243"
     },
     {
       "path": "library/ui/apps/sites/events/RejectEventModal.tsx",
@@ -19153,7 +19178,7 @@
     },
     {
       "path": "library/ui/apps/sites/events/cards.tsx",
-      "sha256": "04e8cc235423bcd36be22f883c0e28157640b9edb43ef46ceca4cf1cd9c5292b"
+      "sha256": "23c171a84e11e1ffc23624984ccbfdaa4b63f9aa920d1bf3c7520941edab1b0d"
     },
     {
       "path": "library/ui/apps/sites/events/ldsubmithangoutview.css",
@@ -19165,11 +19190,11 @@
     },
     {
       "path": "library/ui/apps/sites/events/messages.ts",
-      "sha256": "e90ee43e1b9a9012bd037e956c3179d984d8bbdb00e4c281858e8d377e10e044"
+      "sha256": "af546874cc01f75d854457b4dcae41cae61c82dbd2456ff35bc95c4f9443fc2d"
     },
     {
       "path": "library/ui/apps/sites/events/types.ts",
-      "sha256": "38109a7f7250b19ed327d767263c22a526232ed496eec49963ef2d0506c05690"
+      "sha256": "06e0ea31854f5dfb10822abbe5a9aee4a81c740dbfe1422d59cc40af3fdce748"
     },
     {
       "path": "library/ui/apps/sites/flow-map/ExFlowMapPage.tsx",
@@ -19273,7 +19298,7 @@
     },
     {
       "path": "library/ui/apps/sites/index.ts",
-      "sha256": "855379798c430268dd7d72a24ce1c8ff87c797fac945457ed231fad663ce6f75"
+      "sha256": "ac727123954ef2fbc7803b99ea1dc86d00f08a81028df2577666e3e2117bef12"
     },
     {
       "path": "library/ui/apps/sites/invite/InviteLanding.module.css",
@@ -19893,11 +19918,11 @@
     },
     {
       "path": "library/ui/components/EventCard/EventCard.module.css",
-      "sha256": "055f7a1ab97a2849d413717ea21ca6e209133a0aeeff864e979bf035f1b868c8"
+      "sha256": "2f1f78340c081c334a843b731faaebd921547f49a879f6aac3212cac7d9eadc3"
     },
     {
       "path": "library/ui/components/EventCard/EventCard.tsx",
-      "sha256": "91122252ddceadea328caa1d81d75fdb10eca2011715e077be56c06497d3f9b1"
+      "sha256": "99181e77572847f1c3da66f88ecee0708bdd036d7e52eed7aaf4d8547f011c53"
     },
     {
       "path": "library/ui/components/EventEntry/EventEntry.module.css",
@@ -20010,6 +20035,14 @@
     {
       "path": "library/ui/components/ModalCard/ModalCard.tsx",
       "sha256": "05aaf0b4c0a578bc1739de3b38ad09db9fa9cc6adf4b1fc1744758dcb6156641"
+    },
+    {
+      "path": "library/ui/components/NavArrow/NavArrow.module.css",
+      "sha256": "401f38510cb880023849380e08ef2fcd4cada937f2fd4b8cf7a0330eb26a95e6"
+    },
+    {
+      "path": "library/ui/components/NavArrow/NavArrow.tsx",
+      "sha256": "0441500c3e8f4943ceb3266e6d2e2659fb898d7df5110368197ffc51a46a8886"
     },
     {
       "path": "library/ui/components/NavBar/NavBar.module.css",
@@ -20145,7 +20178,7 @@
     },
     {
       "path": "library/ui/components/PlaceCard/PlaceCard.module.css",
-      "sha256": "408bac7dd05eb0657b71543b635bc729f9b8fa3c3055e3370b266e582f99204c"
+      "sha256": "3af268ae819bbea96db2db49283fa99e8c33a56a098c6a3bf990c569ca70d6e1"
     },
     {
       "path": "library/ui/components/PlaceCard/PlaceCard.tsx",
@@ -20481,7 +20514,7 @@
     },
     {
       "path": "library/ui/index.ts",
-      "sha256": "efbf1ce5c814cbf78de73b35869f0346fafec27961dda9c14888437a8317560a"
+      "sha256": "862be27f9cb7ef0221fc88fbf57ec14a6f77b206bb573d7a3d9fef47f4be3822"
     },
     {
       "path": "library/ui/link.helpers.ts",
@@ -37642,36 +37675,6 @@
     },
     {
       "from": "library/ui/apps/hud/features/lobby/LobbyRail.tsx",
-      "to": "library/ui/apps/hud/assets/map/panel/arrow-left.png",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/features/lobby/LobbyRail.tsx",
-      "to": "library/ui/apps/hud/assets/map/panel/arrow-left.png",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/features/lobby/LobbyRail.tsx",
-      "to": "library/ui/apps/hud/assets/map/panel/arrow-left.png",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/features/lobby/LobbyRail.tsx",
-      "to": "library/ui/apps/hud/assets/map/panel/arrow-right.png",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/features/lobby/LobbyRail.tsx",
-      "to": "library/ui/apps/hud/assets/map/panel/arrow-right.png",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/features/lobby/LobbyRail.tsx",
-      "to": "library/ui/apps/hud/assets/map/panel/arrow-right.png",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/features/lobby/LobbyRail.tsx",
       "to": "library/ui/apps/hud/features/lobby/LobbyRail.module.css",
       "kind": "native:runtime"
     },
@@ -68632,17 +68635,17 @@
     },
     {
       "from": "library/ui/apps/sites/events/Rail.tsx",
-      "to": "library/ui/components/Button/Button.tsx",
+      "to": "library/ui/components/NavArrow/NavArrow.tsx",
       "kind": "native:runtime"
     },
     {
       "from": "library/ui/apps/sites/events/Rail.tsx",
-      "to": "library/ui/components/Button/Button.tsx",
+      "to": "library/ui/components/NavArrow/NavArrow.tsx",
       "kind": "production:runtime"
     },
     {
       "from": "library/ui/apps/sites/events/Rail.tsx",
-      "to": "library/ui/components/Button/Button.tsx",
+      "to": "library/ui/components/NavArrow/NavArrow.tsx",
       "kind": "test:runtime"
     },
     {
@@ -68658,21 +68661,6 @@
     {
       "from": "library/ui/apps/sites/events/Rail.tsx",
       "to": "library/ui/components/PaginationDots/PaginationDots.tsx",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/events/Rail.tsx",
-      "to": "library/ui/foundations/icons/index.ts",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/events/Rail.tsx",
-      "to": "library/ui/foundations/icons/index.ts",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/events/Rail.tsx",
-      "to": "library/ui/foundations/icons/index.ts",
       "kind": "test:runtime"
     },
     {
@@ -69048,21 +69036,6 @@
     {
       "from": "library/ui/apps/sites/events/cards.tsx",
       "to": "library/ui/components/JumpInCTA/JumpInCTA.tsx",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/events/cards.tsx",
-      "to": "library/ui/components/PlaceCard/PlaceCard.tsx",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/events/cards.tsx",
-      "to": "library/ui/components/PlaceCard/PlaceCard.tsx",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/events/cards.tsx",
-      "to": "library/ui/components/PlaceCard/PlaceCard.tsx",
       "kind": "test:runtime"
     },
     {
@@ -76026,6 +75999,36 @@
       "kind": "test:runtime"
     },
     {
+      "from": "library/ui/components/NavArrow/NavArrow.tsx",
+      "to": "library/ui/components/NavArrow/NavArrow.module.css",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/NavArrow/NavArrow.tsx",
+      "to": "library/ui/components/NavArrow/NavArrow.module.css",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/NavArrow/NavArrow.tsx",
+      "to": "library/ui/components/NavArrow/NavArrow.module.css",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/components/NavArrow/NavArrow.tsx",
+      "to": "library/ui/foundations/icons/general.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/NavArrow/NavArrow.tsx",
+      "to": "library/ui/foundations/icons/general.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/NavArrow/NavArrow.tsx",
+      "to": "library/ui/foundations/icons/general.tsx",
+      "kind": "test:runtime"
+    },
+    {
       "from": "library/ui/components/NavBar/NavBar.module.css",
       "to": "library/ui/foundations/typography/text-styles.module.css",
       "kind": "native:composes"
@@ -78543,6 +78546,21 @@
     {
       "from": "library/ui/index.ts",
       "to": "library/ui/components/ModalCard/ModalCard.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/index.ts",
+      "to": "library/ui/components/NavArrow/NavArrow.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/index.ts",
+      "to": "library/ui/components/NavArrow/NavArrow.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/index.ts",
+      "to": "library/ui/components/NavArrow/NavArrow.tsx",
       "kind": "test:runtime"
     },
     {
@@ -84783,6 +84801,11 @@
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/ui/components/ModalCard/ModalCard.tsx",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/ui/components/NavArrow/NavArrow.tsx",
       "kind": "type"
     },
     {
