@@ -1259,10 +1259,3 @@ mod join_relative_tests {
         }
     }
 }
-
-/// A tuning switch, `DCL_HEADLESS_<name>`: on unless set to `0`. Most are a headless server's
-/// and their callers gate them on that; `BLOCKING_REPLY_WAIT` is every native build's. The web
-/// has no environment, so there each is on.
-pub fn headless_switch(name: &str) -> bool {
-    std::env::var(format!("DCL_HEADLESS_{name}")).map_or(true, |v| v != "0")
-}

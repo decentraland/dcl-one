@@ -15,7 +15,6 @@ pub(crate) fn scene_updates(frame_target: Option<Duration>) -> SceneUpdates {
     SceneUpdates {
         sender,
         receiver: bevy::utils::synccell::SyncCell::new(receiver),
-        stashed: Default::default(),
         jobs_in_flight: Default::default(),
         update_deadline: web_time::SystemTime::now(),
         eligible_jobs: 0,

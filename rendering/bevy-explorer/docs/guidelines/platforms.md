@@ -250,5 +250,5 @@ server is always orchestrated, and a local run keeps the allocators' default tun
 A memory or CPU profile from the desktop client, or from a headless run on macOS, does not
 match the linux server: the allocator, the arenas and the trim differ.
 
-The scheduling switches (`DCL_HEADLESS_<name>`) and `--compute-threads` are listed under
+The single-threaded schedules of server mode and `--compute-threads` are described under
 [scheduling](scheduling.md#headless).
