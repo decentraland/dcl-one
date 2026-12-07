@@ -762,7 +762,16 @@ pub struct AvatarLoadFailures {
     /// the wearables, defaults too, whose fetch failed in the last pass over the avatar. A build
     /// passes over them and the next change of the avatar asks again, so no fallback reads it
     fetches: HashSet<WearableUrn>,
+    /// of the bodies and wearables, the ones whose model could not be downloaded for a reason
+    /// that may pass on a retry (`ipfs::may_pass_on_retry`). Only a capture reads it
+    passing: HashSet<WearableUrn>,
+    /// of the fetches, the ones that may pass on a retry
+    passing_fetches: HashSet<WearableUrn>,
 }
+
+/// A body or wearable the avatar failed to build from, and whether its failure may pass on a
+/// retry.
+type FailedUrn = (WearableUrn, bool);
 
 /// Whether a mesh of `model` glows while its avatar is hovered: a wearable opts out with
 /// `outlineCompatible: false`, whatever the outline setting.
@@ -797,6 +806,16 @@ impl AvatarLoadFailures {
             urns
         })
     }
+
+    /// Whether one of the failures is one a retry cannot fix: each is, unless its file could not
+    /// be downloaded for a reason that may pass.
+    pub fn definitive(&self) -> bool {
+        self.bodies
+            .iter()
+            .chain(&self.wearables)
+            .any(|urn| !self.passing.contains(urn))
+            || !self.fetches.is_subset(&self.passing_fetches)
+    }
 }
 
 /// The body an avatar shape asks for: its own, else the default body.
@@ -814,8 +833,8 @@ fn abandon_build(
     commands: &mut Commands,
     build: Entity,
     avatar: Entity,
-    body: Option<WearableUrn>,
-    wearables: Vec<WearableUrn>,
+    body: Option<FailedUrn>,
+    wearables: Vec<FailedUrn>,
 ) {
     commands.entity(build).try_despawn();
     commands.send_event(AvatarLoadReport::now(
@@ -829,29 +848,62 @@ fn abandon_build(
 fn record_avatar_failures(
     commands: &mut Commands,
     avatar: Entity,
-    body: Option<WearableUrn>,
-    wearables: Vec<WearableUrn>,
+    body: Option<FailedUrn>,
+    wearables: Vec<FailedUrn>,
 ) {
     commands
         .entity(avatar)
         .queue_silenced(move |mut entity: EntityWorldMut| {
             let mut failures = entity.take::<AvatarLoadFailures>().unwrap_or_default();
-            failures.bodies.extend(body);
-            failures.wearables.extend(wearables);
+            let AvatarLoadFailures {
+                bodies,
+                wearables: failed_wearables,
+                passing,
+                ..
+            } = &mut failures;
+            if let Some((urn, may_pass)) = body {
+                note_failure(bodies, passing, urn, may_pass);
+            }
+            for (urn, may_pass) in wearables {
+                note_failure(failed_wearables, passing, urn, may_pass);
+            }
             entity.insert((failures, RetryRenderAvatar));
         });
 }
 
-/// Keeps, on the avatar on `avatar`, the wearables whose fetch failed in this pass. No rebuild
-/// follows: the build passes over them, and the next change of the avatar asks again.
+/// Adds `urn` to the `failed` bodies or wearables, and to `passing` when its failure may pass on
+/// a retry. A failure a retry cannot fix stays one.
+fn note_failure(
+    failed: &mut HashSet<WearableUrn>,
+    passing: &mut HashSet<WearableUrn>,
+    urn: WearableUrn,
+    may_pass: bool,
+) {
+    let first = failed.insert(urn.clone());
+    if !may_pass {
+        passing.remove(&urn);
+    } else if first {
+        passing.insert(urn);
+    }
+}
+
+/// Keeps, on the avatar on `avatar`, the wearables whose fetch failed in this pass, each with
+/// whether it may pass on a retry. No rebuild follows: the build passes over them, and the next
+/// change of the avatar asks again.
 fn note_failed_fetches(
     commands: &mut Commands,
     avatar: Entity,
     current: Option<&AvatarLoadFailures>,
-    fetches: HashSet<WearableUrn>,
+    fetches: HashMap<WearableUrn, bool>,
 ) {
+    let passing: HashSet<WearableUrn> = fetches
+        .iter()
+        .filter(|(_, may_pass)| **may_pass)
+        .map(|(urn, _)| urn.clone())
+        .collect();
+    let fetches: HashSet<WearableUrn> = fetches.into_keys().collect();
     let unchanged = match current {
-        Some(current) => current.fetches == fetches,
+        Some(current) => current.fetches == fetches && current.passing_fetches == passing,
         None => fetches.is_empty(),
     };
     if unchanged {
@@ -862,6 +914,7 @@ fn note_failed_fetches(
         .queue_silenced(move |mut entity: EntityWorldMut| {
             let mut failures = entity.take::<AvatarLoadFailures>().unwrap_or_default();
             failures.fetches = fetches;
+            failures.passing_fetches = passing;
             entity.insert(failures);
         });
 }
@@ -1011,14 +1064,20 @@ fn update_render_avatar(
             Err(other) => {
                 warn!("failed to resolve body {body_urn}: {other:?}");
                 // rebuilt with the default body, or reported as failed if this was it
-                record_avatar_failures(&mut commands, entity, Some(body_urn), Vec::new());
+                let may_pass = matches!(other, CollectibleError::Failed { may_pass: true });
+                record_avatar_failures(
+                    &mut commands,
+                    entity,
+                    Some((body_urn, may_pass)),
+                    Vec::new(),
+                );
                 continue;
             }
         };
 
         // get wearables
         let mut all_loaded = true;
-        let mut failed_fetches = HashSet::new();
+        let mut failed_fetches = HashMap::new();
         let specified_wearables: Vec<_> = selection
             .shape
             .0
@@ -1038,8 +1097,8 @@ fn update_render_avatar(
                     Err(other) => {
                         debug!("skipping failed wearable {wearable:?}: {other:?}");
                         // absent or unfit for the body is the server's answer, not a failure
-                        if matches!(other, CollectibleError::Failed) {
-                            failed_fetches.insert(wearable);
+                        if let CollectibleError::Failed { may_pass } = other {
+                            failed_fetches.insert(wearable, may_pass);
                         }
                         None
                     }
@@ -1070,8 +1129,8 @@ fn update_render_avatar(
                     // instead of a retry every frame
                     Err(other) => {
                         warn!("skipping failed default wearable {default:?}: {other:?}");
-                        if matches!(other, CollectibleError::Failed) {
-                            failed_fetches.insert(default.base().to_owned());
+                        if let CollectibleError::Failed { may_pass } = other {
+                            failed_fetches.insert(default.base().to_owned(), may_pass);
                         }
                         None
                     }
@@ -1348,9 +1407,8 @@ fn update_render_avatar(
 struct FaceImages {
     /// one is still loading: the build waits for it
     loading: bool,
-    /// the paths of the ones that failed. A failed one does not hold the build: that face is
-    /// drawn without it
-    failed: Vec<String>,
+    /// the ones that failed. A failed one does not hold the build: that face is drawn without it
+    failed: AvatarFailedImages,
 }
 
 fn face_images<'a>(
@@ -1364,10 +1422,7 @@ fn face_images<'a>(
     {
         match load_state(image) {
             Some(bevy::asset::LoadState::Loading) => face.loading = true,
-            Some(bevy::asset::LoadState::Failed(_)) => face.failed.push(match image.path() {
-                Some(path) => path.to_string(),
-                None => format!("{:?}", image.id()),
-            }),
+            Some(bevy::asset::LoadState::Failed(error)) => face.failed.push(image, &error),
             _ => (),
         }
     }
@@ -1404,31 +1459,52 @@ fn material_textures(material: &StandardMaterial) -> impl Iterator<Item = &Handl
     .flatten()
 }
 
-/// The paths of the textures in `handles` that failed to load, each once. A handle the asset
-/// server does not know (made in memory) has not failed. One still loading is not looked at:
-/// the build waits for the dependencies of its materials (`instance_is_really_ready`), the
-/// textures among them, so none is loading when it gets here, and a failed one passes that gate.
+/// The textures in `handles` that failed to load, each once. A handle the asset server does not
+/// know (made in memory) has not failed. One still loading is not looked at: the build waits for
+/// the dependencies of its materials (`instance_is_really_ready`), the textures among them, so
+/// none is loading when it gets here, and a failed one passes that gate.
 fn failed_textures<'a>(
     handles: impl IntoIterator<Item = &'a Handle<Image>>,
     load_state: impl Fn(&Handle<Image>) -> Option<bevy::asset::LoadState>,
-) -> Vec<String> {
+) -> AvatarFailedImages {
     let mut seen = HashSet::new();
-    handles
-        .into_iter()
-        .filter(|handle| seen.insert(handle.id()))
-        .filter(|handle| matches!(load_state(handle), Some(bevy::asset::LoadState::Failed(_))))
-        .map(|handle| match handle.path() {
-            Some(path) => path.to_string(),
-            None => format!("{:?}", handle.id()),
-        })
-        .collect()
+    let mut failed = AvatarFailedImages::default();
+    for handle in handles {
+        if !seen.insert(handle.id()) {
+            continue;
+        }
+        if let Some(bevy::asset::LoadState::Failed(error)) = load_state(handle) {
+            failed.push(handle, &error);
+        }
+    }
+    failed
 }
 
 /// On a build that is drawn without images because they failed to load: their paths. They are
 /// the face textures and masks (`spawn_scenes`) and the textures of the materials of the meshes
 /// the avatar shows (`process_avatar`). A capture reads it to tell a complete avatar.
-#[derive(Component, Debug)]
-pub struct AvatarFailedImages(pub Vec<String>);
+#[derive(Component, Default, Debug, Clone, PartialEq)]
+pub struct AvatarFailedImages {
+    pub paths: Vec<String>,
+    /// whether one of them failed for a reason a retry cannot fix: each did, unless it could not
+    /// be downloaded for a reason that may pass (`ipfs::may_pass_on_retry`)
+    pub definitive: bool,
+}
+
+impl AvatarFailedImages {
+    fn push(&mut self, image: &Handle<Image>, error: &bevy::asset::AssetLoadError) {
+        self.paths.push(match image.path() {
+            Some(path) => path.to_string(),
+            None => format!("{:?}", image.id()),
+        });
+        self.definitive |= !ipfs::may_pass_on_retry(error);
+    }
+
+    fn extend(&mut self, other: Self) {
+        self.paths.extend(other.paths);
+        self.definitive |= other.definitive;
+    }
+}
 
 #[derive(Component)]
 pub struct AvatarLoaded {
@@ -1606,7 +1682,10 @@ fn spawn_scenes(
                 }
                 otherwise => {
                     warn!("failed to load body gltf: {otherwise:?}");
-                    abandon_build(&mut commands, ent, parent.parent(), body_urn(), Vec::new());
+                    let may_pass = matches!(&otherwise,
+                        Some(bevy::asset::LoadState::Failed(error)) if ipfs::may_pass_on_retry(error));
+                    let body = body_urn().map(|urn| (urn, may_pass));
+                    abandon_build(&mut commands, ent, parent.parent(), body, Vec::new());
                 }
             }
             continue;
@@ -1614,27 +1693,32 @@ fn spawn_scenes(
 
         let Some(h_scene) = gltf.default_scene.as_ref() else {
             warn!("body gltf has no default scene");
-            abandon_build(&mut commands, ent, parent.parent(), body_urn(), Vec::new());
+            let body = body_urn().map(|urn| (urn, false));
+            abandon_build(&mut commands, ent, parent.parent(), body, Vec::new());
             continue;
         };
 
         // a wearable whose model failed would still hide the body parts it covers: rebuild
         // without it, so its category falls back to the default
-        let failed_wearables: Vec<WearableUrn> = def
+        // each with whether its failure may pass on a retry
+        let failed_wearables: Vec<FailedUrn> = def
             .wearables
             .iter()
-            .filter(|(_, wearable)| {
-                wearable.model.as_ref().is_some_and(|model| {
-                    match asset_server.get_load_state(&model.gltf) {
-                        Some(bevy::asset::LoadState::Failed(_)) => true,
-                        Some(bevy::asset::LoadState::Loaded) => gltfs
+            .filter_map(|(urn, wearable)| {
+                let model = wearable.model.as_ref()?;
+                let may_pass = match asset_server.get_load_state(&model.gltf) {
+                    Some(bevy::asset::LoadState::Failed(error)) => ipfs::may_pass_on_retry(&error),
+                    Some(bevy::asset::LoadState::Loaded)
+                        if gltfs
                             .get(&model.gltf)
-                            .is_none_or(|gltf| gltf.default_scene.is_none()),
-                        _ => false,
+                            .is_none_or(|gltf| gltf.default_scene.is_none()) =>
+                    {
+                        false
                     }
-                })
+                    _ => return None,
+                };
+                Some((urn.clone(), may_pass))
             })
-            .map(|(urn, _)| urn.clone())
             .collect();
         if !failed_wearables.is_empty() {
             warn!("wearable models failed to load: {failed_wearables:?}");
@@ -1705,10 +1789,8 @@ fn spawn_scenes(
             });
 
         debug!("avatar files loaded");
-        if !face.failed.is_empty() {
-            commands
-                .entity(ent)
-                .try_insert(AvatarFailedImages(face.failed));
+        if !face.failed.paths.is_empty() {
+            commands.entity(ent).try_insert(face.failed);
         }
         commands.entity(ent).try_insert((
             AvatarLoaded {
@@ -2102,7 +2184,9 @@ fn process_avatar(
                 &mut commands,
                 avatar_ent,
                 root_player_entity.parent(),
-                WearableUrn::new(&def.body_shape).ok(),
+                WearableUrn::new(&def.body_shape)
+                    .ok()
+                    .map(|urn| (urn, false)),
                 Vec::new(),
             );
             continue;
@@ -2442,13 +2526,11 @@ fn process_avatar(
                 .flat_map(|(_, textures)| textures),
             |texture| asset_server.get_load_state(texture),
         );
-        if !failed.is_empty() {
+        if !failed.paths.is_empty() {
             match failed_images.get_mut(avatar_ent) {
-                Ok(mut images) => images.0.extend(failed),
+                Ok(mut images) => images.extend(failed),
                 Err(_) => {
-                    commands
-                        .entity(avatar_ent)
-                        .try_insert(AvatarFailedImages(failed));
+                    commands.entity(avatar_ent).try_insert(failed);
                 }
             }
         }

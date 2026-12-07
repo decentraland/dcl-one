@@ -513,6 +513,81 @@ fn only_a_url_download_leaves_the_browser_cache_out() {
     ))));
 }
 
+/// Whether the load that failed with `error` may pass when asked again.
+fn may_pass(error: AssetReaderError) -> bool {
+    may_pass_on_retry(&bevy::asset::AssetLoadError::from(error))
+}
+
+/// A download that fails for a reason that may pass says so; one the server answered with a
+/// definitive status does not. A content server in an outage answers 5xx, or cuts a body short,
+/// and serves the same file a moment later.
+#[tokio::test]
+async fn a_failed_download_says_whether_asking_again_may_pass() {
+    timeout(LIMIT, async {
+        let io = ipfs();
+        let server = Server::start().await;
+        let cut = b"HTTP/1.1 200 OK\r\nContent-Length: 10\r\nConnection: close\r\n\r\nxx".to_vec();
+        for (path, response, expected) in [
+            ("unknown", status_only("520 Unknown Error"), true),
+            ("internal", status_only("500 Internal Server Error"), true),
+            ("busy", status_only("429 Too Many Requests"), true),
+            ("forbidden", status_only("403 Forbidden"), true),
+            ("cut", cut, true),
+            ("missing", status_only("404 Not Found"), false),
+            ("gone", status_only("410 Gone"), false),
+        ] {
+            let download = asset(&io, &server, path, None);
+            server.reply(path, &response).await;
+            let error = download.await.unwrap().err().expect(path);
+            assert_eq!(may_pass(error), expected, "{path}");
+        }
+        // nothing listens where the file is asked for
+        let closed = Server::start().await;
+        let url = closed.url("refused");
+        drop(closed);
+        let error = io
+            .clone()
+            .download(1, "refused".into(), url, None, None)
+            .await
+            .err()
+            .expect("nothing answers");
+        assert!(may_pass(error));
+        // a failure that is not a download's does not say it may pass
+        assert!(!may_pass(AssetReaderError::NotFound("absent".into())));
+        assert!(!may_pass(AssetReaderError::Io(Arc::new(
+            std::io::Error::other("another reader's error")
+        ))));
+    })
+    .await
+    .expect("the downloads did not fail");
+}
+
+/// A repeat request answered from memory may pass when the failure it repeats may.
+#[tokio::test]
+async fn a_repeat_of_a_failure_that_may_pass_may_pass() {
+    timeout(LIMIT, async {
+        let io = ipfs();
+        let server = Server::start().await;
+        let path = loopback_realm(&io, &server).await;
+        let request = format!("contents/{MISSING}");
+        let unknown = status_only("520 Unknown Error");
+        let (first, ()) = tokio::join!(
+            async { io.read(&path).await.map(|_| ()) },
+            server.reply(&request, &unknown)
+        );
+        assert!(may_pass(first.unwrap_err()));
+        let second = io.read(&path).await.map(|_| ()).unwrap_err();
+        assert!(
+            second.to_string().contains("repeat request for failed"),
+            "{second}"
+        );
+        assert!(may_pass(second));
+        assert_eq!(io.request_metrics.attempts.load(Ordering::Relaxed), 1);
+    })
+    .await
+    .expect("the repeat was not answered from memory");
+}
+
 fn status_only(status: &str) -> Vec<u8> {
     format!("HTTP/1.1 {status}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").into_bytes()
 }
@@ -815,12 +890,15 @@ async fn a_loopback_404_is_answered_from_memory_only_within_the_retry_window() {
         let io = ipfs();
         let server = Server::start().await;
         let path = loopback_realm(&io, &server).await;
-        assert!(read_missing(&io, &server, &path).await.is_err());
+        let first = read_missing(&io, &server, &path).await.unwrap_err();
         let second = io.read(&path).await.map(|_| ()).unwrap_err();
         assert!(
             second.to_string().contains("repeat request for failed"),
             "{second}"
         );
+        // the repeat of a definitive status is one too
+        assert!(!may_pass(first));
+        assert!(!may_pass(second));
         assert!(timeout(Duration::from_millis(200), server.0.accept())
             .await
             .is_err());
@@ -896,6 +974,8 @@ async fn a_download_that_does_not_match_its_hash_fails_and_is_not_cached() {
             .err()
             .expect("bytes that are not the hash's fail the read");
         assert!(error.to_string().contains("does not hash to"), "{error}");
+        // bytes cut short or changed on the way: asking again may pass
+        assert!(may_pass(error));
         assert!(!dir.join(&hash).exists());
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
         std::fs::remove_dir(dir).unwrap();

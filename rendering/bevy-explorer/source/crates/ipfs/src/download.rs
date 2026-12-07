@@ -405,6 +405,10 @@ impl IpfsIo {
                     }
                     _ => None,
                 };
+                // a definitive status is the server's answer about the url; any other failure
+                // may pass when the file is asked for again
+                let may_pass = !matches!(&e, platform::FetchError::Status(status, _)
+                    if failed_remotes::is_definitive(*status));
                 let detail = match e {
                     platform::FetchError::Headers => "timed out awaiting headers".to_owned(),
                     platform::FetchError::Stalled => {
@@ -416,16 +420,16 @@ impl IpfsIo {
                     }
                     platform::FetchError::Body(e) => format!("body stream error: {e}"),
                 };
-                self.failed_remotes.lock_ignore_poison().record(
+                self.failed_remotes.lock_ignore_poison().record_failure(
                     remote.clone(),
                     session,
+                    may_pass,
                     Instant::now(),
                 );
-                return ipfs_io_read_state.send_failure(Err(AssetReaderError::Io(Arc::new(
-                    std::io::Error::other(format!(
-                        "[{token:?}] failed to retrieve `{remote}`: {detail}"
-                    )),
-                ))));
+                return ipfs_io_read_state.send_failure(Err(DownloadFailed::reader_error(
+                    format!("[{token:?}] failed to retrieve `{remote}`: {detail}"),
+                    may_pass,
+                )));
             }
         };
 
@@ -463,9 +467,9 @@ impl IpfsIo {
                         None,
                         Instant::now(),
                     );
-                    return ipfs_io_read_state.send_failure(Err(AssetReaderError::Io(Arc::new(
-                        std::io::Error::other(message),
-                    ))));
+                    // bytes cut short or changed on the way: asking again may pass
+                    return ipfs_io_read_state
+                        .send_failure(Err(DownloadFailed::reader_error(message, true)));
                 }
                 content_hash::Check::Unknown => {
                     warn!("`{remote}` is named `{hash}`, which is not a content hash this client checks: not caching it");

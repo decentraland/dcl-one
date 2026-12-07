@@ -11,6 +11,7 @@
 //! rendered again on every request. Every other failure is answered as a failed
 //! render and not remembered: any other exit code (1 for avatars that never
 //! finish loading, a failed save or a missing standing clip; 2 for bad arguments;
+//! 4 for a file that could not be downloaded, which the next render may pass;
 //! a panic or a signal), a timeout, a spawn failure, a missing binary, and every
 //! failure of the godot backend, which has no such code. Pictures written by a
 //! non-zero exit are still served.
@@ -337,8 +338,9 @@ mod peer_base_tests {
     fn only_the_bevy_renderers_incomplete_avatar_exit_is_remembered() {
         use RenderBackend::{Bevy, Godot};
         assert!(is_incomplete_avatar(Bevy, Some(INCOMPLETE_AVATAR_EXIT)));
-        // arguments, never finishing, a failed save, a panic, a signal (no code)
-        for code in [Some(1), Some(2), Some(101), Some(137), None] {
+        // arguments, never finishing, a failed save, a download that may pass, a panic, a
+        // signal (no code)
+        for code in [Some(1), Some(2), Some(4), Some(101), Some(137), None] {
             assert!(!is_incomplete_avatar(Bevy, code), "{code:?}");
         }
         assert!(!is_incomplete_avatar(Godot, Some(INCOMPLETE_AVATAR_EXIT)));
