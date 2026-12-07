@@ -15152,7 +15152,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/chat/Chat.module.css",
-      "sha256": "3dfcd38ea07ff88c6ffc915fe5d91bbb37474293a3a9b59d3ea1023039bc413f"
+      "sha256": "7a81805c97d6f69972fbf21949a9798b168f66c39b35070ce0e11535df040184"
     },
     {
       "path": "library/ui/apps/hud/features/chat/Chat.tsx",
@@ -16452,11 +16452,11 @@
     },
     {
       "path": "library/ui/apps/hud/features/voiceChat/VoiceChatPanel.module.css",
-      "sha256": "ac317d5a12cfbd092e4b80dd2755945e3326c16022f79a4f6832e6ab1e9c2c3e"
+      "sha256": "897964b9647116de2782a509166f038354ea6f78bac3bedc4cf0da58b01dde22"
     },
     {
       "path": "library/ui/apps/hud/features/voiceChat/VoiceChatPanel.tsx",
-      "sha256": "de7be565829e8ede05f156c6607ef3def67b03d069afefc9b8080049ffff0b37"
+      "sha256": "c3253ce5b6e7dca27428fbae48e0e928e92312e0883d70cfe5a57aca11bce8a6"
     },
     {
       "path": "library/ui/apps/hud/features/voiceChat/callGate.ts",
