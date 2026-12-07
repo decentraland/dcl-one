@@ -17,6 +17,9 @@ use crate::{Address, CommunityId};
 
 use crate::shared::now_utc;
 
+#[path = "media.rs"]
+pub(in crate::gatekeeper) mod media;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum VoiceChatUserStatus {
     Connected,
@@ -151,18 +154,21 @@ pub enum PrivateJoin {
 /// An accepted call that was ended: its row, and who was in it.
 #[derive(Debug, Clone)]
 pub struct EndedPrivateCall {
+    pub room_name: String,
     pub call: PrivateVoiceChatRow,
     pub users: Vec<String>,
 }
 
 #[derive(Debug)]
 pub enum DeleteRoomError {
+    Ending,
     RoomDoesNotExist,
     Db(sqlx::Error),
 }
 
 #[derive(Debug)]
 pub enum CreatePrivateCallError {
+    Ending,
     /// The room exists for another party pair: its id cannot admit these wallets.
     PartiesDiffer,
     Db(sqlx::Error),
@@ -175,7 +181,16 @@ impl From<sqlx::Error> for CreatePrivateCallError {
 }
 
 #[derive(Debug)]
+pub enum AcceptRoom {
+    Reserved(String),
+    Missing,
+    Ending,
+}
+
+#[derive(Debug)]
 pub enum CommunityJoinError {
+    Ending,
+    RoomNotFound,
     /// `community_voice_chat_users.community_id` references `communities`:
     /// a room can only exist for a community this database holds.
     CommunityNotFound,
@@ -204,6 +219,7 @@ pub fn voice_row(r: &sqlx::postgres::PgRow) -> PrivateVoiceChatRow {
 /// The outcome of creating a pending private call.
 #[derive(Debug, Default)]
 pub struct StartOutcome {
+    pub ending: bool,
     /// The new call, or `None` when a participant is busy.
     pub started: Option<Uuid>,
 }
@@ -238,6 +254,15 @@ pub(super) struct PreparedPrivateJoin<'a> {
 }
 
 impl PreparedPrivateJoin<'_> {
+    pub(super) async fn media_target(&mut self, call: Uuid) -> sqlx::Result<Option<String>> {
+        let target: Option<(String,bool)> = sqlx::query_as("SELECT room_name, provision_started FROM social.voice_rooms WHERE kind='private' AND logical_id=$1 AND NOT media_closed")
+            .bind(call).fetch_optional(&mut *self.txn).await?;
+        Ok(match target {
+            Some((name, started)) => (started || !name.contains('.')).then_some(name),
+            None => Some(crate::rooms::private_voice_chat_room_name(&call)),
+        })
+    }
+
     pub async fn commit(mut self) -> Result<PrivateJoin, sqlx::Error> {
         if let PrivateJoin::Joined { old_call } = &self.outcome {
             sqlx::query("UPDATE social.private_voice_chat_participants SET status = CASE WHEN call_id = $1 THEN 'connected' ELSE 'disconnected' END, status_updated_at = $4 WHERE address = $2 AND call_id IN ($1, $3)")
@@ -301,6 +326,12 @@ impl VoiceDb {
             .bind(&participants)
             .execute(&mut *tx)
             .await?;
+        if media::parties_ending(&mut tx, &participants).await? {
+            return Ok(StartOutcome {
+                started: None,
+                ending: true,
+            });
+        }
         let inserted: Option<Uuid> = sqlx::query_scalar(
             "INSERT INTO social.private_voice_chats (id, caller_address, callee_address) \
              SELECT $1::uuid, $2::text, $3::text \
@@ -318,7 +349,10 @@ impl VoiceDb {
         .fetch_optional(&mut *tx)
         .await?;
         tx.commit().await?;
-        Ok(StartOutcome { started: inserted })
+        Ok(StartOutcome {
+            started: inserted,
+            ending: false,
+        })
     }
 
     /// One bounded batch of expired pending calls, oldest first, deleted and
@@ -409,6 +443,27 @@ impl VoiceDb {
         caller: &Address,
         callee: &Address,
     ) -> Result<bool, sqlx::Error> {
+        match self
+            .accept_pending_private_call_room(call_id, caller, callee)
+            .await?
+        {
+            AcceptRoom::Reserved(name) => self.complete_private_accept(&name).await,
+            AcceptRoom::Missing | AcceptRoom::Ending => Ok(false),
+        }
+    }
+
+    pub(super) async fn complete_private_accept(&self, name: &str) -> sqlx::Result<bool> {
+        Ok(sqlx::query("UPDATE social.voice_rooms SET private_accept_pending=false
+            WHERE room_name=$1 AND private_accept_pending AND retired_at IS NULL AND NOT media_closed")
+            .bind(name).execute(&self.pool).await?.rows_affected() == 1)
+    }
+
+    pub async fn accept_pending_private_call_room(
+        &self,
+        call_id: Uuid,
+        caller: &Address,
+        callee: &Address,
+    ) -> Result<AcceptRoom, sqlx::Error> {
         let mut txn = self.pool.begin().await?;
         let pending: Option<(String, String)> = sqlx::query_as(
             "SELECT caller_address, callee_address FROM social.private_voice_chats WHERE id=$1 FOR UPDATE"
@@ -417,7 +472,7 @@ impl VoiceDb {
             .as_ref()
             .is_none_or(|(a, b)| a != caller.as_str() || b != callee.as_str())
         {
-            return Ok(false);
+            return Ok(AcceptRoom::Missing);
         }
         let accepted: bool = sqlx::query_scalar(
             "SELECT EXISTS(SELECT 1 FROM social.private_voice_chat_participants WHERE call_id=$1)",
@@ -425,9 +480,24 @@ impl VoiceDb {
         .bind(call_id)
         .fetch_one(&mut *txn)
         .await?;
-        if accepted {
-            return Ok(false);
+        let mut parties = vec![caller.as_str().to_owned(), callee.as_str().to_owned()];
+        parties.sort();
+        if media::parties_ending(&mut txn, &parties).await? {
+            return Ok(AcceptRoom::Ending);
         }
+        if accepted {
+            let reserved = sqlx::query_scalar("SELECT room_name FROM social.voice_rooms WHERE kind='private'
+                AND logical_id=$1 AND NOT media_closed AND retired_at IS NULL AND private_accept_pending")
+                .bind(call_id).fetch_optional(&mut *txn).await?;
+            return Ok(reserved.map_or(AcceptRoom::Missing, AcceptRoom::Reserved));
+        }
+        let Some(room) = media::reserve_on(&mut txn, "private", call_id, &parties).await? else {
+            return Ok(AcceptRoom::Ending);
+        };
+        sqlx::query("UPDATE social.voice_rooms SET private_accept_pending=true WHERE room_name=$1")
+            .bind(&room)
+            .execute(&mut *txn)
+            .await?;
         let now = now_utc();
         sqlx::query(
             "INSERT INTO social.private_voice_chat_participants (call_id, address, status, joined_at, status_updated_at) \
@@ -435,7 +505,7 @@ impl VoiceDb {
         ).bind(call_id).bind(vec![caller.as_str(), callee.as_str()]).bind(now)
             .execute(&mut *txn).await?;
         txn.commit().await?;
-        Ok(true)
+        Ok(AcceptRoom::Reserved(room))
     }
 
     /// Opens (or re-opens) this media call with both participants atomically.
@@ -450,6 +520,17 @@ impl VoiceDb {
         caller: &Address,
         callee: &Address,
     ) -> Result<Vec<Uuid>, CreatePrivateCallError> {
+        self.create_private_call_room(call_id, caller, callee)
+            .await?;
+        Ok(Vec::new())
+    }
+
+    pub async fn create_private_call_room(
+        &self,
+        call_id: Uuid,
+        caller: &Address,
+        callee: &Address,
+    ) -> Result<String, CreatePrivateCallError> {
         let now = now_utc();
         let mut txn = self.pool.begin().await?;
         sqlx::query("SET TRANSACTION ISOLATION LEVEL READ COMMITTED")
@@ -504,8 +585,14 @@ impl VoiceDb {
         .bind(now)
         .execute(&mut *txn)
         .await?;
+        if media::parties_ending(&mut txn, &wallets).await? {
+            return Err(CreatePrivateCallError::Ending);
+        }
+        let room = media::reserve_on(&mut txn, "private", call_id, &wallets)
+            .await?
+            .ok_or(CreatePrivateCallError::Ending)?;
         txn.commit().await?;
-        Ok(Vec::new())
+        Ok(room)
     }
 
     pub async fn participants_in(
@@ -656,70 +743,126 @@ impl VoiceDb {
         call_id: Option<Uuid>,
         address: &Address,
     ) -> Result<EndedPrivateCall, DeleteRoomError> {
-        let rows = sqlx::query(
-            "WITH target AS ( \
-                SELECT call_id FROM social.private_voice_chat_participants \
-                WHERE address = $2 AND ($1::uuid IS NULL OR call_id = $1) \
-                ORDER BY joined_at DESC LIMIT 1 \
-             ), members AS ( \
-                SELECT p.address FROM social.private_voice_chat_participants p JOIN target t ON p.call_id = t.call_id \
-             ), del AS ( \
-                DELETE FROM social.private_voice_chats WHERE id = (SELECT call_id FROM target) \
-                RETURNING id, caller_address, callee_address \
-             ) \
-             SELECT d.id, d.caller_address, d.callee_address, m.address FROM del d CROSS JOIN members m",
+        let mut tx = self.pool.begin().await.map_err(DeleteRoomError::Db)?;
+        let row = sqlx::query(
+            "SELECT c.id,c.caller_address,c.callee_address FROM social.private_voice_chats c
+                JOIN social.private_voice_chat_participants p ON p.call_id=c.id
+                WHERE p.address=$2 AND ($1::uuid IS NULL OR c.id=$1)
+                ORDER BY p.joined_at DESC LIMIT 1 FOR UPDATE OF c",
         )
         .bind(call_id)
         .bind(address)
-        .fetch_all(&self.pool)
+        .fetch_optional(&mut *tx)
         .await
         .map_err(DeleteRoomError::Db)?;
-        let Some(first) = rows.first() else {
-            return Err(DeleteRoomError::RoomDoesNotExist);
+        let Some(row) = row else {
+            let ending: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM social.voice_rooms WHERE kind='private' AND participants @> ARRAY[$1::text] AND ($2::uuid IS NULL OR logical_id=$2) AND retired_at IS NOT NULL AND NOT media_closed)")
+                .bind(address).bind(call_id).fetch_one(&mut *tx).await.map_err(DeleteRoomError::Db)?;
+            return Err(if ending {
+                DeleteRoomError::Ending
+            } else {
+                DeleteRoomError::RoomDoesNotExist
+            });
         };
+        let call = voice_row(&row);
+        let users: Vec<String> = sqlx::query_scalar("SELECT address FROM social.private_voice_chat_participants WHERE call_id=$1 ORDER BY address")
+            .bind(call.id).fetch_all(&mut *tx).await.map_err(DeleteRoomError::Db)?;
+        let room_name = Self::private_target_on(&mut tx, call.id, &users)
+            .await
+            .map_err(DeleteRoomError::Db)?;
+        Self::retire_private_on(&mut tx, call.id, now_utc())
+            .await
+            .map_err(DeleteRoomError::Db)?;
+        tx.commit().await.map_err(DeleteRoomError::Db)?;
         Ok(EndedPrivateCall {
-            call: voice_row(first),
-            users: rows.iter().map(|r| r.get::<String, _>("address")).collect(),
+            call,
+            users,
+            room_name,
         })
     }
 
-    pub async fn delete_private_call(&self, call_id: Uuid) -> Result<(), sqlx::Error> {
-        sqlx::query("DELETE FROM social.private_voice_chats WHERE id = $1")
-            .bind(call_id)
-            .execute(&self.pool)
+    pub(in crate::gatekeeper) async fn retire_private_on(
+        conn: &mut sqlx::PgConnection,
+        id: Uuid,
+        at: NaiveDateTime,
+    ) -> sqlx::Result<()> {
+        sqlx::query("DELETE FROM social.private_voice_chats WHERE id=$1")
+            .bind(id)
+            .execute(&mut *conn)
             .await?;
-        Ok(())
+        media::retire_on(conn, "private", id, 0, at).await
     }
 
-    /// The bounded sweep: calls with a participant that never connected in
-    /// time, stayed interrupted past the TTL, or left. Returns the calls whose
-    /// LiveKit room must be torn down (the ones a participant never left
-    /// voluntarily).
+    // The catalog migration installs every pre-cutover room. Keep the same
+    // target for calls restored with only their historical presence rows.
+    async fn private_target_on(
+        conn: &mut sqlx::PgConnection,
+        id: Uuid,
+        users: &[String],
+    ) -> sqlx::Result<String> {
+        sqlx::query_scalar(
+            "INSERT INTO social.voice_rooms(incarnation,kind,logical_id,room_name,participants)
+            VALUES($1,'private',$2,$3,$4) ON CONFLICT(kind,logical_id) WHERE NOT media_closed
+            DO UPDATE SET logical_id=excluded.logical_id RETURNING room_name",
+        )
+        .bind(Uuid::new_v4())
+        .bind(id)
+        .bind(crate::rooms::private_voice_chat_room_name(&id))
+        .bind(users)
+        .fetch_one(conn)
+        .await
+    }
+
+    pub(super) async fn retire_current_private(&self, id: Uuid) -> sqlx::Result<Option<String>> {
+        let mut tx = self.pool.begin().await?;
+        let exists: Option<Uuid> =
+            sqlx::query_scalar("SELECT id FROM social.private_voice_chats WHERE id=$1 FOR UPDATE")
+                .bind(id)
+                .fetch_optional(&mut *tx)
+                .await?;
+        if exists.is_none() {
+            return Ok(None);
+        }
+        let users:Vec<String> = sqlx::query_scalar("SELECT address FROM social.private_voice_chat_participants WHERE call_id=$1 ORDER BY address")
+            .bind(id).fetch_all(&mut *tx).await?;
+        let name = if users.is_empty() {
+            None
+        } else {
+            Some(Self::private_target_on(&mut tx, id, &users).await?)
+        };
+        Self::retire_private_on(&mut tx, id, now_utc()).await?;
+        tx.commit().await?;
+        Ok(name)
+    }
+
+    pub async fn delete_private_call(&self, call_id: Uuid) -> Result<(), sqlx::Error> {
+        self.retire_current_private(call_id).await.map(drop)
+    }
+
+    /// Recheck expiry after acquiring the parent lock. A renewal committed
+    /// while this sweep waited is visible to the second statement.
     pub async fn delete_expired_private_calls(&self) -> Result<Vec<Uuid>, sqlx::Error> {
         let c = self.cfg.cutoffs();
-        let rows: Vec<(Uuid, bool)> = sqlx::query_as(
-            "WITH expired AS ( \
-                SELECT call_id, bool_or(status IN ('not_connected', 'connection_interrupted')) AS should_destroy_room \
-                FROM social.private_voice_chat_participants \
-                WHERE (status = 'not_connected' AND joined_at <= $2) \
-                   OR (status = 'connection_interrupted' AND status_updated_at <= $1) \
-                   OR status = 'disconnected' \
-                GROUP BY call_id LIMIT $3 \
-             ), del AS ( \
-                DELETE FROM social.private_voice_chats c USING expired WHERE c.id = expired.call_id RETURNING c.id \
-             ) \
-             SELECT e.call_id, e.should_destroy_room FROM expired e",
-        )
-        .bind(c.interrupted)
-        .bind(c.initial)
-        .bind(self.cfg.expired_batch_size)
-        .fetch_all(&self.pool)
-        .await?;
-        Ok(rows
-            .into_iter()
-            .filter(|(_, destroy)| *destroy)
-            .map(|(id, _)| id)
-            .collect())
+        let mut tx = self.pool.begin().await?;
+        let ids: Vec<Uuid> = sqlx::query_scalar("SELECT c.id FROM social.private_voice_chats c WHERE EXISTS(
+            SELECT 1 FROM social.private_voice_chat_participants p WHERE p.call_id=c.id AND
+            ((status='not_connected' AND joined_at <= $2) OR (status='connection_interrupted' AND status_updated_at <= $1) OR status='disconnected'))
+            ORDER BY c.id LIMIT $3 FOR UPDATE OF c SKIP LOCKED")
+            .bind(c.interrupted).bind(c.initial).bind(self.cfg.expired_batch_size).fetch_all(&mut *tx).await?;
+        let mut expired = Vec::new();
+        for id in ids {
+            let statuses: Vec<String> = sqlx::query_scalar("SELECT status FROM social.private_voice_chat_participants WHERE call_id=$3 AND
+                ((status='not_connected' AND joined_at <= $2) OR (status='connection_interrupted' AND status_updated_at <= $1) OR status='disconnected') FOR UPDATE")
+                .bind(c.interrupted).bind(c.initial).bind(id).fetch_all(&mut *tx).await?;
+            if !statuses.is_empty() {
+                Self::retire_private_on(&mut tx, id, now_utc()).await?;
+                if statuses.iter().any(|status| status != "disconnected") {
+                    expired.push(id);
+                }
+            }
+        }
+        tx.commit().await?;
+        Ok(expired)
     }
 
     pub async fn join_user_to_community_room(
@@ -728,7 +871,51 @@ impl VoiceDb {
         address: &Address,
         is_moderator: bool,
     ) -> Result<(), CommunityJoinError> {
+        self.join_user_to_community_room_name(community_id, address, is_moderator, true)
+            .await
+            .map(drop)
+    }
+
+    pub async fn join_user_to_community_room_name(
+        &self,
+        community_id: CommunityId,
+        address: &Address,
+        is_moderator: bool,
+        allow_create: bool,
+    ) -> Result<String, CommunityJoinError> {
         let now = now_utc();
+        let mut tx = self.pool.begin().await.map_err(CommunityJoinError::Db)?;
+        let exists: Option<Uuid> =
+            sqlx::query_scalar("SELECT id FROM social.communities WHERE id=$1 FOR UPDATE")
+                .bind(community_id)
+                .fetch_optional(&mut *tx)
+                .await
+                .map_err(CommunityJoinError::Db)?;
+        if exists.is_none() {
+            return Err(CommunityJoinError::CommunityNotFound);
+        }
+        // The Social read may precede a concurrent close. Only a start may
+        // reserve a new media incarnation while holding the community lock.
+        let room = if allow_create {
+            media::reserve_on(&mut tx, "community", community_id.as_uuid(), &[])
+                .await
+                .map_err(CommunityJoinError::Db)?
+                .ok_or(CommunityJoinError::Ending)?
+        } else {
+            let open: Option<(String, bool)> = sqlx::query_as(
+                "SELECT room_name,retired_at IS NULL FROM social.voice_rooms
+                 WHERE kind='community' AND logical_id=$1 AND NOT media_closed",
+            )
+            .bind(community_id)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(CommunityJoinError::Db)?;
+            match open {
+                Some((name, true)) if name.contains('.') => name,
+                Some(_) => return Err(CommunityJoinError::Ending),
+                None => return Err(CommunityJoinError::RoomNotFound),
+            }
+        };
         sqlx::query(
             "INSERT INTO social.community_voice_chat_users \
                (community_id, address, is_moderator, status, sid, joined_at, status_updated_at, created_at) \
@@ -741,13 +928,15 @@ impl VoiceDb {
         .bind(is_moderator)
         .bind(VoiceChatUserStatus::NotConnected.as_str())
         .bind(now)
-        .execute(&self.pool)
+        .execute(&mut *tx)
         .await
         .map(|_| ())
         .map_err(|e| match &e {
             sqlx::Error::Database(db) if db.code().as_deref() == Some("23503") => CommunityJoinError::CommunityNotFound,
             _ => CommunityJoinError::Db(e),
-        })
+        })?;
+        tx.commit().await.map_err(CommunityJoinError::Db)?;
+        Ok(room)
     }
 
     pub async fn update_community_user_status(
@@ -826,52 +1015,72 @@ impl VoiceDb {
 
     /// Deletes the room's rows and returns how many there were (the
     /// participant count the ended event reports).
-    pub async fn delete_community_voice_chat(
-        &self,
-        community_id: CommunityId,
-    ) -> Result<i64, sqlx::Error> {
-        sqlx::query_scalar(
-            "WITH d AS (DELETE FROM social.community_voice_chat_users WHERE community_id = $1 RETURNING 1) SELECT count(*) FROM d",
-        )
-        .bind(community_id)
-        .fetch_one(&self.pool)
-        .await
+    pub(in crate::gatekeeper) async fn retire_community_on(
+        conn: &mut sqlx::PgConnection,
+        id: CommunityId,
+        at: NaiveDateTime,
+    ) -> sqlx::Result<i64> {
+        let n: i64 = sqlx::query_scalar("WITH retired AS (DELETE FROM social.community_voice_chat_users WHERE community_id=$1 RETURNING 1) SELECT count(*) FROM retired")
+            .bind(id).fetch_one(&mut *conn).await?;
+        media::retire_on(conn, "community", id.as_uuid(), n, at).await?;
+        Ok(n)
     }
 
-    /// The bounded sweep: rooms with no moderator row, or whose moderators
-    /// have all been inactive past `community_no_moderator_ttl_ms`.
-    pub async fn delete_expired_community_voice_chats(
+    pub async fn delete_community_voice_chat(&self, id: CommunityId) -> sqlx::Result<i64> {
+        Ok(self.retire_community(id).await?.0)
+    }
+
+    pub(super) async fn retire_community(
         &self,
-    ) -> Result<Vec<CommunityId>, sqlx::Error> {
+        id: CommunityId,
+    ) -> sqlx::Result<(i64, Option<String>)> {
+        let mut tx = self.pool.begin().await?;
+        sqlx::query("SELECT id FROM social.communities WHERE id=$1 FOR UPDATE")
+            .bind(id)
+            .execute(&mut *tx)
+            .await?;
+        let name = sqlx::query_scalar("SELECT room_name FROM social.voice_rooms WHERE kind='community' AND logical_id=$1 AND NOT media_closed")
+            .bind(id).fetch_optional(&mut *tx).await?;
+        let n = Self::retire_community_on(&mut tx, id, now_utc()).await?;
+        tx.commit().await?;
+        Ok((n, name))
+    }
+
+    /// Scope new membership and expiry to the same parent lock. Count the
+    /// rows actually retired, including a room whose moderator has gone.
+    pub async fn delete_expired_community_voice_chats(&self) -> sqlx::Result<Vec<CommunityId>> {
         let c = self.cfg.cutoffs();
-        let rows: Vec<(CommunityId,)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
-            "WITH room_moderator_status AS ( \
-                SELECT community_id, \
-                    COUNT(CASE WHEN is_moderator THEN 1 END) AS moderator_count, \
-                    COUNT(CASE WHEN is_moderator AND {CONNECTED_SQL} THEN 1 END) AS active_moderator_count, \
-                    MAX(CASE WHEN is_moderator THEN status_updated_at END) AS last_moderator_activity \
-                FROM social.community_voice_chat_users GROUP BY community_id \
-             ), expired AS ( \
-                SELECT community_id FROM room_moderator_status \
-                WHERE moderator_count = 0 \
-                   OR (active_moderator_count = 0 AND last_moderator_activity <= $3) \
-                LIMIT $4 \
-             ) \
-             DELETE FROM social.community_voice_chat_users u USING expired \
-             WHERE u.community_id = expired.community_id RETURNING expired.community_id"
-        )))
-        .bind(c.interrupted)
-        .bind(c.initial)
-        .bind(c.no_moderator)
-        .bind(self.cfg.expired_batch_size)
-        .fetch_all(&self.pool)
-        .await?;
-        let mut out: Vec<CommunityId> = Vec::new();
-        for (id,) in rows {
-            if !out.contains(&id) {
+        let active = VoiceDbConfig::connected_sql("u", "$1", "$2");
+        let expired = format!(
+            "NOT EXISTS(SELECT 1 FROM social.community_voice_chat_users u WHERE u.community_id=c.id AND u.is_moderator AND ({active} OR u.status_updated_at > $3))"
+        );
+        let mut tx = self.pool.begin().await?;
+        let scan = format!(
+            "SELECT c.id FROM social.communities c JOIN social.voice_rooms v ON v.logical_id=c.id AND v.kind='community' AND NOT v.media_closed AND v.retired_at IS NULL WHERE {expired} ORDER BY c.id LIMIT $4 FOR UPDATE OF c SKIP LOCKED"
+        );
+        let ids: Vec<CommunityId> = sqlx::query_scalar(sqlx::AssertSqlSafe(scan))
+            .bind(c.interrupted)
+            .bind(c.initial)
+            .bind(c.no_moderator)
+            .bind(self.cfg.expired_batch_size)
+            .fetch_all(&mut *tx)
+            .await?;
+        let check = format!("SELECT {expired} FROM social.communities c WHERE c.id=$4");
+        let mut out = Vec::new();
+        for id in ids {
+            if sqlx::query_scalar::<_, bool>(sqlx::AssertSqlSafe(check.as_str()))
+                .bind(c.interrupted)
+                .bind(c.initial)
+                .bind(c.no_moderator)
+                .bind(id)
+                .fetch_one(&mut *tx)
+                .await?
+            {
+                Self::retire_community_on(&mut tx, id, now_utc()).await?;
                 out.push(id);
             }
         }
+        tx.commit().await?;
         Ok(out)
     }
 

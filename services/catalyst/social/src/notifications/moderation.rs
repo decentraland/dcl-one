@@ -679,11 +679,27 @@ mod tests {
         );
         assert!(working.ban_status(&recipient).await.unwrap().is_banned);
         assert!(working.is_scene_banned(&scene, &recipient).await.unwrap());
-        let counts: (i64,i64) = sqlx::query_as("SELECT (SELECT count(*) FROM social.livekit_removal_intents WHERE wallet=$1),(SELECT count(*) FROM social.notifications WHERE address=$1)").bind(&recipient).fetch_one(&pool).await.unwrap();
+        let intents: Vec<String> = sqlx::query_scalar(
+            "SELECT cause_kind FROM social.livekit_removal_intents WHERE wallet=$1 ORDER BY cause_kind",
+        )
+        .bind(&recipient)
+        .fetch_all(&pool)
+        .await
+        .unwrap();
         assert_eq!(
-            counts,
-            (2, 2),
-            "failed lifts preserve the ban and removal intent without a lifted notice"
+            intents,
+            ["platform", "platform", "scene"],
+            "failed lifts preserve both platform provider intents and the scene intent"
+        );
+        let notices: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM social.notifications WHERE address=$1")
+                .bind(&recipient)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(
+            notices, 2,
+            "failed lifts preserve the original notices without a lifted notice"
         );
     }
 }

@@ -235,9 +235,6 @@ impl VoiceEviction for crate::comms::gatekeeper::CommsState {
         target: &'a str,
     ) -> futures::future::BoxFuture<'a, Result<(), String>> {
         Box::pin(async move {
-            if !self.livekit.configured {
-                return Err("LiveKit is not configured".to_string());
-            }
             crate::comms::gatekeeper::voice::kick_from_community_room(
                 self,
                 community_id,

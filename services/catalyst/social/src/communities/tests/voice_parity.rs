@@ -491,10 +491,16 @@ async fn voice_sql_failures_degrade_separately_from_core_community_failures() {
 
 #[tokio::test]
 async fn a_leave_succeeds_when_the_real_eviction_fails_in_livekit() {
+    let _voice = VOICE_ROWS.lock().await;
+    for configured in [true, false] {
+        leave_with_failed_voice_eviction(configured).await;
+    }
+}
+
+async fn leave_with_failed_voice_eviction(configured: bool) {
     use crate::comms::gatekeeper::{self as gatekeeper, CommsState};
     use crate::comms::interfaces::test_support::{StubDirectory, StubPolicy, StubScenes};
     use std::sync::atomic::{AtomicUsize, Ordering};
-    let _voice = VOICE_ROWS.lock().await;
     let Some(rig) = Rig::new(Settings::for_tests()).await else {
         return;
     };
@@ -515,9 +521,12 @@ async fn a_leave_succeeds_when_the_real_eviction_fails_in_livekit() {
     );
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let mut settings = gatekeeper::Settings::for_tests();
-    settings.livekit.api_url = format!("http://{}", listener.local_addr().unwrap());
+    let mut voice = settings.livekit.clone();
+    voice.api_url = format!("http://{}", listener.local_addr().unwrap());
+    settings.voice_livekit = configured.then_some(voice);
+    settings.livekit.configured = false;
     let livekit = tokio::spawn(async move { axum::serve(listener, fixture).await.unwrap() });
-    rig.state.set_voice_eviction(Arc::new(CommsState::new(
+    let runtime = Arc::new(CommsState::new(
         rig.pool.clone(),
         crate::http::Outbound::for_tests(),
         settings,
@@ -527,16 +536,21 @@ async fn a_leave_succeeds_when_the_real_eviction_fails_in_livekit() {
         Arc::new(StubScenes::default()),
         Arc::new(crate::comms::presence::Presence::new()),
         Arc::new(StubDirectory::default()),
-    )));
+    ));
     let (owner, leaver) = (wallet(), wallet());
     let id = rig.community(&owner, true).await;
     rig.member(id, &leaver, "member").await;
-    rig.voice(id, &leaver, "connected", false).await;
+    runtime
+        .voice_db
+        .join_user_to_community_room(id, &leaver.address, false)
+        .await
+        .unwrap();
+    rig.state.set_voice_eviction(runtime);
     let path = format!("/v1/communities/{id}/members/{}", leaver.address);
     let (status, _) = hit(&rig.app, Case::new("delete", &path).signed(&leaver).await).await;
     livekit.abort();
     assert_eq!(status, StatusCode::NO_CONTENT);
-    assert_eq!(removals.load(Ordering::SeqCst), 1);
+    assert_eq!(removals.load(Ordering::SeqCst), usize::from(configured));
     let left: (i64, i64) = sqlx::query_as(
         "SELECT (SELECT count(*) FROM social.community_members WHERE community_id=$1 AND member_address=$2), \
          (SELECT count(*) FROM social.community_voice_chat_users WHERE community_id=$1 AND address=$2)",

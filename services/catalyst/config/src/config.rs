@@ -299,7 +299,7 @@ impl Config {
         Ok(())
     }
 
-    pub(crate) fn secret_slots(&mut self) -> [(&'static str, &mut Option<String>); 96] {
+    pub(crate) fn secret_slots(&mut self) -> [(&'static str, &mut Option<String>); 98] {
         [
             ("SEGMENT_SIGNING_KEY", &mut self.social.segment_signing_key),
             ("ETH_RPC_URL", &mut self.content.eth_rpc_url),
@@ -309,6 +309,14 @@ impl Config {
             ),
             ("LIVEKIT_API_KEY", &mut self.social.livekit_api_key),
             ("LIVEKIT_API_SECRET", &mut self.social.livekit_api_secret),
+            (
+                "VOICE_LIVEKIT_API_KEY",
+                &mut self.social.voice_livekit_api_key,
+            ),
+            (
+                "VOICE_LIVEKIT_API_SECRET",
+                &mut self.social.voice_livekit_api_secret,
+            ),
             ("SLACK_BOT_TOKEN", &mut self.social.referral_slack_token),
             (
                 "ANALYTICS_API_TOKEN",
@@ -983,6 +991,8 @@ mod tests {
         "EVENTS_FEATURE_FLAGS_USER_ID",
         "LIVEKIT_API_KEY",
         "LIVEKIT_API_SECRET",
+        "VOICE_LIVEKIT_API_KEY",
+        "VOICE_LIVEKIT_API_SECRET",
         "SLACK_BOT_TOKEN",
         "ANALYTICS_API_TOKEN",
         "OPEN_AI_API_KEY",

@@ -3,8 +3,8 @@
 //! store (`db`) and the rooms trait social consumes (`rooms`); their
 //! presence comes from the LiveKit webhook (`gatekeeper::webhook`).
 //!
-//! Token minting is offline. Webhook lifecycle cleanup must succeed before
-//! acknowledgement; token and maintenance paths retain their existing policies.
+//! Voice grants name an explicitly provisioned room on the dedicated provider.
+//! The private-messaging adapter continues to use the main provider.
 //!
 //! # Trust boundary of the bearer-gated routes (intentional)
 //!
@@ -36,7 +36,7 @@ use crate::{Address, AuthorityNotEstablished, CommunityId};
 
 use super::auth::{EXPLORER_SIGNER, device_identifier, get_request_ip, verify_signed_fetch};
 use super::errors::{ApiError, forbidden, service_unavailable};
-use super::livekit::{AccessToken, KICK_CONCURRENCY, build_adapter_url, join_grants};
+use super::livekit::{AccessToken, build_adapter_url, join_grants};
 use super::moderation::store::UpsertPlayerConnection;
 use super::{CommsState, SharedState};
 use crate::rooms::private_voice_chat_room_name;
@@ -59,25 +59,77 @@ pub(super) fn require_livekit(state: &CommsState) -> Result<(), ApiError> {
     }
 }
 
+// Only the worker which reserved the create operation may dispatch it. A retry
+// observes that name, even if the first response was lost. Reissuing CreateRoom
+// could otherwise reopen a closed room after a delayed cleanup.
+async fn provision_voice_room(state: &CommsState, mut room: String) -> Result<String, ApiError> {
+    if !crate::rooms::is_voice_media_room(&room) {
+        return Err(super::errors::conflict("Legacy voice call is draining"));
+    }
+    let service = state.voice_room_service()?;
+    // A concurrent first create may finish after ListRooms takes its snapshot.
+    // Only retire a SID we had already confirmed before asking the provider.
+    let confirmed = state.voice_db.confirmed_room_sid(&room).await?;
+    // If the server is already down, no create could have been sent. Preserve
+    // that distinction so expiry can release an unused reservation on recovery.
+    let unavailable = |e| service_unavailable(format!("Voice room provisioning unavailable: {e}"));
+    let observed = service.get_room_info(&room).await.map_err(unavailable)?;
+    let info = match (confirmed, observed) {
+        (_, Some(info)) => info,
+        (Some(sid), None) => {
+            lifecycle::finish_provider_room(state, &room, &sid).await?;
+            lifecycle::finish_after_end(state, &room).await;
+            return Err(super::errors::conflict("Voice call is ending"));
+        }
+        (None, None) => {
+            if !state.voice_db.claim_room_provision(&room).await? {
+                room = state
+                    .voice_db
+                    .replace_unissued_room(&room)
+                    .await?
+                    .ok_or_else(|| service_unavailable("Voice room is not ready"))?;
+            }
+            service
+                .create_or_get_room_info(&room)
+                .await
+                .map_err(unavailable)?
+        }
+    };
+    let sid = info["sid"]
+        .as_str()
+        .filter(|sid| !sid.is_empty())
+        .filter(|_| info["name"].as_str() == Some(room.as_str()))
+        .ok_or_else(|| service_unavailable("LiveKit returned an invalid voice room"))?;
+    if !state.voice_db.confirm_room(&room, sid).await? {
+        return Err(super::errors::conflict("Voice call is ending"));
+    }
+    Ok(room)
+}
+
+async fn current_community_room(state: &CommsState, id: CommunityId) -> Result<String, ApiError> {
+    state
+        .voice_db
+        .current_room("community", id.as_uuid())
+        .await?
+        .map(|(name, _)| name)
+        .filter(|name| crate::rooms::is_voice_media_room(name))
+        .ok_or_else(|| ApiError::not_found("Community voice room is not active"))
+}
+
 fn mint(
-    state: &CommsState,
+    provider: &super::livekit::LiveKit,
     identity: &str,
     grants: super::livekit::VideoGrants,
     metadata: Option<String>,
 ) -> Result<String, ApiError> {
-    let mut token = AccessToken::new(
-        &state.livekit.api_key,
-        &state.livekit.api_secret,
-        identity,
-        grants,
-    );
+    let mut token = AccessToken::new(&provider.api_key, &provider.api_secret, identity, grants);
     if let Some(m) = metadata {
         token = token.with_metadata(m);
     }
     let jwt = token
         .to_jwt()
         .map_err(|e| ApiError::internal(format!("livekit token: {e}")))?;
-    Ok(build_adapter_url(&state.livekit.client_url, &jwt))
+    Ok(build_adapter_url(&provider.client_url, &jwt))
 }
 
 pub const DENY_LISTED_MSG: &str = "Access denied, deny-listed wallet.";
@@ -121,6 +173,7 @@ mod lifecycle;
 #[cfg(test)]
 pub(super) use lifecycle::delete_webhook_room;
 pub(super) use lifecycle::destroy_community_voice_chat;
+pub(in crate::gatekeeper) use lifecycle::finish_provider_room;
 pub use lifecycle::{
     DisconnectReason, expire_community_voice_chats, expire_private_voice_chats, expire_voice_chats,
     handle_community_participant_joined, handle_community_participant_left,

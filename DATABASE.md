@@ -3348,6 +3348,29 @@ cannot be linked from exact creation facts can overlap with the first daily
 notice. This writer does not reconstruct missing timestamps or consolidate all
 historical duplicates.
 
+## Voice-room retirement
+
+Gatekeeper reserves a row in `social.voice_rooms` for each media call. Its physical room name includes a fresh UUID. Retirement captures the original target, end time and community participant count in the same transaction that removes presence. An ending private call holds both participants busy. A community holds its logical ID until media closure commits. A later call can proceed while Social finishes ranking. The event key uses the incarnation UUID, so replay after a lost accounting acknowledgment applies the original count once.
+
+After provisioning a community room, grant issuance takes a shared lock on the community and reads the confirmed physical room and the wallet's current seat under shared row locks. A kick takes the community lock, locks the active room and removes the seat in one transaction. It then asks LiveKit to remove the wallet from that physical room. Provider requests run outside these transactions.
+
+For backfilled community calls, eviction targets the original single-ID room on the main LiveKit provider. These rooms stay closed to new grants during the drain.
+
+Each voice-expiration sweep checks one bounded batch of confirmed rooms on the dedicated provider. The partial index on `(retry_at, incarnation)` selects the oldest due rooms. The sweep captures their physical names and confirmed SIDs, schedules their next check a minute later and requests those names together from LiveKit. If a valid response omits a name, Gatekeeper retires that exact room under the call or community lock. A failed inventory request leaves the call active. This releases connected callers after a provider restart even when its finish callbacks were lost.
+
+The `comms-voice-expiration` lease owner drains retired rows, including on a sweep that finds no newly expired calls. To inspect pending work, run
+
+```sql
+SELECT kind, last_failure_stage, count(*) AS pending, min(retired_at) AS oldest_end,
+       count(*) FILTER (WHERE NOT media_closed) AS waiting_for_media,
+       count(*) FILTER (WHERE NOT accounted) AS waiting_for_accounting
+FROM social.voice_rooms
+WHERE retired_at IS NOT NULL
+GROUP BY kind, last_failure_stage;
+```
+
+Gatekeeper records the SID before granting access. When a retired create never returned a SID, a successful provider inventory showing absence releases the callers. A late create can leave an empty room until LiveKit expires it. Its old physical name can no longer receive a grant. For an active call, a failed create may be retried after ten seconds on a fresh physical name if the provider reports absence and the old name still has no recorded SID. A private acceptance keeps `private_accept_pending` set until one request completes its grants, so the callee can retry after a provisioning failure.
+
 ## Social realtime notification workload
 
 Social keeps each notification scope, generation UUID and 24-hour expiry in

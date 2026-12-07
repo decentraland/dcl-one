@@ -116,6 +116,44 @@ class DevTest(unittest.TestCase):
         self.assertEqual(livekit['readiness_probe']['http_get']['port'], signaling)
         self.assertIn('livekit', dev.SERVICES)
 
+    def test_voice_livekit_upgrades_an_existing_stack_with_an_isolated_room_store(self):
+        legacy = {key: value for key, value in self.config.items()
+                  if not key.startswith('VOICE_LIVEKIT_') and key != 'voice_port'}
+        dev.save_json(dev.SETTINGS, legacy)
+        with socket.socket() as busy:
+            busy.bind(('127.0.0.1', legacy['ingress_port'] + 5))
+            busy.listen()
+            config = dev.settings(create=True)
+        self.assertEqual({key: config[key] for key in legacy}, legacy)
+        self.assertEqual(dev.settings(), config)
+        self.assertNotEqual(config['voice_port'], legacy['ingress_port'] + 5)
+        voice = dev.livekit_yaml(config, voice=True)
+        main = dev.livekit_yaml(config)
+        env = dev.runtime_env(config)
+        for field in ('API_KEY', 'API_SECRET'):
+            self.assertIn(env[f'VOICE_LIVEKIT_{field}'], voice)
+            self.assertNotIn(env[f'LIVEKIT_{field}'], voice)
+            self.assertNotIn(env[f'VOICE_LIVEKIT_{field}'], main)
+        self.assertIn('room:\n  auto_create: false\n', voice)
+        self.assertIn('enable_psrpc_for_get_list_participants: true', voice)
+        self.assertNotIn('redis:', voice)
+        self.assertNotIn('ingress:', voice)
+        self.assertIn('/comms-gatekeeper/voice-livekit-webhook', voice)
+        self.assertIn('redis:', main)
+        self.assertNotIn('auto_create: false', main)
+        port = config['voice_port']
+        self.assertIn(f'  tcp_port: {port + 1}\n', voice)
+        self.assertIn(f'  udp_port: {port + 2}\n', voice)
+        self.assertEqual(env['VOICE_LIVEKIT_API_HOST'], f'http://127.0.0.1:{port}')
+        self.assertEqual(env['VOICE_LIVEKIT_WS_URL'], f'ws://127.0.0.1:{port}')
+        public = dev.runtime_env({**config, 'public_origin': 'https://dev.example.test:5443'})
+        self.assertEqual(public['VOICE_LIVEKIT_WS_URL'], 'wss://dev.example.test:5443/voice-media')
+        self.assertEqual(public['VOICE_LIVEKIT_API_HOST'], env['VOICE_LIVEKIT_API_HOST'])
+        process = dev.project(config)['processes']['voice-livekit']
+        self.assertEqual(process['readiness_probe']['http_get']['port'], port)
+        self.assertNotIn('depends_on', process)
+        self.assertIn('voice-livekit', dev.SERVICES)
+
     def test_stream_keys_reach_the_stacks_own_rtmp_ingress(self):
         valkey, rtmp, relay, health = dev.ingress_ports(self.config)
         block = range(self.config['port'], self.config['port'] + 10)

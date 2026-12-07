@@ -55,6 +55,9 @@ fn runtime(
     match outcome {
         Ok(()) => Ok(()),
         Err(VoiceUnavailable::NotFound) => Err(resource_not_found(community_id)),
+        Err(VoiceUnavailable::Ending) => {
+            Err(Refusal::Conflict(VoiceUnavailable::Ending.to_string()))
+        }
         Err(e) => Err(Refusal::Internal(e.to_string())),
     }
 }
@@ -138,11 +141,9 @@ async fn voice_profile(ctx: &Context, address: &str) -> Option<serde_json::Value
 /// guest).
 async fn participation(ctx: &Context, cid: Uuid, raw: &str, me: &str) -> Result<String, Refusal> {
     gatekeeper_identifiers(raw, None, false)?;
-    let live = ctx
-        .voice()
-        .community_voice_chat_active(cid)
-        .await
-        .map_err(internal("community voice chat status"))?;
+    let admission = ctx.voice().community_voice_chat_joinable(cid).await;
+    let ending = matches!(&admission, Err(VoiceUnavailable::Ending));
+    let live = ending || admission.map_err(internal("community voice chat status"))?;
     let gate = ctx.db().community_voice_gate(cid, me, me).await?;
     let Some(community) = gate.community.as_ref().filter(|_| live) else {
         return Err(room_not_found(raw));
@@ -156,6 +157,9 @@ async fn participation(ctx: &Context, cid: Uuid, raw: &str, me: &str) -> Result<
         != CommunityStanding::NotAMember;
     if community.private && !member {
         return Err(not_a_member(me, raw));
+    }
+    if ending {
+        return Err(Refusal::Conflict(VoiceUnavailable::Ending.to_string()));
     }
     Ok(gate
         .a
@@ -287,6 +291,7 @@ pub(crate) async fn start_community_voice_chat(
         .await
         .map_err(|error| match error {
             VoiceUnavailable::NotFound => resource_not_found(raw),
+            VoiceUnavailable::Ending => Refusal::Conflict(error.to_string()),
             other => internal("community voice credentials")(other),
         })?;
     announce_started(ctx, me, cid, raw, &gate).await?;
@@ -316,6 +321,7 @@ pub(crate) async fn join_community_voice_chat(
         .await
         .map_err(|error| match error {
             VoiceUnavailable::NotFound => resource_not_found(raw),
+            VoiceUnavailable::Ending => Refusal::Conflict(error.to_string()),
             other => internal("community voice credentials")(other),
         })?;
     if ctx.db().is_member_banned(&cid.to_string(), me).await? {
@@ -609,10 +615,12 @@ macro_rules! respond {
     (@conflict start_community_voice_chat_response, $c:ident, $internal:ident) => {
         start_community_voice_chat_response::Response::ConflictingError($c)
     };
-    (@conflict $module:ident, $c:ident, $internal:ident) => {{
-        let _ = $c;
-        $internal(None)
-    }};
+    (@conflict join_community_voice_chat_response, $c:ident, $internal:ident) => {
+        join_community_voice_chat_response::Response::ConflictingError($c)
+    };
+    (@conflict $module:ident, $c:ident, $internal:ident) => {
+        $internal($c.message)
+    };
 }
 
 impl SocialServiceImpl {

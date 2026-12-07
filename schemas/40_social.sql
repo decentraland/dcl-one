@@ -178,7 +178,8 @@ CREATE INDEX friend_messages_pair_idx
 
 -- ── private voice calls ────────────────────────────────────────────────────
 
--- The call; its LiveKit room is 'voice-chat-private-' || id. A pending call (no
+
+-- The private call. A pending call (no
 -- participant rows) keeps its parties busy until the expiry sweep deletes it,
 -- including after PRIVATE_VOICE_CHAT_EXPIRATION_TIME. An accepted call lives until ended.
 CREATE TABLE social.private_voice_chats (
@@ -2802,3 +2803,41 @@ CREATE TABLE social.world_lobby_members (
     explicit_at timestamp without time zone,
     PRIMARY KEY (room_name, field, address)
 );
+
+-- One row owns both the provider room reservation and any unfinished teardown.
+-- A community's next call may start as soon as the old media is confirmed closed.
+CREATE TABLE social.voice_rooms (
+    incarnation uuid PRIMARY KEY,
+    kind text NOT NULL CHECK (kind IN ('private','community')),
+    logical_id uuid NOT NULL,
+    room_name text NOT NULL UNIQUE,
+    room_sid text,
+    provision_started boolean NOT NULL DEFAULT false,
+    private_accept_pending boolean NOT NULL DEFAULT false,
+    participants text[] NOT NULL DEFAULT '{}',
+    retired_at timestamp without time zone,
+    participant_count bigint NOT NULL DEFAULT 0 CHECK (participant_count >= 0),
+    media_closed boolean NOT NULL DEFAULT false,
+    accounted boolean NOT NULL DEFAULT false,
+    last_failure_stage text,
+    retry_at timestamptz NOT NULL DEFAULT now(),
+    CHECK (NOT media_closed OR retired_at IS NOT NULL)
+);
+CREATE UNIQUE INDEX voice_rooms_open_idx ON social.voice_rooms(kind,logical_id) WHERE NOT media_closed;
+CREATE INDEX voice_rooms_confirmed_due_idx ON social.voice_rooms(retry_at,incarnation)
+    WHERE NOT media_closed AND retired_at IS NULL AND room_sid IS NOT NULL AND position('.' IN room_name)>0;
+CREATE INDEX voice_rooms_due_idx ON social.voice_rooms(kind,retry_at) WHERE retired_at IS NOT NULL AND NOT (media_closed AND accounted);
+CREATE INDEX voice_rooms_ending_parties_idx ON social.voice_rooms USING gin(participants) WHERE retired_at IS NOT NULL AND NOT media_closed;
+
+-- Preserve the actual physical targets from pre-cutover grants. Old issuers
+-- must be stopped before applying this migration and switching admission.
+INSERT INTO social.voice_rooms(incarnation,kind,logical_id,room_name,participants)
+SELECT gen_random_uuid(),'private',c.id,'voice-chat-private-' || c.id,
+       ARRAY[c.caller_address,c.callee_address]
+FROM social.private_voice_chats c
+WHERE EXISTS (SELECT 1 FROM social.private_voice_chat_participants p WHERE p.call_id=c.id)
+ON CONFLICT DO NOTHING;
+INSERT INTO social.voice_rooms(incarnation,kind,logical_id,room_name)
+SELECT gen_random_uuid(),'community',community_id,'voice-chat-community-' || community_id
+FROM social.community_voice_chat_users GROUP BY community_id
+ON CONFLICT DO NOTHING;

@@ -79,7 +79,7 @@ pub async fn private_messages_token(
     let mut grants = join_grants(&state.settings.private_messages_room_id);
     grants.can_publish = false;
     grants.can_update_own_metadata = false;
-    let adapter = mint(&state, identity.as_str(), grants, Some(metadata))?;
+    let adapter = mint(&state.livekit, identity.as_str(), grants, Some(metadata))?;
     Ok(Json(serde_json::json!({ "adapter": adapter })))
 }
 
@@ -231,39 +231,56 @@ async fn private_voice_chat_room_credentials(
         .platform_ban_decision(user_addresses)
         .await
         .into_result()?;
-    let room_name = private_voice_chat_room_name(&call_id);
-    let mut out: BTreeMap<String, Value> = BTreeMap::new();
-    for addr in user_addresses {
-        let mut grants = join_grants(&room_name);
-        grants.can_update_own_metadata = false;
-        let connection_url = mint(state, addr.as_str(), grants, None)?;
-        out.insert(
-            addr.as_str().to_string(),
-            serde_json::json!({ "connection_url": connection_url }),
-        );
-    }
-    if pending_only {
-        if !state
+    let provider = state.voice_livekit()?;
+    let room_name = if pending_only {
+        match state
             .voice_db
-            .accept_pending_private_call(call_id, caller, callee)
+            .accept_pending_private_call_room(call_id, caller, callee)
             .await?
         {
-            return Err(ApiError::not_found("Private voice chat intent not found"));
+            db::AcceptRoom::Reserved(name) => name,
+            db::AcceptRoom::Missing => {
+                return Err(ApiError::not_found("Private voice chat intent not found"));
+            }
+            db::AcceptRoom::Ending => {
+                return Err(super::super::errors::conflict(
+                    "Private voice call is ending",
+                ));
+            }
         }
     } else {
         match state
             .voice_db
-            .create_private_call(call_id, caller, callee)
+            .create_private_call_room(call_id, caller, callee)
             .await
         {
-            Ok(_) => {}
+            Ok(room) => room,
             Err(db::CreatePrivateCallError::PartiesDiffer) => {
                 return Err(super::super::errors::conflict(
                     "Private voice chat room belongs to other participants",
                 ));
             }
+            Err(db::CreatePrivateCallError::Ending) => {
+                return Err(super::super::errors::conflict(
+                    "Private voice call is ending",
+                ));
+            }
             Err(db::CreatePrivateCallError::Db(e)) => return Err(e.into()),
         }
+    };
+    let room_name = provision_voice_room(state, room_name).await?;
+    let mut out: BTreeMap<String, Value> = BTreeMap::new();
+    for addr in user_addresses {
+        let mut grants = join_grants(&room_name);
+        grants.can_update_own_metadata = false;
+        let connection_url = mint(provider, addr.as_str(), grants, None)?;
+        out.insert(
+            addr.as_str().to_string(),
+            serde_json::json!({ "connection_url": connection_url }),
+        );
+    }
+    if pending_only && !state.voice_db.complete_private_accept(&room_name).await? {
+        return Err(ApiError::not_found("Private voice chat intent not found"));
     }
     Ok(out)
 }
@@ -273,7 +290,7 @@ pub async fn create_private_voice_chat(
     State(state): State<SharedState>,
     Json(body): Json<PrivateVoiceChatBody>,
 ) -> Result<Json<Value>, ApiError> {
-    require_livekit(&state)?;
+    state.voice_livekit()?;
     if body.room_id.trim().is_empty() {
         return Err(ApiError::bad_request(
             "Invalid request body, missing room_id",
@@ -329,12 +346,14 @@ pub async fn end_private_call(
     {
         Ok(ended) => ended,
         Err(DeleteRoomError::RoomDoesNotExist) => return Ok(None),
+        Err(DeleteRoomError::Ending) => {
+            return Err(super::super::errors::conflict(
+                "Private voice call is ending",
+            ));
+        }
         Err(DeleteRoomError::Db(e)) => return Err(e.into()),
     };
-    let room_name = private_voice_chat_room_name(&ended.call.id);
-    if let Err(e) = state.room_service().delete_room(&room_name).await {
-        tracing::warn!(error = %e, room = %room_name, "failed to delete livekit private voice room");
-    }
+    super::lifecycle::finish_after_end(state, &ended.room_name).await;
     Ok(Some(ended))
 }
 
@@ -344,16 +363,18 @@ pub async fn end_private_voice_chat(
     Path(id): Path<String>,
     Json(body): Json<EndPrivateVoiceChatBody>,
 ) -> Result<Json<Value>, ApiError> {
-    require_livekit(&state)?;
     let address = body
         .address
         .as_deref()
         .ok_or_else(|| ApiError::bad_request("Invalid request body, missing address"))?;
     let address = Address::parse(address)
         .map_err(|_| ApiError::bad_request("Invalid request body, invalid address"))?;
-    let users_in_room = end_private_voice_chat_by(&state, &id, &address)
-        .await?
-        .users;
+    let users_in_room = match end_private_voice_chat_by(&state, &id, &address).await {
+        Ok(ended) => ended.users,
+        // Only a participant of this exact retired call can get the ending conflict.
+        Err(error) if error.code == 409 => Vec::new(),
+        Err(error) => return Err(error),
+    };
     Ok(Json(
         serde_json::json!({ "users_in_voice_chat": users_in_room }),
     ))

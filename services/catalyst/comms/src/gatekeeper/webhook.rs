@@ -293,23 +293,60 @@ pub async fn livekit_webhook(
     body: Bytes,
 ) -> Result<Response, ApiError> {
     require_livekit(&state)?;
+    receive_webhook(&state, &state.livekit, false, headers, body).await
+}
+
+pub async fn voice_livekit_webhook(
+    State(state): State<SharedState>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<Response, ApiError> {
+    receive_webhook(&state, state.voice_livekit()?, true, headers, body).await
+}
+
+async fn receive_webhook(
+    state: &CommsState,
+    provider: &super::LiveKit,
+    dedicated_voice: bool,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<Response, ApiError> {
     let auth = headers
         .get("authorization")
         .or_else(|| headers.get("x-livekit-signature"))
         .and_then(|v| v.to_str().ok())
         .unwrap_or("");
-    let deadline = verify_webhook_token(
-        &state.livekit.api_key,
-        &state.livekit.api_secret,
-        &body,
-        auth,
-    )
-    .ok_or_else(|| unauthorized("invalid livekit webhook signature"))?;
+    let deadline = verify_webhook_token(&provider.api_key, &provider.api_secret, &body, auth)
+        .ok_or_else(|| unauthorized("invalid livekit webhook signature"))?;
     let event: Value = serde_json::from_slice(&body)
         .map_err(|_| ApiError::bad_request("invalid livekit webhook JSON"))?;
-    let event = ValidatedEvent::parse(&event)?;
+    let mut event = ValidatedEvent::parse(&event)?;
     if crate::casts::unix_secs() > deadline {
         return Err(unauthorized("expired livekit webhook signature"));
+    }
+    let voice_room = event
+        .room
+        .as_deref()
+        .is_some_and(crate::rooms::is_voice_media_room);
+    if dedicated_voice != voice_room {
+        return Ok(axum::http::StatusCode::OK.into_response());
+    }
+    // Namespace receipts from the two authorities in their shared durable store.
+    if dedicated_voice {
+        if !matches!(
+            event.kind,
+            EventKind::ParticipantJoined(_)
+                | EventKind::ParticipantLeft(_, _)
+                | EventKind::RoomFinished
+        ) {
+            return Ok(axum::http::StatusCode::OK.into_response());
+        }
+        if event.id.len() > 122 {
+            return Err(ApiError::bad_request("voice webhook id too long"));
+        }
+        event.id.insert_str(0, "voice:");
+    } else if event.id.starts_with("voice:") {
+        return Err(ApiError::bad_request("invalid main webhook id"));
     }
     if matches!(event.kind, EventKind::RoomStarted)
         && event
@@ -324,7 +361,7 @@ pub async fn livekit_webhook(
     }
     tokio::time::timeout(
         std::time::Duration::from_secs(8),
-        durable::admit(&state, &event, deadline),
+        durable::admit(state, &event, deadline),
     )
     .await
     .map_err(|_| ApiError::http(503, "Webhook admission timed out"))?
@@ -335,13 +372,13 @@ pub async fn livekit_webhook(
             error
         }
     })?;
-    let mut result = process_event(&state, &event.id).await;
+    let mut result = process_event(state, &event.id).await;
     for _ in 0..10 {
         if !matches!(&result,Err(error) if error.message=="Webhook is being processed") {
             break;
         }
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-        result = process_event(&state, &event.id).await;
+        result = process_event(state, &event.id).await;
     }
     result?;
     Ok(axum::http::StatusCode::OK.into_response())
@@ -374,6 +411,17 @@ async fn process_receipt(state: &CommsState, receipt: &durable::Receipt) -> Resu
 
 async fn process_effects(state: &CommsState, receipt: &durable::Receipt) -> Result<(), ApiError> {
     let event = &receipt.event;
+    if event.participant().is_some()
+        && event
+            .room
+            .as_deref()
+            .is_some_and(crate::rooms::is_voice_media_room)
+    {
+        if receipt.superseded {
+            return Ok(());
+        }
+        return super::voice::apply_webhook_plan(state, receipt).await;
+    }
     if let Some(room) = &event.room {
         state.presence.invalidate_room(room);
     }
@@ -491,6 +539,7 @@ async fn process_effects(state: &CommsState, receipt: &durable::Receipt) -> Resu
         }
         EventKind::RoomFinished => {
             if let (Some(room), Some(sid)) = (&event.room, &event.room_sid) {
+                super::voice::finish_provider_room(state, room, sid).await?;
                 super::removal::room_closed(&state.pool, room, sid).await?;
             }
         }

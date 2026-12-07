@@ -114,6 +114,9 @@ pub(crate) async fn start_private_voice_chat(
         .create_pending_private_call(me, callee, expiration_ms)
         .await
         .map_err(|e| Refusal::Internal(e.to_string()))?;
+    if outcome.ending {
+        return Err(Refusal::Conflict(VoiceUnavailable::Ending.to_string()));
+    }
     if outcome.started.is_some() {
         ctx.db()
             .note_private_voice_due(chrono::Utc::now().timestamp_millis() + expiration_ms);
@@ -179,6 +182,7 @@ pub(crate) async fn accept_private_voice_chat_with_id(
         .await
         .map_err(|e| match e {
             VoiceUnavailable::NotFound => call_not_found(wire_id),
+            VoiceUnavailable::Ending => Refusal::Conflict(e.to_string()),
             other => Refusal::Internal(format!("private voice credentials: {other}")),
         })?;
     let url_of = |address: &str| {
@@ -284,7 +288,14 @@ pub(crate) async fn end_private_voice_chat_with_id(
         }
     }
 
-    let (chat, accepted) = match ctx.voice().end_private_voice_chat(Some(id), me).await? {
+    let end = match ctx.voice().end_private_voice_chat(Some(id), me).await {
+        Ok(end) => end,
+        // The retiring row still binds this exact call to the two participants.
+        // Its first end already owns the notification and analytics event.
+        Err(VoiceUnavailable::Ending) => return Ok(()),
+        Err(error) => return Err(Refusal::from(error)),
+    };
+    let (chat, accepted) = match end {
         Some(chat) => (chat, true),
         None => {
             let pending = PendingPrivateCall::Ended {
@@ -508,6 +519,14 @@ impl SocialServiceImpl {
                 end_private_voice_chat_response::Response::NotFound(NotFoundError {
                     message: Some(m),
                 })
+            }
+            // The existing END wire response has no conflict arm.
+            Err(Refusal::Conflict(message)) => {
+                end_private_voice_chat_response::Response::InternalServerError(
+                    InternalServerError {
+                        message: Some(message),
+                    },
+                )
             }
             Err(refusal) => end_private_voice_chat_response::Response::InternalServerError(
                 internal_err(refusal.message()),
