@@ -12,7 +12,16 @@ export const MAX_STATIC_COMPONENT = 1 << 11 // 2048
  */
 export function componentNumberFromName(componentName: string): number {
   if (coreComponentMappings[componentName]) return coreComponentMappings[componentName]
-  const bytes = new Uint8Array(128)
-  utf8.write(componentName, bytes, 0)
-  return ((unsignedCRC32(bytes) + MAX_STATIC_COMPONENT) & 0xffff_ffff) >>> 0
+  let componentNumber = numbersOfNames.get(componentName)
+  if (componentNumber === undefined) {
+    const bytes = new Uint8Array(128)
+    utf8.write(componentName, bytes, 0)
+    componentNumber = ((unsignedCRC32(bytes) + MAX_STATIC_COMPONENT) & 0xffff_ffff) >>> 0
+    numbersOfNames.set(componentName, componentNumber)
+  }
+  return componentNumber
 }
+
+// A name's number is the hash of 128 bytes, and a scene may ask for a component by name on
+// every tick: each name is hashed once.
+const numbersOfNames = new Map<string, number>()
