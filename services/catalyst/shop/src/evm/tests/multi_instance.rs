@@ -531,7 +531,17 @@ async fn two_instances_send_every_money_operation_once() {
     // took recorded sends' nonces (the outside one, and on a signer that
     // reuses a lost send's nonce, the storm's) are pending, and the node does
     // not know the recorded ones. Re-sending those beside them would reuse
-    // the nonces, so the passes look them up and leave them alone.
+    // the nonces, so the retries and passes look them up and leave them
+    // alone. A recorded send above a free nonce is not even looked up: the
+    // node counts nothing past a free nonce, so it cannot show who holds
+    // the recorded one. The clients retry their recorded sends oldest nonce
+    // first (only a retry re-sends a NAME buy), so every nonce below a
+    // recorded send is held when its turn comes.
+    let mut oldest_first: Vec<&Recorded> = recorded.iter().collect();
+    oldest_first.sort_by_key(|one| one.nonce);
+    for one in oldest_first {
+        find(one.key).post(&b).await;
+    }
     let mut tasks = JoinSet::new();
     passes(&mut tasks, &a, &b);
     join(tasks).await;

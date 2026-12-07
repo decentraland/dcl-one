@@ -48,7 +48,7 @@ pub(crate) fn topic_u256(topic: &str) -> Option<String> {
 
 pub const INDEXER_MANA: &str = "mana_transfers";
 
-pub const INDEXER_COMMITTEE: &str = "committee";
+pub const INDEXER_COMMITTEE: &str = crate::chain_index::committee_index::INDEXER;
 
 pub use crate::chain_index::catalogue::INDEXER_COLLECTIONS;
 
@@ -63,6 +63,30 @@ pub(super) const CURSOR_FIRST_INDEXERS: &[&str] = &[INDEXER_NFT, INDEXER_SALES];
 
 pub(super) fn locks_cursor_before_projection_write(indexer: &str) -> bool {
     CURSOR_FIRST_INDEXERS.contains(&indexer)
+}
+
+/// Whether `error` is a sales admission fence another writer held. The
+/// triggers that keep the admission's state claim their fence without
+/// waiting (`shop.claim_nft_watch_fence`, `shop.claim_store_sale_issue_fence`)
+/// and fail at once with lock_not_available, naming the fence's table; the
+/// pass runs again at its next interval, an ordinary outcome rather than a
+/// failure. Any other lock_not_available is a failure.
+pub(crate) fn admission_fence_held(error: &anyhow::Error) -> bool {
+    error.chain().any(|cause| {
+        cause
+            .downcast_ref::<sqlx::Error>()
+            .and_then(|e| e.as_database_error())
+            .and_then(|d| d.try_downcast_ref::<sqlx::postgres::PgDatabaseError>())
+            .is_some_and(|d| {
+                d.code() == "55P03"
+                    && d.schema() == Some("shop")
+                    && matches!(
+                        d.table(),
+                        Some("nft_watch_fence" | "store_sale_issue_fence")
+                    )
+                    && d.message().contains("held by another writer")
+            })
+    })
 }
 
 pub use crate::chain_index::catalogue::READY_WINDOW;
@@ -213,15 +237,19 @@ pub struct IndexSettings {
     /// `MARKETPLACE_INDEX_STOP_BLOCK_{ETHEREUM,MATIC}`: index no further (never published).
     pub stop_block_ethereum: Option<u64>,
     pub stop_block_matic: Option<u64>,
-    /// `MARKETPLACE_NEIGHBOURS_INTERVAL_SECS` (21,600): between two rebuilds of the item neighbours.
+    /// `MARKETPLACE_NEIGHBOURS_INTERVAL_SECS` (86,400): from one build of the item neighbours to the
+    /// next, counted from the last build's `built_at`.
     pub neighbours_interval: Duration,
     /// `MARKETPLACE_COUPON_REFRESH_INTERVAL_SECS` (300): between two coupon state reads.
     pub coupon_refresh_interval: Duration,
-    /// `MARKETPLACE_INDEX_CHAIN_ID_{ETHEREUM,MATIC}` (1, 137): the chain the
-    /// NFT and trade-event walks of each network read. A catalogue database holds
+    /// `MARKETPLACE_INDEX_CHAIN_ID_{ETHEREUM,MATIC}` (the pair `ETH_NETWORK`
+    /// names): the chain each network's walks read. A catalogue database holds
     /// the mainnet pair or the Sepolia/Amoy pair.
     pub chain_id_ethereum: i64,
     pub chain_id_matic: i64,
+    /// `ACCOUNT_LISTINGS` (serve): what the index role does with the Account
+    /// on-sale rows (`account_listing::spawn_build`).
+    pub account_listings: super::account_listing::Switch,
 }
 
 impl Default for IndexSettings {
@@ -243,10 +271,11 @@ impl Default for IndexSettings {
             start_block_matic: None,
             stop_block_ethereum: None,
             stop_block_matic: None,
-            neighbours_interval: Duration::from_secs(6 * 3600),
+            neighbours_interval: Duration::from_secs(24 * 3600),
             coupon_refresh_interval: Duration::from_secs(300),
             chain_id_ethereum: ChainNet::Ethereum.chain_id(),
             chain_id_matic: ChainNet::Matic.chain_id(),
+            account_listings: super::account_listing::Switch::default(),
         }
     }
 }
@@ -262,14 +291,6 @@ impl IndexSettings {
 
     pub fn serves_mainnet(&self, net: ChainNet) -> bool {
         self.chain_id(net) == net.chain_id()
-    }
-
-    /// Whether this deployment walks the Polygon curation committee index:
-    /// `MARKETPLACE_COMMITTEE_INDEX_ENABLED` on a node serving mainnet
-    /// Polygon, where the committee contracts live. The posture turns the
-    /// switch on for testnets too, which schedule no committee walk.
-    pub fn walks_committee(&self) -> bool {
-        self.committee_enabled && self.serves_mainnet(ChainNet::Matic)
     }
 
     /// Refuses a chain that is neither the network's mainnet nor its
@@ -1395,8 +1416,8 @@ pub fn within_publish_lag(net: ChainNet, head: u64, indexed: u64) -> bool {
 pub trait ChainIndex: Send + Sync {
     fn indexer(&self) -> &'static str;
     fn net(&self) -> ChainNet;
-    /// The chain the index reads on `net`: mainnet for every index but
-    /// `trade_events`, which may read a testnet.
+    /// The chain the index reads on `net`: `net`'s mainnet chain, unless the
+    /// index is configured per chain and overrides it.
     fn chain_id(&self) -> i64 {
         self.net().chain_id()
     }
@@ -2129,6 +2150,9 @@ pub(crate) async fn open(
     }
     if cur.last_block >= cur.start_block {
         let stored = cur.last_block_hash.as_deref().unwrap_or("");
+        let shared = at_checkpoint
+            .filter(|h| u64::try_from(cur.last_block).ok() == Some(h.number))
+            .is_some();
         let header =
             match at_checkpoint.filter(|h| u64::try_from(cur.last_block).ok() == Some(h.number)) {
                 Some(h) => h.clone(),
@@ -2141,6 +2165,29 @@ pub(crate) async fn open(
                     header.value
                 }
             };
+        // One read on another hash may be an endpoint answering from
+        // another node: the cursor is taken as diverged only when a fresh
+        // read of its block agrees.
+        let header = if header.hash == stored {
+            header
+        } else {
+            let again = source
+                .header(casts::to_u64(cur.last_block)?)
+                .await
+                .context("eth_getBlockByNumber at the cursor, read again")?;
+            out.requests += again.requests;
+            if again.value.hash == stored {
+                tracing::warn!(indexer = name, network = net.db_name(), block = cur.last_block, stored, first = %header.hash, "marketplace index: one read of the cursor block answered another hash and the next the stored one; the publication stands");
+                if shared {
+                    // The shared walk read that header once for every member
+                    // and builds their filters from its time: this pass of
+                    // the member ends here, and the next one reads it again.
+                    out.elapsed_ms = casts::millis(started.elapsed());
+                    return Ok(Opening::Ended(out));
+                }
+            }
+            again.value
+        };
         if header.hash != stored {
             tracing::warn!(indexer = name, network = net.db_name(), block = cur.last_block, stored, chain = %header.hash, "marketplace index: the cursor block's hash changed (a reorg past the confirmation depth); its publication is withdrawn");
             withdraw(
@@ -2584,6 +2631,16 @@ async fn walk(
                     .await;
                 }
                 Err(e) if e.downcast_ref::<Fenced>().is_some() => return Err(e),
+                // A held sales admission fence: the next pass repairs again.
+                // Its requests count and the estate repair keeps its budget,
+                // as after a failure, but no failure is counted.
+                Err(e) if admission_fence_held(&e) => {
+                    if let Some(attempt) = e.downcast_ref::<super::sale_history::RepairAttempt>() {
+                        out.requests += attempt.requests;
+                    }
+                    tracing::info!(indexer=name, network=net.db_name(), error=%format!("{e:#}"), "sales history repair met a held sales admission fence; the next pass retries");
+                    remaining = reserved;
+                }
                 Err(e) => {
                     if let Some(attempt) = e.downcast_ref::<super::sale_history::RepairAttempt>() {
                         out.requests += attempt.requests;
@@ -2607,6 +2664,7 @@ async fn walk(
         Close {
             fold_since: cur.fold_through,
             remaining,
+            safe_head,
         },
         &mut out,
     )
@@ -2647,13 +2705,21 @@ async fn diverged(
 pub struct Close {
     pub fold_since: Option<i64>,
     pub remaining: usize,
+    /// The safe head the pass walked toward, read before its windows. The
+    /// close publishes against the higher of it and its own read after the
+    /// fold: a safe head (Polygon's finalized block, Ethereum's head less its
+    /// confirmations) does not go back, so a lower read is an endpoint
+    /// answering from a node behind, not the chain.
+    pub safe_head: u64,
 }
 
 /// The close of a pass that reached its target at `out.indexed_to`: the fold
 /// of what was touched since `fold_since`, its record, a fresh read of the
-/// heads, and the publish (or its withdrawal) against them. A publish the
-/// index holds back ([`ChainIndex::publish`]) withdraws nothing: the standing
-/// publication serves until a later pass publishes.
+/// heads, and the publish (or its withdrawal) against them: the higher of
+/// that read and the pass's own safe head ([`Close::safe_head`]). Every
+/// withdrawal is logged with its reason. A publish the index holds back
+/// ([`ChainIndex::publish`]) withdraws nothing: the standing publication
+/// serves until a later pass publishes.
 pub(crate) async fn close(
     pool: &PgPool,
     source: &dyn LogSource,
@@ -2677,7 +2743,7 @@ pub(crate) async fn close(
         .context("eth_blockNumber after the fold")?;
     out.requests += latest.requests;
     let latest = latest.value;
-    let latest_safe = match net {
+    let read_safe = match net {
         ChainNet::Matic => {
             let finalized = source
                 .finalized()
@@ -2688,17 +2754,50 @@ pub(crate) async fn close(
         }
         ChainNet::Ethereum => latest.saturating_sub(net.confirmations()),
     };
+    let latest_safe = read_safe.max(close.safe_head);
     let held_short = stop.is_some_and(|s| s < latest_safe);
-    if may_publish
-        && !held_short
-        && u64::try_from(out.indexed_to)
-            .is_ok_and(|b| b <= latest_safe && within_publish_lag(net, latest, b))
-    {
+    let indexed = u64::try_from(out.indexed_to).ok();
+    let withheld = if !may_publish {
+        Some("the fold still owes work")
+    } else if held_short {
+        Some("the walk is held at its stop block")
+    } else if indexed.is_none_or(|b| b > latest_safe) {
+        Some("the fold is past the safe head")
+    } else if indexed.is_some_and(|b| !within_publish_lag(net, latest, b)) {
+        Some("the fold is too far behind the head")
+    } else {
+        None
+    };
+    if withheld.is_none() {
         out.published = mark_folded(pool, ix, owner, out.indexed_to).await?;
         if out.published {
             ix.published(pool, out.indexed_to).await;
         }
     } else {
+        let why = withheld.unwrap_or_default();
+        // Owed work and a stop block are states the walk is in for a while;
+        // the head checks failing are what a reader sees as a gap.
+        if may_publish && !held_short {
+            tracing::warn!(
+                indexer = ix.indexer(),
+                network = net.db_name(),
+                block = out.indexed_to,
+                head = latest,
+                safe = latest_safe,
+                read_safe,
+                pass_safe = close.safe_head,
+                why,
+                "marketplace index: the fold is not published; its publication is withdrawn"
+            );
+        } else {
+            tracing::info!(
+                indexer = ix.indexer(),
+                network = net.db_name(),
+                block = out.indexed_to,
+                why,
+                "marketplace index: the fold is not published; its publication is withdrawn"
+            );
+        }
         unpublish(pool, owner, out.indexed_to).await?;
     }
     if out.published && close.remaining > 0 {
@@ -2743,20 +2842,6 @@ pub(crate) async fn test_owner(
 
 #[cfg(test)]
 mod tests {
-    /// The committee is walked only where the switch is on and the node
-    /// serves mainnet Polygon: a testnet pair schedules no committee walk.
-    #[test]
-    fn the_committee_is_walked_only_on_mainnet_polygon() {
-        let settings = |committee_enabled, chain_id_matic| super::IndexSettings {
-            committee_enabled,
-            chain_id_matic,
-            ..super::IndexSettings::default()
-        };
-        assert!(settings(true, 137).walks_committee());
-        assert!(!settings(true, 80_002).walks_committee());
-        assert!(!settings(false, 137).walks_committee());
-    }
-
     #[test]
     fn legacy_topic_decoders_preserve_prefix_width_and_integer_boundaries() {
         let address = format!("0x{}{}", "F".repeat(24), "AB".repeat(20));

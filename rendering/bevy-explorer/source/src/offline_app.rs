@@ -61,7 +61,8 @@ pub fn offline_app(config: AppConfig, realm: &str, content_server: String) -> Ap
             })
             .set(
                 bevy::gltf::GltfPlugin::default()
-                    .with_uri_resolver(std::sync::Arc::new(ipfs::ipfs_path::resolve_content_uri)),
+                    .with_uri_resolver(std::sync::Arc::new(ipfs::ipfs_path::resolve_content_uri))
+                    .with_image_path(std::sync::Arc::new(ipfs::ipfs_path::gltf_image_path)),
             )
             .disable::<WinitPlugin>()
             .set(LogPlugin {

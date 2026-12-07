@@ -702,6 +702,222 @@ CREATE TABLE shop.nft_contract (
     CONSTRAINT nft_contract_backfill_progress CHECK (backfilled_to_block IS NULL OR (backfill_from_block IS NOT NULL AND backfilled_to_block < walked_from_block))
 );
 
+-- The collections without an nft walk watch (`shop.nft_contract` row), with
+-- their creation time: the sales fold's coverage check, and the reads that
+-- admit a latest sale through it, ask whether any was created by the walk's
+-- last block time (`sale_fold::inputs`), reading this set instead of probing
+-- every collection. Statement triggers on both tables keep it exact at every
+-- commit, whichever binary writes, each first taking its networks' rows of
+-- `shop.nft_watch_fence`.
+CREATE TABLE shop.nft_watch_missing (
+    network text NOT NULL,
+    contract_address varchar(42) NOT NULL,
+    created_at bigint NOT NULL,
+    PRIMARY KEY (network, contract_address)
+);
+
+-- The coverage check: the network's earliest created_at, its first entry,
+-- against the walk's time.
+CREATE INDEX nft_watch_missing_created_idx ON shop.nft_watch_missing (network, created_at);
+
+-- One row per network, which every trigger keeping `shop.nft_watch_missing`
+-- updates before it reads either table or writes the set: one writer at a
+-- time per network, until it commits. A writer at READ COMMITTED waits for
+-- the previous one and its next statements see what that one committed; one
+-- at REPEATABLE READ or SERIALIZABLE whose snapshot is older than the row's
+-- last update fails with a serialization failure and its job retries the
+-- whole transaction. A row its snapshot cannot see (the snapshot predates
+-- these objects) is the same failure. Writers keep to one network per
+-- transaction; one that writes several takes their rows in network order
+-- before its first write (`take_nft_watch_fence` does, for one statement).
+CREATE TABLE shop.nft_watch_fence (
+    network text PRIMARY KEY,
+    generation bigint NOT NULL DEFAULT 0,
+    CONSTRAINT nft_watch_fence_network_known CHECK (network IN ('ethereum', 'matic'))
+);
+
+CREATE FUNCTION shop.take_nft_watch_fence(networks text[]) RETURNS void
+LANGUAGE plpgsql AS $$
+DECLARE
+    net text;
+BEGIN
+    FOR net IN SELECT DISTINCT n FROM unnest(networks) AS n ORDER BY n LOOP
+        UPDATE shop.nft_watch_fence SET generation = generation + 1 WHERE network = net;
+        IF NOT FOUND THEN
+            RAISE EXCEPTION 'the nft watch fence of % is not in this snapshot', net
+                USING ERRCODE = 'serialization_failure';
+        END IF;
+    END LOOP;
+END;
+$$;
+
+-- A collection inserted, deleted, or updated in its identity or creation
+-- time: the set follows. An update that changes neither takes nothing.
+CREATE FUNCTION shop.keep_nft_watch_missing_collections() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+    IF TG_OP = 'INSERT' THEN
+        IF NOT EXISTS (SELECT 1 FROM new_rows) THEN
+            RETURN NULL;
+        END IF;
+        PERFORM shop.take_nft_watch_fence(ARRAY(SELECT network FROM new_rows));
+        INSERT INTO shop.nft_watch_missing (network, contract_address, created_at)
+        SELECT n.network, n.contract_address, n.created_at FROM new_rows n
+        WHERE NOT EXISTS (SELECT 1 FROM shop.nft_contract k
+                          WHERE k.network = n.network AND k.contract_address = n.contract_address)
+        ON CONFLICT (network, contract_address) DO UPDATE SET created_at = EXCLUDED.created_at;
+    ELSIF TG_OP = 'DELETE' THEN
+        IF NOT EXISTS (SELECT 1 FROM old_rows) THEN
+            RETURN NULL;
+        END IF;
+        PERFORM shop.take_nft_watch_fence(ARRAY(SELECT network FROM old_rows));
+        DELETE FROM shop.nft_watch_missing m USING old_rows o
+        WHERE m.network = o.network AND m.contract_address = o.contract_address;
+    ELSE
+        -- The rows whose identity or creation time the statement changed:
+        -- the old values gone, the new ones come.
+        IF NOT EXISTS (
+            SELECT network, contract_address, created_at FROM old_rows
+            EXCEPT ALL SELECT network, contract_address, created_at FROM new_rows
+        ) AND NOT EXISTS (
+            SELECT network, contract_address, created_at FROM new_rows
+            EXCEPT ALL SELECT network, contract_address, created_at FROM old_rows
+        ) THEN
+            RETURN NULL;
+        END IF;
+        PERFORM shop.take_nft_watch_fence(ARRAY(
+            SELECT network FROM (SELECT network, contract_address, created_at FROM old_rows
+                                 EXCEPT ALL SELECT network, contract_address, created_at FROM new_rows) g
+            UNION
+            SELECT network FROM (SELECT network, contract_address, created_at FROM new_rows
+                                 EXCEPT ALL SELECT network, contract_address, created_at FROM old_rows) c));
+        DELETE FROM shop.nft_watch_missing m
+        USING (SELECT network, contract_address, created_at FROM old_rows
+               EXCEPT ALL SELECT network, contract_address, created_at FROM new_rows) g
+        WHERE m.network = g.network AND m.contract_address = g.contract_address;
+        INSERT INTO shop.nft_watch_missing (network, contract_address, created_at)
+        SELECT c.network, c.contract_address, c.created_at
+        FROM (SELECT network, contract_address, created_at FROM new_rows
+              EXCEPT ALL SELECT network, contract_address, created_at FROM old_rows) c
+        WHERE NOT EXISTS (SELECT 1 FROM shop.nft_contract k
+                          WHERE k.network = c.network AND k.contract_address = c.contract_address)
+        ON CONFLICT (network, contract_address) DO UPDATE SET created_at = EXCLUDED.created_at;
+    END IF;
+    RETURN NULL;
+END;
+$$;
+
+-- A watch inserted, deleted, or moved to another identity: the set follows.
+-- An update that keeps every identity (the walk's progress) takes nothing.
+CREATE FUNCTION shop.keep_nft_watch_missing_contracts() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+    IF TG_OP = 'INSERT' THEN
+        IF NOT EXISTS (SELECT 1 FROM new_rows) THEN
+            RETURN NULL;
+        END IF;
+        PERFORM shop.take_nft_watch_fence(ARRAY(SELECT network FROM new_rows));
+        DELETE FROM shop.nft_watch_missing m USING new_rows n
+        WHERE m.network = n.network AND m.contract_address = n.contract_address;
+    ELSIF TG_OP = 'DELETE' THEN
+        IF NOT EXISTS (SELECT 1 FROM old_rows) THEN
+            RETURN NULL;
+        END IF;
+        PERFORM shop.take_nft_watch_fence(ARRAY(SELECT network FROM old_rows));
+        INSERT INTO shop.nft_watch_missing (network, contract_address, created_at)
+        SELECT c.network, c.contract_address, c.created_at
+        FROM old_rows o JOIN shop.collections c ON c.network = o.network AND c.contract_address = o.contract_address
+        WHERE NOT EXISTS (SELECT 1 FROM shop.nft_contract k
+                          WHERE k.network = o.network AND k.contract_address = o.contract_address)
+        ON CONFLICT (network, contract_address) DO UPDATE SET created_at = EXCLUDED.created_at;
+    ELSE
+        -- Only identities moved matter: the old ones lost their watch, the
+        -- new ones gained one.
+        IF NOT EXISTS (
+            SELECT network, contract_address FROM old_rows
+            EXCEPT ALL SELECT network, contract_address FROM new_rows
+        ) AND NOT EXISTS (
+            SELECT network, contract_address FROM new_rows
+            EXCEPT ALL SELECT network, contract_address FROM old_rows
+        ) THEN
+            RETURN NULL;
+        END IF;
+        PERFORM shop.take_nft_watch_fence(ARRAY(
+            SELECT network FROM (SELECT network, contract_address FROM old_rows
+                                 EXCEPT ALL SELECT network, contract_address FROM new_rows) g
+            UNION
+            SELECT network FROM (SELECT network, contract_address FROM new_rows
+                                 EXCEPT ALL SELECT network, contract_address FROM old_rows) c));
+        DELETE FROM shop.nft_watch_missing m
+        USING (SELECT network, contract_address FROM new_rows
+               EXCEPT ALL SELECT network, contract_address FROM old_rows) c
+        WHERE m.network = c.network AND m.contract_address = c.contract_address;
+        INSERT INTO shop.nft_watch_missing (network, contract_address, created_at)
+        SELECT c.network, c.contract_address, c.created_at
+        FROM (SELECT network, contract_address FROM old_rows
+              EXCEPT ALL SELECT network, contract_address FROM new_rows) g
+        JOIN shop.collections c ON c.network = g.network AND c.contract_address = g.contract_address
+        WHERE NOT EXISTS (SELECT 1 FROM shop.nft_contract k
+                          WHERE k.network = g.network AND k.contract_address = g.contract_address)
+        ON CONFLICT (network, contract_address) DO UPDATE SET created_at = EXCLUDED.created_at;
+    END IF;
+    RETURN NULL;
+END;
+$$;
+
+CREATE FUNCTION shop.refuse_nft_watch_truncate() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+    RAISE EXCEPTION 'shop.% is not truncated online: delete its rows instead, or truncate it during drained maintenance with its triggers disabled and reseed shop.nft_watch_missing', TG_TABLE_NAME;
+END;
+$$;
+
+CREATE TRIGGER collections_nft_watch_insert
+AFTER INSERT ON shop.collections
+REFERENCING NEW TABLE AS new_rows
+FOR EACH STATEMENT EXECUTE FUNCTION shop.keep_nft_watch_missing_collections();
+
+CREATE TRIGGER collections_nft_watch_update
+AFTER UPDATE ON shop.collections
+REFERENCING OLD TABLE AS old_rows NEW TABLE AS new_rows
+FOR EACH STATEMENT EXECUTE FUNCTION shop.keep_nft_watch_missing_collections();
+
+CREATE TRIGGER collections_nft_watch_delete
+AFTER DELETE ON shop.collections
+REFERENCING OLD TABLE AS old_rows
+FOR EACH STATEMENT EXECUTE FUNCTION shop.keep_nft_watch_missing_collections();
+
+CREATE TRIGGER collections_refuse_truncate
+BEFORE TRUNCATE ON shop.collections
+FOR EACH STATEMENT EXECUTE FUNCTION shop.refuse_nft_watch_truncate();
+
+CREATE TRIGGER nft_contract_nft_watch_insert
+AFTER INSERT ON shop.nft_contract
+REFERENCING NEW TABLE AS new_rows
+FOR EACH STATEMENT EXECUTE FUNCTION shop.keep_nft_watch_missing_contracts();
+
+CREATE TRIGGER nft_contract_nft_watch_update
+AFTER UPDATE ON shop.nft_contract
+REFERENCING OLD TABLE AS old_rows NEW TABLE AS new_rows
+FOR EACH STATEMENT EXECUTE FUNCTION shop.keep_nft_watch_missing_contracts();
+
+CREATE TRIGGER nft_contract_nft_watch_delete
+AFTER DELETE ON shop.nft_contract
+REFERENCING OLD TABLE AS old_rows
+FOR EACH STATEMENT EXECUTE FUNCTION shop.keep_nft_watch_missing_contracts();
+
+CREATE TRIGGER nft_contract_refuse_truncate
+BEFORE TRUNCATE ON shop.nft_contract
+FOR EACH STATEMENT EXECUTE FUNCTION shop.refuse_nft_watch_truncate();
+
+-- An upgraded database fills both once, after the triggers, whose locks on
+-- the two tables hold back concurrent writers until the migration commits.
+INSERT INTO shop.nft_watch_fence (network) VALUES ('ethereum'), ('matic');
+INSERT INTO shop.nft_watch_missing (network, contract_address, created_at)
+SELECT c.network, c.contract_address, c.created_at FROM shop.collections c
+WHERE NOT EXISTS (SELECT 1 FROM shop.nft_contract k
+                  WHERE k.network = c.network AND k.contract_address = c.contract_address);
+
 -- The nft log. `contract_address`/`token_id` name the asset (the emitter for
 -- a transfer, a v1 issue, a name and a LAND/Estate data event; the order's
 -- nftAddress for the three legacy order kinds, whose emitter is the
@@ -771,11 +987,29 @@ CREATE TABLE shop.nft (
     sold_at bigint,
     PRIMARY KEY (network, contract_address, token_id),
     CONSTRAINT nft_network_known CHECK (network IN ('ethereum', 'matic'))
-);
+)
+-- Vacuumed and analyzed after 10,000 changes, not a fraction of its millions
+-- of rows: it changes slowly, and its index-only scans need a current
+-- visibility map (step 0122 sets the same on existing databases).
+WITH (autovacuum_vacuum_scale_factor = 0, autovacuum_vacuum_threshold = 10000,
+      autovacuum_vacuum_insert_scale_factor = 0, autovacuum_vacuum_insert_threshold = 10000,
+      autovacuum_analyze_scale_factor = 0, autovacuum_analyze_threshold = 10000);
 
 -- /v1/nfts?owner=, the wallet leg of /v3/catalog/suggested and the
 -- co-ownership scan: WHERE owner = $1.
 CREATE INDEX nft_owner_idx ON shop.nft (owner) WHERE owner IS NOT NULL;
+-- The profile ownership reads (`owned_items::TOKENS_V2_SQL`, index-only on
+-- the four keys; `TOKENS_V1_SQL`, by owner, Ethereum and the collection's
+-- contract): one owner's tokens together, with what their order needs.
+-- Only bounded columns (`wearable_id` is unbounded text, read from the heap).
+-- `transferred_block >= 0` holds for every row (a block number), and only
+-- those two statements state it: no other reader can use the index, so an
+-- owner's inventory and pages keep `nft_owner_idx`'s plans (with it, the
+-- planner probed this index once per catalogue item for a large owner).
+-- Migrate builds it concurrently after its transaction (CONCURRENT_INDEXES in
+-- schema_migrate.rs); a prebuild by hand is optional (DATABASE.md).
+CREATE INDEX nft_owner_items_idx ON shop.nft (owner, network, contract_address, item_id)
+    INCLUDE (transferred_block, transferred_log, token_id) WHERE owner IS NOT NULL AND transferred_block >= 0;
 -- The copies of an item: WHERE (network, contract_address, item_id) = ...
 -- (the index-served /v1/nfts over a matched item set, ?itemId=).
 CREATE INDEX nft_item_idx ON shop.nft (network, contract_address, item_id) WHERE item_id IS NOT NULL;
@@ -792,6 +1026,13 @@ CREATE INDEX nft_sold_order_idx ON shop.nft (network, sold_at DESC, contract_add
 -- read: worlds' owner and admission, the Admin Toolkit, the lambdas name
 -- owner): WHERE lower(ens_subdomain) = ANY($1).
 CREATE INDEX nft_ens_label_idx ON shop.nft (lower(ens_subdomain)) WHERE ens_subdomain IS NOT NULL;
+-- A holder's NAMEs, in mint order (the creator directory's NAMEs and its
+-- claimed-name check): WHERE owner = $1 AND ens_subdomain IS NOT NULL, read
+-- index-only. NAMEs are a few tens of thousands of `shop.nft`'s millions, so a
+-- creator who holds thousands of NFTs reads only its NAMEs. Built
+-- concurrently on an existing database (`schema_migrate::CONCURRENT_INDEXES`).
+CREATE INDEX nft_named_owner_idx ON shop.nft (owner) INCLUDE (ens_subdomain, minted_block)
+    WHERE ens_subdomain IS NOT NULL;
 
 -- The legacy Marketplace order per token, folded: the latest order event
 -- decides (created = open, successful = sold, cancelled = cancelled); a
@@ -16771,6 +17012,11 @@ CREATE INDEX trade_chain_state_digest_idx ON shop.trade_chain_state (digest) WHE
 -- step sets -1 on a new digest, and a rewind on every verdict of the
 -- network; the fold sets the block it folded. Empty between passes.
 CREATE INDEX trade_chain_state_unfolded_idx ON shop.trade_chain_state (trade_id) WHERE folded_block < 0;
+-- The digest step's retries: the verdicts whose digest could not be
+-- established, by their last failure. Only failures: the rows of trades on
+-- the other contracts have no digest either, and never a failure.
+CREATE INDEX trade_chain_state_digest_failed_idx ON shop.trade_chain_state (digest_failed_at)
+    WHERE digest IS NULL AND digest_failed_at IS NOT NULL;
 
 -- The trades inserted since the trade-events fold last ran on their
 -- network: the fold's work for trades with no verdict row, recorded when a
@@ -16832,6 +17078,147 @@ FOR EACH STATEMENT EXECUTE FUNCTION shop.requeue_trade_fold();
 INSERT INTO shop.trade_fold_queue (trade_id, network)
 SELECT t.id, lower(t.network) FROM shop.trades t
 WHERE NOT EXISTS (SELECT 1 FROM shop.trade_chain_state s WHERE s.trade_id = t.id);
+
+-- The trades the digest step owes a look (`trade_events::digest_candidates_sql`),
+-- under a network in lower case: each trade inserted and each trade whose
+-- network or contract an update changes, under its network; each trade whose
+-- verdict is deleted (a rebuild), under both walked networks; every trade
+-- when the verdicts are truncated, and the seed again when this table is.
+-- Statement triggers fill it whichever binary writes, and only the digest
+-- step drains it: after its pass, in one statement, it deletes the rows its
+-- snapshot shows need no step (a digest or a failure, no V3 contract,
+-- another network, no trade). Append-only, one row per change, so a change
+-- committed while the step runs keeps its own row. A verdict any fold writes
+-- before the step reaches its trade leaves the trade queued.
+CREATE TABLE shop.trade_digest_queue (
+    id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    trade_id uuid NOT NULL,
+    network text NOT NULL
+);
+
+-- The step's read and drain: WHERE network = $1.
+CREATE INDEX trade_digest_queue_network_idx ON shop.trade_digest_queue (network);
+
+CREATE FUNCTION shop.queue_trade_digest_inserted() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+    INSERT INTO shop.trade_digest_queue (trade_id, network)
+    SELECT id, lower(network) FROM inserted;
+    RETURN NULL;
+END;
+$$;
+
+CREATE TRIGGER trades_queue_digest
+AFTER INSERT ON shop.trades
+REFERENCING NEW TABLE AS inserted
+FOR EACH STATEMENT EXECUTE FUNCTION shop.queue_trade_digest_inserted();
+
+-- A trade an update moves to another network or contract (an import's
+-- correction) may now be a V3 trade the step has not seen.
+CREATE FUNCTION shop.queue_trade_digest_updated() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+    INSERT INTO shop.trade_digest_queue (trade_id, network)
+    SELECT n.id, lower(n.network)
+    FROM updated n JOIN previous o ON o.id = n.id
+    WHERE lower(n.network) IS DISTINCT FROM lower(o.network)
+       OR lower(n.contract) IS DISTINCT FROM lower(o.contract);
+    RETURN NULL;
+END;
+$$;
+
+CREATE TRIGGER trades_requeue_digest
+AFTER UPDATE ON shop.trades
+REFERENCING OLD TABLE AS previous NEW TABLE AS updated
+FOR EACH STATEMENT EXECUTE FUNCTION shop.queue_trade_digest_updated();
+
+-- A deleted verdict takes its digest with it: the trade is queued under
+-- both walked networks. Not only the one its verdict was stored under (a
+-- rebuild deletes by that one), nor only the one this statement sees it on:
+-- an update committed while the delete is open can move the trade, and the
+-- other network's drain can consume that move's row while the verdict it
+-- still sees is settled. The drain of the network the trade is not on drops
+-- its row. A trade deleted with its verdict has no row left to join.
+CREATE FUNCTION shop.queue_trade_digest_unfolded() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+    INSERT INTO shop.trade_digest_queue (trade_id, network)
+    SELECT t.id, n.network
+    FROM removed r JOIN shop.trades t ON t.id = r.trade_id
+    CROSS JOIN (VALUES ('ethereum'), ('matic')) AS n(network);
+    RETURN NULL;
+END;
+$$;
+
+CREATE TRIGGER trade_chain_state_queue_digest
+AFTER DELETE ON shop.trade_chain_state
+REFERENCING OLD TABLE AS removed
+FOR EACH STATEMENT EXECUTE FUNCTION shop.queue_trade_digest_unfolded();
+
+-- The two reseeds below read `shop.trades` after their TRUNCATE has waited
+-- for every open writer of the table. Only at READ COMMITTED does that read
+-- see what those writers committed: a snapshot taken before the wait (at
+-- REPEATABLE READ or SERIALIZABLE) would miss a trade whose rows the
+-- TRUNCATE removed. So a reset at another isolation is refused, and rolled
+-- back whole.
+CREATE FUNCTION shop.require_read_committed_reset() RETURNS void
+LANGUAGE plpgsql AS $$
+BEGIN
+    IF current_setting('transaction_isolation') <> 'read committed' THEN
+        RAISE EXCEPTION 'a TRUNCATE that reseeds shop.trade_digest_queue runs at READ COMMITTED (this transaction is %): retry it in a fresh READ COMMITTED transaction',
+            current_setting('transaction_isolation');
+    END IF;
+END;
+$$;
+
+-- An offline TRUNCATE of the verdicts (`refuse_online_truncate` refuses it
+-- online) fires no DELETE trigger: every trade is queued again, under the
+-- network it is on. The TRUNCATE holds its exclusive lock until it commits
+-- and every drain reads the verdicts, so no drain runs meanwhile, and a move
+-- committed meanwhile keeps its own row for the network it went to.
+CREATE FUNCTION shop.queue_trade_digest_reset() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+    PERFORM shop.require_read_committed_reset();
+    INSERT INTO shop.trade_digest_queue (trade_id, network)
+    SELECT id, lower(network) FROM shop.trades;
+    RETURN NULL;
+END;
+$$;
+
+CREATE TRIGGER trade_chain_state_queue_digest_truncate
+AFTER TRUNCATE ON shop.trade_chain_state
+FOR EACH STATEMENT EXECUTE FUNCTION shop.queue_trade_digest_reset();
+
+-- A TRUNCATE of the queue itself queues again what the object pass seeds:
+-- every trade without a verdict and every verdict with neither a digest nor
+-- a failure.
+CREATE FUNCTION shop.reseed_trade_digest_queue() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+    PERFORM shop.require_read_committed_reset();
+    INSERT INTO shop.trade_digest_queue (trade_id, network)
+    SELECT t.id, lower(t.network) FROM shop.trades t
+    LEFT JOIN shop.trade_chain_state s ON s.trade_id = t.id
+    WHERE s.trade_id IS NULL OR (s.digest IS NULL AND s.digest_failed_at IS NULL);
+    RETURN NULL;
+END;
+$$;
+
+CREATE TRIGGER trade_digest_queue_reseed
+AFTER TRUNCATE ON shop.trade_digest_queue
+FOR EACH STATEMENT EXECUTE FUNCTION shop.reseed_trade_digest_queue();
+
+-- An upgraded database queues, once, every trade without a verdict and every
+-- verdict with neither a digest nor a failure (the failures index names the
+-- rest when due): the trades of every contract, which the step's first pass
+-- reads and drains. It runs only when the object pass creates the queue,
+-- after the triggers, whose locks on both tables hold back concurrent
+-- writes until the migration commits.
+INSERT INTO shop.trade_digest_queue (trade_id, network)
+SELECT t.id, lower(t.network) FROM shop.trades t
+LEFT JOIN shop.trade_chain_state s ON s.trade_id = t.id
+WHERE s.trade_id IS NULL OR (s.digest IS NULL AND s.digest_failed_at IS NULL);
 
 -- The Rentals contract's log on Ethereum (the `rentals` chain index,
 -- src/shop/rentals/index.rs), the
@@ -17597,7 +17984,10 @@ CREATE TABLE shop.committee_event (
 
 -- Tip forwards (POST /events-notifier/forward-blockchain) waiting for the
 -- MANA transfer index to reach their transaction. Workload: one row per tip,
--- deleted once notified, rejected or an hour old; at most 20 per sender
+-- deleted once notified or rejected, or once the published index's head
+-- block is an hour past it with no transfer of the signer in it (never by
+-- the wall clock alone: an index outage keeps every row, and no forward is
+-- stored while the index does not serve); at most 20 per sender
 -- (under a per-sender advisory lock; past it the sender's oldest unmatched
 -- claim is evicted) and MARKETPLACE_TIP_MAX_PENDING in all (past it the
 -- oldest unmatched claim over 5 minutes old is evicted through
@@ -17863,6 +18253,229 @@ CREATE TABLE shop.sale_covered_collection (
     network text NOT NULL, contract_address varchar(42) NOT NULL, backfill_from_block bigint NOT NULL,
     PRIMARY KEY(network,contract_address)
 );
+
+-- The sales admission's backfill state (`sale_fold::inputs`): every read
+-- that admits a published sale asks whether the late collections (watches
+-- with a `backfill_from_block`) are the ones the publication covered, and
+-- whether any of them is still owed a backfill or a refold. These keep the
+-- answer exact at every commit, so the read probes three rows instead of
+-- joining every watch with every covered row.
+--
+-- The count of a network's `shop.nft_contract` rows with a
+-- `backfill_from_block`.
+CREATE TABLE shop.sale_backfill_state (
+    network text PRIMARY KEY,
+    late_collections bigint NOT NULL DEFAULT 0,
+    CONSTRAINT sale_backfill_state_network_known CHECK (network IN ('ethereum', 'matic'))
+);
+
+-- The keys whose current backfill (`shop.nft_contract.backfill_from_block`,
+-- NULL with no row) differs from the covered one
+-- (`shop.sale_covered_collection`, NULL with no row).
+CREATE TABLE shop.sale_backfill_change (
+    network text NOT NULL,
+    contract_address varchar(42) NOT NULL,
+    PRIMARY KEY (network, contract_address)
+);
+
+-- A late collection still owed a backfill or a refold: the read's EXISTS
+-- probe. The predicate is `nft_index::BACKFILL_PENDING_SQL` over the late
+-- collections; the read writes the same text.
+CREATE INDEX nft_contract_backfill_owed_idx ON shop.nft_contract (network)
+    WHERE backfill_from_block IS NOT NULL
+      AND (refold_owed OR (backfill_from_block IS NOT NULL AND COALESCE(backfilled_to_block, backfill_from_block - 1) < walked_from_block - 1));
+
+-- `shop.nft_watch_fence`'s rows of `networks`, in name order, without
+-- waiting: a writer that does not already hold one fails at once
+-- (lock_not_available) and its job retries the pass, so these claims add no
+-- wait to any lock order. A row the writer's snapshot cannot see, or one
+-- updated after a REPEATABLE READ snapshot, is a serialization failure.
+CREATE FUNCTION shop.claim_nft_watch_fence(networks text[]) RETURNS void
+LANGUAGE plpgsql AS $$
+DECLARE
+    net text;
+BEGIN
+    FOR net IN SELECT DISTINCT n FROM unnest(networks) AS n ORDER BY n LOOP
+        BEGIN
+            PERFORM 1 FROM shop.nft_watch_fence WHERE network = net FOR NO KEY UPDATE NOWAIT;
+        EXCEPTION WHEN lock_not_available THEN
+            RAISE EXCEPTION 'the sales admission fence of % is held by another writer; the pass is retried', net
+                USING ERRCODE = 'lock_not_available', SCHEMA = 'shop', TABLE = 'nft_watch_fence';
+        END;
+        IF NOT FOUND THEN
+            RAISE EXCEPTION 'the nft watch fence of % is not in this snapshot', net
+                USING ERRCODE = 'serialization_failure';
+        END IF;
+        -- The bump makes a REPEATABLE READ writer whose snapshot predates
+        -- this commit fail when it next takes or claims the row.
+        UPDATE shop.nft_watch_fence SET generation = generation + 1 WHERE network = net;
+    END LOOP;
+END;
+$$;
+
+-- `shop.claim_nft_watch_fence`, and the networks' rows of
+-- `shop.sale_backfill_state` in the writer's snapshot: the fence predates
+-- this state, so a REPEATABLE READ snapshot taken before the state was
+-- seeded sees the fence but not the state, and would maintain the change
+-- set without the seeded rows. It fails as a serialization failure instead.
+CREATE FUNCTION shop.claim_sale_backfill_state(networks text[]) RETURNS void
+LANGUAGE plpgsql AS $$
+BEGIN
+    PERFORM shop.claim_nft_watch_fence(networks);
+    IF (SELECT count(*) FROM shop.sale_backfill_state WHERE network = ANY(networks))
+       < (SELECT count(DISTINCT n) FROM unnest(networks) AS n) THEN
+        RAISE EXCEPTION 'the sales backfill state is not in this snapshot'
+            USING ERRCODE = 'serialization_failure';
+    END IF;
+END;
+$$;
+
+-- The changed keys among `nets`/`addrs`, recomputed from both tables as
+-- they stand.
+CREATE FUNCTION shop.refresh_sale_backfill_change(nets text[], addrs text[]) RETURNS void
+LANGUAGE sql AS $$
+    DELETE FROM shop.sale_backfill_change c USING unnest(nets, addrs) AS k(network, contract_address)
+    WHERE c.network = k.network AND c.contract_address = k.contract_address;
+    INSERT INTO shop.sale_backfill_change (network, contract_address)
+    SELECT DISTINCT k.network, k.contract_address FROM unnest(nets, addrs) AS k(network, contract_address)
+    WHERE (SELECT n.backfill_from_block FROM shop.nft_contract n
+           WHERE n.network = k.network AND n.contract_address = k.contract_address)
+          IS DISTINCT FROM
+          (SELECT s.backfill_from_block FROM shop.sale_covered_collection s
+           WHERE s.network = k.network AND s.contract_address = k.contract_address);
+$$;
+
+-- A watch inserted, deleted, or changed in its network, address or
+-- backfill: the count follows the late collections added and removed, and
+-- the changed keys are recomputed. A backfill's progress or a refold
+-- changes none of those and takes nothing.
+CREATE FUNCTION shop.keep_sale_backfill_contracts() RETURNS trigger
+LANGUAGE plpgsql AS $$
+DECLARE
+    nets text[];
+    addrs text[];
+    froms bigint[];
+    signs int[];
+    expected int;
+    updated int;
+BEGIN
+    IF TG_OP = 'INSERT' THEN
+        SELECT array_agg(network), array_agg(contract_address), array_agg(backfill_from_block), array_agg(1)
+        INTO nets, addrs, froms, signs FROM new_rows;
+    ELSIF TG_OP = 'DELETE' THEN
+        SELECT array_agg(network), array_agg(contract_address), array_agg(backfill_from_block), array_agg(-1)
+        INTO nets, addrs, froms, signs FROM old_rows;
+    ELSE
+        SELECT array_agg(network), array_agg(contract_address), array_agg(backfill_from_block), array_agg(sign)
+        INTO nets, addrs, froms, signs
+        FROM (SELECT g.*, -1 AS sign FROM (SELECT network, contract_address, backfill_from_block FROM old_rows
+                                           EXCEPT ALL SELECT network, contract_address, backfill_from_block FROM new_rows) g
+              UNION ALL
+              SELECT c.*, 1 FROM (SELECT network, contract_address, backfill_from_block FROM new_rows
+                                  EXCEPT ALL SELECT network, contract_address, backfill_from_block FROM old_rows) c) d;
+    END IF;
+    IF nets IS NULL THEN
+        RETURN NULL;
+    END IF;
+    PERFORM shop.claim_sale_backfill_state(nets);
+    SELECT count(*) INTO expected FROM (
+        SELECT n FROM unnest(nets, froms, signs) AS u(n, f, s) WHERE f IS NOT NULL GROUP BY n HAVING sum(s) <> 0) d;
+    UPDATE shop.sale_backfill_state b SET late_collections = b.late_collections + d.delta
+    FROM (SELECT n AS network, sum(s) AS delta FROM unnest(nets, froms, signs) AS u(n, f, s)
+          WHERE f IS NOT NULL GROUP BY n HAVING sum(s) <> 0) d
+    WHERE b.network = d.network;
+    GET DIAGNOSTICS updated = ROW_COUNT;
+    IF updated <> expected THEN
+        RAISE EXCEPTION 'a network has no shop.sale_backfill_state row';
+    END IF;
+    PERFORM shop.refresh_sale_backfill_change(nets, addrs);
+    RETURN NULL;
+END;
+$$;
+
+-- A covered row inserted, deleted, or changed: its keys are recomputed.
+CREATE FUNCTION shop.keep_sale_backfill_covered() RETURNS trigger
+LANGUAGE plpgsql AS $$
+DECLARE
+    nets text[];
+    addrs text[];
+BEGIN
+    IF TG_OP = 'INSERT' THEN
+        SELECT array_agg(network), array_agg(contract_address) INTO nets, addrs FROM new_rows;
+    ELSIF TG_OP = 'DELETE' THEN
+        SELECT array_agg(network), array_agg(contract_address) INTO nets, addrs FROM old_rows;
+    ELSE
+        SELECT array_agg(network), array_agg(contract_address) INTO nets, addrs
+        FROM (SELECT network, contract_address FROM (SELECT network, contract_address, backfill_from_block FROM old_rows
+                                                     EXCEPT ALL SELECT network, contract_address, backfill_from_block FROM new_rows) g
+              UNION ALL
+              SELECT network, contract_address FROM (SELECT network, contract_address, backfill_from_block FROM new_rows
+                                                     EXCEPT ALL SELECT network, contract_address, backfill_from_block FROM old_rows) c) d;
+    END IF;
+    IF nets IS NULL THEN
+        RETURN NULL;
+    END IF;
+    PERFORM shop.claim_sale_backfill_state(nets);
+    PERFORM shop.refresh_sale_backfill_change(nets, addrs);
+    RETURN NULL;
+END;
+$$;
+
+-- TRUNCATE is not MVCC-safe: a snapshot taken before it sees the source
+-- empty and the kept state as it was. Online, delete the rows instead.
+CREATE FUNCTION shop.refuse_sale_admission_truncate() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+    RAISE EXCEPTION 'shop.% is not truncated online: delete its rows instead, or truncate it during drained maintenance with its triggers disabled and reseed the sales admission state', TG_TABLE_NAME;
+END;
+$$;
+
+-- Named to fire after #3618's `nft_contract_nft_watch_*`, which take the
+-- same fence first when a watch's identity changes.
+CREATE TRIGGER nft_contract_sale_backfill_insert
+AFTER INSERT ON shop.nft_contract
+REFERENCING NEW TABLE AS new_rows
+FOR EACH STATEMENT EXECUTE FUNCTION shop.keep_sale_backfill_contracts();
+
+CREATE TRIGGER nft_contract_sale_backfill_update
+AFTER UPDATE ON shop.nft_contract
+REFERENCING OLD TABLE AS old_rows NEW TABLE AS new_rows
+FOR EACH STATEMENT EXECUTE FUNCTION shop.keep_sale_backfill_contracts();
+
+CREATE TRIGGER nft_contract_sale_backfill_delete
+AFTER DELETE ON shop.nft_contract
+REFERENCING OLD TABLE AS old_rows
+FOR EACH STATEMENT EXECUTE FUNCTION shop.keep_sale_backfill_contracts();
+
+CREATE TRIGGER sale_covered_collection_insert
+AFTER INSERT ON shop.sale_covered_collection
+REFERENCING NEW TABLE AS new_rows
+FOR EACH STATEMENT EXECUTE FUNCTION shop.keep_sale_backfill_covered();
+
+CREATE TRIGGER sale_covered_collection_update
+AFTER UPDATE ON shop.sale_covered_collection
+REFERENCING OLD TABLE AS old_rows NEW TABLE AS new_rows
+FOR EACH STATEMENT EXECUTE FUNCTION shop.keep_sale_backfill_covered();
+
+CREATE TRIGGER sale_covered_collection_delete
+AFTER DELETE ON shop.sale_covered_collection
+REFERENCING OLD TABLE AS old_rows
+FOR EACH STATEMENT EXECUTE FUNCTION shop.keep_sale_backfill_covered();
+
+CREATE TRIGGER sale_covered_collection_refuse_truncate
+BEFORE TRUNCATE ON shop.sale_covered_collection
+FOR EACH STATEMENT EXECUTE FUNCTION shop.refuse_sale_admission_truncate();
+
+-- An upgraded database fills both once, after the triggers, whose locks on
+-- the two tables hold back concurrent writers until the migration commits.
+INSERT INTO shop.sale_backfill_state (network, late_collections)
+SELECT n, (SELECT count(*) FROM shop.nft_contract k WHERE k.network = n AND k.backfill_from_block IS NOT NULL)
+FROM unnest(ARRAY['ethereum', 'matic']) AS n;
+INSERT INTO shop.sale_backfill_change (network, contract_address)
+SELECT coalesce(k.network, s.network), coalesce(k.contract_address, s.contract_address)
+FROM (SELECT network, contract_address, backfill_from_block FROM shop.nft_contract WHERE backfill_from_block IS NOT NULL) k
+FULL JOIN shop.sale_covered_collection s ON s.network = k.network AND s.contract_address = k.contract_address
+WHERE k.backfill_from_block IS DISTINCT FROM s.backfill_from_block;
 
 -- Fees paid at Ethereum's names controller, keyed by the log so one
 -- transaction may buy several names. The sales walk removes the suffix
@@ -18418,6 +19031,114 @@ CREATE TABLE shop.collection_event (
         AND previous_account = lower(previous_account) AND beneficiary = lower(beneficiary))
 );
 
+-- A factory list appends one address per ProxyCreated, ordered by chain
+-- position. Revalidation looks up the ordinal directly. A changed position
+-- can displace only the suffix of that factory.
+CREATE INDEX collection_event_factory_position_idx
+    ON shop.collection_event (network, account, block_number, log_index)
+    INCLUDE (contract_address) WHERE kind = 'proxy_created' AND account IS NOT NULL;
+
+-- Thirty-two positions fit in one ordinary heap row, including full addresses.
+-- The gate fetches the requested groups once per factory.
+CREATE TABLE shop.collection_factory_slots (
+    network text NOT NULL,
+    factory varchar(42) NOT NULL,
+    slot_group bigint NOT NULL,
+    addresses varchar(42)[] NOT NULL,
+    blocks bigint[] NOT NULL,
+    first_log integer NOT NULL,
+    PRIMARY KEY (network, factory, slot_group),
+    CHECK (cardinality(addresses) BETWEEN 1 AND 32
+           AND cardinality(addresses) = cardinality(blocks))
+);
+CREATE INDEX collection_factory_slots_position_idx
+    ON shop.collection_factory_slots (network, factory, (blocks[1]), first_log);
+
+-- Writers of the same factory must agree on the prefix from which to number
+-- a suffix. Updating the fence also forces a stale repeatable-read writer to
+-- retry. Readers use only the committed slots.
+CREATE TABLE shop.collection_factory_revision (
+    network text NOT NULL,
+    factory varchar(42) NOT NULL,
+    revision bigint NOT NULL,
+    PRIMARY KEY (network, factory)
+);
+
+CREATE FUNCTION shop.refresh_collection_factory_slots() RETURNS trigger LANGUAGE plpgsql AS $$
+DECLARE
+    source_rows text := 'SELECT network, account, block_number, log_index FROM changed WHERE kind = ''proxy_created''';
+    cut record;
+    first_group bigint;
+    first_block bigint;
+    first_log integer;
+BEGIN
+    IF TG_OP = 'TRUNCATE' THEN
+        DELETE FROM shop.collection_factory_slots;
+        UPDATE shop.collection_factory_revision SET revision = revision + 1;
+        RETURN NULL;
+    END IF;
+    IF TG_OP = 'UPDATE' THEN
+        source_rows := 'WITH old_keys AS (
+            SELECT network, account, block_number, log_index, contract_address FROM prior WHERE kind = ''proxy_created''),
+          new_keys AS (
+            SELECT network, account, block_number, log_index, contract_address FROM changed WHERE kind = ''proxy_created'')
+          (TABLE old_keys EXCEPT TABLE new_keys) UNION ALL (TABLE new_keys EXCEPT TABLE old_keys)';
+    END IF;
+    FOR cut IN EXECUTE
+        'SELECT DISTINCT ON (network, account) network, account, block_number, log_index
+         FROM (' || source_rows || ') e WHERE account IS NOT NULL
+         ORDER BY network, account, block_number, log_index'
+    LOOP
+        INSERT INTO shop.collection_factory_revision AS f (network, factory, revision)
+        VALUES (cut.network, cut.account, 1)
+        ON CONFLICT (network, factory) DO UPDATE SET revision = f.revision + 1;
+
+        SELECT s.slot_group, s.blocks[1], s.first_log INTO first_group, first_block, first_log
+            FROM shop.collection_factory_slots s WHERE s.network = cut.network AND s.factory = cut.account
+              AND (s.blocks[1], s.first_log) <= (cut.block_number, cut.log_index)
+            ORDER BY s.blocks[1] DESC, s.first_log DESC LIMIT 1;
+        IF NOT FOUND THEN
+            first_group := 0;
+            first_block := cut.block_number;
+            first_log := cut.log_index;
+        END IF;
+        DELETE FROM shop.collection_factory_slots s
+            WHERE s.network = cut.network AND s.factory = cut.account AND s.slot_group >= first_group;
+        INSERT INTO shop.collection_factory_slots (network, factory, slot_group, addresses, blocks, first_log)
+            SELECT cut.network, cut.account, first_group + pos / 32, array_agg(contract_address ORDER BY pos),
+                   array_agg(block_number ORDER BY pos), min(log_index) FILTER (WHERE pos % 32 = 0)
+            FROM (SELECT contract_address, block_number, log_index,
+                         row_number() OVER (ORDER BY block_number, log_index) - 1 AS pos
+                  FROM shop.collection_event WHERE network = cut.network AND account = cut.account AND kind = 'proxy_created'
+                    AND (block_number, log_index) >= (first_block, first_log)) suffix
+            GROUP BY pos / 32;
+    END LOOP;
+    RETURN NULL;
+END;
+$$;
+
+CREATE TRIGGER collection_factory_slots_insert AFTER INSERT ON shop.collection_event
+    REFERENCING NEW TABLE AS changed FOR EACH STATEMENT EXECUTE FUNCTION shop.refresh_collection_factory_slots();
+CREATE TRIGGER collection_factory_slots_delete AFTER DELETE ON shop.collection_event
+    REFERENCING OLD TABLE AS changed FOR EACH STATEMENT EXECUTE FUNCTION shop.refresh_collection_factory_slots();
+CREATE TRIGGER collection_factory_slots_update AFTER UPDATE ON shop.collection_event
+    REFERENCING OLD TABLE AS prior NEW TABLE AS changed FOR EACH STATEMENT EXECUTE FUNCTION shop.refresh_collection_factory_slots();
+CREATE TRIGGER collection_factory_slots_truncate AFTER TRUNCATE ON shop.collection_event
+    FOR EACH STATEMENT EXECUTE FUNCTION shop.refresh_collection_factory_slots();
+
+-- On first creation the migrator installs the source triggers and seeds the
+-- existing list in the same transaction. Later migrations leave it in place.
+INSERT INTO shop.collection_factory_slots (network, factory, slot_group, addresses, blocks, first_log)
+    SELECT network, account, pos / 32, array_agg(contract_address ORDER BY pos),
+           array_agg(block_number ORDER BY pos), min(log_index) FILTER (WHERE pos % 32 = 0)
+    FROM (SELECT network, account, contract_address, block_number, log_index,
+                 row_number() OVER (PARTITION BY network, account ORDER BY block_number, log_index) - 1 AS pos
+          FROM shop.collection_event WHERE kind = 'proxy_created' AND account IS NOT NULL) creations
+    GROUP BY network, account, pos / 32;
+
+INSERT INTO shop.collection_factory_revision (network, factory, revision)
+    SELECT network, factory, 1 FROM shop.collection_factory_slots GROUP BY network, factory;
+
 -- The walked collections: the walk's address filter and the creation reads
 -- take them first.
 CREATE INDEX collection_event_created_idx ON shop.collection_event (network, contract_address)
@@ -18504,6 +19225,322 @@ CREATE INDEX collection_event_tx_reason_idx
 CREATE INDEX collection_event_tx_unchecked_idx
     ON shop.collection_event_tx (network, attempts, block_number, log_index)
     WHERE resolved AND curator IS NULL AND NOT strict;
+
+-- Published unsettled curations for the Polygon walk. A collection with an
+-- outstanding invalidation is read directly from its events until refreshed.
+CREATE TABLE shop.curation_repair_projection (
+    singleton boolean PRIMARY KEY CHECK (singleton),
+    rescue_start bigint NOT NULL
+);
+-- Each source transaction owns its marks. A publisher can delete all marks
+-- in its snapshot while another writer marks the same key and commits.
+CREATE TABLE shop.curation_repair_dirty (
+    writer xid8 NOT NULL DEFAULT pg_current_xact_id(),
+    contract_address varchar(42) NOT NULL,
+    PRIMARY KEY (writer, contract_address)
+);
+CREATE TABLE shop.curation_repair_dirty_receipt (
+    writer xid8 NOT NULL DEFAULT pg_current_xact_id(),
+    block_number bigint NOT NULL,
+    log_index integer NOT NULL,
+    PRIMARY KEY (writer, block_number, log_index)
+);
+CREATE TABLE shop.curation_repair_debt (
+    contract_address varchar(42) NOT NULL,
+    block_number bigint NOT NULL,
+    log_index integer NOT NULL,
+    reason text NOT NULL CHECK (reason IN ('rowless', 'unresolved', 'unchecked')),
+    PRIMARY KEY (contract_address, block_number, log_index)
+);
+CREATE INDEX curation_repair_rowless_position_idx ON shop.curation_repair_debt (block_number, log_index)
+    WHERE reason = 'rowless';
+
+-- Repeated touches of a key in one transaction share its mark.
+CREATE FUNCTION shop.invalidate_curation_repair() RETURNS trigger AS $$
+DECLARE
+    source_rows text;
+BEGIN
+    IF TG_OP = 'TRUNCATE' THEN
+        -- TRUNCATE can empty a source even for an older snapshot, and can
+        -- remove rows inserted after its own snapshot. Coverage must have
+        -- the same visibility in both directions.
+        TRUNCATE shop.curation_repair_projection;
+        RETURN NULL;
+    END IF;
+    source_rows := CASE WHEN TG_OP = 'UPDATE' THEN
+        '(SELECT * FROM previous_rows UNION ALL SELECT * FROM changed_rows)'
+        ELSE 'changed_rows' END;
+    IF TG_TABLE_NAME = 'collection_event' THEN
+        EXECUTE format('INSERT INTO shop.curation_repair_dirty (contract_address)
+            SELECT DISTINCT contract_address FROM %s e
+            WHERE network = ''matic'' AND kind IN (''set_approved'', ''rescue_item'', ''add_item'')
+            ON CONFLICT DO NOTHING', source_rows);
+    ELSE
+        -- The resolver locks the receipt first and a rewind locks its parent
+        -- first. Resolve the parent on the reader's snapshot, including moves.
+        IF TG_OP = 'UPDATE' THEN
+            -- Retry bookkeeping leaves the repair state and position intact.
+            source_rows := '(SELECT network, block_number, log_index
+                FROM previous_rows p FULL JOIN changed_rows n USING (network, block_number, log_index)
+                WHERE p.network IS NULL OR n.network IS NULL
+                   OR (p.resolved, p.curator, p.strict) IS DISTINCT FROM (n.resolved, n.curator, n.strict))';
+        END IF;
+        EXECUTE format('INSERT INTO shop.curation_repair_dirty_receipt (block_number, log_index)
+            SELECT DISTINCT block_number, log_index FROM %s x WHERE network = ''matic''
+            ON CONFLICT DO NOTHING', source_rows);
+    END IF;
+    RETURN NULL;
+END;
+$$ LANGUAGE plpgsql;
+
+CREATE TRIGGER collection_event_curation_insert AFTER INSERT ON shop.collection_event
+    REFERENCING NEW TABLE AS changed_rows FOR EACH STATEMENT EXECUTE FUNCTION shop.invalidate_curation_repair();
+CREATE TRIGGER collection_event_curation_delete AFTER DELETE ON shop.collection_event
+    REFERENCING OLD TABLE AS changed_rows FOR EACH STATEMENT EXECUTE FUNCTION shop.invalidate_curation_repair();
+CREATE TRIGGER collection_event_curation_update AFTER UPDATE ON shop.collection_event
+    REFERENCING OLD TABLE AS previous_rows NEW TABLE AS changed_rows FOR EACH STATEMENT EXECUTE FUNCTION shop.invalidate_curation_repair();
+CREATE TRIGGER collection_event_curation_truncate AFTER TRUNCATE ON shop.collection_event
+    FOR EACH STATEMENT EXECUTE FUNCTION shop.invalidate_curation_repair();
+CREATE TRIGGER collection_event_tx_curation_insert AFTER INSERT ON shop.collection_event_tx
+    REFERENCING NEW TABLE AS changed_rows FOR EACH STATEMENT EXECUTE FUNCTION shop.invalidate_curation_repair();
+CREATE TRIGGER collection_event_tx_curation_delete AFTER DELETE ON shop.collection_event_tx
+    REFERENCING OLD TABLE AS changed_rows FOR EACH STATEMENT EXECUTE FUNCTION shop.invalidate_curation_repair();
+CREATE TRIGGER collection_event_tx_curation_update AFTER UPDATE ON shop.collection_event_tx
+    REFERENCING OLD TABLE AS previous_rows NEW TABLE AS changed_rows FOR EACH STATEMENT EXECUTE FUNCTION shop.invalidate_curation_repair();
+CREATE TRIGGER collection_event_tx_curation_truncate AFTER TRUNCATE ON shop.collection_event_tx
+    FOR EACH STATEMENT EXECUTE FUNCTION shop.invalidate_curation_repair();
+
+-- The sales admission's Polygon store coverage (`sale_fold::inputs`,
+-- `store_coverage.sql`): an unchecked store line (no Issue log, not checked)
+-- whose issuer is listed by then (a catalogue row on matic/137 created at or
+-- before the line's time, or a factory creation at or before its block) owes
+-- an Issue repair, and withholds the publication through its block. Each
+-- issuer that owes one has a row with its lowest owed block, so the read
+-- probes the first entry of `store_sale_issue_owed_first_idx` whatever the
+-- lines hold.
+CREATE TABLE shop.store_sale_issue_owed (
+    contract_address varchar(42) PRIMARY KEY,
+    first_block bigint NOT NULL
+);
+CREATE INDEX store_sale_issue_owed_first_idx ON shop.store_sale_issue_owed (first_block);
+
+-- An issuer's unchecked lines in block order: the refresh's scan to its
+-- first owed line.
+CREATE INDEX store_sale_unmatched_contract ON shop.store_sale_line (contract_address, block_number)
+    WHERE issue_log IS NULL AND NOT issue_checked;
+
+-- One row, which every trigger keeping `shop.store_sale_issue_owed` claims
+-- without waiting before it reads the lines, the catalogue or the factory
+-- log: a writer that does not already hold it fails at once
+-- (lock_not_available) and its job retries the pass, so no transaction
+-- ever waits on this row. A row the writer's snapshot cannot see, or one
+-- updated after a REPEATABLE READ snapshot, is a serialization failure.
+CREATE TABLE shop.store_sale_issue_fence (
+    network text PRIMARY KEY,
+    generation bigint NOT NULL DEFAULT 0,
+    CONSTRAINT store_sale_issue_fence_matic CHECK (network = 'matic')
+);
+
+CREATE FUNCTION shop.claim_store_sale_issue_fence() RETURNS void
+LANGUAGE plpgsql AS $$
+BEGIN
+    BEGIN
+        PERFORM 1 FROM shop.store_sale_issue_fence WHERE network = 'matic' FOR NO KEY UPDATE NOWAIT;
+    EXCEPTION WHEN lock_not_available THEN
+        RAISE EXCEPTION 'the sales admission fence of matic store lines is held by another writer; the pass is retried'
+            USING ERRCODE = 'lock_not_available', SCHEMA = 'shop', TABLE = 'store_sale_issue_fence';
+    END;
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'the store sale issue fence is not in this snapshot'
+            USING ERRCODE = 'serialization_failure';
+    END IF;
+    UPDATE shop.store_sale_issue_fence SET generation = generation + 1 WHERE network = 'matic';
+END;
+$$;
+
+-- The rows of the issuers `addrs`, recomputed from the lines, the catalogue
+-- and the factory log as they stand: the lowest block among each issuer's
+-- unchecked lines that its listing covers. An issuer with neither a
+-- catalogue row nor a creation owes nothing and is not scanned.
+CREATE FUNCTION shop.refresh_store_sale_issue_owed(addrs text[]) RETURNS void
+LANGUAGE sql AS $$
+    DELETE FROM shop.store_sale_issue_owed WHERE contract_address = ANY(addrs);
+    INSERT INTO shop.store_sale_issue_owed (contract_address, first_block)
+    SELECT a.addr, f.first_block
+    FROM (SELECT DISTINCT addr FROM unnest(addrs) AS u(addr)) a
+    CROSS JOIN LATERAL (
+        SELECT min(l.block_number) AS first_block FROM shop.store_sale_line l
+        WHERE l.contract_address = a.addr AND l.issue_log IS NULL AND NOT l.issue_checked
+          AND (EXISTS (SELECT FROM shop.collections c WHERE c.network = 'matic' AND c.chain_id = 137
+                       AND c.contract_address = l.contract_address AND c.created_at <= l.block_time)
+               OR EXISTS (SELECT FROM shop.collection_event e WHERE e.network = 'matic' AND e.kind = 'proxy_created'
+                          AND e.contract_address = l.contract_address AND e.block_number <= l.block_number))) f
+    WHERE f.first_block IS NOT NULL
+      AND (EXISTS (SELECT FROM shop.collections c WHERE c.network = 'matic' AND c.chain_id = 137
+                   AND c.contract_address = a.addr)
+           OR EXISTS (SELECT FROM shop.collection_event e WHERE e.network = 'matic' AND e.kind = 'proxy_created'
+                      AND e.contract_address = a.addr));
+$$;
+
+-- Lines unchecked before or after the statement: their issuers are
+-- recomputed. Lines with their Issue take nothing.
+CREATE FUNCTION shop.keep_store_sale_issue_owed_lines() RETURNS trigger
+LANGUAGE plpgsql AS $$
+DECLARE
+    addrs text[];
+BEGIN
+    IF TG_OP = 'INSERT' THEN
+        SELECT array_agg(DISTINCT contract_address) INTO addrs
+        FROM new_rows WHERE issue_log IS NULL AND NOT issue_checked;
+    ELSIF TG_OP = 'DELETE' THEN
+        SELECT array_agg(DISTINCT contract_address) INTO addrs
+        FROM old_rows WHERE issue_log IS NULL AND NOT issue_checked;
+    ELSE
+        SELECT array_agg(DISTINCT contract_address) INTO addrs
+        FROM (SELECT contract_address FROM old_rows WHERE issue_log IS NULL AND NOT issue_checked
+              UNION ALL
+              SELECT contract_address FROM new_rows WHERE issue_log IS NULL AND NOT issue_checked) d;
+    END IF;
+    IF addrs IS NULL THEN
+        RETURN NULL;
+    END IF;
+    PERFORM shop.claim_store_sale_issue_fence();
+    PERFORM shop.refresh_store_sale_issue_owed(addrs);
+    RETURN NULL;
+END;
+$$;
+
+-- Catalogue rows on matic/137 inserted, deleted, or changed in network,
+-- address, chain or creation time: their issuers are recomputed. Other
+-- updates take nothing.
+CREATE FUNCTION shop.keep_store_sale_issue_owed_collections() RETURNS trigger
+LANGUAGE plpgsql AS $$
+DECLARE
+    addrs text[];
+BEGIN
+    IF TG_OP = 'INSERT' THEN
+        SELECT array_agg(DISTINCT contract_address) INTO addrs
+        FROM new_rows WHERE network = 'matic' AND chain_id = 137;
+    ELSIF TG_OP = 'DELETE' THEN
+        SELECT array_agg(DISTINCT contract_address) INTO addrs
+        FROM old_rows WHERE network = 'matic' AND chain_id = 137;
+    ELSE
+        SELECT array_agg(DISTINCT contract_address) INTO addrs FROM (
+            SELECT * FROM (SELECT network, contract_address, chain_id, created_at FROM old_rows
+                           EXCEPT ALL SELECT network, contract_address, chain_id, created_at FROM new_rows) g
+            UNION ALL
+            SELECT * FROM (SELECT network, contract_address, chain_id, created_at FROM new_rows
+                           EXCEPT ALL SELECT network, contract_address, chain_id, created_at FROM old_rows) c) d
+        WHERE network = 'matic' AND chain_id = 137;
+    END IF;
+    IF addrs IS NULL THEN
+        RETURN NULL;
+    END IF;
+    PERFORM shop.claim_store_sale_issue_fence();
+    PERFORM shop.refresh_store_sale_issue_owed(addrs);
+    RETURN NULL;
+END;
+$$;
+
+-- Matic factory creations inserted, deleted, or changed: their issuers are
+-- recomputed. Other events take nothing.
+CREATE FUNCTION shop.keep_store_sale_issue_owed_events() RETURNS trigger
+LANGUAGE plpgsql AS $$
+DECLARE
+    addrs text[];
+BEGIN
+    IF TG_OP = 'INSERT' THEN
+        SELECT array_agg(DISTINCT contract_address) INTO addrs
+        FROM new_rows WHERE network = 'matic' AND kind = 'proxy_created';
+    ELSIF TG_OP = 'DELETE' THEN
+        SELECT array_agg(DISTINCT contract_address) INTO addrs
+        FROM old_rows WHERE network = 'matic' AND kind = 'proxy_created';
+    ELSE
+        SELECT array_agg(DISTINCT contract_address) INTO addrs FROM (
+            SELECT * FROM (SELECT network, contract_address, kind, block_number FROM old_rows
+                           EXCEPT ALL SELECT network, contract_address, kind, block_number FROM new_rows) g
+            UNION ALL
+            SELECT * FROM (SELECT network, contract_address, kind, block_number FROM new_rows
+                           EXCEPT ALL SELECT network, contract_address, kind, block_number FROM old_rows) c) d
+        WHERE network = 'matic' AND kind = 'proxy_created';
+    END IF;
+    IF addrs IS NULL THEN
+        RETURN NULL;
+    END IF;
+    PERFORM shop.claim_store_sale_issue_fence();
+    PERFORM shop.refresh_store_sale_issue_owed(addrs);
+    RETURN NULL;
+END;
+$$;
+
+CREATE TRIGGER store_sale_line_issue_owed_insert
+AFTER INSERT ON shop.store_sale_line
+REFERENCING NEW TABLE AS new_rows
+FOR EACH STATEMENT EXECUTE FUNCTION shop.keep_store_sale_issue_owed_lines();
+
+CREATE TRIGGER store_sale_line_issue_owed_update
+AFTER UPDATE ON shop.store_sale_line
+REFERENCING OLD TABLE AS old_rows NEW TABLE AS new_rows
+FOR EACH STATEMENT EXECUTE FUNCTION shop.keep_store_sale_issue_owed_lines();
+
+CREATE TRIGGER store_sale_line_issue_owed_delete
+AFTER DELETE ON shop.store_sale_line
+REFERENCING OLD TABLE AS old_rows
+FOR EACH STATEMENT EXECUTE FUNCTION shop.keep_store_sale_issue_owed_lines();
+
+CREATE TRIGGER store_sale_line_refuse_truncate
+BEFORE TRUNCATE ON shop.store_sale_line
+FOR EACH STATEMENT EXECUTE FUNCTION shop.refuse_sale_admission_truncate();
+
+CREATE TRIGGER collections_store_issue_insert
+AFTER INSERT ON shop.collections
+REFERENCING NEW TABLE AS new_rows
+FOR EACH STATEMENT EXECUTE FUNCTION shop.keep_store_sale_issue_owed_collections();
+
+CREATE TRIGGER collections_store_issue_update
+AFTER UPDATE ON shop.collections
+REFERENCING OLD TABLE AS old_rows NEW TABLE AS new_rows
+FOR EACH STATEMENT EXECUTE FUNCTION shop.keep_store_sale_issue_owed_collections();
+
+CREATE TRIGGER collections_store_issue_delete
+AFTER DELETE ON shop.collections
+REFERENCING OLD TABLE AS old_rows
+FOR EACH STATEMENT EXECUTE FUNCTION shop.keep_store_sale_issue_owed_collections();
+
+CREATE TRIGGER collection_event_store_issue_insert
+AFTER INSERT ON shop.collection_event
+REFERENCING NEW TABLE AS new_rows
+FOR EACH STATEMENT EXECUTE FUNCTION shop.keep_store_sale_issue_owed_events();
+
+CREATE TRIGGER collection_event_store_issue_update
+AFTER UPDATE ON shop.collection_event
+REFERENCING OLD TABLE AS old_rows NEW TABLE AS new_rows
+FOR EACH STATEMENT EXECUTE FUNCTION shop.keep_store_sale_issue_owed_events();
+
+CREATE TRIGGER collection_event_store_issue_delete
+AFTER DELETE ON shop.collection_event
+REFERENCING OLD TABLE AS old_rows
+FOR EACH STATEMENT EXECUTE FUNCTION shop.keep_store_sale_issue_owed_events();
+
+CREATE TRIGGER collection_event_refuse_truncate
+BEFORE TRUNCATE ON shop.collection_event
+FOR EACH STATEMENT EXECUTE FUNCTION shop.refuse_sale_admission_truncate();
+
+-- An upgraded database fills both once, after the triggers, whose locks on
+-- the three tables hold back concurrent writers until the migration commits.
+INSERT INTO shop.store_sale_issue_fence (network) VALUES ('matic');
+INSERT INTO shop.store_sale_issue_owed (contract_address, first_block)
+SELECT a.addr, f.first_block
+FROM (SELECT DISTINCT contract_address AS addr FROM shop.store_sale_line
+      WHERE issue_log IS NULL AND NOT issue_checked) a
+CROSS JOIN LATERAL (
+    SELECT min(l.block_number) AS first_block FROM shop.store_sale_line l
+    WHERE l.contract_address = a.addr AND l.issue_log IS NULL AND NOT l.issue_checked
+      AND (EXISTS (SELECT FROM shop.collections c WHERE c.network = 'matic' AND c.chain_id = 137
+                   AND c.contract_address = l.contract_address AND c.created_at <= l.block_time)
+           OR EXISTS (SELECT FROM shop.collection_event e WHERE e.network = 'matic' AND e.kind = 'proxy_created'
+                      AND e.contract_address = l.contract_address AND e.block_number <= l.block_number))) f
+WHERE f.first_block IS NOT NULL;
 
 -- What the gate's check of `shop.collection_event_tx` rows resolved with a
 -- NULL curator before the strict rule has done, cumulative across restarts:
@@ -18779,6 +19816,22 @@ CREATE TABLE shop.collection_hint (
 -- One finalized address per list index: the refresh counts them and finds
 -- the indexes still to read.
 CREATE UNIQUE INDEX collection_hint_final_idx ON shop.collection_hint (network, factory, idx) WHERE finalized;
+-- Keep the raw-height index available to already-running walks during upgrade.
+CREATE INDEX collection_hint_pending_idx ON shop.collection_hint (network, read_block)
+    WHERE finalized AND NOT verified;
+
+CREATE FUNCTION shop.collection_hint_proof_height(read_hash text, read_block bigint)
+RETURNS numeric LANGUAGE sql IMMUTABLE PARALLEL SAFE AS $$
+    SELECT COALESCE(CASE WHEN read_hash IS NOT NULL THEN read_block::numeric END, '-Infinity'::numeric)
+$$;
+
+-- Legacy hints have no recorded height to wait for. Giving them the lowest
+-- key lets the same bounded range find them even without a full walk.
+-- The proof queries use these IS TRUE / IS FALSE tests verbatim. With the
+-- raw-height index also installed, this keeps their range on proof height.
+CREATE INDEX collection_hint_pending_proof_idx ON shop.collection_hint
+    (network, shop.collection_hint_proof_height(read_hash, read_block))
+    WHERE finalized IS TRUE AND verified IS FALSE;
 
 -- What a collection's initialize set without an event (name, symbol,
 -- creator, approval, editability), read once by the collections index's
@@ -18901,6 +19954,16 @@ CREATE INDEX trade_listing_legs_token ON shop.trade_listing_legs (network_key, c
 -- item's (the items lateral). The network_key indexes don't serve them.
 CREATE INDEX trade_listing_legs_read_token ON shop.trade_listing_legs (lower(network), contract_address_sent, token_id);
 CREATE INDEX trade_listing_legs_read_item ON shop.trade_listing_legs (lower(network), contract_address_sent, item_id);
+-- The legs the item offers' decision accepts (`market::item_offer`): item
+-- orders, and NFT orders not received in ERC-20 MANA (legacy resales are
+-- left out, about 97% of the legs). Read by the item offers' mapping of a
+-- collection's or a token's open legs, and by their readers' row count:
+-- `expires_at` is a key column, so an expired leg is skipped in the index
+-- with no heap fetch, and a read's LIMIT bounds the entries it fetches.
+-- Built CONCURRENTLY (`schema_migrate::CONCURRENT_INDEXES`).
+CREATE INDEX trade_listing_legs_offer_item ON shop.trade_listing_legs
+    (lower(network), contract_address_sent, item_id, expires_at) INCLUDE (type, token_num)
+    WHERE type = 'public_item_order' OR received_asset_type <> 1;
 -- A journaled asset's earlier legs (the drain's and the readers' mapping).
 CREATE INDEX trade_listing_legs_sent_asset ON shop.trade_listing_legs (network_key, sent_asset_id);
 CREATE INDEX trade_listing_legs_received_asset ON shop.trade_listing_legs (network_key, received_asset_id);
@@ -19142,6 +20205,72 @@ FOR EACH STATEMENT EXECUTE FUNCTION shop.refuse_online_truncate();
 CREATE TRIGGER trades_listing_truncate AFTER TRUNCATE ON shop.trades
 FOR EACH STATEMENT EXECUTE FUNCTION shop.note_trade_listing_truncate();
 
+-- The trades mirror's status counts (`GET /v1/trades-mirror`): the rows of
+-- `shop.trades` mirrored from the upstream (`mirrored_from` set) and the local
+-- ones, as the sums of `shop.trades_count_deltas`. Each statement that changes
+-- a count appends one row with its change, in the writer's transaction; a
+-- statement that changes neither, such as an upsert that inserts nothing or an
+-- update that keeps every row's provenance, appends nothing. No writer updates
+-- a shared row, so no writer waits on another or fails to serialize. The
+-- `trades-count-fold` job replaces the rows its snapshot sees with one row of
+-- their sum, and `catalyst shop recount-trades` replaces them with a count of
+-- `shop.trades`; both, and the TRUNCATE branch below, take the
+-- `shop.trades_count_deltas` advisory transaction lock first.
+-- The function and the triggers precede the seed, so the object pass counts
+-- every writer that committed while it waited for `shop.trades`, and every
+-- later one appends its own row. The object pass finds the function by schema
+-- and name and the triggers by name and table, and never compares their
+-- bodies: a change to the function, or to a trigger's events or transition
+-- tables, needs a numbered step that replaces it, or it reaches only new
+-- databases.
+CREATE TABLE shop.trades_count_deltas (
+    id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    mirrored bigint NOT NULL,
+    local bigint NOT NULL
+);
+
+CREATE FUNCTION shop.count_trades() RETURNS trigger
+LANGUAGE plpgsql AS $$
+DECLARE
+    mirrored_delta bigint := 0;
+    local_delta bigint := 0;
+BEGIN
+    IF TG_OP = 'TRUNCATE' THEN
+        -- An offline reset: no trades, no rows. The lock keeps a fold from
+        -- committing a row of the old trades after this DELETE.
+        PERFORM pg_advisory_xact_lock(hashtextextended('shop.trades_count_deltas', 0));
+        DELETE FROM shop.trades_count_deltas;
+        RETURN NULL;
+    END IF;
+    IF TG_OP IN ('INSERT', 'UPDATE') THEN
+        SELECT count(*) FILTER (WHERE mirrored_from IS NOT NULL), count(*) FILTER (WHERE mirrored_from IS NULL)
+        INTO mirrored_delta, local_delta FROM written;
+    END IF;
+    IF TG_OP IN ('DELETE', 'UPDATE') THEN
+        SELECT mirrored_delta - count(*) FILTER (WHERE mirrored_from IS NOT NULL),
+               local_delta - count(*) FILTER (WHERE mirrored_from IS NULL)
+        INTO mirrored_delta, local_delta FROM gone;
+    END IF;
+    IF mirrored_delta <> 0 OR local_delta <> 0 THEN
+        INSERT INTO shop.trades_count_deltas (mirrored, local) VALUES (mirrored_delta, local_delta);
+    END IF;
+    RETURN NULL;
+END;
+$$;
+
+CREATE TRIGGER trades_count_insert AFTER INSERT ON shop.trades
+REFERENCING NEW TABLE AS written FOR EACH STATEMENT EXECUTE FUNCTION shop.count_trades();
+CREATE TRIGGER trades_count_delete AFTER DELETE ON shop.trades
+REFERENCING OLD TABLE AS gone FOR EACH STATEMENT EXECUTE FUNCTION shop.count_trades();
+CREATE TRIGGER trades_count_update AFTER UPDATE ON shop.trades
+REFERENCING OLD TABLE AS gone NEW TABLE AS written FOR EACH STATEMENT EXECUTE FUNCTION shop.count_trades();
+CREATE TRIGGER trades_count_truncate AFTER TRUNCATE ON shop.trades
+FOR EACH STATEMENT EXECUTE FUNCTION shop.count_trades();
+
+INSERT INTO shop.trades_count_deltas (mirrored, local)
+SELECT count(*) FILTER (WHERE mirrored_from IS NOT NULL), count(*) FILTER (WHERE mirrored_from IS NULL)
+FROM shop.trades;
+
 CREATE TRIGGER trade_assets_listing_insert AFTER INSERT ON shop.trade_assets
 REFERENCING NEW TABLE AS written FOR EACH STATEMENT EXECUTE FUNCTION shop.note_trade_listing_assets();
 CREATE TRIGGER trade_assets_listing_delete AFTER DELETE ON shop.trade_assets
@@ -19196,6 +20325,578 @@ CREATE TRIGGER nft_listing_offline_truncate BEFORE TRUNCATE ON shop.nft
 FOR EACH STATEMENT EXECUTE FUNCTION shop.refuse_online_truncate();
 CREATE TRIGGER nft_listing_truncate AFTER TRUNCATE ON shop.nft
 FOR EACH STATEMENT EXECUTE FUNCTION shop.note_trade_listing_truncate();
+
+-- The LAND on-sale offers (`market::land_listing`): every offer today's
+-- on-sale predicate could admit for an owned LAND or Estate token, decided
+-- without the clock or a trade publication. `legacy`: the token's open
+-- `nft_order` sold by its owner, one per token. `v3`: one row per candidate
+-- (trade, sent leg, received leg) of an open NFT trade its owner signed.
+-- The reader applies the clock (expiry, `effective_since`, the trades
+-- floor), the trade-events publication (`verdict_block`, `chain_id`) and
+-- the LAND fold's freshness, then takes each token's winner as the live
+-- read does. Published by the refresh, with its state: `generation` is the
+-- publication that wrote the row as it stands (a row the refresh stages
+-- unchanged keeps its row and its generation). `map_mana` (v3, version 2):
+-- the explorer map prices the offer, received as an ERC-20 of the served
+-- Ethereum chain's MANA token; part of the row, so a change to it is a new
+-- generation.
+CREATE SEQUENCE shop.land_listing_generation AS bigint;
+CREATE TABLE shop.land_listing (
+    kind text NOT NULL,
+    token_address varchar(42) NOT NULL,
+    token_id numeric(78,0) NOT NULL,
+    category text NOT NULL,
+    estate_size integer,
+    owner varchar(42) NOT NULL,
+    order_id text,
+    marketplace_address varchar(42),
+    legacy_price numeric(78,0),
+    legacy_expires_at bigint,
+    legacy_created_at bigint,
+    legacy_updated_at bigint,
+    trade_id uuid,
+    sent_asset_id uuid,
+    received_asset_id uuid,
+    chain_id bigint,
+    created_at timestamp(3) without time zone,
+    expires_at timestamp(3) without time zone,
+    effective_since timestamp(3) without time zone,
+    mirrored_from text,
+    mirrored_at timestamp without time zone,
+    amount numeric(78,0),
+    beneficiary varchar(42),
+    verdict_block bigint,
+    generation bigint NOT NULL,
+    map_mana boolean,
+    -- The token's geography as the live read takes it from
+    -- `shop.land_proximity`: a parcel's own cell (-1 and false without one);
+    -- an estate's least non-negative distance over its parcels (-1 when none
+    -- has one) and whether any of them touches a road. Every row of a token
+    -- holds the same pair.
+    distance_to_plaza smallint NOT NULL DEFAULT -1,
+    adjacent_to_road boolean NOT NULL DEFAULT false,
+    -- The token's mint time as the live read takes it for `newest`: its first
+    -- `transfer`'s `block_time` in `land_authz.authz_event` (by block and log
+    -- index), 0 without one. Every row of a token holds the same value.
+    minted_at bigint NOT NULL DEFAULT 0,
+    CONSTRAINT land_listing_kind_known CHECK (kind IN ('legacy', 'v3')),
+    CONSTRAINT land_listing_category_known CHECK (category IN ('parcel', 'estate')),
+    CONSTRAINT land_listing_legacy_columns CHECK ((kind = 'legacy') = (order_id IS NOT NULL AND legacy_expires_at IS NOT NULL)),
+    CONSTRAINT land_listing_v3_columns CHECK ((kind = 'v3') = (trade_id IS NOT NULL AND sent_asset_id IS NOT NULL
+        AND received_asset_id IS NOT NULL AND verdict_block IS NOT NULL AND expires_at IS NOT NULL))
+);
+CREATE UNIQUE INDEX land_listing_legacy_key ON shop.land_listing (token_address, token_id) WHERE kind = 'legacy';
+CREATE UNIQUE INDEX land_listing_v3_key ON shop.land_listing (trade_id, sent_asset_id, received_asset_id) WHERE kind = 'v3';
+-- The journal's mapping of a sent or received leg to the offer it fed.
+CREATE INDEX land_listing_sent_asset ON shop.land_listing (sent_asset_id) WHERE kind = 'v3';
+CREATE INDEX land_listing_received_asset ON shop.land_listing (received_asset_id) WHERE kind = 'v3';
+-- A consumer's rows written since the generation it last read.
+CREATE INDEX land_listing_generation_idx ON shop.land_listing (generation);
+-- The explorer map's offers (`land_listing::map_offers_sql`) and the next
+-- transitions its marks seek (`land_listing::map_marks_sql`), one seek each.
+CREATE INDEX land_listing_map_expires_idx ON shop.land_listing (expires_at) WHERE kind = 'v3' AND map_mana;
+CREATE INDEX land_listing_map_effective_idx ON shop.land_listing (effective_since) WHERE kind = 'v3' AND map_mana;
+CREATE INDEX land_listing_map_mirrored_idx ON shop.land_listing (mirrored_at)
+    WHERE kind = 'v3' AND map_mana AND mirrored_from IS NOT NULL;
+CREATE INDEX land_listing_map_verdict_idx ON shop.land_listing (verdict_block) WHERE kind = 'v3' AND map_mana;
+
+-- Each token that lost an offer row (removed or rewritten), with the latest
+-- generation that did. With `shop.land_listing.generation`, every token
+-- whose offers changed since a generation. One row per token ever listed.
+CREATE TABLE shop.land_listing_removed (
+    token_address varchar(42) NOT NULL,
+    token_id numeric(78,0) NOT NULL,
+    generation bigint NOT NULL,
+    PRIMARY KEY (token_address, token_id)
+);
+CREATE INDEX land_listing_removed_generation_idx ON shop.land_listing_removed (generation);
+
+-- The one state row of `shop.land_listing`, written with its rows: the
+-- refresh's version, the LAND registries and served Ethereum chain it built
+-- for, the LAND cursor's `rewrites` and published `folded_block` it read
+-- (`land_stamp`), and `cutoff`, at or before which expired offers were left
+-- out. A reader whose clock precedes `cutoff` reads live. `generation`: the
+-- latest publication that changed a row (from
+-- `shop.land_listing_generation`, so it never goes back); `base_generation`:
+-- the publication that created this state row. A consumer that read at a
+-- generation below `base_generation` reads the whole set again.
+-- `refreshed_at`: the last pass of the refresh of this `version`, idle or
+-- not. While it is within 10 minutes, an older version's refresh stands
+-- down and leaves the journal and this row to it.
+CREATE TABLE shop.land_listing_state (
+    network text PRIMARY KEY,
+    version integer NOT NULL,
+    land_registry varchar(42) NOT NULL,
+    estate_registry varchar(42) NOT NULL,
+    served_chain_id bigint NOT NULL,
+    land_rewrites bigint NOT NULL,
+    land_stamp bigint NOT NULL,
+    cutoff timestamp(3) without time zone NOT NULL,
+    built_at timestamp without time zone NOT NULL,
+    refreshed_at timestamp without time zone NOT NULL,
+    generation bigint NOT NULL,
+    base_generation bigint NOT NULL,
+    CONSTRAINT land_listing_state_network_known CHECK (network = 'ethereum')
+);
+
+-- What `shop.land_listing` owes, written in the writer's own transaction:
+-- `trade` and `asset` name identities the listing-legs drain consumed (it
+-- copies them unfiltered), or a trade whose Ethereum verdict changed;
+-- `order` a statement that touched an Ethereum LAND/Estate legacy order;
+-- `rebuild` a legs rebuild, a cancellation, a verdict statement past 10,000
+-- rows, or an offline TRUNCATE. Consumed only by the refresh, which decides
+-- whether they change the offers. While a relevant entry is visible, the
+-- reads it could change read live.
+CREATE TABLE shop.land_listing_dirty (
+    id bigserial PRIMARY KEY,
+    kind text NOT NULL,
+    trade_id uuid,
+    asset_id uuid,
+    at timestamp without time zone NOT NULL DEFAULT timezone('UTC', now()),
+    CONSTRAINT land_listing_dirty_kind_known CHECK (kind IN ('trade', 'asset', 'order', 'rebuild')),
+    CONSTRAINT land_listing_dirty_trade CHECK ((kind = 'trade') = (trade_id IS NOT NULL)),
+    CONSTRAINT land_listing_dirty_asset CHECK ((kind = 'asset') = (asset_id IS NOT NULL))
+);
+
+-- `shop.trade_chain_state` written: the trade of each Ethereum row (old or
+-- new), or one `rebuild` past 10,000 of them (a refold or a rewind).
+CREATE FUNCTION shop.note_land_listing_verdicts() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+    IF (SELECT count(*) FROM (SELECT 1 FROM old_rows o WHERE o.network = 'ethereum'
+                              UNION ALL SELECT 1 FROM new_rows n WHERE n.network = 'ethereum'
+                              LIMIT 10001) x) > 10000 THEN
+        INSERT INTO shop.land_listing_dirty (kind) VALUES ('rebuild');
+    ELSE
+        INSERT INTO shop.land_listing_dirty (kind, trade_id)
+        SELECT 'trade', k.trade_id FROM (
+            SELECT o.trade_id FROM old_rows o WHERE o.network = 'ethereum'
+            UNION SELECT n.trade_id FROM new_rows n WHERE n.network = 'ethereum'
+        ) k;
+    END IF;
+    RETURN NULL;
+END;
+$$;
+
+-- `shop.trade_chain_state` inserted or deleted: its rows on one side.
+CREATE FUNCTION shop.note_land_listing_verdicts_written() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+    IF (SELECT count(*) FROM (SELECT 1 FROM written w WHERE w.network = 'ethereum' LIMIT 10001) x) > 10000 THEN
+        INSERT INTO shop.land_listing_dirty (kind) VALUES ('rebuild');
+    ELSE
+        INSERT INTO shop.land_listing_dirty (kind, trade_id)
+        SELECT DISTINCT 'trade', w.trade_id FROM written w WHERE w.network = 'ethereum';
+    END IF;
+    RETURN NULL;
+END;
+$$;
+
+-- `shop.trade_cancellations` written (admin only, keyed by signature, not
+-- trade): any row recomputes the offers whole.
+CREATE FUNCTION shop.note_land_listing_cancellations() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM written) THEN
+        INSERT INTO shop.land_listing_dirty (kind) VALUES ('rebuild');
+    END IF;
+    RETURN NULL;
+END;
+$$;
+
+-- `shop.nft_order` written: one `order` entry when a row on either side is
+-- an Ethereum order of a LAND or Estate registry (mainnet and Sepolia), a
+-- move out of a registry included.
+CREATE FUNCTION shop.note_land_listing_orders() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM old_rows o WHERE o.network = 'ethereum' AND o.contract_address IN (
+                   '0xf87e31492faf9a91b02ee0deaad50d51d56d5d4d', '0x959e104e1a4db6317fa58f8295f586e1a978c297',
+                   '0x42f4ba48791e2de32f5fbf553441c2672864bb33', '0x369a7fbe718c870c79f99fb423882e8dd8b20486'))
+       OR EXISTS (SELECT 1 FROM new_rows n WHERE n.network = 'ethereum' AND n.contract_address IN (
+                   '0xf87e31492faf9a91b02ee0deaad50d51d56d5d4d', '0x959e104e1a4db6317fa58f8295f586e1a978c297',
+                   '0x42f4ba48791e2de32f5fbf553441c2672864bb33', '0x369a7fbe718c870c79f99fb423882e8dd8b20486')) THEN
+        INSERT INTO shop.land_listing_dirty (kind) VALUES ('order');
+    END IF;
+    RETURN NULL;
+END;
+$$;
+
+-- `shop.nft_order` inserted or deleted: [`note_land_listing_orders`] on one side.
+CREATE FUNCTION shop.note_land_listing_orders_written() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM written w WHERE w.network = 'ethereum' AND w.contract_address IN (
+                   '0xf87e31492faf9a91b02ee0deaad50d51d56d5d4d', '0x959e104e1a4db6317fa58f8295f586e1a978c297',
+                   '0x42f4ba48791e2de32f5fbf553441c2672864bb33', '0x369a7fbe718c870c79f99fb423882e8dd8b20486')) THEN
+        INSERT INTO shop.land_listing_dirty (kind) VALUES ('order');
+    END IF;
+    RETURN NULL;
+END;
+$$;
+
+-- An offline TRUNCATE of one of these sources (`refuse_online_truncate`
+-- refuses it online): the offers are recomputed.
+CREATE FUNCTION shop.note_land_listing_truncate() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+    INSERT INTO shop.land_listing_dirty (kind) VALUES ('rebuild');
+    RETURN NULL;
+END;
+$$;
+
+CREATE TRIGGER trade_chain_state_land_listing_insert AFTER INSERT ON shop.trade_chain_state
+REFERENCING NEW TABLE AS written FOR EACH STATEMENT EXECUTE FUNCTION shop.note_land_listing_verdicts_written();
+CREATE TRIGGER trade_chain_state_land_listing_delete AFTER DELETE ON shop.trade_chain_state
+REFERENCING OLD TABLE AS written FOR EACH STATEMENT EXECUTE FUNCTION shop.note_land_listing_verdicts_written();
+CREATE TRIGGER trade_chain_state_land_listing_update AFTER UPDATE ON shop.trade_chain_state
+REFERENCING OLD TABLE AS old_rows NEW TABLE AS new_rows FOR EACH STATEMENT EXECUTE FUNCTION shop.note_land_listing_verdicts();
+CREATE TRIGGER trade_chain_state_land_listing_offline_truncate BEFORE TRUNCATE ON shop.trade_chain_state
+FOR EACH STATEMENT EXECUTE FUNCTION shop.refuse_online_truncate();
+CREATE TRIGGER trade_chain_state_land_listing_truncate AFTER TRUNCATE ON shop.trade_chain_state
+FOR EACH STATEMENT EXECUTE FUNCTION shop.note_land_listing_truncate();
+
+CREATE TRIGGER trade_cancellations_land_listing_insert AFTER INSERT ON shop.trade_cancellations
+REFERENCING NEW TABLE AS written FOR EACH STATEMENT EXECUTE FUNCTION shop.note_land_listing_cancellations();
+CREATE TRIGGER trade_cancellations_land_listing_delete AFTER DELETE ON shop.trade_cancellations
+REFERENCING OLD TABLE AS written FOR EACH STATEMENT EXECUTE FUNCTION shop.note_land_listing_cancellations();
+CREATE TRIGGER trade_cancellations_land_listing_update AFTER UPDATE ON shop.trade_cancellations
+REFERENCING NEW TABLE AS written FOR EACH STATEMENT EXECUTE FUNCTION shop.note_land_listing_cancellations();
+CREATE TRIGGER trade_cancellations_land_listing_offline_truncate BEFORE TRUNCATE ON shop.trade_cancellations
+FOR EACH STATEMENT EXECUTE FUNCTION shop.refuse_online_truncate();
+CREATE TRIGGER trade_cancellations_land_listing_truncate AFTER TRUNCATE ON shop.trade_cancellations
+FOR EACH STATEMENT EXECUTE FUNCTION shop.note_land_listing_truncate();
+
+CREATE TRIGGER nft_order_land_listing_insert AFTER INSERT ON shop.nft_order
+REFERENCING NEW TABLE AS written FOR EACH STATEMENT EXECUTE FUNCTION shop.note_land_listing_orders_written();
+CREATE TRIGGER nft_order_land_listing_delete AFTER DELETE ON shop.nft_order
+REFERENCING OLD TABLE AS written FOR EACH STATEMENT EXECUTE FUNCTION shop.note_land_listing_orders_written();
+CREATE TRIGGER nft_order_land_listing_update AFTER UPDATE ON shop.nft_order
+REFERENCING OLD TABLE AS old_rows NEW TABLE AS new_rows FOR EACH STATEMENT EXECUTE FUNCTION shop.note_land_listing_orders();
+CREATE TRIGGER nft_order_land_listing_offline_truncate BEFORE TRUNCATE ON shop.nft_order
+FOR EACH STATEMENT EXECUTE FUNCTION shop.refuse_online_truncate();
+CREATE TRIGGER nft_order_land_listing_truncate AFTER TRUNCATE ON shop.nft_order
+FOR EACH STATEMENT EXECUTE FUNCTION shop.note_land_listing_truncate();
+
+-- `shop.land_proximity` is static, reseeded only by a rebuild. A write to it
+-- still changes the offers' geography without moving the LAND cursor, so
+-- every statement notes a rebuild in its own transaction, and a TRUNCATE is
+-- an offline reset.
+CREATE FUNCTION shop.note_land_listing_proximity() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+    INSERT INTO shop.land_listing_dirty (kind) VALUES ('rebuild');
+    RETURN NULL;
+END;
+$$;
+
+CREATE TRIGGER land_proximity_land_listing_write AFTER INSERT OR UPDATE OR DELETE ON shop.land_proximity
+FOR EACH STATEMENT EXECUTE FUNCTION shop.note_land_listing_proximity();
+CREATE TRIGGER land_proximity_land_listing_offline_truncate BEFORE TRUNCATE ON shop.land_proximity
+FOR EACH STATEMENT EXECUTE FUNCTION shop.refuse_online_truncate();
+CREATE TRIGGER land_proximity_land_listing_truncate AFTER TRUNCATE ON shop.land_proximity
+FOR EACH STATEMENT EXECUTE FUNCTION shop.note_land_listing_truncate();
+
+-- The item offers (`market::item_offer`): one row per offer the grouped item
+-- reads could serve, decided without the clock, a trade publication, the
+-- trades floor, NFT ownership, coupons or the MANA rate, which the reader
+-- applies. `trade`: one row per (trade, sent leg, received leg) of an open
+-- item order (received in USD-pegged MANA, `native`, or ERC-20 MANA,
+-- `legacy`) or of an open NFT order received in USD-pegged MANA, whose item
+-- is mirrored, with the trade's columns under the listing legs' names and,
+-- for an NFT order, the legs' copy of its token's `shop.nft` row. `store`:
+-- one row per item a CollectionStore mints. Every row carries its item key
+-- (`network_key`, `contract_address`, `item_id`) and the item's columns the
+-- reads filter, sort or return. Legacy MANA resales are not stored: the reads
+-- that include them read live. Written only by the refresh, which re-decides
+-- the keys its journal names; `generation` is the publication that wrote the
+-- row as it stands.
+CREATE SEQUENCE shop.item_offer_generation AS bigint;
+CREATE TABLE shop.item_offer (
+    source text NOT NULL,
+    acquisition text NOT NULL,
+    network_key text NOT NULL,
+    contract_address varchar(42) NOT NULL,
+    item_id numeric(78,0) NOT NULL,
+    trade_id uuid,
+    sent_asset_id uuid,
+    received_asset_id uuid,
+    network text,
+    chain_id integer,
+    type text,
+    signer varchar(42),
+    trade_contract text,
+    created_at timestamp(3) without time zone,
+    expires_at timestamp(3) without time zone,
+    effective_since timestamp(3) without time zone,
+    mirrored_from text,
+    mirrored_at timestamp without time zone,
+    verdict_block bigint,
+    contract_address_sent varchar(42),
+    received_asset_type integer,
+    amount_received numeric(78,0),
+    token_id text,
+    token_num numeric,
+    nft_present boolean,
+    nft_owner varchar(42),
+    nft_transferred_block bigint,
+    name text NOT NULL,
+    image text,
+    rarity text NOT NULL,
+    item_type text NOT NULL,
+    category text NOT NULL,
+    body_shapes text[] NOT NULL,
+    emote_loop boolean,
+    emote_has_sound boolean,
+    emote_has_geometry boolean,
+    emote_outcome_type text,
+    creator varchar(42) NOT NULL,
+    available numeric(78,0) NOT NULL,
+    approved boolean NOT NULL,
+    store_minter boolean NOT NULL,
+    price numeric(78,0) NOT NULL,
+    item_created_at bigint NOT NULL,
+    item_chain_id integer NOT NULL,
+    generation bigint NOT NULL,
+    CONSTRAINT item_offer_source_known CHECK (source IN ('native', 'legacy')),
+    CONSTRAINT item_offer_acquisition_known CHECK (acquisition IN ('trade', 'store')),
+    CONSTRAINT item_offer_network_known CHECK (network_key IN ('ethereum', 'matic')),
+    CONSTRAINT item_offer_trade_columns CHECK ((acquisition = 'trade') = (trade_id IS NOT NULL
+        AND sent_asset_id IS NOT NULL AND received_asset_id IS NOT NULL AND type IS NOT NULL
+        AND expires_at IS NOT NULL AND verdict_block IS NOT NULL))
+) WITH (autovacuum_vacuum_scale_factor = 0, autovacuum_vacuum_threshold = 500,
+        autovacuum_vacuum_insert_scale_factor = 0, autovacuum_vacuum_insert_threshold = 500,
+        autovacuum_analyze_scale_factor = 0, autovacuum_analyze_threshold = 500);
+CREATE UNIQUE INDEX item_offer_trade_key ON shop.item_offer (trade_id, sent_asset_id, received_asset_id)
+    WHERE acquisition = 'trade';
+CREATE UNIQUE INDEX item_offer_store_key ON shop.item_offer (network_key, contract_address, item_id)
+    WHERE acquisition = 'store';
+-- A key's offers (the refresh's diff, the mapping of an item or a
+-- collection), a trade's and a leg's (the mapping of a trade or an asset),
+-- and a token's NFT offers (the mapping of an `nft` entry).
+CREATE INDEX item_offer_key ON shop.item_offer (network_key, contract_address, item_id);
+CREATE INDEX item_offer_trade ON shop.item_offer (trade_id) WHERE acquisition = 'trade';
+CREATE INDEX item_offer_sent_asset ON shop.item_offer (sent_asset_id) WHERE acquisition = 'trade';
+CREATE INDEX item_offer_received_asset ON shop.item_offer (received_asset_id) WHERE acquisition = 'trade';
+CREATE INDEX item_offer_token ON shop.item_offer (network_key, contract_address_sent, token_num)
+    WHERE token_num IS NOT NULL;
+
+-- The one state row of `shop.item_offer`, written with its rows: the
+-- refresh's `version`, the SHA-256 of the decision statement it rendered
+-- (`decision_sha256`: the deployments, served chains and constants it
+-- inlines),
+-- the served chains it decided on, and `cutoff`, at or before which an
+-- expired trade was left out. A publication never moves `cutoff` back.
+-- `generation`: the latest publication that changed a row;
+-- `base_generation`: the publication that created this state row.
+-- `refreshed_at`: the last pass of the refresh of this `version`; while it is
+-- within 10 minutes, an older version's refresh stands down.
+CREATE TABLE shop.item_offer_state (
+    singleton boolean PRIMARY KEY DEFAULT true,
+    version integer NOT NULL,
+    decision_sha256 text NOT NULL,
+    ethereum_chain_id bigint NOT NULL,
+    matic_chain_id bigint NOT NULL,
+    cutoff timestamp(3) without time zone NOT NULL,
+    built_at timestamp without time zone NOT NULL,
+    refreshed_at timestamp without time zone NOT NULL,
+    generation bigint NOT NULL,
+    base_generation bigint NOT NULL,
+    CONSTRAINT item_offer_state_singleton CHECK (singleton)
+);
+
+-- What `shop.item_offer` owes, written in the writer's own transaction:
+-- `trade`, `asset` and `nft` name what a listing-legs drain consumed (both
+-- networks' drains copy it, unfiltered), or a trade whose verdict changed;
+-- `item` names an item key whose decided columns changed; `collection` a
+-- collection whose minters, chain or testnet flag changed; `rebuild` a legs
+-- rebuild, a cancellation, a statement past 10,000 rows, or an offline
+-- TRUNCATE. `network` is lower-case; a key's entries carry it. Consumed only
+-- by the refresh, which maps the entries to item keys and re-decides those.
+CREATE TABLE shop.item_offer_dirty (
+    id bigserial PRIMARY KEY,
+    kind text NOT NULL,
+    network text,
+    trade_id uuid,
+    asset_id uuid,
+    contract_address varchar(42),
+    token_id numeric(78,0),
+    item_id numeric(78,0),
+    at timestamp without time zone NOT NULL DEFAULT timezone('UTC', now()),
+    CONSTRAINT item_offer_dirty_kind_known CHECK (kind IN ('trade', 'asset', 'nft', 'item', 'collection', 'rebuild')),
+    CONSTRAINT item_offer_dirty_trade CHECK ((kind = 'trade') = (trade_id IS NOT NULL)),
+    CONSTRAINT item_offer_dirty_asset CHECK ((kind = 'asset') = (asset_id IS NOT NULL)),
+    CONSTRAINT item_offer_dirty_nft CHECK ((kind = 'nft') = (token_id IS NOT NULL)),
+    CONSTRAINT item_offer_dirty_item CHECK ((kind = 'item') = (item_id IS NOT NULL)),
+    CONSTRAINT item_offer_dirty_key CHECK (kind NOT IN ('nft', 'item', 'collection')
+        OR (network IS NOT NULL AND contract_address IS NOT NULL))
+);
+
+-- Every statement-level trigger below counts its statement's rows first, up
+-- to 10,001: past 10,000 it journals one `rebuild` and nothing else.
+
+-- `shop.trade_chain_state` updated: the trade of each row on either side, on
+-- every network.
+CREATE FUNCTION shop.note_item_offer_verdicts() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+    IF (SELECT count(*) FROM (SELECT 1 FROM old_rows UNION ALL SELECT 1 FROM new_rows LIMIT 10001) x) > 10000 THEN
+        INSERT INTO shop.item_offer_dirty (kind) VALUES ('rebuild');
+    ELSE
+        INSERT INTO shop.item_offer_dirty (kind, network, trade_id)
+        SELECT 'trade', k.network, k.trade_id FROM (
+            SELECT o.network, o.trade_id FROM old_rows o UNION SELECT n.network, n.trade_id FROM new_rows n
+        ) k;
+    END IF;
+    RETURN NULL;
+END;
+$$;
+
+-- `shop.trade_chain_state` inserted or deleted: its rows on one side.
+CREATE FUNCTION shop.note_item_offer_verdicts_written() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+    IF (SELECT count(*) FROM (SELECT 1 FROM written LIMIT 10001) x) > 10000 THEN
+        INSERT INTO shop.item_offer_dirty (kind) VALUES ('rebuild');
+    ELSE
+        INSERT INTO shop.item_offer_dirty (kind, network, trade_id)
+        SELECT DISTINCT 'trade', w.network, w.trade_id FROM written w;
+    END IF;
+    RETURN NULL;
+END;
+$$;
+
+-- `shop.trade_cancellations` written (keyed by signature, not trade): any
+-- row re-decides every key.
+CREATE FUNCTION shop.note_item_offer_cancellations() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM written) THEN
+        INSERT INTO shop.item_offer_dirty (kind) VALUES ('rebuild');
+    END IF;
+    RETURN NULL;
+END;
+$$;
+
+-- `shop.items` inserted or deleted: each row's key.
+CREATE FUNCTION shop.note_item_offer_items() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+    IF (SELECT count(*) FROM (SELECT 1 FROM written LIMIT 10001) x) > 10000 THEN
+        INSERT INTO shop.item_offer_dirty (kind) VALUES ('rebuild');
+    ELSE
+        INSERT INTO shop.item_offer_dirty (kind, network, contract_address, item_id)
+        SELECT 'item', w.network, w.contract_address, w.item_id FROM written w;
+    END IF;
+    RETURN NULL;
+END;
+$$;
+
+-- `shop.items` updated in a column the offers decide on or store (the
+-- trigger's WHEN): OLD's key, and NEW's when the key moved.
+CREATE FUNCTION shop.note_item_offer_item_changed() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+    INSERT INTO shop.item_offer_dirty (kind, network, contract_address, item_id)
+    VALUES ('item', OLD.network, OLD.contract_address, OLD.item_id);
+    IF ROW(NEW.network, NEW.contract_address, NEW.item_id) IS DISTINCT FROM ROW(OLD.network, OLD.contract_address, OLD.item_id) THEN
+        INSERT INTO shop.item_offer_dirty (kind, network, contract_address, item_id)
+        VALUES ('item', NEW.network, NEW.contract_address, NEW.item_id);
+    END IF;
+    RETURN NULL;
+END;
+$$;
+
+-- `shop.collections` inserted or deleted: each row's (network, contract).
+CREATE FUNCTION shop.note_item_offer_collections() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+    IF (SELECT count(*) FROM (SELECT 1 FROM written LIMIT 10001) x) > 10000 THEN
+        INSERT INTO shop.item_offer_dirty (kind) VALUES ('rebuild');
+    ELSE
+        INSERT INTO shop.item_offer_dirty (kind, network, contract_address)
+        SELECT 'collection', w.network, w.contract_address FROM written w;
+    END IF;
+    RETURN NULL;
+END;
+$$;
+
+-- `shop.collections` updated in a column the item orders' checks read (the
+-- trigger's WHEN): OLD's (network, contract), and NEW's when it moved.
+CREATE FUNCTION shop.note_item_offer_collection_changed() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+    INSERT INTO shop.item_offer_dirty (kind, network, contract_address)
+    VALUES ('collection', OLD.network, OLD.contract_address);
+    IF ROW(NEW.network, NEW.contract_address) IS DISTINCT FROM ROW(OLD.network, OLD.contract_address) THEN
+        INSERT INTO shop.item_offer_dirty (kind, network, contract_address)
+        VALUES ('collection', NEW.network, NEW.contract_address);
+    END IF;
+    RETURN NULL;
+END;
+$$;
+
+-- An offline TRUNCATE of one of these sources (`refuse_online_truncate`, or
+-- `collections_refuse_truncate`, refuses it online): every key is re-decided.
+CREATE FUNCTION shop.note_item_offer_truncate() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+    INSERT INTO shop.item_offer_dirty (kind) VALUES ('rebuild');
+    RETURN NULL;
+END;
+$$;
+
+CREATE TRIGGER trade_chain_state_item_offer_insert AFTER INSERT ON shop.trade_chain_state
+REFERENCING NEW TABLE AS written FOR EACH STATEMENT EXECUTE FUNCTION shop.note_item_offer_verdicts_written();
+CREATE TRIGGER trade_chain_state_item_offer_delete AFTER DELETE ON shop.trade_chain_state
+REFERENCING OLD TABLE AS written FOR EACH STATEMENT EXECUTE FUNCTION shop.note_item_offer_verdicts_written();
+CREATE TRIGGER trade_chain_state_item_offer_update AFTER UPDATE ON shop.trade_chain_state
+REFERENCING OLD TABLE AS old_rows NEW TABLE AS new_rows FOR EACH STATEMENT EXECUTE FUNCTION shop.note_item_offer_verdicts();
+CREATE TRIGGER trade_chain_state_item_offer_truncate AFTER TRUNCATE ON shop.trade_chain_state
+FOR EACH STATEMENT EXECUTE FUNCTION shop.note_item_offer_truncate();
+
+CREATE TRIGGER trade_cancellations_item_offer_insert AFTER INSERT ON shop.trade_cancellations
+REFERENCING NEW TABLE AS written FOR EACH STATEMENT EXECUTE FUNCTION shop.note_item_offer_cancellations();
+CREATE TRIGGER trade_cancellations_item_offer_delete AFTER DELETE ON shop.trade_cancellations
+REFERENCING OLD TABLE AS written FOR EACH STATEMENT EXECUTE FUNCTION shop.note_item_offer_cancellations();
+CREATE TRIGGER trade_cancellations_item_offer_update AFTER UPDATE ON shop.trade_cancellations
+REFERENCING NEW TABLE AS written FOR EACH STATEMENT EXECUTE FUNCTION shop.note_item_offer_cancellations();
+CREATE TRIGGER trade_cancellations_item_offer_truncate AFTER TRUNCATE ON shop.trade_cancellations
+FOR EACH STATEMENT EXECUTE FUNCTION shop.note_item_offer_truncate();
+
+CREATE TRIGGER items_item_offer_insert AFTER INSERT ON shop.items
+REFERENCING NEW TABLE AS written FOR EACH STATEMENT EXECUTE FUNCTION shop.note_item_offer_items();
+CREATE TRIGGER items_item_offer_delete AFTER DELETE ON shop.items
+REFERENCING OLD TABLE AS written FOR EACH STATEMENT EXECUTE FUNCTION shop.note_item_offer_items();
+-- The columns the decision reads or a row stores, and nothing else: the
+-- item mirror and the indexers rewrite the others (`updated_at`, `owners`,
+-- the listing aggregates, `mirrored_at`) on every pass.
+CREATE TRIGGER items_item_offer_update AFTER UPDATE ON shop.items FOR EACH ROW
+WHEN (ROW(OLD.network, OLD.contract_address, OLD.item_id, OLD.name, OLD.image, OLD.rarity, OLD.item_type,
+          OLD.category, OLD.body_shapes, OLD.emote_loop, OLD.emote_has_sound, OLD.emote_has_geometry,
+          OLD.emote_outcome_type, OLD.creator, OLD.available, OLD.search_is_collection_approved,
+          OLD.search_is_store_minter, OLD.price, OLD.created_at, OLD.chain_id, OLD.testnet_verified)
+      IS DISTINCT FROM
+      ROW(NEW.network, NEW.contract_address, NEW.item_id, NEW.name, NEW.image, NEW.rarity, NEW.item_type,
+          NEW.category, NEW.body_shapes, NEW.emote_loop, NEW.emote_has_sound, NEW.emote_has_geometry,
+          NEW.emote_outcome_type, NEW.creator, NEW.available, NEW.search_is_collection_approved,
+          NEW.search_is_store_minter, NEW.price, NEW.created_at, NEW.chain_id, NEW.testnet_verified))
+EXECUTE FUNCTION shop.note_item_offer_item_changed();
+CREATE TRIGGER items_item_offer_offline_truncate BEFORE TRUNCATE ON shop.items
+FOR EACH STATEMENT EXECUTE FUNCTION shop.refuse_online_truncate();
+CREATE TRIGGER items_item_offer_truncate AFTER TRUNCATE ON shop.items
+FOR EACH STATEMENT EXECUTE FUNCTION shop.note_item_offer_truncate();
+
+CREATE TRIGGER collections_item_offer_insert AFTER INSERT ON shop.collections
+REFERENCING NEW TABLE AS written FOR EACH STATEMENT EXECUTE FUNCTION shop.note_item_offer_collections();
+CREATE TRIGGER collections_item_offer_delete AFTER DELETE ON shop.collections
+REFERENCING OLD TABLE AS written FOR EACH STATEMENT EXECUTE FUNCTION shop.note_item_offer_collections();
+CREATE TRIGGER collections_item_offer_update AFTER UPDATE ON shop.collections FOR EACH ROW
+WHEN (ROW(OLD.network, OLD.contract_address, OLD.minters, OLD.chain_id, OLD.testnet_verified)
+      IS DISTINCT FROM ROW(NEW.network, NEW.contract_address, NEW.minters, NEW.chain_id, NEW.testnet_verified))
+EXECUTE FUNCTION shop.note_item_offer_collection_changed();
+CREATE TRIGGER collections_item_offer_truncate AFTER TRUNCATE ON shop.collections
+FOR EACH STATEMENT EXECUTE FUNCTION shop.note_item_offer_truncate();
 
 -- Commit-ordered publication marker for this owner's display cache.
 CREATE TABLE shop.picks_revision (
@@ -19439,3 +21140,204 @@ CREATE TRIGGER items_category_truncate AFTER TRUNCATE ON shop.items FOR EACH STA
 CREATE TRIGGER nft_event_category_truncate AFTER TRUNCATE ON shop.nft_event FOR EACH STATEMENT EXECUTE FUNCTION shop.reset_sale_categories();
 CREATE TRIGGER v1_royalty_collection_category_truncate AFTER TRUNCATE ON shop.v1_royalty_collection FOR EACH STATEMENT EXECUTE FUNCTION shop.reset_sale_categories();
 CREATE TRIGGER v1_royalty_item_category_truncate AFTER TRUNCATE ON shop.v1_royalty_item FOR EACH STATEMENT EXECUTE FUNCTION shop.reset_sale_categories();
+
+-- Exact native 30-day creator standings. A network contributes sale revenue
+-- and its own catalogue roster. Only the combined row applies the floors.
+CREATE TABLE shop.creator_rail_part (
+    network text NOT NULL, window_start bigint NOT NULL, creator text COLLATE "C" NOT NULL,
+    volume numeric NOT NULL, sales bigint NOT NULL, items bigint NOT NULL, collections bigint NOT NULL,
+    PRIMARY KEY (network, window_start, creator)
+);
+CREATE TABLE shop.creator_rail_standing (
+    window_start bigint NOT NULL, creator text COLLATE "C" NOT NULL,
+    volume numeric NOT NULL, sales bigint NOT NULL, items bigint NOT NULL, collections bigint NOT NULL,
+    PRIMARY KEY (window_start, creator)
+);
+CREATE INDEX creator_rail_page ON shop.creator_rail_standing
+    (window_start, least(volume, 340282366920938463463374607431768211455::numeric) DESC, creator)
+    INCLUDE (volume,sales,items,collections) WHERE sales >= 5 AND items >= 10;
+
+-- Keep the exact wide sum through removal as well as insertion. Concurrent
+-- contributions to the same creator add to the locked row's latest value.
+CREATE FUNCTION shop.apply_creator_rail_part() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    IF TG_OP='DELETE' AND OLD.sales=0 AND OLD.items=0 THEN RETURN NULL; END IF;
+    INSERT INTO shop.creator_rail_standing AS s(window_start,creator,volume,sales,items,collections)
+    VALUES (coalesce(NEW.window_start,OLD.window_start),coalesce(NEW.creator,OLD.creator),
+            coalesce(NEW.volume,0)-coalesce(OLD.volume,0),coalesce(NEW.sales,0)-coalesce(OLD.sales,0),
+            coalesce(NEW.items,0)-coalesce(OLD.items,0),coalesce(NEW.collections,0)-coalesce(OLD.collections,0))
+    ON CONFLICT(window_start,creator) DO UPDATE SET
+        volume=s.volume+excluded.volume,sales=s.sales+excluded.sales,
+        items=s.items+excluded.items,collections=s.collections+excluded.collections;
+    RETURN NULL;
+END $$;
+CREATE TRIGGER creator_rail_part_delta AFTER INSERT OR UPDATE OR DELETE ON shop.creator_rail_part
+    FOR EACH ROW EXECUTE FUNCTION shop.apply_creator_rail_part();
+
+-- A source repair can commit before either publication moves. A small fixed
+-- set of transaction witnesses invalidates both standings and fallback memos
+-- on that same snapshot. Writers on separate backends usually own different slots.
+CREATE TABLE shop.creator_rail_change (
+    network text NOT NULL, slot integer NOT NULL, changed xid8 NOT NULL,
+    PRIMARY KEY(network,slot)
+);
+CREATE FUNCTION shop.mark_creator_rail(net text, first_slot integer) RETURNS void LANGUAGE sql AS $$
+    INSERT INTO shop.creator_rail_change AS c(network,slot,changed)
+    SELECT net,(pg_backend_pid()%32 + first_slot),pg_current_xact_id()
+    WHERE NOT EXISTS (SELECT FROM shop.creator_rail_change
+        WHERE network=net AND slot=(pg_backend_pid()%32 + first_slot) AND changed=pg_current_xact_id())
+    ON CONFLICT(network,slot) DO UPDATE SET changed=excluded.changed;
+$$;
+-- Slots are disjoint between the sales writer, collections writer and NFT
+-- walker. They acquire their own source locks in different orders.
+CREATE FUNCTION shop.creator_rail_source_change() RETURNS trigger LANGUAGE plpgsql AS $$
+DECLARE
+    first_slot integer := TG_ARGV[0]::integer;
+    net text;
+BEGIN
+    IF TG_OP='TRUNCATE' THEN
+        PERFORM shop.mark_creator_rail('ethereum',first_slot);
+        PERFORM shop.mark_creator_rail('matic',first_slot);
+    ELSIF first_slot=96 THEN
+        FOR net IN SELECT DISTINCT network FROM changed_rows WHERE kind='issue_v1' ORDER BY network LOOP
+            PERFORM shop.mark_creator_rail(net,first_slot);
+        END LOOP;
+    ELSE
+        FOR net IN SELECT DISTINCT network FROM changed_rows ORDER BY network LOOP
+            PERFORM shop.mark_creator_rail(net,first_slot);
+        END LOOP;
+    END IF;
+    RETURN NULL;
+END $$;
+CREATE TRIGGER creator_rail_sale_execution_insert AFTER INSERT ON shop.sale_execution
+    REFERENCING NEW TABLE AS changed_rows
+    FOR EACH STATEMENT EXECUTE FUNCTION shop.creator_rail_source_change('0');
+CREATE TRIGGER creator_rail_sale_execution_delete AFTER DELETE ON shop.sale_execution
+    REFERENCING OLD TABLE AS changed_rows
+    FOR EACH STATEMENT EXECUTE FUNCTION shop.creator_rail_source_change('0');
+CREATE FUNCTION shop.creator_rail_sale_execution_changed() RETURNS trigger LANGUAGE plpgsql AS $$
+DECLARE net text;
+BEGIN
+    FOR net IN
+        SELECT DISTINCT coalesce(o.network,n.network)
+        FROM old_rows o FULL JOIN new_rows n USING (network,block_number,log_index)
+        WHERE (o.network,o.block_time,o.kind)
+              IS DISTINCT FROM (n.network,n.block_time,n.kind)
+        ORDER BY 1
+    LOOP
+        PERFORM shop.mark_creator_rail(net,0);
+    END LOOP;
+    RETURN NULL;
+END $$;
+CREATE TRIGGER creator_rail_sale_execution_update AFTER UPDATE ON shop.sale_execution
+    REFERENCING OLD TABLE AS old_rows NEW TABLE AS new_rows
+    FOR EACH STATEMENT EXECUTE FUNCTION shop.creator_rail_sale_execution_changed();
+CREATE TRIGGER creator_rail_sale_execution_truncate AFTER TRUNCATE ON shop.sale_execution
+    FOR EACH STATEMENT EXECUTE FUNCTION shop.creator_rail_source_change('0');
+CREATE TRIGGER creator_rail_sale_asset_insert AFTER INSERT ON shop.sale_asset
+    REFERENCING NEW TABLE AS changed_rows
+    FOR EACH STATEMENT EXECUTE FUNCTION shop.creator_rail_source_change('0');
+CREATE TRIGGER creator_rail_sale_asset_delete AFTER DELETE ON shop.sale_asset
+    REFERENCING OLD TABLE AS changed_rows
+    FOR EACH STATEMENT EXECUTE FUNCTION shop.creator_rail_source_change('0');
+CREATE FUNCTION shop.creator_rail_sale_asset_changed() RETURNS trigger LANGUAGE plpgsql AS $$
+DECLARE net text;
+BEGIN
+    FOR net IN
+        SELECT DISTINCT coalesce(o.network,n.network)
+        FROM old_rows o FULL JOIN new_rows n USING (network,block_number,log_index,ordinal)
+        WHERE (o.network,o.contract_address,o.token_id,o.item_id,o.price::text,o.currency)
+              IS DISTINCT FROM (n.network,n.contract_address,n.token_id,n.item_id,n.price::text,n.currency)
+        ORDER BY 1
+    LOOP
+        PERFORM shop.mark_creator_rail(net,0);
+    END LOOP;
+    RETURN NULL;
+END $$;
+CREATE TRIGGER creator_rail_sale_asset_update AFTER UPDATE ON shop.sale_asset
+    REFERENCING OLD TABLE AS old_rows NEW TABLE AS new_rows
+    FOR EACH STATEMENT EXECUTE FUNCTION shop.creator_rail_sale_asset_changed();
+CREATE TRIGGER creator_rail_sale_asset_truncate AFTER TRUNCATE ON shop.sale_asset
+    FOR EACH STATEMENT EXECUTE FUNCTION shop.creator_rail_source_change('0');
+CREATE TRIGGER creator_rail_items_insert AFTER INSERT ON shop.items
+    REFERENCING NEW TABLE AS changed_rows
+    FOR EACH STATEMENT EXECUTE FUNCTION shop.creator_rail_source_change('32');
+CREATE TRIGGER creator_rail_items_delete AFTER DELETE ON shop.items
+    REFERENCING OLD TABLE AS changed_rows
+    FOR EACH STATEMENT EXECUTE FUNCTION shop.creator_rail_source_change('32');
+-- Bulk projection corrections touch many items in one statement. Compare
+-- transition rows once and mark only networks with a ranking input change.
+CREATE FUNCTION shop.creator_rail_items_changed() RETURNS trigger LANGUAGE plpgsql AS $$
+DECLARE net text;
+BEGIN
+    FOR net IN
+        SELECT DISTINCT coalesce(n.network,o.network)
+        FROM old_rows o FULL JOIN new_rows n USING (network,contract_address,item_id)
+        WHERE n.network IS NULL OR o.network IS NULL OR
+            (o.chain_id,o.urn,o.creator,o.search_is_collection_approved) IS DISTINCT FROM
+            (n.chain_id,n.urn,n.creator,n.search_is_collection_approved)
+        ORDER BY 1
+    LOOP
+        PERFORM shop.mark_creator_rail(net,32);
+    END LOOP;
+    RETURN NULL;
+END $$;
+CREATE TRIGGER creator_rail_items_update AFTER UPDATE ON shop.items
+    REFERENCING OLD TABLE AS old_rows NEW TABLE AS new_rows
+    FOR EACH STATEMENT EXECUTE FUNCTION shop.creator_rail_items_changed();
+CREATE TRIGGER creator_rail_items_truncate AFTER TRUNCATE ON shop.items
+    FOR EACH STATEMENT EXECUTE FUNCTION shop.creator_rail_source_change('32');
+CREATE TRIGGER creator_rail_collections_insert AFTER INSERT ON shop.collections
+    REFERENCING NEW TABLE AS changed_rows
+    FOR EACH STATEMENT EXECUTE FUNCTION shop.creator_rail_source_change('64');
+CREATE TRIGGER creator_rail_collections_delete AFTER DELETE ON shop.collections
+    REFERENCING OLD TABLE AS changed_rows
+    FOR EACH STATEMENT EXECUTE FUNCTION shop.creator_rail_source_change('64');
+CREATE FUNCTION shop.creator_rail_collections_changed() RETURNS trigger LANGUAGE plpgsql AS $$
+DECLARE net text;
+BEGIN
+    FOR net IN
+        SELECT DISTINCT coalesce(o.network,n.network)
+        FROM old_rows o FULL JOIN new_rows n USING (network,contract_address)
+        WHERE (o.network,o.chain_id,o.urn)
+              IS DISTINCT FROM (n.network,n.chain_id,n.urn)
+        ORDER BY 1
+    LOOP
+        PERFORM shop.mark_creator_rail(net,64);
+    END LOOP;
+    RETURN NULL;
+END $$;
+CREATE TRIGGER creator_rail_collections_update AFTER UPDATE ON shop.collections
+    REFERENCING OLD TABLE AS old_rows NEW TABLE AS new_rows
+    FOR EACH STATEMENT EXECUTE FUNCTION shop.creator_rail_collections_changed();
+CREATE TRIGGER creator_rail_collections_truncate AFTER TRUNCATE ON shop.collections
+    FOR EACH STATEMENT EXECUTE FUNCTION shop.creator_rail_source_change('64');
+CREATE TRIGGER creator_rail_nft_event_insert AFTER INSERT ON shop.nft_event
+    REFERENCING NEW TABLE AS changed_rows
+    FOR EACH STATEMENT EXECUTE FUNCTION shop.creator_rail_source_change('96');
+CREATE TRIGGER creator_rail_nft_event_delete AFTER DELETE ON shop.nft_event
+    REFERENCING OLD TABLE AS changed_rows
+    FOR EACH STATEMENT EXECUTE FUNCTION shop.creator_rail_source_change('96');
+CREATE FUNCTION shop.creator_rail_nft_event_changed() RETURNS trigger LANGUAGE plpgsql AS $$
+DECLARE net text;
+BEGIN
+    FOR net IN
+        SELECT DISTINCT coalesce(o.network,n.network)
+        FROM old_rows o FULL JOIN new_rows n USING (network,block_number,log_index)
+        WHERE (o.kind='issue_v1' OR n.kind='issue_v1') AND (o.network,o.kind,o.contract_address,o.token_id,o.detail)
+              IS DISTINCT FROM (n.network,n.kind,n.contract_address,n.token_id,n.detail)
+        ORDER BY 1
+    LOOP
+        PERFORM shop.mark_creator_rail(net,96);
+    END LOOP;
+    RETURN NULL;
+END $$;
+CREATE TRIGGER creator_rail_nft_event_update AFTER UPDATE ON shop.nft_event
+    REFERENCING OLD TABLE AS old_rows NEW TABLE AS new_rows
+    FOR EACH STATEMENT EXECUTE FUNCTION shop.creator_rail_nft_event_changed();
+CREATE TRIGGER creator_rail_nft_event_truncate AFTER TRUNCATE ON shop.nft_event
+    FOR EACH STATEMENT EXECUTE FUNCTION shop.creator_rail_source_change('96');
+CREATE TABLE shop.creator_rail_publication (
+    network text PRIMARY KEY, catalogue_block bigint, catalogue_generation bigint,
+    built_sale_block bigint, sale_block bigint, sale_generation uuid, window_start bigint, changes jsonb, roster_changes jsonb
+);
