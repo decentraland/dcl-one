@@ -16,9 +16,24 @@ It reads from the sources (sessions are read-only) and writes only to the
 target. It needs `psql` and libpq 16 or later (`sslrootcert=system`) and Python 3.11 or later
 (`tomllib`), nothing else; `blobs --from-s3` also needs `boto3`.
 
-Out of scope: the Catalyst content servers (`content.*` comes from peer sync;
-their operator denylist file has its own import, below),
-transactions-server (its relay history has no chain or contract, which
+## Coverage boundaries
+
+**Profiles, saved avatar appearance and published Genesis scenes already have
+copy logic in DCL-One.** Catalyst's background peer sync downloads their records,
+signing proofs and referenced files into the target database and storage; they
+do not need a separate SQL importer. Sync includes avatar profile pictures, and
+`catalyst content repair-profile-snapshots` recovers missing renders. The content
+operator denylist file has its own import, below. World scenes use the separate
+`worlds-content-server` database/file import.
+
+For existing non-SQL paths, see [Existing coverage](../../docs/data-migration.md#existing-coverage-outside-the-database-imports).
+For unsupported data or behavior, with reasons and affected use cases, see
+[Missing coverage](../../docs/data-migration.md#missing-coverage-and-affected-use-cases).
+Configuration and execution instructions are in the guide's run order; they are
+not missing logic. Neither document establishes whether a tool has run on dcl.dev.
+
+Other data outside this SQL engine includes transactions-server (its relay
+history has no chain or contract, which
 `economy.transactions` requires), chain-derived tables the node's indexers
 rebuild, and rows the upstream mirrors fill. Each `MAPPING.md` names the
 tables it leaves to the node. `blobs` copies the blobs of the sources it knows

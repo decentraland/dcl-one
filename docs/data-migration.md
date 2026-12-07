@@ -112,36 +112,63 @@ their file and configuration prerequisites hold. Within each source, let the
 engine execute the steps in manifest order. `--step` is for deliberate partial
 work; it is not a shortcut to a complete import.
 
-### Features outside the database imports
+### Existing coverage outside the database imports
 
-The database imports do not cover everything. **No import path** means a separate
-transfer is still needed to preserve that data; do not load an upstream table
-directly into the target.
+Coverage describes the tools' implemented capabilities, not whether anyone has
+run them on dcl.dev. Configuration, execution and verification belong to the
+[run order](#run-order); they are not missing migration logic. The following
+features already have a supported path outside the SQL import engine.
 
-| Feature | How to preserve it / remaining gap |
+| Feature | Existing support |
 | --- | --- |
-| Profiles and saved avatar appearance | **Sync available; no new importer needed.** Configure production Catalyst peers and let content sync fetch profiles and their referenced files. Verify the copied profiles before switching. |
-| Published Genesis scenes | **Sync available; no new importer needed.** The same content sync fetches scene records, signing proofs and content files. Verify historical and active scene coverage; one scene loading successfully does not prove the copy is complete. World scenes use the separate Worlds database/file import above. |
-| Avatar profile pictures | **Sync includes these; a repair command is available for missing pictures.** After profiles sync, run `catalyst content repair-profile-snapshots` to fetch missing referenced images from `SYNC_SOURCE`, then verify they load. |
-| Profile pages, profile/content lookup APIs and realm lists | **No separate database to migrate.** Pages and lookup APIs use synced content and chain ownership; realm lists use configured peers. Verify those inputs and the resulting responses. |
-| First-time user setup | **No import path** for `explore_api.onboarding_checkpoints`: completed setup steps, email lookup and reminder history. These are saved progress, separate from pending sign-ins. See [Onboarding checkpoints](../DATABASE.md#onboarding-checkpoints-workload). |
-| Explorer lists and feature switches | Mirror public lists and flags using [Development's upstream inventory](development.md#production-apis-in-use). **No import path** for operator changes in `lists_local` and `feature_flags_local`; review and reapply them through operator APIs. |
-| Blocked content/users and moderator access | Fetch remote block lists and import the operator content-denylist file. **No import path** for local user blocks in `explore_api.denylist_users_local`; reapply intended entries. Seed moderator/admin lists from configuration. |
-| LAND/NFT ownership, sale catalogues and third-party wearable providers | Rebuild from chain indexers and catalogue mirrors on the correct chain. These are local views of published ownership and contract changes. Off-chain offers, rentals and favorites instead use the database sources above. Rebuild the discovery map from those inputs. |
-| MANA prices | Fetch current quotes again. **No import path** for historical `economy.price_snapshots` or operator price changes/audit; review and reapply intended changes separately. |
-| Scene loading files and generated avatar images | Copy/rebuild asset bundles (scene files prepared for loading), manifests (their file lists), screenshots and imposters (distant-avatar images), or verify fetching from the configured original server. `bvimposters seed` copies imposter results; profile-render repair fetches avatar images. **No general result-bucket or registry-history importer** exists. |
-| Community chat history | **No import path** for `chat.*` history or MLS encryption keys/group state needed to read encrypted chats. The Social database import covers relationships and communities, not message history. Private voice sessions restart separately. |
-| Creator scene analytics | [Scene insights](../services/catalyst/scene-insights/README.md#configuration) reads ClickHouse; Social analytics forwards tracking records to an external service. **No historical analytics-store copy** in the PostgreSQL tool. Preserve store access or transfer it separately. These records describe usage, not What's On activities. |
-| Creator review discussions and external subscriptions | Builder imports supported forum links, not Discourse posts. Its review provider, warehouse and newsletter service keep separate data; configure those services and settle outstanding work before enabling target calls. |
-| Rewards campaigns, governance and externally managed pages | **Not migrated**: no campaign, reward-stock or rewards database source exists. Seasonal Credits goals are target-owned data, not an import of those campaigns. Governance and CMS data remain external. |
-| Safety records and audit history | The gatekeeper import includes saved player IP/device records, not live presence. **No import path** for complete upstream presence archives or operations/audit history; only facts named in a source mapping are carried. |
-| Saved referral login days | Redis sets record days already credited toward an invite reward. They are **lasting progress**, despite being outside PostgreSQL. Follow the [Social mapping's cutover procedure](../tooling/migration/sources/social-service-ea/MAPPING.md) to merge them; the SQL import alone is incomplete. |
+| Profiles and saved avatar appearance | **Copy logic exists.** Catalyst's built-in background sync downloads profile records, signing proofs and referenced files from production Catalyst peers into the target database and storage. No separate SQL importer is needed. |
+| Published Genesis scenes | **Copy logic exists.** The same sync downloads scene records, signing proofs and content files. World scenes instead use the Worlds database/file import above. |
+| Avatar profile pictures | **Copy and repair logic exist.** Sync fetches referenced avatar renders; `catalyst content repair-profile-snapshots` recovers missing images for active profiles from `SYNC_SOURCE`. |
+| Profile pages, profile/content lookup APIs and realm lists | **No separate page database is required.** Pages and lookup APIs use synced content and chain ownership; realm lists use configured peers. |
+| LAND/NFT ownership, sale catalogues and third-party wearable providers | **Rebuild logic exists.** Chain indexers and catalogue mirrors populate ownership and contract state, and the map rebuilds from those inputs. Off-chain offers, rentals and favorites use the database imports above. |
+| Current MANA prices | **Fetch logic exists.** The price feed supplies current quotes; preserving historical quotes is a different case below. |
+| Public Explorer lists, feature switches and content blocks | **Feed/import paths exist.** Public lists and switches use configured mirrors, remote content block lists use feeds, and the operator content-denylist file has an import command. Operator-local changes have separate gaps below. |
+| Saved referral login days | **A separate merge procedure is documented.** The SQL import alone excludes the Redis sets of already credited days; the [Social mapping](../tooling/migration/sources/social-service-ea/MAPPING.md#referral-state) describes the set union into saved referral progress. This preserves an invitee's accumulated days toward a reward. |
 
-**Available does not mean already copied to the destination.** The sync and repair
-paths above exist; this guide does not establish that they have completed on
-the target. Follow [step 5](#5-rebuild-data-that-has-another-authority) and verify
-coverage there. Do not import `content.*` through SQL. Content blocks are a
-separate transfer, listed under blocked content/users above.
+### Missing coverage and affected use cases
+
+A gap here means the current tools do not preserve the named data or behavior.
+It does not mean data is known to be absent from a running destination. Each row
+states why a separate transfer, reapplication or implementation is needed.
+
+| Feature | Missing coverage and reason | Affected use case |
+| --- | --- | --- |
+| First-time user setup | No import path for `explore_api.onboarding_checkpoints`, which records completed setup steps and their times. See [Onboarding checkpoints](../DATABASE.md#onboarding-checkpoints-workload). | Preserve that a returning user already completed setup and retain the progress used to decide reminders. |
+| Operator-local lists and feature switches | No import path for `lists_local` or `feature_flags_local`; public mirrors do not carry local overrides. Intended changes can be reapplied through operator APIs. | Keep an operator's local list exception or feature setting in addition to the public defaults. |
+| Operator-local user blocks | No import path for `explore_api.denylist_users_local`. Content-hash denylist imports and public feeds do not transfer these user records; intended entries can be reapplied. | Keep a local user block rather than only the public content block list. |
+| Exact blocked World names | The Worlds import refuses a nonempty source blocked-name list: the target's shared name rule also matches a sibling suffix, so it cannot preserve the source's exact-name policy. Equivalent deployment/read enforcement is missing; see the [Worlds mapping](../tooling/migration/sources/worlds-content-server/MAPPING.md#blocked-names-required-cutover-preflight). | Block `example.eth` without also blocking `example.dcl`, including a blocked name with no World database row. |
+| Historical prices and operator price changes | No import path for historical `economy.price_snapshots` or operator price changes/audit. Fetching today's quote does not preserve those records. | Inspect a quote or operator price decision recorded before the move. |
+| Complete generated-result archive | Specific recovery/rebuild paths exist for loading bundles, manifests, screenshots and imposters, including `bvimposters seed` and profile-render repair. No general result-bucket or registry-history importer exists. | Retain the full supplied result archive and registry history without depending on regeneration or the original server. |
+| Community chat history | No import path for `chat.*` history or MLS encryption keys/group state. Social imports relationships and communities, not the messages or the state needed to decrypt them. | Open a migrated community and read earlier conversations. |
+| Rewards campaigns and stock | No campaign, reward-stock or rewards database source exists. Seasonal Credits goals are target-owned records, not imported campaign state. | Continue an existing campaign with its saved configuration and remaining stock. |
+| Complete presence and operations history | Gatekeeper imports its mapped moderation and saved IP/device records, but no import path covers complete upstream presence archives or operations/audit history. | Investigate a past connection or operator action outside the explicitly imported records. |
+
+Credits also has behavior gaps, detailed in [the separate handover](#6-handle-explicit-handovers-separately):
+MANA-denominated credits are not a node balance, later Apple refunds cannot
+reverse imported credits automatically, and transaction relay history is not
+imported. These are coverage limits, not instructions to run an existing tool.
+
+### Data retained by external services
+
+The PostgreSQL importer does not copy these stores. Keeping access to the same
+external service can preserve them without a new importer; moving them to a new
+service requires a separate transfer.
+
+| Data | Existing boundary and use case |
+| --- | --- |
+| Creator scene analytics | [Scene insights](../services/catalyst/scene-insights/README.md#configuration) reads ClickHouse; Social tracking goes to an external analytics service. No historical analytics-store copy exists in the SQL tool. Retain that store or transfer it to keep pre-move usage charts. These are usage records, not What's On activities. |
+| Creator review discussions and subscriptions | Builder imports supported forum links, not Discourse posts. The review provider, warehouse and newsletter service retain their own data. Preserve those services or transfer their data to keep earlier discussions and subscriptions; configure target calls as part of handover. |
+| Governance and externally managed pages | These remain external; the migration engine does not copy their stores. Retain access to the existing services or transfer their data separately if replacing them. |
+
+This inventory does not establish the execution status of any destination.
+The content copy can retrieve what its source peers still provide; it is not a
+claim that every past version is retained there. No specific missing historical
+version is established by this guide. Do not import `content.*` through SQL.
 
 ## Temporary requests and live session data
 
@@ -322,9 +349,15 @@ Transfer encryption keys only through deployment secret configuration.
 
 Content deployments, auth chains, profiles and hash-addressed content files come
 from Catalyst peer sync/read-through; the SQL engine does not import `content.*`.
-Configure production peers, let initial sync complete, and verify historical as
-well as active content coverage. A working read-through request alone proves only
-that request, not a complete offline copy.
+This is existing runtime copy logic, not a missing importer. For a full available
+bootstrap, enable `SYNC_ENABLED`, configure production peers through `SYNC_SOURCE`
+(or DAO discovery through `SYNC_FROM_DAO`), use `SYNC_FROM_TIMESTAMP_MS=0`, and
+include `profile` and `scene` in `SYNC_ENTITY_TYPES` (empty selects all types).
+Set `SYNC_PROFILE_MAX_AGE_DAYS=0` to include older profiles; the default is 365 days.
+These are usage settings, not development gaps or evidence about a destination's
+current settings. When checking an actual copy, compare the required source
+records and files with the target and inspect failed downloads. A working
+read-through request alone proves only that request, not a complete offline copy.
 
 After active profiles are present, repair their separately named avatar renders:
 
@@ -370,11 +403,16 @@ the development-copy sequence. For treasury only, the documented selection is
 `run shop-server --step treasury_ledger --step treasury_pending_refill`; its guard
 is included automatically. A full Shop run includes treasury as well as outfits.
 
-Credits still have documented limitations: MANA-denominated credits are not a node
-balance, and imported Apple purchases cannot be clawed back by a later Apple
-refund. Transaction relay history has no compatible chain/contract mapping and
-is not imported. These gaps need resolution or explicit acceptance before a live
-handover; a completed checkpoint does not resolve them.
+The existing imports have these coverage limits:
+
+| Limit | Reason and affected use case |
+| --- | --- |
+| MANA-denominated credits are not a node balance | They remain spendable on-chain until expiry; importing them as a second balance would allow double spending. A holder can use the original credit on-chain, but does not see it added to the node's USD credit balance. |
+| Later Apple refunds do not reverse imported credits automatically | Apple purchases import as grants, but the node has no App Store refund integration. If a buyer receives a refund after handover, the imported credits are not automatically removed. |
+| Transaction relay history is not imported | The source history lacks the chain/contract mapping the target requires. Looking up an older relayed transaction in the target cannot rely on this migration to supply its record. |
+
+These limits need resolution or explicit acceptance before a live handover;
+a completed checkpoint does not resolve them.
 
 ## Queues: preserve results, not messages
 
@@ -409,8 +447,8 @@ reconcile them separately. Operational configuration, feature overrides and
 moderator lists are not implied by an upstream DB snapshot.
 
 Use the source and service coverage tables above to record what the destination
-includes and excludes. Their **No import path** entries for lasting data remain
-gaps in an all-data handover; temporary sessions restart as described above.
+includes and excludes. The missing-coverage table identifies lasting data and
+behavior not preserved by the current tools; temporary sessions restart as described above.
 A service list helps find sources; it does not prove the tool can import them.
 
 ## Resume, final verification and activation
