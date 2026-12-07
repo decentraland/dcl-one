@@ -361,6 +361,20 @@ impl ResponseCache {
     }
 }
 
+/// A pass's inputs, held for the next pass to continue: the LAND and estate
+/// rows with the land-authz generation they were read at, and Shop's rows
+/// with the generation Shop gave for them (`None`: Shop gave none, so the
+/// next read of them is whole). A pass reads only what changed since and
+/// applies it to these ([`build::read_land_since`],
+/// [`build::LandMarketSnapshot::patched`]); the grid is composed from the
+/// whole of them every time.
+pub(super) struct PassInputs {
+    land_generation: build::LandGeneration,
+    land: Arc<build::LandSnapshot>,
+    market_generation: Option<build::MarketGeneration>,
+    market: Arc<LandMarketSnapshot>,
+}
+
 pub struct MapState {
     grid: RwLock<Option<Arc<Grid>>>,
     /// The source the last pass found unpublished, and why: what the map
@@ -381,6 +395,10 @@ pub struct MapState {
     /// snapshot at its clock; `None` when it could not read them. What the
     /// [`Watcher`] compares later marks with.
     pass_marks: parking_lot::Mutex<Option<String>>,
+    /// The inputs the last pass read and what they cover, which the next
+    /// pass continues ([`PassInputs`]); `None` before the first read of
+    /// this process, so its first pass reads everything.
+    pass_inputs: parking_lot::Mutex<Option<Arc<PassInputs>>>,
     /// The last pass found its body current but could not record the check
     /// (`checked_at`): the [`Watcher`] retries it on the backoff.
     unrecorded: std::sync::atomic::AtomicBool,
@@ -398,6 +416,10 @@ pub struct MapState {
     parcel_refused_until: parking_lot::Mutex<Option<Instant>>,
     #[cfg(test)]
     tiles_builds: std::sync::atomic::AtomicUsize,
+    /// The passes that continued the held land rows rather than reading
+    /// them whole.
+    #[cfg(test)]
+    pub(crate) continued_land_reads: std::sync::atomic::AtomicUsize,
     /// Awaited by the next [`watch_marks`] right after it reads the cursor:
     /// a test commits a write there, between the reads of one observation.
     #[cfg(test)]
@@ -420,6 +442,7 @@ impl MapState {
             held_until: parking_lot::Mutex::new(None),
             confirmed: parking_lot::Mutex::new(None),
             pass_marks: parking_lot::Mutex::new(None),
+            pass_inputs: parking_lot::Mutex::new(None),
             unrecorded: Default::default(),
             png_cache: ResponseCache::new(RESPONSE_CACHE_TTL, PNG_CACHE_ENTRIES, PNG_CACHE_BYTES),
             tiles_cache: ResponseCache::new(
@@ -434,6 +457,8 @@ impl MapState {
             parcel_refused_until: parking_lot::Mutex::new(None),
             #[cfg(test)]
             tiles_builds: Default::default(),
+            #[cfg(test)]
+            continued_land_reads: Default::default(),
             #[cfg(test)]
             observation_hook: Default::default(),
         }
@@ -917,15 +942,67 @@ pub async fn run_pass(state: &Shared, ctx: &JobContext) -> anyhow::Result<()> {
         let expected = stored_revision(&mut *snapshot.tx).await?;
         // A ready cursor has folded (`indexer::observation_ready`).
         let folded_block = snapshot.cursor.folded_block.unwrap_or(-1);
-        let land_rows = build::read_land(
+        let land_generation = build::LandGeneration::read(
             &mut snapshot.tx,
+            &land.settings.network,
             &land_registry,
             &estate_registry,
             folded_block,
         )
         .await?;
-        let listings = match market
-            .snapshot(&mut snapshot.tx, chain_id, &land_registry, &estate_registry, now)
+        // The last pass's inputs, when they are of these registries: this
+        // pass reads only what changed since them. A process's first pass
+        // reads everything, and a rewrite of either index reads that
+        // index's side whole.
+        let held = state
+            .map
+            .pass_inputs
+            .lock()
+            .clone()
+            .filter(|h| h.land_generation.same_source(&land_generation));
+        let land_rows = match held
+            .as_ref()
+            .filter(|h| land_generation.continues(&h.land_generation))
+        {
+            Some(h) => {
+                #[cfg(test)]
+                state
+                    .map
+                    .continued_land_reads
+                    .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                build::read_land_since(
+                    &mut snapshot.tx,
+                    &land_registry,
+                    &estate_registry,
+                    folded_block,
+                    &h.land,
+                    h.land_generation.folded_block,
+                )
+                .await?
+            }
+            None => {
+                build::read_land(
+                    &mut snapshot.tx,
+                    &land_registry,
+                    &estate_registry,
+                    folded_block,
+                )
+                .await?
+            }
+        };
+        let build::LandMarketRead {
+            complete,
+            rows,
+            generation: market_generation,
+        } = match market
+            .snapshot_since(
+                &mut snapshot.tx,
+                chain_id,
+                &land_registry,
+                &estate_registry,
+                now,
+                held.as_ref().and_then(|h| h.market_generation),
+            )
             .await
         {
             Ok(m) => m,
@@ -934,6 +1011,18 @@ pub async fn run_pass(state: &Shared, ctx: &JobContext) -> anyhow::Result<()> {
                 return Err(e.context("reading Shop's LAND listings"));
             }
         };
+        let listings = match (complete, &held) {
+            (true, _) => rows,
+            (false, Some(h)) => h.market.patched(rows),
+            (false, None) => anyhow::bail!("Shop answered changes to LAND listings this pass does not hold"),
+        };
+        let (land_rows, listings) = (Arc::new(land_rows), Arc::new(listings));
+        *state.map.pass_inputs.lock() = Some(Arc::new(PassInputs {
+            land_generation,
+            land: land_rows.clone(),
+            market_generation,
+            market: listings.clone(),
+        }));
         // The marks of these very inputs, in this snapshot at its clock: the
         // build job compares later marks with them, so a change that lands
         // after the snapshot moves them even when a later one reverts it. A

@@ -35,11 +35,12 @@ pub fn curate_offset(offset: Option<i64>) -> i64 {
     }
 }
 
-/// An active entity as the JSON document a response carries, with its id
-/// alongside so the denylist check needs no parse.
+/// An active entity as the JSON document a response carries, with its id and
+/// pointers alongside so denylist and read-through checks need no parse.
 #[derive(Debug, Clone)]
 pub struct EntityDoc {
     pub id: String,
+    pub pointers: Vec<String>,
     pub json: Bytes,
 }
 
@@ -51,6 +52,16 @@ impl EntityDoc {
                 .and_then(|id| id.as_str())
                 .unwrap_or_default()
                 .to_string(),
+            pointers: value
+                .get("pointers")
+                .and_then(Value::as_array)
+                .map(|ps| {
+                    ps.iter()
+                        .filter_map(Value::as_str)
+                        .map(str::to_string)
+                        .collect()
+                })
+                .unwrap_or_default(),
             json: Bytes::from(serde_json::to_vec(value).unwrap_or_default()),
         }
     }
@@ -184,6 +195,7 @@ fn serialize_row<M, S: serde::Serialize>(
     Ok(EntityDoc {
         json: Bytes::from(serde_json::to_vec(&doc).map_err(|e| sqlx::Error::Decode(Box::new(e)))?),
         id: doc.id,
+        pointers: doc.pointers,
     })
 }
 
@@ -1326,6 +1338,11 @@ mod tests {
             content_json: json!([{"key": "a", "hash": "h"}]),
         });
         assert_eq!(doc.id, "bafy");
+        assert_eq!(doc.pointers, vec!["0,0"]);
+        assert_eq!(
+            EntityDoc::from_value(&json!({"id": "c", "pointers": ["0,0", "1,1"]})).pointers,
+            vec!["0,0", "1,1"]
+        );
         assert_eq!(
             std::str::from_utf8(&doc.json).unwrap(),
             r#"{"id":"bafy","type":"scene","pointers":["0,0"],"content":[{"file":"a","hash":"h"}],"version":"v3","timestamp":1700000000000,"metadata":{"k":1}}"#
