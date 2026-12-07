@@ -53,6 +53,7 @@ fn spawn(p: ptr<function, Particle>, rng: ptr<function, Rng>) {
     (*p).velocity = direction * speed;
     (*p).rotation = initial_rotation(params);
 #endif
+    (*p).roll = params.initial_roll;
     (*p).size = initial_size(rng, params);
     (*p).color = initial_color(rng, params);
     (*p).seed = (*rng).state;

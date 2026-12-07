@@ -3,7 +3,7 @@
 
 use bevy::{prelude::*, render::render_resource::ShaderDefVal};
 use dcl_component::proto_components::{
-    common::{Color4, ColorRange, FloatRange, Vector3},
+    common::{Color4, ColorRange, FloatRange, Quaternion, Vector3},
     sdk::components::{
         pb_particle_system::{BlendMode, PlaybackState, Shape, SimulationSpace},
         PbParticleSystem,
@@ -111,7 +111,10 @@ mod uniforms {
         pub slot_count: u32,
         pub spawn_count: u32,
         pub capacity: u32,
-        pub _pad: UVec2,
+        /// the start roll of a billboard, radians clockwise on screen
+        pub initial_roll: f32,
+        /// the roll speed of a billboard, radians per second clockwise on screen
+        pub roll_rate: f32,
     }
 
     /// Matches `RenderParams` in common.wgsl.
@@ -163,6 +166,29 @@ fn range(range: Option<FloatRange>, default: f32) -> (f32, f32) {
     range
         .map(|range| (range.start, range.end))
         .unwrap_or((default, default))
+}
+
+/// The roll a quaternion gives a camera-facing particle, in radians clockwise on screen.
+///
+/// Billboards keep facing the camera and turn only in the screen plane. The reference
+/// client takes that turn from the quaternion's Euler Z angle (Z, then X, then Y, in the
+/// proto's left-handed frame), in [0, 2π), as its particle start rotation and rotation
+/// over lifetime, and a positive particle rotation turns clockwise on screen. A zero or
+/// invalid quaternion gives no roll; so does a quarter turn about X, where Z and Y coincide.
+fn billboard_roll(quat: Quaternion) -> f32 {
+    let len = (quat.x * quat.x + quat.y * quat.y + quat.z * quat.z + quat.w * quat.w).sqrt();
+    if !(len.is_finite() && len > 0.) {
+        return 0.;
+    }
+    let (x, y, z, w) = (quat.x / len, quat.y / len, quat.z / len, quat.w / len);
+    // row 1 of the rotation matrix Ry * Rx * Rz is (cos X sin Z, cos X cos Z, -sin X)
+    let sin_x = 2. * (w * x - y * z);
+    if sin_x.abs() > 0.9999 {
+        return 0.;
+    }
+    (2. * (x * y + w * z))
+        .atan2(1. - 2. * (x * x + z * z))
+        .rem_euclid(std::f32::consts::TAU)
 }
 
 fn color_range(range: Option<&ColorRange>) -> (Vec4, Vec4) {
@@ -239,7 +265,8 @@ impl EmitterConfig {
                 axis * angle
             })
             .unwrap_or(Vec3::ZERO);
-        if angular_velocity != Vec3::ZERO {
+        let roll_rate = ps.rotation_over_time.map(billboard_roll).unwrap_or(0.);
+        if angular_velocity != Vec3::ZERO || roll_rate != 0. {
             features |= features::ROTATE_OVER_TIME;
         }
 
@@ -311,7 +338,8 @@ impl EmitterConfig {
             slot_count: 0,
             spawn_count: 0,
             capacity: 0,
-            _pad: UVec2::ZERO,
+            initial_roll: ps.initial_rotation.map(billboard_roll).unwrap_or(0.),
+            roll_rate,
         };
 
         let render = RenderParams {
@@ -504,5 +532,101 @@ impl ParticleRing {
             self.alive += spawn;
         }
         (self.first(capacity), self.alive, spawn)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::f32::consts::{FRAC_PI_2, FRAC_PI_4, TAU};
+
+    /// The reference client's `Quaternion.Euler(x, y, z)` in degrees: Z, then X, then Y.
+    fn euler_degrees(x: f32, y: f32, z: f32) -> Quaternion {
+        let q = Quat::from_rotation_y(y.to_radians())
+            * Quat::from_rotation_x(x.to_radians())
+            * Quat::from_rotation_z(z.to_radians());
+        Quaternion {
+            x: q.x,
+            y: q.y,
+            z: q.z,
+            w: q.w,
+        }
+    }
+
+    fn assert_near(actual: f32, expected: f32) {
+        assert!(
+            (actual - expected).abs() < 1e-4,
+            "expected {expected}, got {actual}"
+        );
+    }
+
+    #[test]
+    fn billboard_roll_is_the_euler_z_angle() {
+        assert_near(billboard_roll(euler_degrees(0., 0., 45.)), FRAC_PI_4);
+        // the X and Y turns are dropped, the Z turn stays
+        assert_near(
+            billboard_roll(euler_degrees(30., 40., 50.)),
+            50f32.to_radians(),
+        );
+        assert_near(
+            billboard_roll(euler_degrees(-20., 170., 120.)),
+            120f32.to_radians(),
+        );
+        // the reference client reads Euler angles in [0, 2π)
+        assert_near(billboard_roll(euler_degrees(0., 0., -90.)), 3. * FRAC_PI_2);
+        // the magnitude of the quaternion does not matter
+        let mut doubled = euler_degrees(0., 0., 45.);
+        doubled.x *= 2.;
+        doubled.y *= 2.;
+        doubled.z *= 2.;
+        doubled.w *= 2.;
+        assert_near(billboard_roll(doubled), FRAC_PI_4);
+    }
+
+    #[test]
+    fn billboard_roll_of_identity_zero_or_invalid_is_none() {
+        assert_eq!(billboard_roll(euler_degrees(0., 0., 0.)), 0.);
+        assert_eq!(billboard_roll(euler_degrees(0., 90., 0.)), 0.);
+        let zero = Quaternion {
+            x: 0.,
+            y: 0.,
+            z: 0.,
+            w: 0.,
+        };
+        assert_eq!(billboard_roll(zero), 0.);
+        let nan = Quaternion {
+            x: f32::NAN,
+            ..zero
+        };
+        assert_eq!(billboard_roll(nan), 0.);
+        let roll = billboard_roll(euler_degrees(10., 20., 359.));
+        assert!((0. ..TAU).contains(&roll), "{roll}");
+    }
+
+    #[test]
+    fn billboard_roll_reaches_the_shader_params() {
+        let config = EmitterConfig::from_proto(&PbParticleSystem {
+            initial_rotation: Some(euler_degrees(0., 0., 45.)),
+            rotation_over_time: Some(euler_degrees(0., 0., 90.)),
+            ..Default::default()
+        });
+        assert_near(config.sim.initial_roll, FRAC_PI_4);
+        assert_near(config.sim.roll_rate, FRAC_PI_2);
+        assert_ne!(config.features & features::BILLBOARD, 0);
+        assert_ne!(config.features & features::ROTATE_OVER_TIME, 0);
+    }
+
+    #[test]
+    fn no_rotation_leaves_billboards_unturned() {
+        for rotation in [None, Some(euler_degrees(0., 0., 0.))] {
+            let config = EmitterConfig::from_proto(&PbParticleSystem {
+                initial_rotation: rotation,
+                rotation_over_time: rotation,
+                ..Default::default()
+            });
+            assert_eq!(config.sim.initial_roll, 0.);
+            assert_eq!(config.sim.roll_rate, 0.);
+            assert_eq!(config.features & features::ROTATE_OVER_TIME, 0);
+        }
     }
 }

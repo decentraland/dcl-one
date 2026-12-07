@@ -10,7 +10,9 @@ struct Particle {
     color: vec4<f32>,
     size: f32,
     seed: u32,
-    _pad: vec2<f32>,
+    // a billboard's turn in the screen plane, radians clockwise
+    roll: f32,
+    _pad: f32,
 }
 
 // Per-emitter simulation parameters. Every effect has a slot; unused ones are zero.
@@ -41,7 +43,8 @@ struct SimParams {
     slot_count: u32,
     spawn_count: u32,
     capacity: u32,
-    _pad: vec2<u32>,
+    initial_roll: f32,
+    roll_rate: f32,
 }
 
 // Per-emitter render parameters.
