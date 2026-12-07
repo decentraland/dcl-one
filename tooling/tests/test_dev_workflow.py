@@ -630,6 +630,9 @@ class DevelopmentWorkflowTest(unittest.TestCase):
             # A version counts only the shared UI its published bundle imports today, so a Sites or Shop
             # change does not release the Inspector or the desktop app.
             imported = {'library/ui/components/Tooltip', 'library/ui/package.json'}
+            if workflow == 'inspector':
+                # build.js resolves the bare `@dcl/one-ui` to the foundations (icons, tokens, fonts).
+                imported |= {'library/ui/foundations'}
             if workflow == 'desktop':
                 imported |= {'library/ui/apps/creatorHub.ts', 'library/ui/components/ParcelAtlas'}
             self.assertEqual(ui_paths(version_paths), imported, workflow)
