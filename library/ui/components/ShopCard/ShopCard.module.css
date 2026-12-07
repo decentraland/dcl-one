@@ -490,8 +490,8 @@
     pointer-events: none;
   }
 
-  /* The flap's glyph fills its box, whichever size the flap is. */
-  .flapIcon > * {
+  /* The web card's flap glyph fills its box, whichever size the flap is (the in-world card sizes its own glyphs). */
+  .catalogue .flapIcon > * {
     width: 100%;
     height: 100%;
   }

@@ -159,8 +159,9 @@ function PriceRange({
   if (applied.minPrice !== minPrice || applied.maxPrice !== maxPrice) {
     // The bounds moved from outside (Back, a cleared chip): the boxes follow them.
     setApplied({ minPrice, maxPrice })
-    if (sent?.minPrice === minPrice && sent?.maxPrice === maxPrice) setSent(null)
-    else setDraft({ minPrice, maxPrice })
+    // Any move of the bounds settles the range sent, so a later Back to that same range still reaches the boxes.
+    setSent(null)
+    if (sent?.minPrice !== minPrice || sent?.maxPrice !== maxPrice) setDraft({ minPrice, maxPrice })
   }
   const problem = priceProblem(draft)
   const apply = () => {
