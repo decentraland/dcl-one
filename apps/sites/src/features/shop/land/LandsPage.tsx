@@ -174,13 +174,14 @@ export default function LandsPage({ client, loadTiles }: LandsPageProps) {
   // The history entry the last slider release created (by its router key), which the next release may replace.
   // `pending` waits for the navigation to land, when the entry's key is known.
   const location = useLocation();
-  const sliderEntry = useRef<{ key: string | null; pending: boolean }>({ key: null, pending: false });
+  const sliderEntry = useRef<{ key: string | null; pending: boolean; slider: string | null }>({ key: null, pending: false, slider: null });
   // Any other move (Back, Forward, a link) ends the run, even onto the run's own entry.
   useEffect(() => {
-    sliderEntry.current = { key: sliderEntry.current.pending ? location.key : null, pending: false };
+    const { pending, slider } = sliderEntry.current;
+    sliderEntry.current = pending ? { key: location.key, pending: false, slider } : { key: null, pending: false, slider: null };
   }, [location.key]);
 
-  const update = (patch: Partial<LandFilters>, extra: Record<string, string | null> = {}, how: { slider?: boolean } = {}) => {
+  const update = (patch: Partial<LandFilters>, extra: Record<string, string | null> = {}, how: { slider?: string } = {}) => {
     const current = latestParams.current;
     const next: LandFilters = { ...landsFiltersFromParams(current), ...patch, page: 1 };
     if (patch.status && !landSortsFor(next.status).includes(next.sort)) next.sort = landSortsFor(next.status)[0]!;
@@ -199,8 +200,10 @@ export default function LandsPage({ client, loadTiles }: LandsPageProps) {
     // A run of slider releases keeps one history entry: a release replaces the entry the previous one created while
     // that entry is still the current one. Back (another entry, even with the same query) or any other change
     // starts a new run.
-    const replace = !!how.slider && sliderEntry.current.key !== null && sliderEntry.current.key === location.key;
-    sliderEntry.current = { key: null, pending: !!how.slider };
+    // Each slider keeps its own run: the price slider's releases never replace the plaza slider's entry.
+    const run = sliderEntry.current;
+    const replace = !!how.slider && run.key !== null && run.key === location.key && run.slider === how.slider;
+    sliderEntry.current = { key: null, pending: !!how.slider, slider: how.slider ?? null };
     latestParams.current = q;
     setParams(q, { replace });
   };
