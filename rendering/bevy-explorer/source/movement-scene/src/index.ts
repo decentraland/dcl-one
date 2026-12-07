@@ -12,13 +12,13 @@ import { endEmoteOnInput } from './emote';
 import { Animator } from './animator';
 import { CHARACTER_ANIMATOR, GLIDE_POSE, LOCOMOTION } from './character-animator';
 import { AnimationParameters, emoteWaits, LocomotionClip } from './animation-parameters';
-import { GLIDER_LOOPS, GliderLoop, GliderLoopName, GliderLoopSource, GliderSound, gliderLoopSources, gliderLoopWrites } from './glider-sound';
+import { GLIDER_LOOPS, GliderLoop, GliderLoopName, GliderLoopSource, GliderSound, gliderLoopSources, writeGliderLoops } from './glider-sound';
 import { AvatarSounds, SOUND_FILES } from './sounds';
 
-// Every GLB clip the scene can drive and every sound it plays, the glider's loops included, pre-loaded by a single
-// AssetLoad entity in main(). The engine keeps each loaded file while that AssetLoad exists, so for the scene's
-// lifetime: otherwise the first use of a clip hitches while its GLB streams in (most visible on the first jump/glide of
-// a session), and the first play of a sound starts late.
+// Every GLB clip the scene can drive and every sound it plays, pre-loaded by a single AssetLoad entity in main(). The
+// engine keeps each loaded file while that AssetLoad exists, so for the scene's lifetime: otherwise the first use of a
+// clip hitches while its GLB streams in (most visible on the first jump/glide of a session), and the first play of a
+// sound starts late.
 export const PRELOAD_ASSETS: string[] = [
   ...Object.keys(CHARACTER_ANIMATOR.clips),
   ...SOUND_FILES,
@@ -214,13 +214,11 @@ function createGliderLoop({ audioSource, transform }: GliderLoopSource) {
 
 // `currentTime` stays unset, so a volume change keeps the loop playing where it is.
 function updateGliderLoops() {
-  const frame = gliderSound.update(glideProp, velocity.x, velocity.z, tickTime);
-  for (const [name, loop] of gliderLoopWrites(frame, gliderLoopsWritten)) {
+  writeGliderLoops(gliderSound.update(glideProp, velocity.x, velocity.z, tickTime), gliderLoopsWritten, (name, loop) => {
     const source = AudioSource.getMutable(gliderLoopEntities[name]);
     source.playing = loop.playing;
     source.volume = loop.volume;
-    gliderLoopsWritten[name] = loop;
-  }
+  });
 }
 
 // The clip, its speed, its start and its cross-fade come from the animation parameters, so the ground and the jump

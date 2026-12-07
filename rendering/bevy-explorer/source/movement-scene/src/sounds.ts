@@ -12,8 +12,10 @@ const pool = (name: string, count: number) =>
 export const JUMP_SOUNDS = pool('jump', 3);
 export const LAND_SOUNDS = pool('land', 2);
 export const AIR_JUMP_SOUND = `${SOUNDS}avatar_double_jump.mp3`;
-export const GLIDER_OPEN_SOUND = 'assets/sounds/glider/Glider_Open.mp3';
-export const GLIDER_CLOSE_SOUND = 'assets/sounds/glider/Glider_Close.mp3';
+// the glider's sounds, its loops (glider-sound.ts) included
+export const GLIDER_SOUNDS = 'assets/sounds/glider/';
+export const GLIDER_OPEN_SOUND = `${GLIDER_SOUNDS}Glider_Open.mp3`;
+export const GLIDER_CLOSE_SOUND = `${GLIDER_SOUNDS}Glider_Close.mp3`;
 
 // The times (s into each locomotion clip, 60 fps) at which a foot lands: the right foot, then the left. Each lies inside
 // its clip, so a looping clip steps evenly.

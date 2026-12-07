@@ -1,19 +1,20 @@
 // The glider's loops, idle and moving, that play from the opening until the glider has closed. While it glides, the
 // loops fade in and the moving loop takes over from the idle one as the glide speeds up. Its opening and closing
 // sounds go out with the avatar's other sounds (sounds.ts).
-// No ECS writes here: the scene (index.ts) creates the loops' sources (gliderLoopSources) and writes what
-// gliderLoopWrites says.
+// No ECS writes here: the scene (index.ts) creates the loops' sources (gliderLoopSources) and sets them as
+// writeGliderLoops hands it each write.
 import { PBAudioSource, TransformType, engine } from '@dcl/sdk/ecs'
 import { GlideProp } from './glide-prop'
 import { moveTowards } from './math'
+import { GLIDER_SOUNDS } from './sounds'
 
 // The loops by name, in the order the scene creates and updates them
 export const GLIDER_LOOP_NAMES = ['idle', 'moving'] as const;
 export type GliderLoopName = (typeof GLIDER_LOOP_NAMES)[number];
 
 export const GLIDER_LOOPS: Record<GliderLoopName, string> = {
-  idle: 'assets/sounds/glider/Gliding_Idle.mp3',
-  moving: 'assets/sounds/glider/Gliding_Forward.mp3',
+  idle: `${GLIDER_SOUNDS}Gliding_Idle.mp3`,
+  moving: `${GLIDER_SOUNDS}Gliding_Forward.mp3`,
 };
 
 // m/s of the larger horizontal axis at which the moving loop is at full volume and the idle loop silent
@@ -61,6 +62,15 @@ export function gliderLoopWrites(frame: GliderSoundFrame, written: Record<Glider
   return writes;
 }
 
+// Hands each of this tick's writes to `write`, which sets that loop's source, and records it in `written`.
+export function writeGliderLoops(frame: GliderSoundFrame, written: Record<GliderLoopName, GliderLoop>,
+  write: (name: GliderLoopName, loop: GliderLoop) => void) {
+  for (const [name, loop] of gliderLoopWrites(frame, written)) {
+    write(name, loop);
+    written[name] = loop;
+  }
+}
+
 export class GliderSound {
   // engine level, eased toward the glide speed over full speed
   private level = 0;
@@ -73,6 +83,8 @@ export class GliderSound {
     const out = prop !== GlideProp.CLOSED;
     if (out) {
       const gliding = prop === GlideProp.GLIDING;
+      // the larger axis, not the speed, on purpose (docs/guidelines/decisions.md): at a steady glide speed the level
+      // dips as the heading turns off a world axis
       const target = gliding ? Math.min(Math.max(Math.abs(vx), Math.abs(vz)) / GLIDER_FULL_SPEED, 1) : 0;
       this.level = moveTowards(this.level, target, dt / GLIDER_LEVEL_TIME);
       this.fade = moveTowards(this.fade, gliding ? 1 : 0, dt / GLIDER_FADE_TIME);

@@ -5,7 +5,7 @@ import { Animator, Pose } from '../src/animator'
 import { CHARACTER_ANIMATOR } from '../src/character-animator'
 import { engine } from '@dcl/sdk/ecs'
 import { GLIDE_CLOSE_TIME, GLIDE_OPEN_TIME } from '../src/constants'
-import { GLIDER_FADE_TIME, GLIDER_LOOPS, GliderLoop, GliderLoopName, GliderSound, GliderSoundFrame, gliderLoopSources, gliderLoopWrites } from '../src/glider-sound'
+import { GLIDER_FADE_TIME, GLIDER_LOOPS, GliderLoop, GliderLoopName, GliderSound, GliderSoundFrame, gliderLoopSources, gliderLoopWrites, writeGliderLoops } from '../src/glider-sound'
 import { AvatarSounds, GLIDER_CLOSE_SOUND, GLIDER_OPEN_SOUND } from '../src/sounds'
 import { GlideProp } from '../src/vertical'
 import { DT, Player } from './player'
@@ -212,16 +212,14 @@ test('the loops play at the player, around the glider over its head, not at cons
   }
 })
 
-// The loops' sources as the scene writes them (index.ts): stopped and silent at first, then each tick's writes.
+// The loops' sources as the scene writes them (index.ts, writeGliderLoops): stopped and silent at first, then each
+// tick's writes.
 class LoopSources {
   readonly written: Record<GliderLoopName, GliderLoop> = { idle: { playing: false, volume: 0 }, moving: { playing: false, volume: 0 } }
   writes = 0
 
   write(frame: GliderSoundFrame) {
-    for (const [name, loop] of gliderLoopWrites(frame, this.written)) {
-      this.written[name] = loop
-      this.writes++
-    }
+    writeGliderLoops(frame, this.written, () => this.writes++)
   }
 }
 
@@ -290,3 +288,41 @@ test('a glide across both axes sets the loops from the larger axis', () => {
   assert.equal(player.s.prop, GlideProp.GLIDING)
   assert.deepEqual(sources.written, { idle: { playing: true, volume: 0.25 }, moving: { playing: true, volume: 0.75 } })
 })
+
+// A tick that covers several frames through the close (a hitch, or a low frame rate) plays the closing sound once. The
+// loops stop on the tick that ends with the glider closed, at the volume the fade had reached by the tick before, not at
+// silence: one tick of 0.3 s from a full-speed glide stops the moving loop from full volume, and ticks of 0.2 s stop it
+// from 0.16.
+for (const [frames, closingTicks, stoppedFrom] of [[18, 1, 1], [12, 2, 0.16]] as const) {
+  test(`ticks of ${frames} frames through the close play the closing sound once and stop the moving loop from ${stoppedFrom}`, () => {
+    const player = pressedToGlide()
+    const sources = new LoopSources()
+    const tick = (n = 1) => {
+      player.tick(false, n)
+      sources.write(player.frame!)
+    }
+    for (let i = 0; i < 120 && player.s.prop !== GlideProp.GLIDING; i++) tick()
+    player.vx = 6
+    for (let i = 0; i < 90; i++) tick()
+    assert.deepEqual(sources.written, { idle: { playing: true, volume: 0 }, moving: { playing: true, volume: 1 } })
+    player.release()
+    const oneShots: string[] = []
+    let beforeStop = sources.written.moving
+    let ticks = 0
+    while (ticks < 10 && player.s.prop !== GlideProp.CLOSED) {
+      beforeStop = sources.written.moving
+      tick(frames)
+      oneShots.push(...player.oneShots)
+      ticks++
+    }
+    assert.equal(player.s.prop, GlideProp.CLOSED)
+    assert.equal(ticks, closingTicks)
+    assert.deepEqual(oneShots, [GLIDER_CLOSE_SOUND])
+    assert.deepEqual(beforeStop, { playing: true, volume: stoppedFrom })
+    assert.deepEqual(sources.written, { idle: { playing: false, volume: 0 }, moving: { playing: false, volume: 0 } })
+    for (let i = 0; i < 30; i++) {
+      tick()
+      assert.deepEqual(player.oneShots, [], 'no second closing sound once the glider has closed')
+    }
+  })
+}
