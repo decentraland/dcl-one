@@ -2,11 +2,12 @@
 // source=components/Pager/Pager.tsx
 // component=Pager
 // contract=1
-// states=state
+// states=state,label#16727:0
 import figma from 'figma'
 
 const instance = figma.selectedInstance
-// A page number is drawn only inside the Pager; `selected` is its current page.
+// A page number is drawn only inside the Pager: `selected` is its current page, and its label comes from
+// `page` and `count`.
 const variant = instance.getEnum('product', { web: ' variant="catalogue"', explorer: '' })
 
 export default {
