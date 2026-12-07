@@ -327,9 +327,17 @@ Shop mirrors and the fence:
   since (its `source_folded_block_*` is NULL), or
   `MARKETPLACE_NEIGHBOURS_INTERVAL_SECS` (24 h by default) has passed since
   its `built_at`. Otherwise it waits until then, plus up to 5 min, so a restart
-  leaves a fresh table alone; a build that left a network out is checked again
-  every 10 min instead. That check is one keyed read of
-  `shop.item_neighbors_meta` and the two `shop.chain_cursor` rows per pass.
+  leaves a fresh table alone. A build that left a network out, whether found
+  at a restart or just made, is looked at again after at most 10 min, with no
+  jitter. A pass reads the two nft `shop.chain_cursor` rows once, by the
+  publish marker alone (a fresh `folded_block`, as the owned-items reads of
+  the nft index do), and hands the same answer to the rebuild: the schedule
+  and the rebuild cannot disagree on which networks are published. Each pass
+  is one keyed read of `shop.item_neighbors_meta` and the two cursor rows,
+  plus a second meta read after a rebuild. A pass that fails (a database
+  error, or the fence refusing the swap after a lease handoff) waits the
+  interval, doubled for each failure in a row and capped at 6 h: 6 h at the
+  default.
 - Workload: one keyed `FOR SHARE` read per mirrored page, per state save and
   per swap.
 
