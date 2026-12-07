@@ -1209,6 +1209,19 @@ The item offers (DATABASE.md, "The item offers") keep the grouped item reads' of
 
 **The mapping's reads.** `the_mappings_read_only_open_accepted_legs` seeds a contract with 50 expired item orders, 1 open one and 2,000 legacy resales: its `collection` entry reads `trade_listing_legs_offer_item` and fetches at most 9 legs from the heap, since the expired ones are skipped inside the index. After deploy, the dev database measures the `nft` and `collection` mappings on its busiest contract and heaviest tokens, against 24 touches each.
 
+**The publication.** A pass analyzes its staged candidates, then pairs each stored offer with a candidate by key before comparing the whole row. `a_publication_pairs_its_rows_by_key` measured it on local PostgreSQL 17.6, over two runs. It seeds one contract's store items plus 5 item orders: 3,000 items in the committed test, 20,000 for this measurement.
+
+| At 20,005 stored offers | Plan on `shop.item_offer` | Time | Shared buffers |
+| --- | --- | --- | --- |
+| The full build, decision included | | 240 to 294 ms | |
+| Its delete | hash anti join over one scan | 29 to 34 ms | 636 |
+| Its insert check (the insert repeats it) | hash anti join over one scan | 36 to 75 ms | 636 |
+| A keyed pass of 10 keys: the keys' delete | `item_offer_key` | 0.1 ms | 40 |
+| The keyed pass: the moved legs' delete | `item_offer_trade` | 0.03 ms | 2 |
+| The keyed pass: its insert check | `item_offer_key` | 0.05 ms | 60 |
+
+The whole-row comparison alone can drive no hash join and no index. On it, each statement is a nested loop over both sides. At 3,005 offers, the full build's delete compared 4.5 million pairs in 759 ms, against 3 ms paired by key, and the cost grows with the square of the table. A keyed pass's insert check was planned as a scan of the whole table. Without the analyze, a keyed pass's insert check hashed its 15 candidates against a scan of all 95 pages, because an unanalyzed temporary table is planned at a page's worth of rows.
+
 ## Trade verdict fold (2026-12-05)
 
 **The fault.** Each trade-events pass on the dev database, about four a minute per network, tested every trade of the network against its verdict to find the ones never folded. On December 5 that arm found none, yet it read 274,481 buffers on Polygon (186 ms) and 66,553 on Ethereum. All 81,420 verdicts were folded, and the trades without one name no walked network. The signature arm, a join, also hashed every trade when the planner expected many events past the cursor: 7,670 buffers on Ethereum with a custom plan, and 12,265 on each network with a generic plan (189 ms on Polygon, 4,600 blocks read from disk).

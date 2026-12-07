@@ -360,11 +360,12 @@ struct Batch {
 ///    [`FULL_BUILD_PAST_KEYS`] mapped keys; otherwise only the keys the
 ///    entries map to at `c_pass` ([`mapped_keys_sql`]), in later statements
 ///    (a snapshot no older than the batch's);
-/// 4. stages the candidates in one statement, then deletes the stored rows
-///    of those keys that no candidate equals in every column (and any row of
-///    a candidate's trade leg under another key), inserts the candidates no
-///    stored row equals, both at a new generation when any row changes, and
-///    sets the state's `cutoff` to the greater of its own and `c_pass`.
+/// 4. stages the candidates in one statement ([`stage_candidates`]), then
+///    deletes the stored rows of those keys that no candidate equals in
+///    every column (and any row of a candidate's trade leg under another
+///    key), inserts the candidates no stored row equals ([`publish_sql`]),
+///    both at a new generation when any row changes, and sets the state's
+///    `cutoff` to the greater of its own and `c_pass`.
 ///
 /// Mapping at `c_pass` is sound because the publication's cutoff is at or
 /// after it. An entry committed after step 1 stays for the next refresh. A
@@ -482,29 +483,7 @@ pub(crate) async fn refresh_at(
         tx.commit().await?;
         return Ok(Refreshed::Idle);
     }
-    // Stage the candidates: every offer, or the keys' offers.
-    let staging = format!(
-        "CREATE TEMP TABLE item_offer_next ON COMMIT DROP AS {}",
-        decision_sql(keys.is_some())
-    );
-    let staged = match &keys {
-        None => sqlx::query(sqlx::AssertSqlSafe(staging))
-            .bind(c_pass)
-            .execute(&mut *tx)
-            .await?
-            .rows_affected(),
-        Some(keys) => {
-            let (networks, contracts, items) = split_keys(keys);
-            sqlx::query(sqlx::AssertSqlSafe(staging))
-                .bind(c_pass)
-                .bind(&networks)
-                .bind(&contracts)
-                .bind(&items)
-                .execute(&mut *tx)
-                .await?
-                .rows_affected()
-        }
-    };
+    let staged = stage_candidates(&mut tx, c_pass, keys.as_deref()).await?;
     match after_staging {
         AfterStaging::Publish => {}
         #[cfg(test)]
@@ -515,32 +494,15 @@ pub(crate) async fn refresh_at(
             resume.notified().await;
         }
     }
-    // The rows to replace: every stored row (a full build), or the keys'
-    // rows and any row of a candidate's trade leg (a leg sells one item, so
-    // under another key it is stale); kept when a candidate equals it.
-    let scope = match &keys {
-        None => "TRUE".to_string(),
-        Some(_) => "(o.network_key, o.contract_address, o.item_id) IN (\
-                    SELECT k.network, k.contract_address, k.item_id::numeric \
-                    FROM unnest($1::text[], $2::text[], $3::text[]) AS k(network, contract_address, item_id)) \
-                    OR (o.acquisition = 'trade' AND (o.trade_id, o.sent_asset_id, o.received_asset_id) IN (\
-                    SELECT n.trade_id, n.sent_asset_id, n.received_asset_id FROM item_offer_next n \
-                    WHERE n.acquisition = 'trade'))"
-            .to_string(),
-    };
-    let delete = format!(
-        "DELETE FROM shop.item_offer o WHERE ({scope}) \
-         AND NOT EXISTS (SELECT 1 FROM item_offer_next n WHERE {same})",
-        same = same_offer_sql("o", "n"),
-    );
-    let deleted = match &keys {
-        None => sqlx::query(sqlx::AssertSqlSafe(delete))
+    let publish = publish_sql(keys.is_some());
+    let mut deleted = match &keys {
+        None => sqlx::query(sqlx::AssertSqlSafe(publish.stale))
             .execute(&mut *tx)
             .await?
             .rows_affected(),
         Some(keys) => {
             let (networks, contracts, items) = split_keys(keys);
-            sqlx::query(sqlx::AssertSqlSafe(delete))
+            sqlx::query(sqlx::AssertSqlSafe(publish.stale))
                 .bind(&networks)
                 .bind(&contracts)
                 .bind(&items)
@@ -549,10 +511,13 @@ pub(crate) async fn refresh_at(
                 .rows_affected()
         }
     };
-    let new = format!(
-        "FROM item_offer_next n WHERE NOT EXISTS (SELECT 1 FROM shop.item_offer o WHERE {same})",
-        same = same_offer_sql("o", "n"),
-    );
+    if let Some(moved) = publish.moved {
+        deleted += sqlx::query(sqlx::AssertSqlSafe(moved))
+            .execute(&mut *tx)
+            .await?
+            .rows_affected();
+    }
+    let new = publish.new;
     let inserting: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT count(*) {new}")))
         .fetch_one(&mut *tx)
         .await?;
@@ -649,7 +614,104 @@ fn split_keys(keys: &[(String, String, String)]) -> (Vec<String>, Vec<String>, V
     (networks, contracts, items)
 }
 
+/// Stages a publication's candidates in `item_offer_next`, dropped at
+/// commit: every offer decided at `c_pass`, or the keys' offers. Answers
+/// how many.
+///
+/// It analyzes them, so the publication is planned on their real count. An
+/// unanalyzed temporary table is planned at a page's worth of rows: a keyed
+/// pass's few candidates would be hashed against a scan of the whole of
+/// `shop.item_offer`, rather than probing `item_offer_key` once each.
+pub(crate) async fn stage_candidates(
+    conn: &mut PgConnection,
+    c_pass: NaiveDateTime,
+    keys: Option<&[(String, String, String)]>,
+) -> sqlx::Result<u64> {
+    let staging = format!(
+        "CREATE TEMP TABLE item_offer_next ON COMMIT DROP AS {}",
+        decision_sql(keys.is_some())
+    );
+    let staged = match keys {
+        None => sqlx::query(sqlx::AssertSqlSafe(staging))
+            .bind(c_pass)
+            .execute(&mut *conn)
+            .await?
+            .rows_affected(),
+        Some(keys) => {
+            let (networks, contracts, items) = split_keys(keys);
+            sqlx::query(sqlx::AssertSqlSafe(staging))
+                .bind(c_pass)
+                .bind(&networks)
+                .bind(&contracts)
+                .bind(&items)
+                .execute(&mut *conn)
+                .await?
+                .rows_affected()
+        }
+    };
+    sqlx::query("ANALYZE item_offer_next")
+        .execute(&mut *conn)
+        .await?;
+    Ok(staged)
+}
+
+/// A publication's statements, over the candidates staged in
+/// `item_offer_next` ([`stage_candidates`]).
+pub(crate) struct PublishSql {
+    /// Deletes the stored rows no candidate equals: every one (a full
+    /// build), or the keys' (`$1` networks, `$2` contracts, `$3` items).
+    pub(crate) stale: String,
+    /// Keyed only: deletes the stored rows of a candidate's trade leg under
+    /// another key (a leg sells one item, so there it is stale), kept when a
+    /// candidate equals it.
+    pub(crate) moved: Option<String>,
+    /// The `FROM … WHERE` of the candidates no stored row equals.
+    pub(crate) new: String,
+}
+
+/// The publication's statements for a full build or a keyed pass. Each
+/// pairs rows by [`same_offer_sql`], so a full build's are hash anti joins
+/// and a keyed pass's read `shop.item_offer` through its indexes: their work
+/// grows with the keys, not with the table.
+pub(crate) fn publish_sql(keyed: bool) -> PublishSql {
+    let keys = if keyed {
+        " AND (o.network_key, o.contract_address, o.item_id) IN (\
+         SELECT k.network, k.contract_address, k.item_id::numeric \
+         FROM unnest($1::text[], $2::text[], $3::text[]) AS k(network, contract_address, item_id))"
+    } else {
+        ""
+    };
+    PublishSql {
+        stale: format!(
+            "DELETE FROM shop.item_offer o WHERE NOT EXISTS (SELECT 1 FROM item_offer_next n WHERE {same}){keys}",
+            same = same_offer_sql("o", "n"),
+        ),
+        moved: keyed.then(|| {
+            format!(
+                "DELETE FROM shop.item_offer o USING item_offer_next n \
+                 WHERE o.acquisition = 'trade' AND n.acquisition = 'trade' AND o.trade_id = n.trade_id \
+                   AND o.sent_asset_id = n.sent_asset_id AND o.received_asset_id = n.received_asset_id \
+                   AND (o.network_key, o.contract_address, o.item_id) \
+                       IS DISTINCT FROM (n.network_key, n.contract_address, n.item_id) \
+                   AND NOT EXISTS (SELECT 1 FROM item_offer_next m WHERE {same})",
+                same = same_offer_sql("o", "m"),
+            )
+        }),
+        new: format!(
+            "FROM item_offer_next n WHERE NOT EXISTS (SELECT 1 FROM shop.item_offer o WHERE {same})",
+            same = same_offer_sql("o", "n"),
+        ),
+    }
+}
+
 /// `a` and `b` hold the same offer in every column ([`OFFER_COLUMNS`]).
+///
+/// The key comes first, with `=`: its columns are NOT NULL in both
+/// `shop.item_offer` and the candidates (from `shop.items`' primary key),
+/// so there `=` means `IS NOT DISTINCT FROM`. Unlike the row comparison, it
+/// can drive a hash join or `item_offer_key`; on the row comparison alone
+/// every pairing is a nested loop over both sides, quadratic for a full
+/// build.
 fn same_offer_sql(a: &str, b: &str) -> String {
     let side = |p: &str| {
         OFFER_COLUMNS
@@ -658,7 +720,12 @@ fn same_offer_sql(a: &str, b: &str) -> String {
             .collect::<Vec<_>>()
             .join(", ")
     };
-    format!("ROW({}) IS NOT DISTINCT FROM ROW({})", side(a), side(b))
+    format!(
+        "{a}.network_key = {b}.network_key AND {a}.contract_address = {b}.contract_address \
+         AND {a}.item_id = {b}.item_id AND ROW({}) IS NOT DISTINCT FROM ROW({})",
+        side(a),
+        side(b)
+    )
 }
 
 /// A legs drain's copy, in its transaction (`trade_listing::drain`), for

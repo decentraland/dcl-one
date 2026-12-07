@@ -5,8 +5,9 @@
 //! other column does; the legs drains copy what they consume on each
 //! network; the refresh is atomic, keeps what commits during it, hands over
 //! by version, never moves its cutoff back, republishes a renamed item at a
-//! new generation and maps a collection entry whole; and the mappings read
-//! only the open accepted legs.
+//! new generation, maps a collection entry whole and replaces a leg stored
+//! under another key; the mappings read only the open accepted legs; and a
+//! publication pairs its rows by key.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -1605,6 +1606,206 @@ async fn the_mappings_read_only_open_accepted_legs() {
     }
     let (keys, _) = map(&[("nft", BOTH, Some(&asked))]).await;
     assert_eq!(keys, Vec::new(), "no open order sells the token");
+    fx.drop().await;
+}
+
+/// A trade leg stored under another key than its candidate's (an
+/// `item_offer_trade_key` collision a keyed pass guards against) gives way
+/// to the candidate when the candidate's key is re-decided.
+#[tokio::test]
+async fn a_trade_leg_stored_under_another_key_gives_way_to_its_candidate() {
+    let Some(fx) = Fx::new("itemoffermoved").await else {
+        return;
+    };
+    fx.item("matic", POLY, 1, CREATOR, true).await;
+    fx.item("matic", POLY, 2, CREATOR, true).await;
+    fx.item_order("matic", POLY, 1, CREATOR, 2, USD).await;
+    fx.settle().await;
+    fx.clear_journal().await;
+    fx.sql(&format!(
+        "UPDATE shop.item_offer SET item_id = 2 WHERE contract_address = '{POLY}' AND item_id = 1"
+    ))
+    .await;
+    fx.sql(&format!(
+        "INSERT INTO shop.item_offer_dirty (kind, network, contract_address, item_id) \
+         VALUES ('item', 'matic', '{POLY}', 1)"
+    ))
+    .await;
+    assert_eq!(fx.refresh().await, Refreshed::Keyed { keys: 1 });
+    assert_eq!(
+        fx.count("SELECT count(*) FROM shop.item_offer WHERE item_id = 2")
+            .await,
+        0,
+        "the leg's row under the other key is gone"
+    );
+    fx.compare("moved").await;
+    fx.drop().await;
+}
+
+/// A plan node's type, join type, relation and index.
+struct PlanNode {
+    kind: String,
+    join: String,
+    relation: String,
+    index: String,
+}
+
+/// Each plan node under `node`.
+fn plan_nodes(node: &Value, out: &mut Vec<PlanNode>) {
+    let text = |k: &str| node[k].as_str().unwrap_or_default().to_string();
+    out.push(PlanNode {
+        kind: text("Node Type"),
+        join: text("Join Type"),
+        relation: text("Relation Name"),
+        index: text("Index Name"),
+    });
+    for child in node["Plans"].as_array().into_iter().flatten() {
+        plan_nodes(child, out);
+    }
+}
+
+/// `EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)` of `sql`, binding the keys
+/// when given.
+async fn explain_publish(
+    conn: &mut sqlx::PgConnection,
+    sql: &str,
+    keys: Option<&(Vec<String>, Vec<String>, Vec<String>)>,
+) -> Value {
+    let mut query = sqlx::query_scalar::<_, Value>(sqlx::AssertSqlSafe(format!(
+        "EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) {sql}"
+    )));
+    if let Some((networks, contracts, items)) = keys {
+        query = query.bind(networks).bind(contracts).bind(items);
+    }
+    query.fetch_one(conn).await.unwrap()
+}
+
+/// A publication pairs a stored row and a candidate by their key before it
+/// compares every column. On a few thousand stored offers, a keyed pass's
+/// deletes and insert check read `shop.item_offer` only through its
+/// indexes, and a full build's anti joins are hash joins. On the row
+/// comparison alone, each was a nested loop over both sides: quadratic for a
+/// full build, and a read of the whole table for a keyed pass.
+#[tokio::test]
+async fn a_publication_pairs_its_rows_by_key() {
+    const OFFERS: i64 = 3_000;
+    let Some(fx) = Fx::new("itemofferpublish").await else {
+        return;
+    };
+    fx.item("matic", POLY, 0, CREATOR, true).await;
+    fx.sql(&format!(
+        "INSERT INTO shop.items (network, contract_address, item_id, chain_id, item_type, urn, creator, rarity, \
+             total_supply, max_supply, available, price, image, name, category, body_shapes, \
+             search_is_collection_approved, search_is_store_minter, created_at, updated_at, reviewed_at, mirrored_at) \
+         SELECT 'matic', '{POLY}', g, 137, 'wearable_v2', 'urn:publish:' || g, '{CREATOR}', 'common', 0, 10, 10, \
+                1000000000000000000, 'img', 'Item ' || g, 'hat', ARRAY['BaseMale'], true, true, 1600000000 + g, \
+                0, 0, timezone('UTC', now()) \
+         FROM generate_series(1, {OFFERS}) g"
+    ))
+    .await;
+    for i in 1..=5 {
+        fx.item_order("matic", POLY, i, CREATOR, 2, USD).await;
+    }
+    for net in ChainNet::ALL {
+        trade_listing::drain(&fx.pool, net).await.unwrap();
+    }
+    let started = std::time::Instant::now();
+    assert!(matches!(fx.refresh().await, Refreshed::Built { .. }));
+    let built = started.elapsed();
+    let stored = fx.count("SELECT count(*) FROM shop.item_offer").await;
+    assert!(stored > OFFERS, "{stored} offers stored");
+    eprintln!("full build of {stored} offers: {} ms", built.as_millis());
+    fx.sql("ANALYZE shop.item_offer").await;
+    let cutoff = clock(fx.now - 10 * MINUTE);
+
+    let staged: Vec<(String, String, String)> = (1..=10)
+        .map(|i| ("matic".to_string(), POLY.to_string(), i.to_string()))
+        .collect();
+    let keys = (
+        vec!["matic".to_string(); 10],
+        vec![POLY.to_string(); 10],
+        (1..=10).map(|i| i.to_string()).collect::<Vec<_>>(),
+    );
+    let publish = item_offer::publish_sql(true);
+    let mut tx = fx.pool.begin().await.unwrap();
+    item_offer::stage_candidates(&mut tx, cutoff, Some(&staged))
+        .await
+        .unwrap();
+    let keyed = [
+        (
+            "keys' delete",
+            explain_publish(&mut tx, &publish.stale, Some(&keys)).await,
+        ),
+        (
+            "moved legs' delete",
+            explain_publish(&mut tx, publish.moved.as_deref().unwrap(), None).await,
+        ),
+        (
+            "insert check",
+            explain_publish(&mut tx, &format!("SELECT count(*) {}", publish.new), None).await,
+        ),
+    ];
+    tx.rollback().await.unwrap();
+    // Every plan is checked before the test fails, so a failure names each
+    // statement that went wrong.
+    let mut wrong = Vec::new();
+    // The plan's nodes, after printing its time, its buffers and how it
+    // reads `shop.item_offer`.
+    let report = |scope: &str, label: &str, plan: &Value| -> Vec<PlanNode> {
+        let top = &plan[0]["Plan"];
+        let buffers = top["Shared Hit Blocks"].as_f64().unwrap_or_default()
+            + top["Shared Read Blocks"].as_f64().unwrap_or_default();
+        let mut nodes = Vec::new();
+        plan_nodes(top, &mut nodes);
+        let reads: Vec<String> = nodes
+            .iter()
+            .filter(|n| n.relation == "item_offer" && n.kind != "ModifyTable")
+            .map(|n| format!("{} {}", n.kind, n.index).trim().to_string())
+            .collect();
+        eprintln!(
+            "{scope} {label}: {} ms, {buffers} shared buffers, shop.item_offer by {reads:?}",
+            plan[0]["Execution Time"].as_f64().unwrap_or_default()
+        );
+        nodes
+    };
+    for (label, plan) in &keyed {
+        let nodes = report("keyed", label, plan);
+        if nodes
+            .iter()
+            .any(|n| n.kind == "Seq Scan" && n.relation == "item_offer")
+        {
+            wrong.push(format!("keyed {label} scans shop.item_offer: {plan}"));
+        }
+    }
+
+    let publish = item_offer::publish_sql(false);
+    let mut tx = fx.pool.begin().await.unwrap();
+    item_offer::stage_candidates(&mut tx, cutoff, None)
+        .await
+        .unwrap();
+    let full = [
+        (
+            "delete",
+            explain_publish(&mut tx, &publish.stale, None).await,
+        ),
+        (
+            "insert check",
+            explain_publish(&mut tx, &format!("SELECT count(*) {}", publish.new), None).await,
+        ),
+    ];
+    tx.rollback().await.unwrap();
+    for (label, plan) in &full {
+        let nodes = report("full build", &format!("{label} over {stored} offers"), plan);
+        let anti: Vec<&str> = nodes
+            .iter()
+            .filter(|n| n.join.ends_with("Anti"))
+            .map(|n| n.kind.as_str())
+            .collect();
+        if anti.is_empty() || anti.iter().any(|kind| *kind != "Hash Join") {
+            wrong.push(format!("full build {label}: anti joins {anti:?}: {plan}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
     fx.drop().await;
 }
 
