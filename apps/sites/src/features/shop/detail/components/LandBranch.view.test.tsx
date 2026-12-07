@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import "../../test-setup";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { BOOK } from "@shop/payment/fixtures";
@@ -186,6 +186,28 @@ describe("the LAND page", () => {
       expect(within(activity).queryByRole("link", { name: "Make an offer" })).toBeNull();
     });
 
+    it("goes back to the last page of rentals when a later page comes back empty, and never says there are none", async () => {
+      const rentals = Array.from({ length: 6 }, (_, i) => listing("executed", LESSOR, `rental-${i}`));
+      let firstPageReads = 0;
+      renderLand({
+        answers: {
+          ...NO_ACTIVITY,
+          "/v1/rentals-listings": (url: URL) => {
+            if (url.searchParams.get("offset") !== "0") return { ok: true, data: { results: [], total: 5 } };
+            firstPageReads += 1;
+            return { ok: true, data: { results: rentals.slice(0, 5), total: firstPageReads === 1 ? 6 : 5 } };
+          },
+        },
+      });
+      await screen.findByText("There are no offers yet");
+      fireEvent.click(screen.getByRole("tab", { name: "Rentals" }));
+      expect(await screen.findByText(/Showing 1-5\s+of 6/)).toBeInTheDocument();
+      fireEvent.click(within(screen.getByRole("navigation", { name: "Latest rentals pages" })).getByRole("button", { name: "2" }));
+      await waitFor(() => expect(firstPageReads).toBe(2));
+      await waitFor(() => expect(within(screen.getByTestId("land-rentals")).getAllByRole("row")).toHaveLength(6));
+      expect(screen.queryByText("No rentals yet")).toBeNull();
+    });
+
     it("lists every rental of the LAND, newest first, a page at a time by offset", async () => {
       // created in order: rental 0 first, rental 13 last; each with its own tenant
       const tenant = (i: number) => evmAddress(`0x${(0x7e0000 + i).toString(16).padStart(40, "0")}`);
@@ -348,6 +370,30 @@ describe("the LAND page", () => {
       const sales = await screen.findByTestId("land-sales");
       expect(within(sales).getByText("Latest Sales")).toBeInTheDocument();
       expect(within(sales).getByText("No sales yet")).toBeInTheDocument();
+    });
+
+    it("go back to the last page that has sales when a later page comes back empty, and never say there are none", async () => {
+      const sale = (i: number) => ({ id: `sale-${i}`, seller: RESELLER, buyer: BOOK.buyer, type: "order", timestamp: Date.now() - i * 60_000, price: "1000000000000000000", network: "ETHEREUM", chainId: 1, contractAddress: BOOK.land, tokenId: "77", itemId: null, txHash: "0x" });
+      let firstPageReads = 0;
+      const client = renderLand({
+        answers: {
+          ...NO_ACTIVITY,
+          // six sales at first; by the time page 2 is read, the index holds five
+          "/v1/sales": (url: URL) => {
+            if (url.searchParams.get("skip") !== "0") return { data: [], total: 5 };
+            firstPageReads += 1;
+            return { data: [0, 1, 2, 3, 4].map(sale), total: firstPageReads === 1 ? 6 : 5 };
+          },
+        },
+      });
+      const sales = await screen.findByTestId("land-sales");
+      expect(await within(sales).findByText(/Showing 1-5\s+of 6/)).toBeInTheDocument();
+      fireEvent.click(within(screen.getByRole("navigation", { name: "Latest Sales pages" })).getByRole("button", { name: "2" }));
+      await waitFor(() => expect(firstPageReads).toBe(2));
+      const again = await screen.findByTestId("land-sales");
+      await waitFor(() => expect(within(again).getAllByRole("row")).toHaveLength(6));
+      expect(within(again).queryByText("No sales yet")).toBeNull();
+      expect(client.calls.filter((c) => c.url.includes("/v1/sales") && c.url.includes("skip=0"))).toHaveLength(2);
     });
 
     it("say a failed read failed, with another try", async () => {

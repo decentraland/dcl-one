@@ -11,7 +11,7 @@
 // Copyright 2020 Metaverse Holdings Ltd. (marketplace), Apache-2.0.
 
 import { Button, CopyFeedback, EmptyState, GeneralCalendar, GeneralEthereum, GeneralInfoButton, GeneralMapPin, MenusShare, ShopManaMark, ShopOffer, Tabs, TabsBar, useShopQuery } from "@dcl/one-ui";
-import { useContext, useMemo, useState, type MouseEvent, type ReactNode } from "react";
+import { useContext, useEffect, useMemo, useState, type MouseEvent, type ReactNode } from "react";
 import { Link, useNavigate } from "react-router";
 import { QueryClientContext } from "@tanstack/react-query";
 
@@ -949,17 +949,33 @@ function HistoryTable({ title, columns, rows, page, total, perPage, onPage, test
 const SALES_PER_PAGE = 5;
 const SALE_TYPE: Record<string, string> = { order: "Listing", bid: "Bid", mint: "Mint" };
 
+/**
+ * A later page of a history that came back empty while the history still has rows (its total shrank under it):
+ * back to the last page that holds rows, read afresh (`setRound` keys a new read), so the table never says there is
+ * nothing left.
+ */
+function useStayInRange(answered: boolean, rows: number, total: number, page: number, perPage: number, setPage: (page: number) => void, setRound: (bump: (round: number) => number) => void) {
+  useEffect(() => {
+    if (!answered || rows > 0 || total <= 0 || page <= 1) return;
+    setPage(Math.max(1, Math.ceil(total / perPage)));
+    setRound((round) => round + 1);
+  }, [answered, rows, total, page, perPage, setPage, setRound]);
+}
+
 function TransactionHistory({ contractAddress, tokenId }: { contractAddress: string; tokenId: string }) {
   const [page, setPage] = useState(1);
+  const [round, setRound] = useState(0);
   const sales = useShopQuery(
-    ["land-sales", contractAddress, tokenId, page],
+    ["land-sales", contractAddress, tokenId, page, round],
     (signal) => shopClient().market.sales<{ data?: Sale[]; total?: number }>({ contractAddress, tokenId, first: SALES_PER_PAGE, skip: (page - 1) * SALES_PER_PAGE }, { signal }),
     { keepPrevious: true },
   );
   const rows = sales.data?.data ?? [];
-  // Figma's pdp-sales-table stands under the activity for every LAND: once read, an empty history says so.
+  const total = sales.data?.total ?? 0;
+  useStayInRange(!!sales.data, rows.length, total, page, SALES_PER_PAGE, setPage, setRound);
+  // Figma's pdp-sales-table stands under the activity for every LAND: once read, a history with no sales at all says so.
   if (!rows.length) {
-    if (!sales.error && !sales.data) return null;
+    if (!sales.error && (!sales.data || total > 0)) return null;
     return (
       <div className="shop-landtoken__history">
         <div className="shop-landtoken__table" data-testid="land-sales">
@@ -1014,8 +1030,9 @@ function RentalHistory({
   failed?: (retry: () => void) => ReactNode;
 }) {
   const [page, setPage] = useState(1);
+  const [round, setRound] = useState(0);
   const history = useShopQuery(
-    ["land-rental-history", contractAddress, tokenId, page],
+    ["land-rental-history", contractAddress, tokenId, page, round],
     (signal) =>
       fetchRentalListings(
         // every rental of this LAND (`history`), newest first, paged by offset as the rentals service reads it
@@ -1025,9 +1042,11 @@ function RentalHistory({
     { keepPrevious: true },
   );
   const rows = history.data?.results ?? [];
+  const total = history.data?.total ?? 0;
+  useStayInRange(!!history.data, rows.length, total, page, RENTALS_PER_PAGE, setPage, setRound);
   if (!rows.length) {
     if (history.error) return failed ? <>{failed(history.refetch)}</> : null;
-    return history.data ? <>{empty}</> : null;
+    return history.data && total === 0 ? <>{empty}</> : null;
   }
   return (
     <HistoryTable
