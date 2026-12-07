@@ -59,8 +59,8 @@ Pinned at `98897af692f26063a088aebb2ea5bb3f683168a2` (migrations through
   refuses a database whose `builder.items.data` is still `jsonb`: run
   `schemas/releases/builder-item-documents-and-uploaders.sql` first.
 - Names are trimmed (node CHECK). A collection or item whose name is blank
-  is left out and reported; the items of a left-out collection load as loose
-  drafts. The dump holds 3 such collections and 9 such items, all drafts from
+  is not imported and is reported (one an earlier run imported stays as the
+  node holds it); the new items of such a collection load as loose drafts. The dump holds 3 such collections and 9 such items, all drafts from
   2021–2024. A price that is not a whole number of wei a uint256 holds
   (negative, above 2^256 − 1, or text) is dropped and reported; the item
   loads without one. The dump holds 8, all drafts in unpublished
@@ -240,7 +240,9 @@ and each representation's `contents` keeps only names its `contents` still
 holds, the rest of `data` kept as upstream wrote it. In the production data this changes 159
 drafts: 24 with such entries, and 135 from 2021–2022 whose representations
 name files their `contents` doesn't hold. Published and curated items keep
-their entries, which their content hash covers.
+their entries, which their content hash covers. Both extracts drop them, so
+the video a `video.mp4` entry names, the file-name checks and the lost-file
+checks all see a draft without them.
 
 An item whose `contents` or `video` names a hash the copy recorded in
 `dcl_migration.blob_missing` (absent upstream, not a content id at all,

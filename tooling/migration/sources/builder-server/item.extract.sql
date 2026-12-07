@@ -4,7 +4,7 @@ SELECT i.id,
        i.name,
        i.description,
        i.thumbnail,
-       v.video,
+       w.video,
        i.type,
        i.rarity,
        i.price,
@@ -45,15 +45,11 @@ SELECT i.id,
        i.created_at AT TIME ZONE 'UTC' AS created_at,
        i.updated_at AT TIME ZONE 'UTC' AS updated_at,
        ARRAY(SELECT f.value FROM json_each_text(k.contents) f
-             UNION SELECT v.video WHERE v.video IS NOT NULL) AS named_hashes
+             UNION SELECT w.video WHERE w.video IS NOT NULL) AS named_hashes
 FROM items i
 CROSS JOIN LATERAL (
     SELECT CASE WHEN json_typeof(i.contents) = 'object' THEN i.contents ELSE '{}'::json END AS contents
 ) o
-CROSS JOIN LATERAL (
-    SELECT o.contents,
-           CASE WHEN i.video = 'video.mp4' THEN NULLIF(o.contents->>'video.mp4', '') ELSE NULLIF(i.video, '') END AS video
-) v
 LEFT JOIN collections c ON c.id = i.collection_id
 LEFT JOIN LATERAL (
     SELECT content_hash
@@ -65,11 +61,14 @@ LEFT JOIN LATERAL (
 CROSS JOIN LATERAL (SELECT i.blockchain_item_id IS NULL AND ic.content_hash IS NULL AS draft) d
 CROSS JOIN LATERAL (
     SELECT coalesce(json_object_agg(f.key, f.value ORDER BY f.at), '{}'::json) AS contents
-    FROM json_each_text(v.contents) WITH ORDINALITY f(key, value, at)
+    FROM json_each_text(o.contents) WITH ORDINALITY f(key, value, at)
     WHERE NOT (d.draft AND (right(f.key, 1) = '/' OR f.value = 'bafkreihdwdcefgh4dqkjv67uzcmw7ojee6xedzdetojuzjevtenxquvyku'))
 ) k
+CROSS JOIN LATERAL (
+    SELECT CASE WHEN i.video = 'video.mp4' THEN NULLIF(k.contents->>'video.mp4', '') ELSE NULLIF(i.video, '') END AS video
+) w
 WHERE NOT EXISTS (
     SELECT 1
-    FROM json_object_keys(CASE WHEN json_typeof(i.contents) = 'object' THEN i.contents ELSE '{}'::json END) AS f(file)
+    FROM json_object_keys(k.contents) AS f(file)
     WHERE f.file = '' OR char_length(f.file) > 256 OR position('\' in f.file) > 0
 )

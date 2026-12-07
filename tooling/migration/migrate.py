@@ -1913,6 +1913,10 @@ def cmd_event_posters(args):
 
 
 def cmd_blobs(args, sources):
+    if args.accept_corrupt and (args.verify or not BLOB_SETS.get(args.source, {}).get('corrupt_named_by')):
+        raise MigrationError('--accept-corrupt applies only to a copy of `blobs builder-server`')
+    if args.repair and (args.verify or args.source not in BLOB_SETS):
+        raise MigrationError(f'--repair applies only to a copy of {", ".join(sorted(BLOB_SETS))}, not --verify')
     if getattr(args, 'object_metadata', None) and args.source != CAMERA:
         raise MigrationError('--object-metadata applies only to Camera snapshot objects')
     if args.source == CAMERA and not args.verify:
@@ -1960,9 +1964,14 @@ def cmd_blobs(args, sources):
         f' copying {len(todo)} from {upstream.describe()} into {store.contents}')
     record = lambda stored, missing: record_blobs(target_url, args.source, stored, missing)  # noqa: E731
     newly = {'missing': 0}
+    repairs = set(held) if args.repair else set()
+    unrepaired = []
 
     def tally(outcomes):
         for outcome in outcomes:
+            if outcome.key in repairs and not outcome.cid and outcome.status != 'failed':
+                unrepaired.append((outcome.key, outcome.reason))
+                continue
             if outcome.status == 'missing' and outcome.key not in known_missing:
                 newly['missing'] += 1
             yield outcome
@@ -1985,9 +1994,6 @@ def cmd_blobs(args, sources):
             f' --max-missing {args.max_missing:g}% and --max-missing-count {args.max_missing_count};'
             ' none recorded missing. Check the source and credentials, or pass --allow-missing to record them')
         return 1
-    repairs = set(held) if args.repair else set()
-    unrepaired = [(key, reason) for key, reason in missing if key in repairs]
-    missing = [(key, reason) for key, reason in missing if key not in repairs]
     for key, reason in unrepaired:
         log(f'{args.source}: {key}: the stored copy does not hash to its name and upstream has none to replace it'
             f' ({reason}); left recorded as copied, not marked missing')

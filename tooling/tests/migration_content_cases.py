@@ -180,6 +180,45 @@ class ContentMigrationCases:
                                        "WHERE source = 'builder-server';\n").strip(), '0')
         self.assertEqual(self.sql(tgt, "SELECT object_key FROM dcl_migration.blob_inventory "
                                        "WHERE source = 'builder-server';\n").strip(), model)
+        self.assertNotIn('--allow-missing', out)
+        self.assertNotIn('recorded in dcl_migration.blob_missing', out)
+        code, out = copy('--from-dir', str(upstream), '--repair', '--skip-probe', '--max-missing-count', '0')
+        self.assertEqual(code, 1, out)
+        self.assertNotIn('--allow-missing', out)
+        for flags in (['--verify', '--repair'], ['--verify', '--accept-corrupt', model]):
+            code, out = copy(*flags)
+            self.assertEqual(code, 1, out)
+            self.assertIn('applies only', out)
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            code, out = self.migrate('blobs', 'worlds-content-server', '--to', str(node), '--from-dir', str(upstream),
+                                     '--accept-corrupt', model, sources_dir=harness.migrate.SOURCES)
+        self.assertEqual(code, 1, out + err.getvalue())
+        self.assertIn('--accept-corrupt applies only', out + err.getvalue())
+
+    def test_when_a_draft_names_only_entries_the_import_drops_it_should_judge_its_video_and_names_without_them(self):
+        clip, slashed, nameless = ('7b400000-0000-4000-8000-00000000007a', '7b400000-0000-4000-8000-00000000007b',
+                                   '7b400000-0000-4000-8000-00000000007c')
+        empty = 'bafkreihdwdcefgh4dqkjv67uzcmw7ojee6xedzdetojuzjevtenxquvyku'
+        lost = harness.blobs.hash_bytes_v1(b'lost upstream')
+        original = self.builder_volume
+
+        def volume_missing_both(tgt, name):
+            node = original(tgt, name)
+            self.sql(tgt, "INSERT INTO dcl_migration.blob_missing (source, object_key, reason) VALUES "
+                          f"('builder-server', '{empty}', 'absent upstream'), ('builder-server', '{lost}', 'absent upstream');\n")
+            return node
+        with patch.object(self, 'builder_volume', volume_missing_both):
+            tgt, code, out = self.builder_run('builder_sanitize_judged', [
+                self.upstream_item(clip, 'clip', "'video.mp4'", {'model.glb': MODEL, 'video.mp4': empty}),
+                self.upstream_item(slashed, 'slashed', 'NULL', {'model.glb': MODEL, 'a\\b/': MODEL}),
+                self.upstream_item(nameless, 'nameless', 'NULL', {'model.glb': MODEL, 'assets/': lost}, name=' ')])
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.sql(tgt, f"SELECT string_agg(i.id || ' ' || coalesce(i.video, '-') || ' ' || c.file, ',' "
+                                       f"ORDER BY i.id) FROM builder.items i JOIN builder.item_contents c ON c.item_id = i.id "
+                                       f"WHERE i.id IN ('{clip}', '{slashed}');\n").strip(),
+                         f'{clip} - model.glb,{slashed} - model.glb')
+        self.assertNotIn('naming a file upstream lost', out)
 
     def test_when_upstream_lacks_the_empty_file_a_draft_names_the_import_should_still_load_its_other_files(self):
         draft = '7b300000-0000-4000-8000-00000000007a'
@@ -1264,8 +1303,8 @@ class ContentMigrationCases:
                                        "FROM builder.items;\n").strip(), f'{ITEM} {self.LINKED},{loose} -')
         self.assertEqual(self.sql(tgt, 'SELECT string_agg(id::text, \',\') FROM builder.collections;\n').strip(),
                          self.LINKED)
-        self.assertIn(f'1 collections with a blank name are left out, first: {nameless}', out)
-        self.assertIn(f'1 items with a blank name are left out, first: {blank}', out)
+        self.assertIn(f'1 collections with a blank name are not imported (one imported before stays as the node holds it), first: {nameless}', out)
+        self.assertIn(f'1 items with a blank name are not imported (one imported before stays as the node holds it), first: {blank}', out)
 
     def test_when_upstream_names_an_items_video_by_its_file_name_it_should_import_the_hash_its_contents_hold(self):
         clip, still = '7a400000-0000-4000-8000-00000000004a', '7a400000-0000-4000-8000-00000000004b'

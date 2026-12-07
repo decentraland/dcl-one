@@ -15,7 +15,7 @@ DO $nameless$ DECLARE n bigint; ids text; BEGIN
   SELECT count(*), string_agg(id::text, ', ' ORDER BY id) FILTER (WHERE rn <= 10) INTO n, ids
     FROM (SELECT id, row_number() OVER (ORDER BY id) AS rn FROM stage WHERE btrim(name) = '') k;
   IF n > 0 THEN RAISE NOTICE
-    'builder-server/collection: % collections with a blank name are left out, first: %; their items load as loose drafts', n, ids;
+    'builder-server/collection: % collections with a blank name are not imported (one imported before stays as the node holds it), first: %; their new items load as loose drafts', n, ids;
   END IF; END $nameless$;
 
 CREATE TEMP TABLE changed_collection ON COMMIT DROP AS

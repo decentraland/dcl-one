@@ -5,18 +5,11 @@ DO $lock$ BEGIN
   PERFORM 1 FROM builder.items i WHERE i.id IN (SELECT item_id FROM stage) ORDER BY i.id FOR UPDATE;
 END $lock$;
 
-CREATE TEMP TABLE kept_stage ON COMMIT DROP AS
-SELECT s.* FROM stage s
-LEFT JOIN builder.items i ON i.id = s.item_id
-WHERE NOT coalesce(i.blockchain_item_id IS NULL AND i.content_hash IS NULL
-                   AND (right(s.file, 1) = '/' OR s.hash = 'bafkreihdwdcefgh4dqkjv67uzcmw7ojee6xedzdetojuzjevtenxquvyku'),
-                   false);
-
 CREATE TEMP TABLE refused_item ON COMMIT DROP AS
-SELECT DISTINCT item_id FROM kept_stage WHERE file = '' OR char_length(file) > 256 OR position('\' in file) > 0;
+SELECT DISTINCT item_id FROM stage WHERE file = '' OR char_length(file) > 256 OR position('\' in file) > 0;
 
 CREATE TEMP TABLE lost_item ON COMMIT DROP AS
-SELECT DISTINCT s.item_id FROM kept_stage s
+SELECT DISTINCT s.item_id FROM stage s
 JOIN dcl_migration.blob_missing b ON b.source = 'builder-server' AND b.object_key = s.hash;
 
 DO $refused$ DECLARE n bigint; ids text; BEGIN
@@ -34,7 +27,7 @@ DO $lost$ DECLARE n bigint; ids text; BEGIN
   END IF; END $lost$;
 
 CREATE TEMP TABLE current_stage ON COMMIT DROP AS
-SELECT s.* FROM kept_stage s
+SELECT s.* FROM stage s
 JOIN builder.items i ON i.id = s.item_id AND i.updated_at = s.item_updated_at AT TIME ZONE 'UTC'
 WHERE s.item_id NOT IN (SELECT item_id FROM refused_item UNION SELECT item_id FROM lost_item);
 
