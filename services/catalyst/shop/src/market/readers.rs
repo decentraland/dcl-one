@@ -448,16 +448,30 @@ pub fn at<'a>(v: &'a Value, path: &str) -> Option<&'a Value> {
     Some(cur)
 }
 
+/// Requests inside one window of this length send the same expiry filter,
+/// so they share its memoized pages and count: [`Ttl::S30`] in milliseconds.
+const UNEXPIRED_WINDOW_MS: i64 = 30_000;
+
 /// Compare the two raw expiry encodings on the Graph before paging.
 /// Nest the OR under AND so it can share a query with field filters and
 /// the count cursor. The boundary matches the wire's unit conversion.
+/// The filter's instant is the start of `now_ms`'s [`UNEXPIRED_WINDOW_MS`]
+/// window, so its rows and count include what expired between that start and
+/// `now_ms`; the caller drops those rows with [`unexpired_at`].
 pub(super) fn graph_unexpired(field: &str, now_ms: i64) -> Value {
+    let now_ms = now_ms - now_ms.rem_euclid(UNEXPIRED_WINDOW_MS);
     let threshold = super::nft_index::LEGACY_EXPIRY_UNIT_THRESHOLD.to_string();
     let gt = format!("{field}_gt");
     json!([{ "or": [
         { (&gt): now_ms.div_euclid(1_000).to_string(), (format!("{field}_lt")): threshold },
         { (&gt): now_ms.to_string(), (format!("{field}_gte")): threshold },
     ] }])
+}
+
+/// Whether a wire expiry in milliseconds, converted from either raw encoding,
+/// is past `now_ms`: [`graph_unexpired`]'s comparison at the exact instant.
+pub(super) fn unexpired_at(expires_at_ms: i64, now_ms: i64) -> bool {
+    expires_at_ms > now_ms
 }
 
 /// The subgraph's unix seconds as the wire's milliseconds.
