@@ -16,41 +16,29 @@ It reads from the sources (sessions are read-only) and writes only to the
 target. It needs `psql` and libpq 16 or later (`sslrootcert=system`) and Python 3.11 or later
 (`tomllib`), nothing else; `blobs --from-s3` also needs `boto3`.
 
-## Coverage boundaries
+## What this importer covers
 
-**Profiles, saved avatar appearance and published Genesis scenes already have
-copy logic in DCL-One.** Catalyst's background peer sync downloads their records,
-signing proofs and referenced files into the target database and storage; they
-do not need a separate SQL importer. Sync includes avatar profile pictures, and
-`catalyst content repair-profile-snapshots` recovers missing renders. The content
-operator denylist file has its own import, below. World scenes use the separate
-`worlds-content-server` database/file import.
+This tool copies service databases and supported files. It does not keep a
+continuous copy of production. Use the guide's [source table](../../docs/data-migration.md#database-sources)
+for all 16 sources and their required order.
 
-For existing non-SQL paths, see [Existing coverage](../../docs/data-migration.md#existing-coverage-outside-the-database-imports).
-For unsupported data or behavior, with reasons and affected use cases, see
-[Missing coverage](../../docs/data-migration.md#missing-coverage-and-affected-use-cases).
-Configuration and execution instructions are in the guide's run order; they are
-not missing logic. Neither document establishes whether a tool has run on dcl.dev.
-Genesis content sync and its completion checks must precede both the
-`comms-gatekeeper` and `world-storage-service` imports: moderation needs active
-scene bindings, and saved storage uses scene records to select its namespace.
-See [content preparation](../../docs/data-migration.md#3-copy-genesis-content-before-dependent-database-imports)
-and the following database-import step.
+Profiles, saved avatar appearance and Genesis scenes come from Catalyst peer
+sync instead of SQL. **Copy and check Genesis content before importing
+`comms-gatekeeper` or `world-storage-service`**: moderation needs the active scene
+bindings, and saved scene/player values need the scene records to choose where
+they belong. See [step 3](../../docs/data-migration.md#3-copy-genesis-content-before-dependent-database-imports).
+World scenes use `worlds-content-server`; missing active-profile pictures can be
+recovered with `catalyst content repair-profile-snapshots`.
 
-Other data outside this SQL engine includes transactions-server (its relay
-history has no chain or contract, which
-`economy.transactions` requires), chain-derived tables the node's indexers
-rebuild, and rows the upstream mirrors fill. Each `MAPPING.md` names the
-tables it leaves to the node. `blobs` copies the blobs of the sources it knows
-(`worlds-content-server` and `camera-reel-service`), `blobs badges` the badge art into the node's
-`BADGES_ASSETS_DIR`, and `blobs social-service-ea` the imported communities' thumbnails, and
-`blobs events` the imported events' posters; the others need an external copy
-that fills the same records.
+`dcl-lists`, `feature-flags` and Explorer `denylist.json` have existing download
+paths outside this SQL tool. DCL-One's `_local` admin tables do not by themselves
+identify production data missing from those downloads. See
+[data copied without SQL](../../docs/data-migration.md#data-copied-without-the-sql-importer)
+and [known limits and data to check](../../docs/data-migration.md#known-limits-and-data-to-check).
 
-Known limitations after a cutover: MANA-denominated credits stay spendable
-on-chain until they expire but are in no node balance, and credits from Apple
-in-app purchases cannot be clawed back by a later Apple refund
-(`sources/credits-server/MAPPING.md`).
+The guide separates the initial copy from ongoing updates and production
+handover. Neither document establishes what has run on dcl.dev. Source mappings
+remain the detailed reference for omissions, files and financial limits.
 
 ## Before a cutover run
 
