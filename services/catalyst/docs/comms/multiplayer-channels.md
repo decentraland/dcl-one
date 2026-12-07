@@ -263,9 +263,13 @@ reads its first command.
 - `MULTIPLAYER_ENGINE_SERVICE_URLS`, `service=value` joined by commas, becomes one
   `--<service> <value>` each. `base-domain=<domain>` is passed as `--base-domain` and composes
   every service not listed as `<sub>.<domain>`. Without it, a service not listed is a
-  `decentraland.org` host, and the controller warns at startup. `storage=` must be an https
-  origin (no path, credentials, query or fragment), since storage delegations authorize an
-  origin; the controller refuses any other value at startup.
+  `decentraland.org` host, and the controller warns at startup. `storage=` must be an origin,
+  since storage delegations authorize an origin: an https origin, or the in-cluster
+  `http://<name>.<namespace>.svc.cluster.local[:port]`, where name and namespace are lowercase
+  DNS labels and the port is 1-65535. The storage service is then reached over plain HTTP inside
+  the cluster network. Short service names (`name.namespace`, `name.namespace.svc`), a trailing
+  dot, IP addresses, http to any other host, and any path, credentials, query or fragment are
+  refused at startup. An explicit `storage=` is used as given, with or without `base-domain`.
 
 With `--require-pulse-grant`, `pulseGrant` is required: without it the engine opens no listener
 session and emits `{"type":"error","scene":…,"error":"pulse grant missing"}`, and the listener

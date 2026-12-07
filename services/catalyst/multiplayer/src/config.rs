@@ -61,9 +61,10 @@ pub struct Cli {
     /// The engine's per-service overrides, `service=value` joined by commas; each becomes
     /// `--<service> <value>`. `base-domain=<domain>` composes every service not listed as
     /// `<sub>.<domain>`; `pulse-server` is `host[:port]`, `ethereum-rpc` and `social-rpc` are
-    /// ws(s) URLs, `storage` an https origin, the rest http(s) URLs. Without `base-domain`, a
-    /// service not listed is a `decentraland.org` host, which the controller warns about at
-    /// startup.
+    /// ws(s) URLs, `storage` an https origin or an in-cluster
+    /// `http://<name>.<namespace>.svc.cluster.local[:port]`, the rest http(s) URLs. Without
+    /// `base-domain`, a service not listed is a `decentraland.org` host, which the controller
+    /// warns about at startup.
     #[arg(long, env = "MULTIPLAYER_ENGINE_SERVICE_URLS", default_value = "", value_parser = service_urls)]
     pub engine_service_urls: ServiceUrls,
 
@@ -395,6 +396,42 @@ fn authority(raw: &str, port: bool) -> bool {
     host_ok && rest.is_none_or(|p| p.parse::<u16>().is_ok_and(|p| p > 0))
 }
 
+/// One RFC 1123 DNS label: lowercase letters, digits and `-`, 1-63 long, no `-` at either end.
+fn dns_label(label: &str) -> bool {
+    (1..=63).contains(&label.len())
+        && label
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+        && !label.starts_with('-')
+        && !label.ends_with('-')
+}
+
+/// `http://<name>.<namespace>.svc.cluster.local[:port][/]`, read from the raw value: a cluster
+/// service name, an optional port 1-65535 and nothing else.
+fn in_cluster_http_origin(raw: &str) -> bool {
+    let Some(rest) = raw.strip_prefix("http://") else {
+        return false;
+    };
+    let authority = rest.strip_suffix('/').unwrap_or(rest);
+    let (host, port) = match authority.split_once(':') {
+        Some((host, port)) => (host, Some(port)),
+        None => (authority, None),
+    };
+    let port_ok = port.is_none_or(|p| {
+        !p.is_empty()
+            && p.bytes().all(|b| b.is_ascii_digit())
+            && p.parse::<u16>().is_ok_and(|p| p > 0)
+    });
+    let host_ok = match host.split('.').collect::<Vec<_>>()[..] {
+        [name, namespace, "svc", "cluster", "local"] => dns_label(name) && dns_label(namespace),
+        _ => false,
+    };
+    port_ok
+        && host_ok
+        && url::Url::parse(raw)
+            .is_ok_and(|url| url.scheme() == "http" && url.host_str() == Some(host))
+}
+
 /// `https://host[:port]`: no path, credentials, query or fragment.
 fn https_origin(url: &url::Url) -> bool {
     url.scheme() == "https"
@@ -423,9 +460,13 @@ fn service_urls(raw: &str) -> Result<ServiceUrls, String> {
                 return Err(format!("`{value}` is not a domain"));
             }
             // storage delegations authorize an origin; not echoed, as it may carry credentials
-            "storage" if !url::Url::parse(value).is_ok_and(|url| https_origin(&url)) => {
+            "storage"
+                if !in_cluster_http_origin(value)
+                    && !url::Url::parse(value).is_ok_and(|url| https_origin(&url)) =>
+            {
                 return Err(
-                    "storage must be an https origin: no path, credentials, query or fragment"
+                    "storage must be an https origin or http://<name>.<namespace>.svc.cluster.local[:port], \
+                     with no path, credentials, query or fragment"
                         .to_owned(),
                 );
             }
@@ -582,7 +623,72 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn storage_takes_only_an_https_origin() {
+    fn storage_takes_an_in_cluster_http_origin() {
+        let ok = |v: &str| parse(&["--engine-service-urls", &format!("storage={v}")]).is_ok();
+        for good in [
+            "http://gateway-storage.catalyst.svc.cluster.local:8081",
+            "http://gateway-storage.catalyst.svc.cluster.local:8081/",
+            "http://gateway-storage.catalyst.svc.cluster.local",
+            "http://a.b.svc.cluster.local:65535",
+            "http://s3.ns-1.svc.cluster.local:1",
+        ] {
+            assert!(ok(good), "{good}");
+            assert!(in_cluster_http_origin(good), "{good}");
+        }
+        // forwarded as given: lowercase, so the engine's parsed host is the same string
+        let value = "http://gateway-storage.catalyst.svc.cluster.local:8081";
+        let cli = parse(&["--engine-service-urls", &format!("storage={value}")]).unwrap();
+        let args = crate::pods::PodTemplate::from_cli(&cli)
+            .unwrap()
+            .engine_args;
+        let at = args.iter().position(|arg| arg == "--storage").unwrap();
+        assert_eq!(args[at + 1], value);
+        let long = "a".repeat(64);
+        for bad in [
+            // short forms
+            "http://gateway-storage.catalyst",
+            "http://gateway-storage.catalyst.svc",
+            "http://gateway-storage.catalyst.svc.cluster",
+            "http://catalyst.svc.cluster.local",
+            "http://x.gateway-storage.catalyst.svc.cluster.local",
+            // trailing dot, case, labels
+            "http://gateway-storage.catalyst.svc.cluster.local.",
+            "http://gateway-storage.catalyst.svc.cluster.local.:8081",
+            "http://Gateway-Storage.catalyst.svc.cluster.local:8081",
+            "http://gateway-storage.catalyst.SVC.cluster.local",
+            "HTTP://gateway-storage.catalyst.svc.cluster.local",
+            "http://-gw.catalyst.svc.cluster.local",
+            "http://gw-.catalyst.svc.cluster.local",
+            "http://gw_storage.catalyst.svc.cluster.local",
+            "http://.catalyst.svc.cluster.local",
+            &format!("http://{long}.catalyst.svc.cluster.local"),
+            // IP literals
+            "http://10.0.0.1:8081",
+            "http://[fd00::1]:8081",
+            // ports
+            "http://gateway-storage.catalyst.svc.cluster.local:0",
+            "http://gateway-storage.catalyst.svc.cluster.local:65536",
+            "http://gateway-storage.catalyst.svc.cluster.local:",
+            "http://gateway-storage.catalyst.svc.cluster.local:+8081",
+            // path, credentials, query, fragment
+            "http://gateway-storage.catalyst.svc.cluster.local:8081/world-storage",
+            "http://gateway-storage.catalyst.svc.cluster.local:8081//",
+            "http://user:pw@gateway-storage.catalyst.svc.cluster.local:8081",
+            "http://gateway-storage.catalyst.svc.cluster.local:8081?x=1",
+            "http://gateway-storage.catalyst.svc.cluster.local:8081/?x=1",
+            "http://gateway-storage.catalyst.svc.cluster.local:8081#x",
+            // http to any other host
+            "http://storage.example.com",
+            "http://storage.example.com:8081",
+            "http://localhost:8081",
+        ] {
+            assert!(!ok(bad), "{bad}");
+            assert!(!in_cluster_http_origin(bad), "{bad}");
+        }
+    }
+
+    #[test]
+    fn storage_takes_an_https_origin() {
         let ok = |v: &str| parse(&["--engine-service-urls", v]).is_ok();
         assert!(ok("storage=https://storage.example"));
         assert!(ok("storage=https://storage.example/"));
@@ -601,6 +707,11 @@ pub(crate) mod tests {
             "storage=ftp://user:secret@storage.example",
             "storage=https://user:secret@[storage.example",
             "storage=http://user:secret@storage.example",
+            "storage=http://user:secret@gateway-storage.catalyst.svc.cluster.local:8081",
+            "storage=http://secret@gateway-storage.catalyst.svc.cluster.local",
+            "storage=http://gateway-storage.catalyst.svc.cluster.local:8081/secret",
+            "storage=http://gateway-storage.catalyst.svc.cluster.local:8081?secret",
+            "storage=http://gateway-storage.secret.svc:8081",
         ] {
             let err = service_urls(bad).unwrap_err();
             assert!(!err.contains("secret"), "{err}");
