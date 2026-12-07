@@ -1702,7 +1702,8 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   at, so a move up, down or along the face gives the slide no speed. When the engine takes the
   move over, the slide goes on from the speed the avatar moved at down the face, and the move
   from that speed less the slide the last reply sent, or from all of it after a reply with no
-  slide; `resyncMove` in `horizontal.ts` describes the approximation this makes. A fall that
+  slide (one from the air as the avatar reaches the face, or one while an air jump holds the
+  height); `resyncMove` in `horizontal.ts` describes the approximation this makes. A fall that
   reaches the face carries its speed onto it, as does a slide that leaves a face and reaches
   one again within 0.14 s (the coyote time), before the ground, a jump or the glider: the
   speed keeps its size and turns down the face. After a longer fall the next face starts
@@ -1737,7 +1738,8 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   - Each tick the model takes the speed the avatar moved at, short of what its reply asked, so a
     slide the faces hold back gathers no speed. unity-explorer keeps building its slide speed
     meanwhile, and a fall off the face starts at it. Kept because the same rule keeps a move up,
-    down or along the face from giving the slide speed (`slideResync` in `vertical.ts`).
+    down or along the face from giving the slide speed, and keeps jumps into a face from
+    climbing it (next bullet; `slideResync` in `vertical.ts`).
   - Stuck means that over the last frame the avatar moved at most 0.19 m/s and at most half the
     speed that frame asked of it along the face (at least 0.01 m/s), as the engine reports the
     frame: the velocity it applied and the one the avatar moved at, since the transform the
