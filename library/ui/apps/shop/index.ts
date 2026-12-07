@@ -15,6 +15,16 @@ export { ShopLoadMore } from './ShopLoadMore'
 export { ShopIndexNotice } from './ShopIndexNotice'
 export { ShopCatalogueFilters, type ShopCatalogueFiltersProps } from './ShopCatalogueFilters'
 export {
+  ShopLandFilters,
+  LAND_STATUS_LABEL,
+  PLAZA_DISTANCE_MAX,
+  PLAZA_DISTANCE_MIN,
+  type ShopLandCategory,
+  type ShopLandFilterValues,
+  type ShopLandFiltersProps,
+  type ShopLandStatus
+} from './ShopLandFilters'
+export {
   ShopCategoryFilter,
   ShopCategoryActions,
   ShopCategoryButton,

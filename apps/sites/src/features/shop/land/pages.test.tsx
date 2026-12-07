@@ -29,9 +29,13 @@ function readerOf(wallet: ReturnType<typeof fakeWallet>) {
   return { chainId: 1, call: (to: string, data: Hex) => wallet.request({ method: "eth_call", params: [{ to, data }] }) as Promise<Hex> };
 }
 
+/** No Credits anywhere: LAND is paid in MANA only. The MANA notice's "credit or debit card" is a payment card, not the currency. */
 function noCredits() {
-  expect(document.body.textContent ?? "").not.toMatch(/credit/i);
+  expect((document.body.textContent ?? "").replaceAll(/credit or debit card/gi, "")).not.toMatch(/credit/i);
 }
+
+/** The notice that tells a session without a web3 wallet what LAND needs (the MANA notice is a note too). */
+const walletNote = () => screen.queryAllByRole("note").find((n) => /web3 wallet/.test(n.textContent ?? "")) ?? null;
 
 /** jsdom has no canvas: gives the LAND map a 2D context and returns the count of parcels its last paint marked as on sale or for rent. */
 function recordMapMarks() {
@@ -93,7 +97,7 @@ describe("/shop/lands", () => {
     await screen.findByText("No LAND matches these filters");
     const browse = nftReads(client)[0]!;
     expect([browse.get("isLand"), browse.get("isOnSale"), browse.get("isOnRent"), browse.get("sortBy")]).toEqual(["true", null, null, "newest"]);
-    expect(screen.getByRole("radio", { name: "All land" })).toBeChecked();
+    expect(screen.getByRole("radio", { name: "All" })).toBeChecked();
   });
 
   it("clears the LAND search field and restores the committed search on history navigation", async () => {
@@ -137,7 +141,7 @@ describe("/shop/lands", () => {
     renderLands("web3", "/shop/lands?section=estates", { "GET /shop-api/v1/nfts": nfts([]) });
     const input = screen.getByRole("searchbox", { name: "Search LAND" });
     await user.type(input, "unfinished");
-    await user.click(screen.getByRole("button", { name: "Parcels" }));
+    await user.click(screen.getByRole("checkbox", { name: "Parcels" }));
     expect(input).toHaveValue("unfinished");
     await user.click(await screen.findByRole("button", { name: "Clear filters" }));
     expect(input).toHaveValue("");
@@ -147,7 +151,7 @@ describe("/shop/lands", () => {
     const client = renderLands("web3", "/shop/lands?isMap=false", { "GET /shop-api/v1/nfts": nfts([]) });
     const browse = () => nftReads(client).filter((q) => !q.has("owner"));
     await screen.findByText("No LAND matches these filters");
-    fireEvent.click(screen.getByRole("radio", { name: "Available to rent" }));
+    fireEvent.click(screen.getByRole("radio", { name: "For Rent" }));
     await waitFor(() => expect(browse().length).toBe(2));
     const q = browse()[1]!;
     expect([q.get("isOnRent"), q.get("sortBy"), q.get("isOnSale")]).toEqual(["true", "rental_listing_date", null]);
@@ -159,22 +163,40 @@ describe("/shop/lands", () => {
     const client = renderLands("web3", "/shop/lands", { "GET /shop-api/v1/nfts": nfts([]) });
     await screen.findByText("No LAND matches these filters");
     expect(nftReads(client)[0]!.get("minEstateSize")).toBe("1");
-    fireEvent.click(screen.getByRole("button", { name: "Parcels" }));
+    fireEvent.click(screen.getByRole("checkbox", { name: "Parcels" }));
     await waitFor(() => expect(nftReads(client).length).toBe(2));
     expect(nftReads(client)[1]!.get("minEstateSize")).toBeNull();
   });
 
-  it("draws the price histogram and range slider from /v1/prices, in MANA", async () => {
-    const client = renderLands("web3", "/shop/lands", {
-      "GET /shop-api/v1/nfts": nfts([]),
-      "GET /shop-api/v1/prices": { body: { data: { [(2500n * MANA).toString()]: 12, [(40_000n * MANA).toString()]: 1 } } },
-    });
-    expect(await screen.findByRole("img", { name: "Price distribution" })).toBeInTheDocument();
-    expect(screen.getByRole("slider", { name: "Min price" })).toBeInTheDocument();
-    expect(screen.getByRole("slider", { name: "Max price" })).toBeInTheDocument();
-    const prices = client.requests.map((r) => new URL(r.url)).find((u) => u.pathname === "/shop-api/v1/prices")!;
-    expect(prices.searchParams.get("category")).toBe("land");
+  it("filters by price in MANA: a typed bound on Enter, over a 0 to 4,000,000 MANA slider", async () => {
+    const client = renderLands("web3", "/shop/lands", { "GET /shop-api/v1/nfts": nfts([]) });
+    await screen.findByText("No LAND matches these filters");
+    expect(screen.getByRole("slider", { name: "Minimum price" })).toHaveAttribute("aria-valuetext", "0 MANA");
+    expect(screen.getByRole("slider", { name: "Maximum price" })).toHaveAttribute("aria-valuetext", "4,000,000 MANA");
+    const min = screen.getByRole("spinbutton", { name: "Min price in MANA" });
+    fireEvent.change(min, { target: { value: "2500" } });
+    fireEvent.keyDown(min, { key: "Enter" });
+    await waitFor(() => expect(nftReads(client).at(-1)!.get("minPrice")).toBe("2500"));
     noCredits();
+  });
+
+  it("offers Not for Sale, which asks the index for LAND with no open order and has no price filter", async () => {
+    const client = renderLands("web3", "/shop/lands?minPrice=100", { "GET /shop-api/v1/nfts": nfts([]) });
+    await screen.findByText("No LAND matches these filters");
+    fireEvent.click(screen.getByRole("radio", { name: "Not for Sale" }));
+    await waitFor(() => expect(nftReads(client).at(-1)!.get("isOnSale")).toBe("false"));
+    const q = nftReads(client).at(-1)!;
+    expect([q.get("minPrice"), q.get("sortBy")]).toEqual([null, "newest"]);
+    expect(screen.queryByRole("slider", { name: "Minimum price" })).toBeNull();
+  });
+
+  it("filters for LAND near a plaza with a 1 to 10 parcel distance slider", async () => {
+    const client = renderLands("web3", "/shop/lands", { "GET /shop-api/v1/nfts": nfts([]) });
+    await screen.findByText("No LAND matches these filters");
+    fireEvent.click(screen.getByRole("switch", { name: "Near a plaza" }));
+    await waitFor(() => expect(nftReads(client).at(-1)!.get("maxDistanceToPlaza")).toBe("10"));
+    expect(nftReads(client).at(-1)!.get("minDistanceToPlaza")).toBe("1");
+    expect(screen.getByRole("slider", { name: "Maximum distance from a plaza" })).toHaveAttribute("aria-valuetext", "10 parcels");
   });
 
   it("loads the next page as the grid scrolls instead of paging, with skeletons below", async () => {
@@ -297,14 +319,25 @@ describe("/shop/lands", () => {
 
   it("tells a session without a web3 wallet what LAND needs, without mentioning credits", async () => {
     renderLands("web2", "/shop/lands?isMap=false", { "GET /shop-api/v1/nfts": nfts([]) });
-    expect(await screen.findByRole("note")).toHaveTextContent("LAND, estates and rentals are sold in MANA. Buying or renting LAND needs a web3 wallet holding MANA on Ethereum, and some ETH there to pay the network fee.");
+    await waitFor(() => expect(walletNote()).not.toBeNull());
+    expect(walletNote()).toHaveTextContent("LAND, estates and rentals are sold in MANA. Buying or renting LAND needs a web3 wallet holding MANA on Ethereum, and some ETH there to pay the network fee.");
     noCredits();
+  });
+
+  it.each([
+    ["the list", "/shop/lands?isMap=false"],
+    ["the map", "/shop/lands?isMap=true"],
+  ])("tells every visitor on %s that LAND is bought with MANA and leads Buy MANA to the account's wallets", async (_view, path) => {
+    renderLands("web3", path, { "GET /shop-api/v1/nfts": nfts([]) }, () => new Promise(() => {}));
+    expect(await screen.findByText("LAND purchases require MANA. Don't have any? You can buy MANA with a credit or debit card.")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Buy MANA" }));
+    expect(await screen.findByTestId("elsewhere")).toBeInTheDocument();
   });
 
   it("shows no wallet notice to a web3 session", async () => {
     renderLands("web3", "/shop/lands?isMap=false", { "GET /shop-api/v1/nfts": nfts([]) });
     await screen.findByText("No LAND matches these filters");
-    expect(screen.queryByRole("note")).toBeNull();
+    expect(walletNote()).toBeNull();
   });
 });
 
