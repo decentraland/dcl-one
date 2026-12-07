@@ -27,10 +27,12 @@ async fn slot_mismatches(pool: &PgPool) -> i64 {
     .unwrap()
 }
 
-/// A drained truncation with every user trigger disabled skips the slots'
-/// own TRUNCATE trigger; DATABASE.md's documented reseed rebuilds them.
+/// A drained truncation with every user trigger disabled skips the AFTER
+/// TRUNCATE triggers of `shop.collection_event`; DATABASE.md's documented
+/// reseed rebuilds the factory slots and clears the curation repair
+/// projection, as those triggers do.
 #[tokio::test]
-async fn the_documented_reseed_rebuilds_the_factory_slots() {
+async fn the_documented_reseed_repairs_a_truncate_with_every_trigger_disabled() {
     let Some(pool) = crate::db::scratch::isolated_pool(1).await else {
         return;
     };
@@ -38,20 +40,27 @@ async fn the_documented_reseed_rebuilds_the_factory_slots() {
         "INSERT INTO shop.collection_event(network,block_number,log_index,block_time,kind,account,contract_address)
          SELECT 'matic',10+i,0,1,'proxy_created','factory','old-'||i FROM generate_series(1,40) i;
          INSERT INTO shop.collection_event(network,block_number,log_index,block_time,kind,account,contract_address)
-         SELECT 'ethereum',10+i,0,1,'proxy_created','factory','old-'||i FROM generate_series(1,3) i",
+         SELECT 'ethereum',10+i,0,1,'proxy_created','factory','old-'||i FROM generate_series(1,3) i;
+         INSERT INTO shop.curation_repair_projection (singleton, rescue_start) VALUES (true, 0)
+         ON CONFLICT (singleton) DO NOTHING",
     )
     .execute(&pool)
     .await
     .unwrap();
     assert_slots(&pool).await;
+    let projection = "SELECT count(*) FROM shop.curation_repair_projection";
     let revision = "SELECT revision FROM shop.collection_factory_revision WHERE network='matic' AND factory='factory'";
     let before: i64 = sqlx::query_scalar(revision).fetch_one(&pool).await.unwrap();
+    // The CASCADE also truncates `shop.collection_event_tx`, whose own
+    // TRUNCATE trigger clears the curation repair projection too.
     sqlx::raw_sql(
         "BEGIN;
          ALTER TABLE shop.collection_event DISABLE TRIGGER USER;
+         ALTER TABLE shop.collection_event_tx DISABLE TRIGGER USER;
          TRUNCATE shop.collection_event CASCADE;
          INSERT INTO shop.collection_event(network,block_number,log_index,block_time,kind,account,contract_address)
          SELECT 'matic',10+i,0,1,'proxy_created','factory','new-'||i FROM generate_series(1,5) i;
+         ALTER TABLE shop.collection_event_tx ENABLE TRIGGER USER;
          ALTER TABLE shop.collection_event ENABLE TRIGGER USER;
          COMMIT",
     )
@@ -61,6 +70,14 @@ async fn the_documented_reseed_rebuilds_the_factory_slots() {
     assert!(
         slot_mismatches(&pool).await > 0,
         "the groups outlived the truncation"
+    );
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>(projection)
+            .fetch_one(&pool)
+            .await
+            .unwrap(),
+        1,
+        "the curation repair projection outlived the truncation"
     );
 
     let docs = include_str!(concat!(env!("DCL_ONE_ROOT"), "/DATABASE.md"));
@@ -74,6 +91,14 @@ async fn the_documented_reseed_rebuilds_the_factory_slots() {
     assert_slots(&pool).await;
     let after: i64 = sqlx::query_scalar(revision).fetch_one(&pool).await.unwrap();
     assert!(after > before, "the reseed moves the revision on");
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>(projection)
+            .fetch_one(&pool)
+            .await
+            .unwrap(),
+        0,
+        "the reseed clears the curation repair projection"
+    );
 }
 
 #[tokio::test]
