@@ -17636,7 +17636,7 @@
     },
     {
       "path": "library/ui/apps/shop/ShopBuyManaDialog.module.css",
-      "sha256": "c28f3682e2e1997a219bd4fab0353acfe245cdccf7060f47c344afea572eb5d6"
+      "sha256": "d877cf110cbf7a0bfb9a9bffaaf964663ce637e10c0f39c673b24202f8c00648"
     },
     {
       "path": "library/ui/apps/shop/ShopBuyManaDialog.tsx",
