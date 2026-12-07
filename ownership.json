@@ -162,7 +162,8 @@
         "/services/catalyst/db/",
         "/tooling/migration/",
         "/tooling/tests/migration_*.py",
-        "/tooling/tests/test_migration.py"
+        "/tooling/tests/test_migration.py",
+        "/tooling/tests/test_generated_files.py"
       ]
     },
     {

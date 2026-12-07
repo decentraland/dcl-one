@@ -1,5 +1,11 @@
 # Database migration from the TypeScript services
 
+For inventoried asset-bundle and realm-scoped imposter exports, use the
+[generated-file transfer runbook](../../docs/data-migration.md). Those publications
+are not content blobs: `blobs` does not copy them, and a local cache is not their
+durable destination. The runbook names the required storage capabilities, offline
+copy/verification commands and mounted serving/restore checks.
+
 `migrate.py` copies rows from the Postgres databases of the Decentraland
 TypeScript services into a `catalyst` database. It is one engine driven by one
 manifest per source service under `sources/<name>/`: the engine owns batching,
