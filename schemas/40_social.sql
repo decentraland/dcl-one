@@ -2256,6 +2256,7 @@ CREATE TABLE social.voice_rooms (
     room_name text NOT NULL UNIQUE,
     room_sid text,
     provision_started boolean NOT NULL DEFAULT false,
+    private_accept_pending boolean NOT NULL DEFAULT false,
     participants text[] NOT NULL DEFAULT '{}',
     retired_at timestamp without time zone,
     participant_count bigint NOT NULL DEFAULT 0 CHECK (participant_count >= 0),

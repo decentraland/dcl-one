@@ -193,6 +193,13 @@ impl Rig {
     async fn forget_calls(&self, wallets: &[&str]) {
         for w in wallets {
             sqlx::query(
+                "DELETE FROM social.voice_rooms WHERE kind='private' AND $1=ANY(participants)",
+            )
+            .bind(w)
+            .execute(&self.pool)
+            .await
+            .unwrap();
+            sqlx::query(
                 "DELETE FROM social.private_voice_chats WHERE caller_address = $1 OR callee_address = $1",
             )
             .bind(w)
@@ -512,6 +519,57 @@ async fn incomplete_private_credentials_match_source_errors_and_committed_events
 
 /// Actual mutations post the source SDK payload to a local HTTP provider.
 /// Provider 503 responses remain detached from the mutation's result.
+pub(super) async fn capture_voice_analytics(
+    ctx: &Context,
+    pool: &PgPool,
+) -> (
+    tokio::sync::mpsc::UnboundedReceiver<serde_json::Value>,
+    tokio::task::JoinHandle<()>,
+    std::path::PathBuf,
+) {
+    let (sent, received) = tokio::sync::mpsc::unbounded_channel::<serde_json::Value>();
+    let app = axum::Router::new().fallback(
+        move |headers: axum::http::HeaderMap, body: axum::body::Bytes| {
+            let sent = sent.clone();
+            async move {
+                assert_eq!(headers["x-token"], "fixture-token");
+                assert_eq!(headers["content-type"], "application/json");
+                sent.send(serde_json::from_slice(&body).unwrap()).unwrap();
+                (axum::http::StatusCode::SERVICE_UNAVAILABLE, "unused")
+            }
+        },
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/events", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let dir = std::env::temp_dir().join(format!("voice-analytics-{}", Uuid::new_v4()));
+    let http = crate::http::Outbound::for_tests();
+    let state = Arc::new(crate::communities::State::new(
+        pool.clone(),
+        Arc::new(crate::storage::Storage::from_config(&dir).await.unwrap()),
+        crate::communities::Settings::for_tests(),
+        None,
+        &http,
+        crate::communities::State::explore_for_tests(pool),
+    ));
+    state.set_analytics(
+        crate::analytics::Analytics::new(
+            &http,
+            crate::analytics::Settings {
+                context: Some("social-fixture".into()),
+                api_url: Some(url),
+                api_token: Some("fixture-token".into()),
+                environment: Some("fixture".into()),
+                request_timeout_ms: Some(1000.0),
+            },
+        )
+        .unwrap()
+        .unwrap(),
+    );
+    ctx.set_communities(state);
+    (received, server, dir)
+}
+
 #[tokio::test]
 async fn voice_analytics_payloads_and_failure_isolation_match_executed_source() {
     let Some(rig) = Rig::new().await else {
@@ -549,46 +607,7 @@ async fn voice_analytics_payloads_and_failure_isolation_match_executed_source() 
     let caller = fixture["caller"].as_str().unwrap();
     let callee = fixture["target"].as_str().unwrap();
     let id: Uuid = fixture["call"].as_str().unwrap().parse().unwrap();
-    let (sent, mut received) = tokio::sync::mpsc::unbounded_channel::<serde_json::Value>();
-    let app = axum::Router::new().fallback(
-        move |headers: axum::http::HeaderMap, body: axum::body::Bytes| {
-            let sent = sent.clone();
-            async move {
-                assert_eq!(headers["x-token"], "fixture-token");
-                assert_eq!(headers["content-type"], "application/json");
-                sent.send(serde_json::from_slice(&body).unwrap()).unwrap();
-                (axum::http::StatusCode::SERVICE_UNAVAILABLE, "unused")
-            }
-        },
-    );
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let url = format!("http://{}/events", listener.local_addr().unwrap());
-    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-    let dir = std::env::temp_dir().join(format!("voice-analytics-{}", Uuid::new_v4()));
-    let http = crate::http::Outbound::for_tests();
-    let state = Arc::new(crate::communities::State::new(
-        rig.pool.clone(),
-        Arc::new(crate::storage::Storage::from_config(&dir).await.unwrap()),
-        crate::communities::Settings::for_tests(),
-        None,
-        &http,
-        crate::communities::State::explore_for_tests(&rig.pool),
-    ));
-    state.set_analytics(
-        crate::analytics::Analytics::new(
-            &http,
-            crate::analytics::Settings {
-                context: Some("social-fixture".into()),
-                api_url: Some(url),
-                api_token: Some("fixture-token".into()),
-                environment: Some("fixture".into()),
-                request_timeout_ms: Some(1000.0),
-            },
-        )
-        .unwrap()
-        .unwrap(),
-    );
-    rig.ctx.set_communities(state);
+    let (mut received, server, dir) = capture_voice_analytics(&rig.ctx, &rig.pool).await;
     let cases = fixture["cases"].as_array().unwrap();
     assert_eq!(cases.len(), 35);
     let mut paired = 0;

@@ -187,7 +187,7 @@ async fn closed_grants_stay_closed_and_redial_succeeds_after_worker_recovery() -
     drop(link);
     let closed = calls.end(&old_id).await?;
     ensure!(
-        closed.status() == StatusCode::CONFLICT,
+        closed.status() == StatusCode::OK,
         "end returned {}",
         closed.status()
     );

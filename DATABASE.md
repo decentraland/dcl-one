@@ -3092,7 +3092,7 @@ WHERE retired_at IS NOT NULL
 GROUP BY kind, last_failure_stage;
 ```
 
-A room whose create was dispatched but whose SID was never recorded needs provider evidence if the outcome is uncertain. Its physical name and retry stage remain queryable. If a provider restart erased that evidence, keep voice admission paused for the maintenance procedure in the Comms guide.
+Gatekeeper records the SID before granting access. When a retired create never returned a SID, a successful provider inventory showing absence releases the callers. A late create can leave an empty room until LiveKit expires it. Its old physical name can no longer receive a grant. For an active call, a failed create may be retried after ten seconds on a fresh physical name if the provider reports absence and the old name still has no recorded SID. A private acceptance keeps `private_accept_pending` set until one request completes its grants, so the callee can retry after a provisioning failure.
 
 ## Social realtime notification workload
 

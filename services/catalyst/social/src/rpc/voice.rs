@@ -162,7 +162,15 @@ pub mod fake {
                 .delete_private_call_if_member(call_id, &address)
                 .await
             {
-                Ok(ended) => Ok(Some(ended.call)),
+                Ok(ended) => {
+                    // This fake's media closes immediately. Release only the retired
+                    // incarnation, as the real worker does after confirming the close.
+                    sqlx::query("DELETE FROM social.voice_rooms WHERE kind='private' AND room_name=$1 AND retired_at IS NOT NULL AND accounted")
+                        .bind(&ended.room_name)
+                        .execute(&self.pool)
+                        .await?;
+                    Ok(Some(ended.call))
+                }
                 Err(crate::comms::gatekeeper::voice::db::DeleteRoomError::RoomDoesNotExist) => {
                     Ok(None)
                 }

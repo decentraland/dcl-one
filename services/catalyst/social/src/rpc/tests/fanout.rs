@@ -60,18 +60,26 @@ async fn restarting_a_real_broker_recovers_a_ring_without_reconnecting_the_calle
     let (broker, url) = Broker::start();
     let port = url.rsplit_once(':').unwrap().1.parse().unwrap();
     let mut media = CommsSettings::for_tests();
+    let mut voice_media = media.livekit.clone();
+    let mut provider_stub = None;
     if peers.is_some() {
         let endpoint: std::net::SocketAddr = std::env::var("CATALYST_TEST_PRIVATE_CALL_LIVEKIT")
             .expect("set the loopback LiveKit dev server address for the two clients")
             .parse()
             .expect("a numeric socket address");
         assert!(endpoint.ip().is_loopback());
-        media.livekit.client_url = format!("ws://{endpoint}");
-        media.livekit.api_url = format!("http://{endpoint}");
-        media.livekit.api_secret = "secret".to_owned(); // livekit-server --dev
+        voice_media.client_url = format!("ws://{endpoint}");
+        voice_media.api_url = format!("http://{endpoint}");
+        voice_media.api_secret = "secret".to_owned(); // livekit-server --dev
+    } else {
+        let (endpoint, stub) =
+            super::voice_bugs::stub_voice_service(Default::default(), Default::default()).await;
+        voice_media.api_url = format!("http://{endpoint}");
+        provider_stub = Some(stub);
     }
-    let key = media.livekit.api_key.clone();
-    let secret = media.livekit.api_secret.clone();
+    let key = voice_media.api_key.clone();
+    let secret = voice_media.api_secret.clone();
+    media.voice_livekit = Some(voice_media);
     let node = async || {
         let voice = Arc::new(CommsState::new(
             database.pool.clone(),
@@ -215,7 +223,19 @@ async fn restarting_a_real_broker_recovers_a_ring_without_reconnecting_the_calle
         0,
         "a live NATS event reached the callee"
     );
-    let room = format!("voice-chat-private-{}", ok.call_id);
+    let call_id: Uuid = ok.call_id.parse().unwrap();
+    let room: String = sqlx::query_scalar(
+        "SELECT room_name FROM social.voice_rooms WHERE kind='private' AND logical_id=$1 AND retired_at IS NULL",
+    )
+    .bind(call_id)
+    .fetch_one(&database.pool)
+    .await
+    .unwrap();
+    assert!(crate::comms::rooms::is_voice_media_room(&room));
+    assert_eq!(
+        crate::comms::rooms::private_call_id_from_room_name(&room),
+        Some(call_id)
+    );
     for (url, address) in [(&caller_url, &caller), (&callee_url, &callee)] {
         let token = url.split_once("?access_token=").expect("LiveKit grant").1;
         let claims = livekit::verify_access_token(
@@ -232,7 +252,7 @@ async fn restarting_a_real_broker_recovers_a_ring_without_reconnecting_the_calle
     if let Some(binary) = peers {
         private_call_peers::verify(
             binary,
-            &ok.call_id,
+            &room,
             (&caller, &caller_url),
             (&callee, &callee_url),
         )
@@ -253,6 +273,9 @@ async fn restarting_a_real_broker_recovers_a_ring_without_reconnecting_the_calle
     ));
     caller_node.jobs.shutdown(Duration::from_secs(2)).await;
     receiver.jobs.shutdown(Duration::from_secs(2)).await;
+    if let Some(stub) = provider_stub {
+        stub.abort();
+    }
     database.drop().await;
 }
 

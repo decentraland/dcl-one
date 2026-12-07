@@ -182,6 +182,7 @@ pub(crate) async fn accept_private_voice_chat_with_id(
         .await
         .map_err(|e| match e {
             VoiceUnavailable::NotFound => call_not_found(wire_id),
+            VoiceUnavailable::Ending => Refusal::Conflict(e.to_string()),
             other => Refusal::Internal(format!("private voice credentials: {other}")),
         })?;
     let url_of = |address: &str| {

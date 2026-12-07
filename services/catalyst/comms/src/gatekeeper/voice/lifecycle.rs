@@ -87,6 +87,13 @@ pub(in crate::gatekeeper) async fn finish_retired_room(
     teardown::finish_one(state, name).await
 }
 
+/// Caller-visible end is committed. A failed cleanup stays queued for the leased worker.
+pub(super) async fn finish_after_end(state: &CommsState, room: &str) {
+    if let Err(error) = finish_retired_room(state, room).await {
+        tracing::warn!(%room, %error, "voice room cleanup deferred after end");
+    }
+}
+
 // Bound webhook media operations independently of the client's other call
 // sites. DeleteRoom treats an already absent room as success.
 pub(in crate::gatekeeper) async fn delete_webhook_room(
@@ -236,7 +243,7 @@ pub(in crate::gatekeeper) async fn destroy_community_voice_chat(
 ) -> Result<(), ApiError> {
     let (_, room) = state.voice_db.retire_community(community_id).await?;
     if let Some(room) = room {
-        finish_retired_room(state, &room).await?;
+        finish_after_end(state, &room).await;
     }
     Ok(())
 }

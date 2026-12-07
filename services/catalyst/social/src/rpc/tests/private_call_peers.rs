@@ -46,18 +46,17 @@ async fn observe(child: &mut Child, room: &str, me: &str, other: &str) -> String
 /// must see the other wallet in the same incarnation of the original call room.
 pub(super) async fn verify(
     binary: std::ffi::OsString,
-    call_id: &str,
+    room: &str,
     caller: (&str, &str),
     callee: (&str, &str),
 ) {
-    let room = crate::comms::rooms::private_voice_chat_room_name(&call_id.parse().unwrap());
     assert_ne!(caller.0, callee.0);
     let mut caller_client = join(&binary, caller.1);
     let mut callee_client = join(&binary, callee.1);
     let (caller_sid, callee_sid) = tokio::time::timeout(Duration::from_secs(30), async {
         tokio::join!(
-            observe(&mut caller_client, &room, caller.0, callee.0),
-            observe(&mut callee_client, &room, callee.0, caller.0)
+            observe(&mut caller_client, room, caller.0, callee.0),
+            observe(&mut callee_client, room, callee.0, caller.0)
         )
     })
     .await

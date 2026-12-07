@@ -6,7 +6,6 @@ struct Teardown {
     incarnation: Uuid,
     logical_id: Uuid,
     room_name: String,
-    room_sid: Option<String>,
     provision_started: bool,
     media_closed: bool,
     accounted: bool,
@@ -98,23 +97,9 @@ async fn finish_media(state: &CommsState, kind: &str, item: &Teardown) -> Result
         } else {
             state.voice_room_service()?
         };
-        if item.provision_started && item.room_sid.is_none() {
-            let info = tokio::time::timeout(
-                std::time::Duration::from_secs(5),
-                client.get_room_info(&item.room_name),
-            )
-            .await
-            .map_err(|_| service_unavailable("Voice room observation timed out"))?
-            .map_err(|_| service_unavailable("Voice room observation failed"))?;
-            let sid = info
-                .as_ref()
-                .and_then(|v| v.get("sid"))
-                .and_then(Value::as_str)
-                .filter(|s| !s.is_empty())
-                .ok_or_else(|| service_unavailable("Voice room provisioning outcome is unknown"))?;
-            // Persist observation before dispatch. A lost delete response can now retry safely.
-            state.voice_db.confirm_room(&item.room_name, sid).await?;
-        }
+        // SID confirmation precedes minting. A create that arrives after
+        // retirement can leave only an empty, ungranted room if the SID was
+        // never confirmed. The provider expires it and its name is never reused.
         tokio::time::timeout(
             std::time::Duration::from_secs(5),
             client.delete_room(&item.room_name),

@@ -154,7 +154,7 @@ pub(super) async fn community_voice_credentials(
         }
         Err(CommunityJoinError::Db(e)) => return Err(e.into()),
     };
-    provision_voice_room(state, &room_name).await?;
+    let room_name = provision_voice_room(state, room_name).await?;
     let metadata = community_join_metadata(&claimed_role, is_speaker, body.profile_data.as_ref());
     let mut grants = join_grants(&room_name);
     grants.can_publish = is_speaker;
@@ -321,7 +321,6 @@ pub async fn community_voice_chat_end(
     Path(community_id): Path<String>,
     Json(body): Json<EndCommunityVoiceChatBody>,
 ) -> Result<Json<Value>, ApiError> {
-    state.voice_livekit()?;
     let community_id = parse_community_id(&community_id)?;
     if body
         .user_address
@@ -502,7 +501,6 @@ pub async fn community_kick_player(
     State(state): State<SharedState>,
     Path((community_id, user_address)): Path<(String, String)>,
 ) -> Result<Json<Value>, ApiError> {
-    state.voice_livekit()?;
     let (community_id, target) = community_and_claimed_target(&community_id, &user_address)?;
     kick_from_community_room(&state, community_id, &target).await?;
     Ok(Json(
@@ -539,9 +537,11 @@ pub(super) async fn kick_community_participant(
     room_name: &str,
     target: &str,
 ) -> Result<(), ApiError> {
-    let room_service = state.voice_room_service()?;
     let (removed, deleted) = tokio::join!(
-        room_service.remove_participant(room_name, target),
+        async {
+            state.voice_room_service()?.remove_participant(room_name, target).await
+                .map_err(|e| ApiError::internal(format!("livekit remove participant: {e}")))
+        },
         sqlx::query("DELETE FROM social.community_voice_chat_users WHERE community_id=$1 AND address=$2 AND EXISTS (
             SELECT 1 FROM social.voice_rooms WHERE kind='community' AND logical_id=$1 AND room_name=$3 AND retired_at IS NULL)")
             .bind(community_id).bind(target).bind(room_name).execute(&state.pool)
@@ -551,9 +551,7 @@ pub(super) async fn kick_community_participant(
         if let Err(db) = deleted {
             tracing::warn!(error = %db, room = %room_name, addr = %target, "failed to delete community voice presence row");
         }
-        return Err(ApiError::internal(format!(
-            "livekit remove participant: {e}"
-        )));
+        return Err(e);
     }
     deleted?;
     Ok(())

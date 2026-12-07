@@ -82,32 +82,83 @@ async fn wait_for_rows(pool: &PgPool, query: &'static str, expected: i64) {
 }
 
 #[tokio::test]
-async fn pending_create_requires_positive_evidence_before_releasing_its_callers() {
+async fn private_accept_recovers_an_unissued_create_without_reusing_its_name() {
+    use voice::rooms::{VoiceRooms, VoiceUnavailable};
+    let Some(db) = OwnedDatabase::new("voice_accept_retry", Schema::Full, 5).await else {
+        return;
+    };
+    let (endpoint, server) =
+        super::stub_voice_service(Default::default(), Default::default()).await;
+    let s = state(db.pool.clone(), format!("http://{endpoint}"));
+    let address = || Address::parse(&format!("0x00000000{}", Uuid::new_v4().simple())).unwrap();
+    let (a, b) = (address(), address());
+    let id = s
+        .voice_db
+        .seed_pending_private_call(a.as_str(), b.as_str())
+        .await
+        .unwrap();
+    let voice::db::AcceptRoom::Reserved(old) = s
+        .voice_db
+        .accept_pending_private_call_room(id, &a, &b)
+        .await
+        .unwrap()
+    else {
+        panic!("missing pending room")
+    };
+    assert!(s.voice_db.claim_room_provision(&old).await.unwrap());
+    sqlx::query("UPDATE social.voice_rooms SET retry_at=now() WHERE room_name=$1")
+        .bind(&old)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    let accept = || s.private_voice_credentials(id, b.as_str(), a.as_str());
+    assert_eq!(accept().await.unwrap().len(), 2);
+    let (current, sid) = s
+        .voice_db
+        .current_room("private", id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_ne!(old, current);
+    assert!(sid.is_some());
+    assert!(!s.voice_db.confirm_room(&old, "RM_late").await.unwrap());
+    assert!(matches!(accept().await, Err(VoiceUnavailable::NotFound)));
+
+    s.voice_db
+        .delete_private_call_if_member(Some(id), &a)
+        .await
+        .unwrap();
+    let next = s
+        .voice_db
+        .seed_pending_private_call(a.as_str(), b.as_str())
+        .await
+        .unwrap();
+    assert!(matches!(
+        s.private_voice_credentials(next, b.as_str(), a.as_str())
+            .await,
+        Err(VoiceUnavailable::Ending)
+    ));
+    server.abort();
+    db.drop().await;
+}
+
+#[tokio::test]
+async fn never_issued_room_releases_its_callers_after_inventory_confirms_absence() {
     let Some(db) = OwnedDatabase::new("voice_unknown_create", Schema::Full, 5).await else {
         return;
     };
-    let provider_room = Arc::new(Mutex::new(None::<String>));
+    let healthy = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let inventory = {
-        let provider_room = provider_room.clone();
-        move |axum::Json(body): axum::Json<serde_json::Value>| {
-            let rooms: Vec<_> = provider_room
-                .lock()
-                .unwrap()
-                .as_ref()
-                .filter(|name| body["names"][0].as_str() == Some(name.as_str()))
-                .map(|name| serde_json::json!({"name":name,"sid":"RM_observed"}))
-                .into_iter()
-                .collect();
-            async move { axum::Json(serde_json::json!({"rooms":rooms})) }
-        }
-    };
-    let delete = {
-        let provider_room = provider_room.clone();
-        move |axum::Json(body): axum::Json<serde_json::Value>| {
-            let name = provider_room.lock().unwrap().take();
-            assert!(name.is_some());
-            assert_eq!(name.as_deref(), body["room"].as_str());
-            async { axum::Json(serde_json::json!({})) }
+        let healthy = healthy.clone();
+        move || {
+            let available = healthy.load(std::sync::atomic::Ordering::SeqCst);
+            async move {
+                if available {
+                    Ok(axum::Json(serde_json::json!({"rooms":[]})))
+                } else {
+                    Err(axum::http::StatusCode::SERVICE_UNAVAILABLE)
+                }
+            }
         }
     };
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -119,7 +170,7 @@ async fn pending_create_requires_positive_evidence_before_releasing_its_callers(
         )
         .route(
             "/twirp/livekit.RoomService/DeleteRoom",
-            axum::routing::post(delete),
+            axum::routing::post(|| async { axum::http::StatusCode::NOT_FOUND }),
         );
     let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     let s = state(db.pool.clone(), endpoint);
@@ -164,15 +215,15 @@ async fn pending_create_requires_positive_evidence_before_releasing_its_callers(
             .is_some()
     );
 
-    // A provider confirmation can arrive after the initial empty inventory.
-    *provider_room.lock().unwrap() = Some(physical.clone());
+    healthy.store(true, std::sync::atomic::Ordering::SeqCst);
     sqlx::query("UPDATE social.voice_rooms SET retry_at=now() WHERE room_name=$1")
         .bind(&physical)
         .execute(&db.pool)
         .await
         .unwrap();
     voice::expire_private_voice_chats(&s).await.unwrap();
-    assert!(provider_room.lock().unwrap().is_none());
+    // A delayed successful create cannot authorize credentials for its retired name.
+    assert!(!s.voice_db.confirm_room(&physical, "RM_late").await.unwrap());
     assert!(
         s.voice_db
             .create_pending_private_call(a.as_str(), b.as_str(), 60000)

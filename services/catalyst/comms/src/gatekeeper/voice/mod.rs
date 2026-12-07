@@ -62,31 +62,39 @@ pub(super) fn require_livekit(state: &CommsState) -> Result<(), ApiError> {
 // Only the worker which reserved the create operation may dispatch it. A retry
 // observes that name, even if the first response was lost. Reissuing CreateRoom
 // could otherwise reopen a closed room after a delayed cleanup.
-async fn provision_voice_room(state: &CommsState, room: &str) -> Result<(), ApiError> {
-    if !crate::rooms::is_voice_media_room(room) {
+async fn provision_voice_room(state: &CommsState, mut room: String) -> Result<String, ApiError> {
+    if !crate::rooms::is_voice_media_room(&room) {
         return Err(super::errors::conflict("Legacy voice call is draining"));
     }
     let service = state.voice_room_service()?;
     // If the server is already down, no create could have been sent. Preserve
     // that distinction so expiry can release an unused reservation on recovery.
     let unavailable = |e| service_unavailable(format!("Voice room provisioning unavailable: {e}"));
-    let info = match service.get_room_info(room).await.map_err(unavailable)? {
+    let info = match service.get_room_info(&room).await.map_err(unavailable)? {
         Some(info) => info,
-        None if state.voice_db.claim_room_provision(room).await? => service
-            .create_or_get_room_info(room)
-            .await
-            .map_err(unavailable)?,
-        None => return Err(service_unavailable("Voice room is not ready")),
+        None => {
+            if !state.voice_db.claim_room_provision(&room).await? {
+                room = state
+                    .voice_db
+                    .replace_unissued_room(&room)
+                    .await?
+                    .ok_or_else(|| service_unavailable("Voice room is not ready"))?;
+            }
+            service
+                .create_or_get_room_info(&room)
+                .await
+                .map_err(unavailable)?
+        }
     };
     let sid = info["sid"]
         .as_str()
         .filter(|sid| !sid.is_empty())
-        .filter(|_| info["name"].as_str() == Some(room))
+        .filter(|_| info["name"].as_str() == Some(room.as_str()))
         .ok_or_else(|| service_unavailable("LiveKit returned an invalid voice room"))?;
-    if !state.voice_db.confirm_room(room, sid).await? {
+    if !state.voice_db.confirm_room(&room, sid).await? {
         return Err(super::errors::conflict("Voice call is ending"));
     }
-    Ok(())
+    Ok(room)
 }
 
 async fn current_community_room(state: &CommsState, id: CommunityId) -> Result<String, ApiError> {

@@ -161,7 +161,7 @@ pub(in crate::gatekeeper) async fn prepare_webhook_on(
         vec![target]
     };
     let mapped: Option<(String,Option<String>)> = sqlx::query_as(
-        "SELECT room_name,room_sid FROM social.voice_rooms WHERE kind=$1 AND logical_id=$2 AND retired_at IS NULL")
+        "SELECT room_name,room_sid FROM social.voice_rooms WHERE kind=$1 AND logical_id=$2 AND NOT media_closed AND retired_at IS NULL")
         .bind(if community.is_some() {"community"} else {"private"}).bind(target).fetch_optional(&mut *conn).await?;
     if let Some((name, sid)) = &mapped {
         if *name != p.room
@@ -274,7 +274,7 @@ pub(in crate::gatekeeper) async fn prepare_webhook_on(
                 ));
             }
             if old != target {
-                let previous_name: Option<String> = sqlx::query_scalar("SELECT room_name FROM social.voice_rooms WHERE kind='private' AND logical_id=$1 AND retired_at IS NULL")
+                let previous_name: Option<String> = sqlx::query_scalar("SELECT room_name FROM social.voice_rooms WHERE kind='private' AND logical_id=$1 AND NOT media_closed AND retired_at IS NULL")
                     .bind(old).fetch_optional(&mut *conn).await?;
                 deletion_rooms
                     .push(previous_name.unwrap_or_else(|| private_voice_chat_room_name(&old)));

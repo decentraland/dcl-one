@@ -233,11 +233,21 @@ async fn private_voice_chat_room_credentials(
         .into_result()?;
     let provider = state.voice_livekit()?;
     let room_name = if pending_only {
-        state
+        match state
             .voice_db
             .accept_pending_private_call_room(call_id, caller, callee)
             .await?
-            .ok_or_else(|| ApiError::not_found("Private voice chat intent not found"))?
+        {
+            db::AcceptRoom::Reserved(name) => name,
+            db::AcceptRoom::Missing => {
+                return Err(ApiError::not_found("Private voice chat intent not found"));
+            }
+            db::AcceptRoom::Ending => {
+                return Err(super::super::errors::conflict(
+                    "Private voice call is ending",
+                ));
+            }
+        }
     } else {
         match state
             .voice_db
@@ -258,7 +268,7 @@ async fn private_voice_chat_room_credentials(
             Err(db::CreatePrivateCallError::Db(e)) => return Err(e.into()),
         }
     };
-    provision_voice_room(state, &room_name).await?;
+    let room_name = provision_voice_room(state, room_name).await?;
     let mut out: BTreeMap<String, Value> = BTreeMap::new();
     for addr in user_addresses {
         let mut grants = join_grants(&room_name);
@@ -268,6 +278,9 @@ async fn private_voice_chat_room_credentials(
             addr.as_str().to_string(),
             serde_json::json!({ "connection_url": connection_url }),
         );
+    }
+    if pending_only && !state.voice_db.complete_private_accept(&room_name).await? {
+        return Err(ApiError::not_found("Private voice chat intent not found"));
     }
     Ok(out)
 }
@@ -340,7 +353,7 @@ pub async fn end_private_call(
         }
         Err(DeleteRoomError::Db(e)) => return Err(e.into()),
     };
-    super::lifecycle::finish_retired_room(state, &ended.room_name).await?;
+    super::lifecycle::finish_after_end(state, &ended.room_name).await;
     Ok(Some(ended))
 }
 
@@ -350,7 +363,6 @@ pub async fn end_private_voice_chat(
     Path(id): Path<String>,
     Json(body): Json<EndPrivateVoiceChatBody>,
 ) -> Result<Json<Value>, ApiError> {
-    state.voice_livekit()?;
     let address = body
         .address
         .as_deref()

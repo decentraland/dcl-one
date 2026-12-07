@@ -141,11 +141,9 @@ async fn voice_profile(ctx: &Context, address: &str) -> Option<serde_json::Value
 /// guest).
 async fn participation(ctx: &Context, cid: Uuid, raw: &str, me: &str) -> Result<String, Refusal> {
     gatekeeper_identifiers(raw, None, false)?;
-    let live = ctx
-        .voice()
-        .community_voice_chat_active(cid)
-        .await
-        .map_err(internal("community voice chat status"))?;
+    let admission = ctx.voice().community_voice_chat_joinable(cid).await;
+    let ending = matches!(&admission, Err(VoiceUnavailable::Ending));
+    let live = ending || admission.map_err(internal("community voice chat status"))?;
     let gate = ctx.db().community_voice_gate(cid, me, me).await?;
     let Some(community) = gate.community.as_ref().filter(|_| live) else {
         return Err(room_not_found(raw));
@@ -159,6 +157,9 @@ async fn participation(ctx: &Context, cid: Uuid, raw: &str, me: &str) -> Result<
         != CommunityStanding::NotAMember;
     if community.private && !member {
         return Err(not_a_member(me, raw));
+    }
+    if ending {
+        return Err(Refusal::Conflict(VoiceUnavailable::Ending.to_string()));
     }
     Ok(gate
         .a
@@ -614,13 +615,12 @@ macro_rules! respond {
     (@conflict start_community_voice_chat_response, $c:ident, $internal:ident) => {
         start_community_voice_chat_response::Response::ConflictingError($c)
     };
-    (@conflict end_community_voice_chat_response, $c:ident, $internal:ident) => {
+    (@conflict join_community_voice_chat_response, $c:ident, $internal:ident) => {
+        join_community_voice_chat_response::Response::ConflictingError($c)
+    };
+    (@conflict $module:ident, $c:ident, $internal:ident) => {
         $internal($c.message)
     };
-    (@conflict $module:ident, $c:ident, $internal:ident) => {{
-        let _ = $c;
-        $internal(None)
-    }};
 }
 
 impl SocialServiceImpl {

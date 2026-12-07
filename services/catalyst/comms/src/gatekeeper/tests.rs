@@ -16,6 +16,7 @@ use tower::ServiceExt;
 use uuid::Uuid;
 
 use crate::access::LandOperators;
+use crate::db::scratch::{OwnedDatabase, Schema};
 use crate::http::Outbound;
 use crate::interfaces::test_support::{StubPolicy, StubScenes};
 use crate::{Address, CommunityId, PermissionDecision};
@@ -188,15 +189,33 @@ async fn voice_webhook_binds_signature_and_physical_room_to_its_provider() {
 }
 
 async fn webhook_voice_settings() -> (Settings, tokio::task::JoinHandle<()>) {
-    let fixture = axum::Router::new().route(
-        "/twirp/livekit.RoomService/DeleteRoom",
-        axum::routing::post(|| async { Json(serde_json::json!({})) }),
-    );
+    let fixture = axum::Router::new()
+        .route(
+            "/twirp/livekit.RoomService/DeleteRoom",
+            axum::routing::post(|| async { Json(serde_json::json!({})) }),
+        )
+        .route(
+            "/twirp/livekit.RoomService/ListRooms",
+            axum::routing::post(|| async { Json(serde_json::json!({"rooms":[]})) }),
+        );
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let mut settings = Settings::for_tests();
-    settings.livekit.api_url = format!("http://{}", listener.local_addr().unwrap());
+    settings.voice_livekit = Some(voice_provider_at(format!(
+        "http://{}",
+        listener.local_addr().unwrap()
+    )));
     let task = tokio::spawn(async move { axum::serve(listener, fixture).await.unwrap() });
     (settings, task)
+}
+
+fn voice_provider_at(api_url: String) -> super::LiveKit {
+    super::LiveKit {
+        api_key: "voice-admission".into(),
+        api_secret: "test-voice-secret".into(),
+        client_url: "wss://voice.example.test".into(),
+        api_url,
+        configured: true,
+    }
 }
 
 /// One room for an admission test; the ordinary media endpoint remains unreachable.
@@ -226,13 +245,10 @@ async fn provisioned_voice_settings() -> Settings {
         );
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let mut settings = Settings::for_tests();
-    settings.voice_livekit = Some(super::LiveKit {
-        api_key: "voice-admission".into(),
-        api_secret: "test-voice-secret".into(),
-        api_url: format!("http://{}", listener.local_addr().unwrap()),
-        client_url: "wss://voice.example.test".into(),
-        configured: true,
-    });
+    settings.voice_livekit = Some(voice_provider_at(format!(
+        "http://{}",
+        listener.local_addr().unwrap()
+    )));
     tokio::spawn(async move { axum::serve(listener, fixture).await.unwrap() });
     settings
 }
@@ -657,7 +673,11 @@ async fn unconfigured_service_token_refuses_the_bearer_gated_routes_with_503() {
 
 #[tokio::test]
 async fn configured_service_token_still_gates_on_the_bearer() {
-    let app = router_with(Some("gatekeeper-service-token"));
+    let app = super::router(lazy_state(Settings {
+        gatekeeper_auth_token: Some("gatekeeper-service-token".into()),
+        voice_livekit: Some(voice_provider_at("http://127.0.0.1:1".into())),
+        ..Settings::for_tests()
+    }));
     let body = || serde_json::json!({ "community_id": "", "user_address": "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" });
     assert_eq!(
         post_json(&app, "/community-voice-chat", None, body()).await,
@@ -2766,7 +2786,10 @@ async fn the_scene_adapter_records_the_connection_only_while_social_writes_go_th
 
 #[tokio::test]
 async fn private_media_is_retained_until_join_and_follows_the_webhook_lifecycle() {
-    let Some(pool) = scratch().await else { return };
+    let Some(db) = OwnedDatabase::new("private_voice_expiry", Schema::Full, 8).await else {
+        return;
+    };
+    let pool = &db.pool;
     let (settings, media) = webhook_voice_settings().await;
     let state = state_with(pool.clone(), settings);
     let (a, b, c) = (wallet(), wallet(), wallet());
@@ -2812,6 +2835,15 @@ async fn private_media_is_retained_until_join_and_follows_the_webhook_lifecycle(
     );
     assert_eq!(state.voice_db.active_call_of(&a).await.unwrap(), Some(call));
     assert_eq!(state.voice_db.active_call_of(&b).await.unwrap(), Some(call));
+    for (id, sid) in [(call, "RM_first"), (second, "RM_second")] {
+        let (room, _) = state
+            .voice_db
+            .current_room("private", id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(state.voice_db.confirm_room(&room, sid).await.unwrap());
+    }
     voice::handle_private_participant_joined(&state, a.as_str(), second)
         .await
         .unwrap();
@@ -2866,6 +2898,11 @@ async fn private_media_is_retained_until_join_and_follows_the_webhook_lifecycle(
         Err(super::voice::db::DeleteRoomError::RoomDoesNotExist)
     ));
     let third = Uuid::new_v4();
+    assert!(matches!(
+        state.voice_db.create_private_call(third, &a, &b).await,
+        Err(super::voice::db::CreatePrivateCallError::Ending)
+    ));
+    voice::expire_private_voice_chats(&state).await.unwrap();
     state
         .voice_db
         .create_private_call(third, &a, &b)
@@ -2887,11 +2924,15 @@ async fn private_media_is_retained_until_join_and_follows_the_webhook_lifecycle(
         404
     );
     media.abort();
+    db.drop().await;
 }
 
 #[tokio::test]
 async fn a_community_room_lives_while_a_moderator_is_present_and_sweeps_otherwise() {
-    let Some(pool) = scratch().await else { return };
+    let Some(db) = OwnedDatabase::new("community_voice_expiry", Schema::Full, 8).await else {
+        return;
+    };
+    let pool = db.pool.clone();
     let directory = Arc::new(crate::interfaces::test_support::StubDirectory::default());
     let (settings, media) = webhook_voice_settings().await;
     let mut state = comms_state(pool.clone(), settings);
@@ -3038,6 +3079,7 @@ async fn a_community_room_lives_while_a_moderator_is_present_and_sweeps_otherwis
     assert!(!status.active);
     voice::expire_voice_chats(&state).await.unwrap();
     media.abort();
+    db.drop().await;
 }
 
 /// What the worlds access log is in `serve`: records every event the
@@ -4788,7 +4830,81 @@ async fn webhook_required_room_delete_retries_after_failure() {
 }
 
 #[tokio::test]
-async fn webhook_community_notification_failure_keeps_rows_for_complete_retry() {
+async fn voice_room_finished_keeps_community_accounting_for_retry() {
+    let Some(db) = OwnedDatabase::new("voice_webhook_ranking", Schema::Full, 8).await else {
+        return;
+    };
+    let pool = db.pool.clone();
+    let directory = Arc::new(crate::interfaces::test_support::StubDirectory::default());
+    directory
+        .fail_community_notifications
+        .store(1, std::sync::atomic::Ordering::SeqCst);
+    let (settings, media) = webhook_voice_settings().await;
+    let signer = settings.voice_livekit.clone().unwrap();
+    let mut state = comms_state(pool.clone(), settings);
+    state.social = directory.clone();
+    let state = Arc::new(state);
+    let community = seed_community(&pool).await;
+    let name = state
+        .voice_db
+        .join_user_to_community_room_name(community, &wallet(), true, true)
+        .await
+        .unwrap();
+    let ended = serde_json::to_vec(&serde_json::json!({
+        "id":"voice-room-finished", "event":"room_finished", "createdAt":1718900000,
+        "room":{"name":name,"sid":"RM_finished"}
+    }))
+    .unwrap();
+    let signature =
+        super::webhook::test_support::webhook_jwt(&ended, &signer.api_key, &signer.api_secret);
+    let app = super::router(state.clone());
+    let deliver = || {
+        app.clone().oneshot(
+            Request::post("/voice-livekit-webhook")
+                .header("content-type", "application/webhook+json")
+                .header("authorization", &signature)
+                .body(Body::from(ended.clone()))
+                .unwrap(),
+        )
+    };
+    assert_eq!(deliver().await.unwrap().status(), StatusCode::OK);
+    assert!(
+        state
+            .voice_db
+            .community_users_in_room(community)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    voice::expire_community_voice_chats(&state).await.unwrap();
+    let (incarnation, count, media_closed, accounted): (Uuid,i64,bool,bool) = sqlx::query_as(
+        "SELECT incarnation,participant_count,media_closed,accounted FROM social.voice_rooms WHERE room_name=$1",
+    ).bind(&name).fetch_one(&pool).await.unwrap();
+    assert_eq!((count, media_closed, accounted), (1, true, false));
+    assert!(directory.community_events.lock().is_empty());
+    sqlx::query("UPDATE social.voice_rooms SET retry_at=now() WHERE incarnation=$1")
+        .bind(incarnation)
+        .execute(&pool)
+        .await
+        .unwrap();
+    voice::expire_community_voice_chats(&state).await.unwrap();
+    assert_eq!(deliver().await.unwrap().status(), StatusCode::OK);
+    voice::expire_community_voice_chats(&state).await.unwrap();
+    {
+        let events = directory.community_events.lock();
+        assert_eq!(events.len(), 1);
+        assert_eq!(
+            events[0]["key"],
+            format!("community-streaming-ended-{incarnation}")
+        );
+        assert_eq!(events[0]["metadata"]["totalParticipants"], 1);
+    }
+    media.abort();
+    db.drop().await;
+}
+
+#[tokio::test]
+async fn legacy_webhook_community_notification_failure_keeps_rows_for_complete_retry() {
     use super::webhook::test_support::webhook_jwt;
     let Some(pool) = scratch().await else { return };
     let directory = Arc::new(crate::interfaces::test_support::StubDirectory::default());
@@ -4805,11 +4921,9 @@ async fn webhook_community_notification_failure_keeps_rows_for_complete_retry() 
     let state = Arc::new(state);
     let community = seed_community(&pool).await;
     let moderator = wallet();
-    state
-        .voice_db
-        .join_user_to_community_room(community, &moderator, true)
-        .await
-        .unwrap();
+    // A grant issued before room incarnation tracking has only a presence row.
+    sqlx::query("INSERT INTO social.community_voice_chat_users(community_id,address,is_moderator,status) VALUES($1,$2,true,'not_connected')")
+        .bind(community).bind(&moderator).execute(&pool).await.unwrap();
     let body = serde_json::to_vec(&serde_json::json!({"id": "community-end-retry", "createdAt": 1718900000,
         "event": "participant_left", "room": {"name": crate::rooms::community_voice_chat_room_name(&community)},
         "participant": {"identity": moderator.as_str(), "sid": "PA_end", "disconnectReason": "ROOM_DELETED"}})).unwrap();
@@ -5322,7 +5436,10 @@ async fn kick_with_removal_status(
     );
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let mut settings = Settings::for_tests();
-    settings.livekit.api_url = format!("http://{}", listener.local_addr().unwrap());
+    settings.voice_livekit = Some(voice_provider_at(format!(
+        "http://{}",
+        listener.local_addr().unwrap()
+    )));
     let server = tokio::spawn(async move { axum::serve(listener, fixture).await.unwrap() });
     let state = state_with(pool.clone(), settings);
     let community = seed_community(&pool).await;
@@ -5397,7 +5514,10 @@ async fn community_rpc_kick_reports_failed_livekit_removal() {
         );
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let mut settings = Settings::for_tests();
-    settings.livekit.api_url = format!("http://{}", listener.local_addr().unwrap());
+    settings.voice_livekit = Some(voice_provider_at(format!(
+        "http://{}",
+        listener.local_addr().unwrap()
+    )));
     let server = tokio::spawn(async move { axum::serve(listener, fixture).await.unwrap() });
     let state = comms_state(pool.clone(), settings);
     let community = seed_community(&pool).await;

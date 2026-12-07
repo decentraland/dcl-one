@@ -181,6 +181,13 @@ impl From<sqlx::Error> for CreatePrivateCallError {
 }
 
 #[derive(Debug)]
+pub enum AcceptRoom {
+    Reserved(String),
+    Missing,
+    Ending,
+}
+
+#[derive(Debug)]
 pub enum CommunityJoinError {
     Ending,
     RoomNotFound,
@@ -436,10 +443,19 @@ impl VoiceDb {
         caller: &Address,
         callee: &Address,
     ) -> Result<bool, sqlx::Error> {
-        Ok(self
+        match self
             .accept_pending_private_call_room(call_id, caller, callee)
             .await?
-            .is_some())
+        {
+            AcceptRoom::Reserved(name) => self.complete_private_accept(&name).await,
+            AcceptRoom::Missing | AcceptRoom::Ending => Ok(false),
+        }
+    }
+
+    pub(super) async fn complete_private_accept(&self, name: &str) -> sqlx::Result<bool> {
+        Ok(sqlx::query("UPDATE social.voice_rooms SET private_accept_pending=false
+            WHERE room_name=$1 AND private_accept_pending AND retired_at IS NULL AND NOT media_closed")
+            .bind(name).execute(&self.pool).await?.rows_affected() == 1)
     }
 
     pub async fn accept_pending_private_call_room(
@@ -447,7 +463,7 @@ impl VoiceDb {
         call_id: Uuid,
         caller: &Address,
         callee: &Address,
-    ) -> Result<Option<String>, sqlx::Error> {
+    ) -> Result<AcceptRoom, sqlx::Error> {
         let mut txn = self.pool.begin().await?;
         let pending: Option<(String, String)> = sqlx::query_as(
             "SELECT caller_address, callee_address FROM social.private_voice_chats WHERE id=$1 FOR UPDATE"
@@ -456,7 +472,7 @@ impl VoiceDb {
             .as_ref()
             .is_none_or(|(a, b)| a != caller.as_str() || b != callee.as_str())
         {
-            return Ok(None);
+            return Ok(AcceptRoom::Missing);
         }
         let accepted: bool = sqlx::query_scalar(
             "SELECT EXISTS(SELECT 1 FROM social.private_voice_chat_participants WHERE call_id=$1)",
@@ -464,17 +480,24 @@ impl VoiceDb {
         .bind(call_id)
         .fetch_one(&mut *txn)
         .await?;
-        if accepted {
-            return Ok(None);
-        }
         let mut parties = vec![caller.as_str().to_owned(), callee.as_str().to_owned()];
         parties.sort();
         if media::parties_ending(&mut txn, &parties).await? {
-            return Ok(None);
+            return Ok(AcceptRoom::Ending);
+        }
+        if accepted {
+            let reserved = sqlx::query_scalar("SELECT room_name FROM social.voice_rooms WHERE kind='private'
+                AND logical_id=$1 AND NOT media_closed AND retired_at IS NULL AND private_accept_pending")
+                .bind(call_id).fetch_optional(&mut *txn).await?;
+            return Ok(reserved.map_or(AcceptRoom::Missing, AcceptRoom::Reserved));
         }
         let Some(room) = media::reserve_on(&mut txn, "private", call_id, &parties).await? else {
-            return Ok(None);
+            return Ok(AcceptRoom::Ending);
         };
+        sqlx::query("UPDATE social.voice_rooms SET private_accept_pending=true WHERE room_name=$1")
+            .bind(&room)
+            .execute(&mut *txn)
+            .await?;
         let now = now_utc();
         sqlx::query(
             "INSERT INTO social.private_voice_chat_participants (call_id, address, status, joined_at, status_updated_at) \
@@ -482,7 +505,7 @@ impl VoiceDb {
         ).bind(call_id).bind(vec![caller.as_str(), callee.as_str()]).bind(now)
             .execute(&mut *txn).await?;
         txn.commit().await?;
-        Ok(Some(room))
+        Ok(AcceptRoom::Reserved(room))
     }
 
     /// Opens (or re-opens) this media call with both participants atomically.
@@ -1033,7 +1056,7 @@ impl VoiceDb {
         );
         let mut tx = self.pool.begin().await?;
         let scan = format!(
-            "SELECT c.id FROM social.communities c JOIN social.voice_rooms v ON v.logical_id=c.id AND v.kind='community' AND v.retired_at IS NULL WHERE {expired} ORDER BY c.id LIMIT $4 FOR UPDATE OF c SKIP LOCKED"
+            "SELECT c.id FROM social.communities c JOIN social.voice_rooms v ON v.logical_id=c.id AND v.kind='community' AND NOT v.media_closed AND v.retired_at IS NULL WHERE {expired} ORDER BY c.id LIMIT $4 FOR UPDATE OF c SKIP LOCKED"
         );
         let ids: Vec<CommunityId> = sqlx::query_scalar(sqlx::AssertSqlSafe(scan))
             .bind(c.interrupted)

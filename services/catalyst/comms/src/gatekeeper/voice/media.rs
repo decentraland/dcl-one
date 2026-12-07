@@ -7,13 +7,33 @@ impl VoiceDb {
         kind: &str,
         id: Uuid,
     ) -> sqlx::Result<Option<(String, Option<String>)>> {
-        sqlx::query_as("SELECT room_name, room_sid FROM social.voice_rooms WHERE kind=$1 AND logical_id=$2 AND retired_at IS NULL")
+        sqlx::query_as("SELECT room_name, room_sid FROM social.voice_rooms WHERE kind=$1 AND logical_id=$2 AND NOT media_closed AND retired_at IS NULL")
             .bind(kind).bind(id).fetch_optional(&self.pool).await
     }
 
     pub async fn claim_room_provision(&self, name: &str) -> sqlx::Result<bool> {
-        Ok(sqlx::query("UPDATE social.voice_rooms SET provision_started=true WHERE room_name=$1 AND retired_at IS NULL AND room_sid IS NULL AND NOT provision_started")
+        Ok(sqlx::query("UPDATE social.voice_rooms SET provision_started=true,retry_at=now()+interval '10 seconds' WHERE room_name=$1 AND retired_at IS NULL AND room_sid IS NULL AND NOT provision_started")
             .bind(name).execute(&self.pool).await?.rows_affected() == 1)
+    }
+
+    /// Inventory confirmed absence. An unacknowledged create may still arrive,
+    /// so abandon its name before dispatching another. SID confirmation and
+    /// this update serialize on the same row, before any token can be minted.
+    pub(in crate::gatekeeper::voice) async fn replace_unissued_room(
+        &self,
+        name: &str,
+    ) -> sqlx::Result<Option<String>> {
+        sqlx::query_scalar(
+            "UPDATE social.voice_rooms SET incarnation=$2,
+            room_name='voice-chat-' || kind || '-' || logical_id::text || '.' || $2::uuid::text,
+            retry_at=now()+interval '10 seconds'
+            WHERE room_name=$1 AND NOT media_closed AND retired_at IS NULL AND provision_started
+            AND room_sid IS NULL AND retry_at<=now() RETURNING room_name",
+        )
+        .bind(name)
+        .bind(Uuid::new_v4())
+        .fetch_optional(&self.pool)
+        .await
     }
 
     pub async fn confirm_room(&self, name: &str, sid: &str) -> sqlx::Result<bool> {
@@ -57,7 +77,7 @@ pub(in crate::gatekeeper) async fn retire_on(
     count: i64,
     at: NaiveDateTime,
 ) -> sqlx::Result<()> {
-    sqlx::query("UPDATE social.voice_rooms SET retired_at=$3,participant_count=$4,accounted=(kind='private' OR $4=0),retry_at=now() WHERE kind=$1 AND logical_id=$2 AND retired_at IS NULL")
+    sqlx::query("UPDATE social.voice_rooms SET retired_at=$3,participant_count=$4,accounted=(kind='private' OR $4=0),retry_at=now() WHERE kind=$1 AND logical_id=$2 AND NOT media_closed AND retired_at IS NULL")
         .bind(kind).bind(id).bind(at).bind(count).execute(conn).await?;
     Ok(())
 }

@@ -137,6 +137,14 @@ pub trait VoiceRooms: Send + Sync {
         community_id: Uuid,
     ) -> Result<bool, VoiceUnavailable>;
 
+    /// Admission distinguishes a retired room awaiting closure from one that is absent.
+    async fn community_voice_chat_joinable(
+        &self,
+        community_id: Uuid,
+    ) -> Result<bool, VoiceUnavailable> {
+        self.community_voice_chat_active(community_id).await
+    }
+
     async fn end_community_voice_chat(
         &self,
         community_id: Uuid,
@@ -456,12 +464,24 @@ impl VoiceRooms for CommsState {
         Ok(active)
     }
 
+    async fn community_voice_chat_joinable(
+        &self,
+        community_id: Uuid,
+    ) -> Result<bool, VoiceUnavailable> {
+        let active = self.community_voice_chat_active(community_id).await?;
+        if !active && sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM social.voice_rooms WHERE kind='community' AND logical_id=$1 AND NOT media_closed AND retired_at IS NOT NULL)",
+        ).bind(community_id).fetch_one(&self.pool).await? {
+            return Err(VoiceUnavailable::Ending);
+        }
+        Ok(active)
+    }
+
     async fn end_community_voice_chat(
         &self,
         community_id: Uuid,
         _address: &str,
     ) -> Result<(), VoiceUnavailable> {
-        self.voice_livekit().map_err(unavailable)?;
         destroy_community_voice_chat(
             self,
             CommunityId::from_uuid(community_id),
@@ -533,7 +553,6 @@ impl VoiceRooms for CommsState {
         community_id: Uuid,
         address_raw: &str,
     ) -> Result<(), VoiceUnavailable> {
-        self.voice_livekit().map_err(unavailable)?;
         // Probed first, answered last: a presence row LiveKit no longer holds
         // a participant for is still removed.
         let id = CommunityId::from_uuid(community_id);
