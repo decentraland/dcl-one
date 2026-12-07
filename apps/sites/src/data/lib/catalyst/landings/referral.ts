@@ -8,7 +8,6 @@ const AvatarSchema = z.object({
   userId: z.string().optional(),
   name: z.string().optional(),
   ethAddress: z.string().optional(),
-  hasClaimedName: z.boolean().optional(),
   avatar: z.object({ snapshots: z.object({ face256: z.string().nullish() }).nullish() }).nullish(),
 });
 
@@ -21,7 +20,6 @@ export type ReferrerVM = {
   /** The inviter's display name, as decentraland.org shows it: the profile's first avatar name, trimmed. */
   name: string | null;
   address: string | null;
-  hasClaimedName: boolean;
   resolved: boolean;
   /** The avatar's 256px face snapshot as the profile names it; the invite's card resolves it through `faceUrl`. */
   face256: string | null;
@@ -34,14 +32,13 @@ function toReferrerVM(profile: ProfileLambda, address: string): ReferrerVM {
   return {
     name,
     address,
-    hasClaimedName: Boolean(a?.hasClaimedName && name),
     resolved: Boolean(a),
     face256: face || null,
   };
 }
 
 export function referrerFromAddress(address: string | null): ReferrerVM {
-  return { name: null, address, hasClaimedName: false, resolved: false, face256: null };
+  return { name: null, address, resolved: false, face256: null };
 }
 
 /** The wallet an invite names: the address itself, or the owner of the NAME. None when the NAME has no owner; a lookup that fails throws. */
