@@ -12148,6 +12148,8 @@ Where the Account listing guards are installed, the reset also needs Account cap
 
 The fold analyzes `land_authz.authz_event` only when it rebuilds, with `folded_block` NULL: the first fold, a replay, a reorg rewind or a rights reset. A rebuild follows a bulk insert, and without statistics its legs nest loops over a mis-sized key set.
 
+Until a rebuild is published, `folded_block` stays NULL, so each pass rebuilds and analyzes the whole log again. A pass does not publish while `LAND_AUTHZ_STOP_BLOCK` holds the index short of the confirmed head, when the head moves more than `HEAD_LAG_BLOCKS` during the pass, or before a full replay is recorded. A network held or lagging before its rebuild is published therefore shows the ANALYZE once per pass in `pg_stat_statements`: the old per-pass cost, limited to those states. Once published, a held or lagging pass keeps the previous `folded_block` and folds without it, so a published network shows none.
+
 An incremental fold reads its keys by index at any statistics age, so it leaves the statistics to autovacuum. Incremental folds no longer refresh them, and autoanalyze seldom reaches its threshold on this slowly growing log, so if a sample turns out bad for a reader, the remedy is a manual `ANALYZE land_authz.authz_event`.
 
 Every statement in the fold's transaction is planned for its own bound (`plan_cache_mode = force_custom_plan`). A generic plan cannot see `since` and scans the log. See [LAND fold statistics](METRICS.md#land-fold-statistics-2026-12-07).
