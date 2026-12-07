@@ -168,7 +168,6 @@ root = [
   "camera_reel.withheld_blobs",
   "content.denylist",
   "content.deployments",
-  "content.failed_deployments",
   "content.local_entities",
   "content.server_sync_cursors",
   "content.snapshots",
@@ -245,5 +244,4 @@ worlds = [
   "social.community_members",
   "social.scene_admins",
   "social.scene_bans",
-  "social.world_access_rechecks",
 ]
