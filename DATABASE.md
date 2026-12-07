@@ -11779,6 +11779,30 @@ forms row for row and
 `an_owners_listings_gate_each_candidate_lookup_in_both_plans` checks the
 custom and generic plans.
 
+An owner's page sorted by mint (the default), by name or by latest sale,
+with no order read (My Items "All"), reads the owner's tokens first: each
+`shop.nft` leg (the collections of both networks, NAMEs) repeats the owner
+filter inside the leg behind `OFFSET 0`. Without it a plan can walk
+`nft_mint_order_idx`, or the name order, across a network's tokens and
+filter them by owner, which costs whatever the age of the owner's tokens is:
+on the development deployment's data, 5 to more than 20 s (the 10 s bound
+answered 503) for owners of 2,000 to 95,000 tokens, while the largest
+owner's took 0.25 s. The LAND leg is read as before: a lessor's page also
+reads there the parcels the rentals venue holds for it, which the owner
+filter would drop. The page statement is unnamed, so each request is
+planned for its owner: a generic plan takes any owner for about a hundred
+tokens and probes each token's item, latest sale and order in turn (1.9 to
+4.5 s for owners of 95,000 to 144,000 tokens). Planning takes about 6 ms.
+With it, the pages of owners of 400 to 144,000 tokens took
+11 to 700 ms warm, with identical rows; the totals are unchanged. Measured
+in [METRICS.md](METRICS.md#my-items-all-2026-12-07).
+`an_owners_page_by_mint_or_name_reads_the_owners_tokens_first` checks which
+reads take it and that the LAND leg never does,
+`an_owners_tokens_first_page_reads_the_same_rows` compares both forms row for
+row (a lessor's page, parcels, an estate, wearables, emotes and NAMEs) and
+that the page is never prepared, and
+`an_owners_tokens_first_page_never_walks_the_mint_order` checks the plan.
+
 The earlier seed (3.0M Polygon tokens, 3,500 legacy orders, no v3 listing)
 gave, before and after the per-source windows: newest wearables 1,605 ms to
 15 ms, newest with no category 5,138 ms to 282 ms. `sold_at` of the LAND
