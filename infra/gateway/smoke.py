@@ -148,6 +148,18 @@ def check_socket_affinity(host):
                                     ("/v1/stream", "rpc-social-service-ea.example.test")]
                 for _ in range(4)}
     assert len(replicas) == 1 and None not in replicas, replicas
+    # The primary's routes reach the one process GATEWAY_PRIMARY_UPSTREAMS names, while
+    # another path's sockets alternate between the two replicas.
+    pinned = {websocket(host, path, vhost)
+              for path, vhost in [("/ws", "example.test"),
+                                  ("/archipelago-ea-ws-connector/ws", "example.test"),
+                                  ("/archipelago-ea-stats/ws", "example.test"),
+                                  ("/ws", "archipelago-ea-ws-connector.example.test"),
+                                  ("/cast-presenter-service/rooms", "example.test")]
+              for _ in range(4)}
+    assert len(pinned) == 1 and None not in pinned, pinned
+    spread = {websocket(host, "/comms-gatekeeper/ws") for _ in range(8)}
+    assert len(spread) == 2, spread
 
 
 def wait_ready(host, path="/_gateway/healthz"):
@@ -464,7 +476,8 @@ def smoke(args):
                        "-v", f"{source}:/test:ro", "--entrypoint", "python3", image, "/test/smoke.py", "--serve")
             fixture_ip = json.loads(docker("inspect", fixture).stdout)[0]["NetworkSettings"]["Networks"][network]["IPAddress"]
             cases = [
-                ("public", {"GATEWAY_APIS_UPSTREAMS": replica_dns + ":8081"}),
+                ("public", {"GATEWAY_APIS_UPSTREAMS": replica_dns + ":8081",
+                            "GATEWAY_PRIMARY_UPSTREAMS": token + "-second-api:8081"}),
                 ("admitted", {"GATEWAY_ADMIN_CIDRS": fixture_ip + "/32"}),
                 ("untrusted", {"GATEWAY_ADMIN_CIDRS": "198.51.100.7/32"}),
                 ("trusted", {"GATEWAY_ADMIN_CIDRS": "198.51.100.7/32",
