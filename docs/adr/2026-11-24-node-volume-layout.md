@@ -15,8 +15,8 @@ separately and needs its replay history when its pod is replaced.
 
 This revision replaces the shared `STORAGE_ROOT_FOLDER` root and the
 per-replica `NODE_LOCAL_DIR` root proposed in #3507. Upload spools move to
-pod-local scratch. Asset bundles and imposter archives move to shared mounts
-that their producers publish to, so no pod lands in or evicts from them. The
+pod-local scratch. Asset bundles and imposter archives move to shared mounts.
+Pods publish whole files to them and never evict from them. The
 current keyed caches do not support a root shared between processes. They
 keep that limit for any pod-local cache.
 [API image](../../infra/containers/images.nix) · [Deployment and mount layout](https://github.com/decentraland/dcl-one-infra/blob/118d8a9b61e2a0c829d1479ff3f89dc9fbae7030/README.md#L790-L800)
@@ -62,7 +62,7 @@ finds the file, who may read it, and what must survive a pod replacement.
 | Peer snapshot download in progress | Staging file in the shared content shard | `/local/scratch/peer-snapshots` | The sync worker verifies and processes this input locally. A failed download can restart from the peer. |
 | Avatar render work | `PROFILE_IMAGES_RENDER_WORKDIR`, defaulting under `PROFILE_IMAGES_CACHE_DIR` | `/local/scratch/avatar-renders` | The renderer owns its intermediate files. Only the finished image referenced by the profile needs shared storage. |
 | Imposter quarantine: failing tiles, the operator's bad-archive list and the archives set aside | `quarantine.json`, `readthrough-quarantine.txt` (`BVIMPOSTERS_QUARANTINE_LIST`) and `quarantined/` under `BVIMPOSTERS_STORE_ROOT` | `/local/scratch/imposter-bakes/quarantine`, which the scratch sweep leaves to the baker | Dropping cached archives or sweeping abandoned bakes must not discard the quarantine. A replacement pod starts with an empty one. |
-| Imposter bake work, markers and locks | Under `BVIMPOSTERS_STORE_ROOT/bake` | `/local/scratch/imposter-bakes`, retaining the baker's local ownership and recovery rules | A local worker owns the in-flight render and locks. The worker publishes a completed archive to shared content. |
+| Imposter bake work, markers and locks | Under `BVIMPOSTERS_STORE_ROOT/bake` | `/local/scratch/imposter-bakes`, retaining the baker's local ownership and recovery rules | A local worker owns the in-flight render and locks. The worker publishes a completed archive to `/shared/imposters`. |
 | Pulse handshake replay journal, lock and compaction files | `PULSE_REPLAY_STATE_PATH`, currently `/tmp/pulse-replay.tsv` in Kubernetes | `/local/state/pulse-replay/journal.tsv` and its siblings on a retained single-writer EBS claim | Admission after restart depends on earlier handshakes. One fenced writer must recover the same journal and its time floor. |
 
 World permissions, player storage, catalog records and upload receipts stay in
