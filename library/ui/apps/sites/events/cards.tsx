@@ -7,7 +7,6 @@ import {
 } from '../../../components/EventCard/EventCard'
 import { Tooltip } from '../../../components/Tooltip/Tooltip'
 import { JumpInCTA } from '../../../components/JumpInCTA/JumpInCTA'
-import { PlaceCard } from '../../../components/PlaceCard/PlaceCard'
 import {
   GeneralAddToCalendar,
   GeneralReminderOff,
@@ -37,41 +36,6 @@ export function hostOf(creator: EventCardCreator): PublicCreator {
 }
 
 const creatorOf = (creator: EventCardCreator | undefined) => (creator ? hostOf(creator) : undefined)
-
-/** Live Now's place when no event qualifies, as the public PlaceCard's Live Now variant without the LIVE badge. */
-function LiveNowPlaceCard({
-  title,
-  image,
-  href,
-  onOpen,
-  users,
-  usersLabel,
-  creator,
-  jumpIn,
-  priority = false
-}: LivePlaceCardProps & { priority?: boolean }) {
-  const { text } = useEventsCopy()
-  return (
-    <PlaceCard
-      variant="live"
-      title={title}
-      href={href}
-      onOpen={onOpen}
-      image={image ?? undefined}
-      priority={priority}
-      // A missing count is unknown and shows none; a known zero shows 0.
-      players={users ?? 0}
-      showPlayers={users !== undefined}
-      playersLabel={usersLabel}
-      live={false}
-      creator={creatorOf(creator)}
-      jumpHref={jumpIn?.href}
-      jumpLabel={text('Jump In')}
-      byLabel={text('By')}
-      onJumpIn={jumpIn?.onJumpIn}
-    />
-  )
-}
 
 type ActionProps = { title: string; remind?: RemindControl; calendarHref?: string }
 
@@ -304,6 +268,39 @@ function DayCard({
           calendarHref={calendarHref}
           copyFeedback={copyFeedback}
         />
+      }
+      announcement={copyFeedback.status}
+    />
+  )
+}
+
+/**
+ * Live Now's place when no event qualifies (Genesis Plaza): the large card's default (not live) state,
+ * so it shares the event cards' frame, with the live action set (Jump In and Copy link) and no count.
+ */
+function LiveNowPlaceCard({
+  title,
+  image,
+  href,
+  onOpen,
+  creator,
+  jumpIn,
+  priority = false
+}: LivePlaceCardProps & { priority?: boolean }) {
+  const { text } = useEventsCopy()
+  const copyFeedback = useCopyLink(href)
+  return (
+    <EventCard
+      variant="day"
+      title={title}
+      href={href}
+      onOpen={onOpen}
+      image={image}
+      priority={priority}
+      creator={creatorOf(creator)}
+      byLabel={text('By')}
+      actions={
+        <EventActions size="day" title={title} live jumpIn={jumpIn} copyFeedback={copyFeedback} />
       }
       announcement={copyFeedback.status}
     />

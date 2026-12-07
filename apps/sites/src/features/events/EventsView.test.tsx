@@ -133,9 +133,9 @@ describe("EventsView", () => {
     it("should show Genesis Plaza alone in Live Now even with the minimum set to zero", async () => {
       setup("/events?minUsers=0");
       const section = await screen.findByRole("region", { name: "Live Now" });
-      expect(within(section).queryAllByRole("article")).toHaveLength(0);
+      expect(within(section).getAllByRole("article")).toHaveLength(1);
       expect(within(section).getByRole("link", { name: "Genesis Plaza" }).getAttribute("href")).toBe("/events?minUsers=0&position=0%2C0");
-      expect(within(section).getByText("Decentraland Foundation")).toBeTruthy();
+      expect(within(section).getByText(/Decentraland Foundation/)).toBeTruthy();
     });
 
     it("should show the fallback without the LIVE badge or a player count", async () => {
@@ -149,7 +149,7 @@ describe("EventsView", () => {
     it("should let the visitor jump in to Genesis Plaza at 0,0", async () => {
       setup("/events");
       const section = await screen.findByRole("region", { name: "Live Now" });
-      expect(within(section).getByRole("link", { name: /Jump In/ }).getAttribute("href")).toMatch(/\/play\/\?position=0%2C0$/);
+      expect(within(section).getByRole("link", { name: "Jump in: Genesis Plaza" }).getAttribute("href")).toMatch(/\/play\/\?position=0%2C0$/);
     });
 
     it("should count nothing live although Genesis Plaza opens the rail", async () => {
@@ -235,7 +235,7 @@ describe("EventsView", () => {
       setup("/events?minUsers=10");
       const section = await screen.findByRole("region", { name: "Live Now" });
       expect(within(section).getByRole("link", { name: "Genesis Plaza" })).toBeTruthy();
-      expect(within(section).queryAllByRole("article")).toHaveLength(0);
+      expect(within(section).getAllByRole("article")).toHaveLength(1);
       expect(within(section).queryByRole("link", { name: "Busy Party" })).toBeNull();
       await waitFor(() =>
         expect(vi.mocked(track)).toHaveBeenCalledWith("lp_whatson_viewed", expect.objectContaining({ live_count: 0 }), expect.anything()),

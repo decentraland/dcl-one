@@ -106,5 +106,18 @@ createRoot(document.getElementById('root')!).render(
         onNext={() => {}}
       />
     </div>
+    <div data-live-fallback>
+      <LiveNow
+        cards={[]}
+        fallback={{
+          id: 'genesis-plaza',
+          title: 'Genesis Plaza',
+          image: cover,
+          href: '/events?position=0%2C0',
+          creator: { name: 'Decentraland Foundation', foundation: true },
+          jumpIn: { href: '/play?position=0%2C0' }
+        }}
+      />
+    </div>
   </main>
 )

@@ -2,8 +2,8 @@ import type { MouseEvent } from 'react'
 import type { EventCardTime } from '../../../components/EventCard/EventCard'
 
 /**
- * The /events sections use the large EventCard for Live Now and day columns, the small EventCard
- * for Upcoming and the phone's day list, and PlaceCard (live variant) for Live Now's Genesis Plaza.
+ * The /events sections use the large EventCard for Live Now (Genesis Plaza included) and day
+ * columns, and the small EventCard for Upcoming and the phone's day list.
  */
 type EventCardCreator = {
   name: string
@@ -45,8 +45,8 @@ type LiveEventCardProps = EventCardData & {
   jumpIn?: JumpIn
 }
 
-/** Live Now's place when no event qualifies (Genesis Plaza): a place card without the LIVE badge. */
-type LivePlaceCardProps = EventCardData & {
+/** Live Now's place when no event qualifies (Genesis Plaza): a large card without LIVE or a count. */
+type LivePlaceCardProps = Omit<EventCardData, 'users' | 'usersLabel'> & {
   jumpIn?: JumpIn
 }
 

@@ -18696,7 +18696,7 @@
     },
     {
       "path": "library/ui/apps/sites/events/LiveNow.module.css",
-      "sha256": "6599567bcfa8a2b575c61d112ac647b6b43788307922e534070eb9c91e5a0648"
+      "sha256": "db19492670be2b9bba7fe53710c215b6732fee929b49f78b00078b77c53b13da"
     },
     {
       "path": "library/ui/apps/sites/events/LiveNow.tsx",
@@ -18772,7 +18772,7 @@
     },
     {
       "path": "library/ui/apps/sites/events/cards.tsx",
-      "sha256": "d8ce99cafc2c092f2c5c422dc5e2e5a12c528dedcb886541934445b1e392082b"
+      "sha256": "89c55d05039089ac7039638ac9838e9939fd77336fc2488925359507ca6fd043"
     },
     {
       "path": "library/ui/apps/sites/events/ldsubmithangoutview.css",
@@ -18788,7 +18788,7 @@
     },
     {
       "path": "library/ui/apps/sites/events/types.ts",
-      "sha256": "e32c6b036d48c340f27aaa557a16995203d1f5953408c9c7241df16bfc2579e0"
+      "sha256": "06e0ea31854f5dfb10822abbe5a9aee4a81c740dbfe1422d59cc40af3fdce748"
     },
     {
       "path": "library/ui/apps/sites/flow-map/ExFlowMapPage.tsx",
@@ -67586,21 +67586,6 @@
     {
       "from": "library/ui/apps/sites/events/cards.tsx",
       "to": "library/ui/components/JumpInCTA/JumpInCTA.tsx",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/events/cards.tsx",
-      "to": "library/ui/components/PlaceCard/PlaceCard.tsx",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/events/cards.tsx",
-      "to": "library/ui/components/PlaceCard/PlaceCard.tsx",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/events/cards.tsx",
-      "to": "library/ui/components/PlaceCard/PlaceCard.tsx",
       "kind": "test:runtime"
     },
     {

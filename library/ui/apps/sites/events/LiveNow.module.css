@@ -59,12 +59,13 @@
   scroll-padding-inline: var(--dcl-space-16);
 }
 
-/* Four cards share a desktop row, each at least 300px and at most 850px (source). */
+/* Four cards share a desktop row, each at least 300px and at most 629px, the design's large event card
+   (629 by 450 with its 16:9 cover), so one or two cards never grow a taller cover than the design's. */
 .slide {
   container-type: inline-size;
   flex: 1 1 0;
   min-width: max(300px, calc((100% - 48px) / 4));
-  max-width: 850px;
+  max-width: 629px;
   scroll-snap-align: start;
 }
 

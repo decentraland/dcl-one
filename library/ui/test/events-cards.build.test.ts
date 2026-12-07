@@ -82,7 +82,7 @@ describe('when Events cards reveal their controls', () => {
     })
     await session.navigate(server.resolvedUrls!.local[0]!)
     await evaluate(
-      `(async()=>{for(let n=0;n<100 && (document.querySelectorAll('article').length!==15||document.querySelectorAll(${JSON.stringify(LIVE_NOW_CARD)}).length!==2);n++)await new Promise(r=>setTimeout(r,100));await document.fonts.ready})()`
+      `(async()=>{for(let n=0;n<100 && (document.querySelectorAll('article').length!==16||document.querySelectorAll(${JSON.stringify(LIVE_NOW_CARD)}).length!==2);n++)await new Promise(r=>setTimeout(r,100));await document.fonts.ready})()`
     )
     await evaluate(`document.activeElement?.blur();scrollTo(0,0)`)
     await session.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 0, y: 0 })
@@ -114,6 +114,51 @@ describe('when Events cards reveal their controls', () => {
       expect(after.width).toBeCloseTo(before.width, 1)
       expect(after.height).toBeCloseTo(before.height, 1)
       expect(sectionAfter.y - after.y).toBeCloseTo(sectionBefore.y - before.y, 1)
+    }
+  )
+  it.each([390, 1024, 1440, 1920])(
+    'should cap the Live Now cards and the Genesis Plaza fallback at the design size at %ipx',
+    async (width) => {
+      await session.send('Emulation.setDeviceMetricsOverride', {
+        width,
+        height: 1000,
+        deviceScaleFactor: 1,
+        mobile: false
+      })
+      // The page's own column is 1280px; the cap must hold however wide the host lets the rail grow.
+      await evaluate(`document.querySelector('main').style.maxWidth='none';scrollTo(0,0)`)
+      const size = (selector: string) =>
+        evaluate<{ card: [number, number]; cover: number }[]>(
+          `[...document.querySelectorAll(${JSON.stringify(selector)})].map(card=>{const r=card.getBoundingClientRect();return {card:[r.width,r.height],cover:card.querySelector('img').closest('[class*="media"]').getBoundingClientRect().height}})`
+        )
+      try {
+        const events = await size(LIVE_NOW_CARD)
+        const [fallback] = await size('[data-live-fallback] article')
+        expect(events).toHaveLength(2)
+        expect(fallback).toBeDefined()
+        for (const { card, cover } of [...events, fallback!]) {
+          expect(card[0]).toBeLessThanOrEqual(629.5)
+          expect(cover).toBeLessThanOrEqual((629 * 9) / 16 + 0.5)
+        }
+        // The fallback shares the event cards' frame: the same 16:9 cover and, where the body holds no
+        // revealed actions row, the same body. Below 768px it lacks only the events' time row.
+        expect(fallback!.cover / fallback!.card[0]).toBeCloseTo(
+          events[0]!.cover / events[0]!.card[0],
+          2
+        )
+        if (width >= 768)
+          expect(fallback!.card[1] - fallback!.cover).toBeCloseTo(
+            events[0]!.card[1] - events[0]!.cover,
+            0
+          )
+        expect(
+          await evaluate(
+            `/\\bLIVE\\b/.test(document.querySelector('[data-live-fallback]').innerText)`
+          )
+        ).toBe(false)
+      } finally {
+        await evaluate(`document.querySelector('main').style.maxWidth=''`)
+      }
     }
   )
   it('should open the actions under the time without resizing the day card on hover and focus', async () => {
