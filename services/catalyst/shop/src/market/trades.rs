@@ -573,7 +573,7 @@ pub async fn readiness(state: &MarketplaceState) -> Result<Readiness, NotReady> 
     };
     let completed = state
         .trades_ready
-        .get_or_fetch((), || async move {
+        .get_or_fetch_shared((), || async move {
             sqlx::query_scalar::<_, Option<NaiveDateTime>>(PASS_SQL)
                 .bind(upstream)
                 .fetch_optional(&state.pool)

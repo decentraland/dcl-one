@@ -1688,6 +1688,25 @@ it is closed and replaced, as one that failed the ping was.
   `dcl_read_statements_cancelled_total` (METRICS.md). A route that degrades a
   failed read keeps its answer, and the cut still counts: a `/v1/indexes`
   field read as null, an index read as not ready, the lambdas profile's 404.
+- **A failed cached read fails its waiters too.** A read the market memoizes
+  (`cache::TtlMap`, the `_shared` forms) runs once for the requests that ask
+  for it meanwhile. When it fails, each of them takes that failure instead of
+  running the read again in turn, which under a stalled table answered
+  request k after about k bounds. A request that arrives after the read
+  ended runs it anew: no failure is kept. If a cut ended the read, each
+  waiter is cut too: it answers the bound's 503 and counts once, under the
+  leader's statement with `reason="shared"`. A `Response` failure reaches
+  the waiters as a copy of the leader's (`readers::SharedResponse`), up to
+  64 KiB of body; a larger one is answered as the plain 500.
+- **Trade-off: a read runs under its leader's time.** A leader near its
+  deadline reads under a short bound, down to the 100 ms floor, and the
+  waiters that arrived with more time left take its cut early. Running the
+  read again for them is the serial retry above. The `shared` warn lines
+  name the leader (`shared_from`), whose own line carries its `bound_ms`, so
+  a short leader failing its waiters can be seen.
+- **The unshared forms stay** where a failure is the caller's own answer
+  rather than a failed read of the key, and outside the market's read
+  routes: there a waiter still runs the read again.
 - **`pg_stat_statements` gains two utility statements with top call counts:**
   the hook's `set_config` pair, and the `RESET`.
 

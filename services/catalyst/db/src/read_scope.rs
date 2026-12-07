@@ -16,7 +16,9 @@
 //!
 //! A cancelled statement (SQLSTATE 57014) that a scoped request sees is
 //! counted once per request ([`observe`]), under the statement [`named`] it
-//! (else [`UNNAMED`]), with one warn line.
+//! (else [`UNNAMED`]), with one warn line. A request answered with a read
+//! another request led and a cut ended ([`first_cut`], [`count_shared_cut`])
+//! is counted the same way, under that statement and `reason="shared"`.
 //!
 //! What keeps it sound:
 //! - a session-level `SET` only on a connection taken out of the pool
@@ -28,8 +30,8 @@
 //! - a task spawned on a read path goes through [`spawn`], or it runs at the
 //!   pool's own bound.
 use std::future::Future;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use dcl_metrics::{CounterFamily, Descriptor};
@@ -52,6 +54,10 @@ pub const UNNAMED: &str = "unnamed";
 /// The `reason` label of a cut: the statement ran past its bound (or was
 /// cancelled by the server for another reason; SQLSTATE 57014 covers both).
 const STATEMENT_BOUND_REASON: &str = "statement_bound";
+/// The `reason` label of a request that ran no cut statement itself: it
+/// waited on a read another request led, and a cut ended that read
+/// ([`count_shared_cut`]).
+const SHARED_REASON: &str = "shared";
 /// SQLSTATE `query_canceled`.
 const QUERY_CANCELED: &str = "57014";
 
@@ -85,7 +91,9 @@ struct Inner {
     request_id: Arc<str>,
     started: Instant,
     deadline: Option<Instant>,
-    cut: AtomicBool,
+    /// The statement the request's first cut was counted under: set once,
+    /// so it is also the once-per-request dedupe.
+    first_cut: OnceLock<&'static str>,
     last_bound_ms: AtomicU64,
 }
 
@@ -104,7 +112,7 @@ impl ReadScope {
             request_id: request_id.into(),
             started,
             deadline: timeout.and_then(|t| started.checked_add(t)),
-            cut: AtomicBool::new(false),
+            first_cut: OnceLock::new(),
             last_bound_ms: AtomicU64::new(0),
         }))
     }
@@ -124,7 +132,7 @@ impl ReadScope {
 
     /// Whether a statement of this request was cancelled.
     pub fn cut(&self) -> bool {
-        self.0.cut.load(Ordering::Relaxed)
+        self.0.first_cut.get().is_some()
     }
 
     fn application_name(&self) -> String {
@@ -142,15 +150,10 @@ impl ReadScope {
     /// Counts the request's first cut, under `statement`; later cuts of the
     /// same request are not counted again.
     fn record_cut(&self, statement: &'static str) {
-        if self.0.cut.swap(true, Ordering::Relaxed) {
+        if self.0.first_cut.set(statement).is_err() {
             return;
         }
-        CUTS.handle_owned([
-            self.0.route.to_string().into(),
-            statement.into(),
-            STATEMENT_BOUND_REASON.into(),
-        ])
-        .increment(1);
+        self.count(statement, STATEMENT_BOUND_REASON);
         tracing::warn!(
             route = %self.0.route,
             statement,
@@ -160,6 +163,78 @@ impl ReadScope {
             request_id = %self.0.request_id,
             "read statement cancelled"
         );
+    }
+
+    /// [`Self::record_cut`] for a cut another request's read met
+    /// ([`count_shared_cut`]), with the same once-per-request dedupe.
+    fn record_shared_cut(&self, cut: &SharedCut) {
+        if self.0.first_cut.set(cut.statement).is_err() {
+            return;
+        }
+        self.count(cut.statement, SHARED_REASON);
+        tracing::warn!(
+            route = %self.0.route,
+            statement = cut.statement,
+            reason = SHARED_REASON,
+            elapsed_ms = millis(self.0.started.elapsed()),
+            request_id = %self.0.request_id,
+            shared_from = %cut.from,
+            "read statement cancelled"
+        );
+    }
+
+    fn count(&self, statement: &'static str, reason: &'static str) {
+        CUTS.handle_owned([
+            self.0.route.to_string().into(),
+            statement.into(),
+            reason.into(),
+        ])
+        .increment(1);
+    }
+}
+
+/// A read's cut, as the requests that waited on that read receive it: the
+/// statement the leading request's first cut was counted under, and that
+/// request's id.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SharedCut {
+    statement: &'static str,
+    from: Arc<str>,
+}
+
+impl SharedCut {
+    pub fn statement(&self) -> &'static str {
+        self.statement
+    }
+
+    /// The id of the request whose read was cut.
+    pub fn from(&self) -> &str {
+        &self.from
+    }
+}
+
+/// The current request's cut, if one of its statements was cancelled: what
+/// a read it led and that failed hands to the requests that waited on it.
+/// `None` outside a read scope.
+pub fn first_cut() -> Option<SharedCut> {
+    let scope = current()?;
+    let statement = *scope.0.first_cut.get()?;
+    Some(SharedCut {
+        statement,
+        from: scope.0.request_id.clone(),
+    })
+}
+
+/// Counts, for the current request, `cut`: it waited on a read another
+/// request led, and that read failed cut. The request is then cut
+/// ([`ReadScope::cut`]), so its route answers the statement bound's 503,
+/// and it is counted once (a cut of its own, before or after, is not counted
+/// again) under the leader's statement and `reason="shared"`, with a warn
+/// line naming the leader's request (`shared_from`). Outside a read scope,
+/// nothing.
+pub fn count_shared_cut(cut: &SharedCut) {
+    if let Some(scope) = current() {
+        scope.record_shared_cut(cut);
     }
 }
 
@@ -475,6 +550,99 @@ mod tests {
         ] {
             assert!(warnings[0].contains(field), "{field}: {text}");
         }
+    }
+
+    /// A read that a cut ended hands its cut to the requests that waited on
+    /// it: each is cut and counted once, under the leader's statement and
+    /// `reason="shared"`, whether its own cut comes after (not counted
+    /// again) or before (counted as its own, the shared one not again).
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_shared_cut_is_counted_once_per_request_whichever_comes_first() {
+        let recorder = dcl_metrics::Registry::new(&[FAMILIES])
+            .unwrap()
+            .builder(dcl_metrics::PrometheusBuilder::new())
+            .unwrap()
+            .build_recorder();
+        let metrics = recorder.handle();
+        let _recording = dcl_metrics::set_default_local_recorder(&recorder);
+        let logs = Captured::default();
+        let writer = logs.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(move || writer.clone())
+            .with_ansi(false)
+            .with_max_level(tracing::Level::WARN)
+            .finish();
+        let _capture = tracing::subscriber::set_default(subscriber);
+        let cut_on = |statement: &'static str| STATEMENT.scope(statement, async { count_cut() });
+
+        let cut = scope(ReadScope::new("/test/lead", "req-lead", None), async {
+            assert_eq!(first_cut(), None, "not cut yet");
+            cut_on("test.rate").await;
+            first_cut().expect("the leader is cut")
+        })
+        .await;
+        assert_eq!((cut.statement(), cut.from()), ("test.rate", "req-lead"));
+
+        let shared_first = ReadScope::new("/test/wait", "req-w1", None);
+        scope(shared_first.clone(), async {
+            count_shared_cut(&cut);
+            cut_on("test.own").await;
+            let next = first_cut().expect("a waiter handed a cut is cut");
+            assert_eq!((next.statement(), next.from()), ("test.rate", "req-w1"));
+        })
+        .await;
+        assert!(shared_first.cut());
+        let own_first = ReadScope::new("/test/wait", "req-w2", None);
+        scope(own_first.clone(), async {
+            cut_on("test.own").await;
+            count_shared_cut(&cut);
+        })
+        .await;
+        assert!(own_first.cut());
+        count_shared_cut(&cut);
+        assert_eq!(first_cut(), None, "outside a scope");
+
+        let rendered = metrics.render();
+        let mut lines: Vec<_> = rendered
+            .lines()
+            .filter(|l| l.starts_with("dcl_read_"))
+            .collect();
+        lines.sort_unstable();
+        assert_eq!(
+            lines,
+            [
+                r#"dcl_read_requests_total{route="/test/lead"} 1"#,
+                r#"dcl_read_requests_total{route="/test/wait"} 2"#,
+                r#"dcl_read_statements_cancelled_total{route="/test/lead",statement="test.rate",reason="statement_bound"} 1"#,
+                r#"dcl_read_statements_cancelled_total{route="/test/wait",statement="test.own",reason="statement_bound"} 1"#,
+                r#"dcl_read_statements_cancelled_total{route="/test/wait",statement="test.rate",reason="shared"} 1"#,
+            ],
+            "{rendered}"
+        );
+        let text = String::from_utf8(logs.0.lock().unwrap().clone()).unwrap();
+        let warnings: Vec<_> = text
+            .lines()
+            .filter(|l| l.contains("read statement cancelled"))
+            .collect();
+        assert_eq!(warnings.len(), 3, "{text}");
+        let shared: Vec<_> = warnings
+            .iter()
+            .filter(|l| l.contains("reason=\"shared\""))
+            .collect();
+        assert_eq!(shared.len(), 1, "{text}");
+        for field in [
+            "route=/test/wait",
+            "statement=\"test.rate\"",
+            "elapsed_ms=",
+            "request_id=req-w1",
+            "shared_from=req-lead",
+        ] {
+            assert!(shared[0].contains(field), "{field}: {text}");
+        }
+        assert!(
+            !shared[0].contains("bound_ms="),
+            "it ran no statement: {text}"
+        );
     }
 
     #[tokio::test]

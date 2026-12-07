@@ -1393,13 +1393,20 @@ pub async fn top_creators(
                 key,
                 held,
                 async move |read: &mut CatalogueRead| {
-                    let rows = rank_creators(read, days, from, sales).await?;
-                    serde_json::to_value(rows).map_err(|e| {
-                        readers::upstream_failed("/v3/catalog/creators", &e.to_string())
-                    })
+                    readers::SharedResponse::of(
+                        async {
+                            let rows = rank_creators(read, days, from, sales).await?;
+                            serde_json::to_value(rows).map_err(|e| {
+                                readers::upstream_failed("/v3/catalog/creators", &e.to_string())
+                            })
+                        }
+                        .await,
+                    )
+                    .await
                 },
             )
-            .await?;
+            .await
+            .map_err(IntoResponse::into_response)?;
             let Some(value) = value else {
                 return Ok(None);
             };

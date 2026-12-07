@@ -92,11 +92,18 @@ where
         // that can wait for another request's cache fill as well as leaders.
         let _slot = read_slot(slots)?;
         readers::memoized(state, ttl, key, || async {
-            let result = fetch.await?;
-            deadline.ensure_fresh()?;
-            serde_json::to_value(result).map_err(db_error)
+            readers::SharedResponse::of(
+                async {
+                    let result = fetch.await?;
+                    deadline.ensure_fresh()?;
+                    serde_json::to_value(result).map_err(db_error)
+                }
+                .await,
+            )
+            .await
         })
-        .await?
+        .await
+        .map_err(IntoResponse::into_response)?
     };
     deadline.ensure_fresh()?;
     serde_json::from_value(value.as_ref().clone()).map_err(db_error)

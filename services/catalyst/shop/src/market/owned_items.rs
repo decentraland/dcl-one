@@ -523,7 +523,7 @@ pub async fn owned_copies(
     let copies = state
         .owned_items
         .owned
-        .get_or_fetch(key, || async {
+        .get_or_fetch_shared(key, || async {
             read_copies(&mut tx, state.settings.catalogue(), &owner, category)
                 .await
                 .map(Arc::new)
