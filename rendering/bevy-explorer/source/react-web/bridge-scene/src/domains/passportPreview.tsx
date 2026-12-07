@@ -15,6 +15,7 @@ import type { Entity } from '@dcl/ecs'
 import type { Ctx } from '../bridge'
 import type { PassportBackground, PassportPreviewRequest } from '@explorer-core/engine/protocol'
 import { holdPreview, releasePreview } from './avatarPreview'
+import { FLAT_PREVIEW_AMBIENT } from './previewView'
 import { dragTurn, restingTurn, stepTurn } from '@explorer-core/engine/avatarTurn'
 
 type Open = NonNullable<PassportPreviewRequest['open']>
@@ -110,7 +111,7 @@ function build(o: Open): void {
     showAvatars: false,
     showSkybox: false,
     showFog: false,
-    ambientBrightnessOverride: 5
+    ambientBrightnessOverride: FLAT_PREVIEW_AMBIENT
   })
   TextureCamera.create(camera, {
     ...resolution(o),

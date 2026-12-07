@@ -24,7 +24,7 @@ import { currentLook } from './avatarDraft'
 import type { AvatarLook } from '@explorer-core/engine/avatarEquip'
 import { LOBBY_BACKGROUNDS_FLAG, LOBBY_STAGE_PRESETS, chosenStagePreset, offeredStagePresets } from '@explorer-core/engine/lobbyStage'
 import { BevyApi } from '../bevy-api'
-import { SCROLL_FOLLOW, SHOP_FRAMING, SHOP_NAMES_FRAMING, SHOP_NAMETAG_SCALE, fovForRange, panned, rangeForFov, recentreShare, recentred, scrolledFov, shiftWithin } from './previewView'
+import { FLAT_PREVIEW_AMBIENT, SCROLL_FOLLOW, SHOP_FRAMING, SHOP_NAMES_FRAMING, SHOP_NAMETAG_SCALE, fovForRange, panned, rangeForFov, recentreShare, recentred, scrolledFov, shiftWithin } from './previewView'
 
 type Rect = { x: number; y: number; width: number; height: number }
 
@@ -40,12 +40,13 @@ const OUTFIT_PICTURE_LAYER = 14
 const BACKDROP_TOP = Color4.create(0.31, 0, 0.565, 1)
 const BACKDROP_BOTTOM = Color4.create(0.345, 0.078, 0.514, 1)
 const BACKDROP_BANDS = Array.from({ length: 24 }, (_, i) => Color4.lerp(BACKDROP_TOP, BACKDROP_BOTTOM, i / 23))
-// Podium layers (gold top, orange ring, dark base). The preview's ambient light is 5×, so these
-// are about a fifth of the colours they render as.
+// Podium layers (gold top, orange ring, dark base). They are matte (roughness 1), which the
+// preview's flat ambient (FLAT_PREVIEW_AMBIENT) lights evenly from every side at their own colour
+// plus a faint grey (0.03 in linear light), so these are a little under the colours they render as.
 const PODIUM_LAYERS = [
-  { color: Color4.create(0.34, 0.2, 0.02, 1), scale: 0.96, y: -0.06, height: 0.12 },
-  { color: Color4.create(0.4, 0.12, 0.02, 1), scale: 1.01, y: -0.1, height: 0.1 },
-  { color: Color4.create(0.07, 0.05, 0.09, 1), scale: 1.05, y: -0.16, height: 0.12 }
+  { color: Color4.create(0.96, 0.8, 0, 1), scale: 0.96, y: -0.06, height: 0.12 },
+  { color: Color4.create(0.99, 0.58, 0, 1), scale: 1.01, y: -0.1, height: 0.1 },
+  { color: Color4.create(0.3, 0.16, 0.41, 1), scale: 1.05, y: -0.16, height: 0.12 }
 ]
 // Camera framing per focus for the 960×960 preview frame (avatar at 2× scale): the visible height
 // (orthographic) and the height it's centred on, measured against the reference: whole body with the
@@ -333,7 +334,7 @@ function createPreview(): void {
   const podium = lobby ? [] : PODIUM_LAYERS.map((layer) => {
     const e = engine.addEntity()
     MeshRenderer.setCylinder(e, 1, 1)
-    Material.setPbrMaterial(e, { albedoColor: layer.color, metallic: 0, roughness: 0.6 })
+    Material.setPbrMaterial(e, { albedoColor: layer.color, metallic: 0, roughness: 1 })
     CameraLayers.create(e, { layers: [BACKPACK_LAYER] })
     Transform.create(e, { position: Vector3.create(8, layer.y, 8), scale: podiumLayerScale(layer) })
     return e
@@ -346,7 +347,7 @@ function createPreview(): void {
     showAvatars: false,
     showSkybox: false,
     showFog: false,
-    ambientBrightnessOverride: lobby ? 2 : 5
+    ambientBrightnessOverride: lobby ? 2 : FLAT_PREVIEW_AMBIENT
   })
   TextureCamera.create(c, {
     width: res.width,
@@ -1195,7 +1196,7 @@ async function pictureOf(layer: number, yaw: number, current: () => boolean): Pr
     showAvatars: false,
     showSkybox: false,
     showFog: false,
-    ambientBrightnessOverride: 5
+    ambientBrightnessOverride: FLAT_PREVIEW_AMBIENT
   })
   TextureCamera.create(camera, {
     width: THUMBNAIL_SIZE * 2,

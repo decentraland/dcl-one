@@ -13,23 +13,22 @@ use std::f32::consts::PI;
 use bevy::{
     app::Propagate,
     asset::embedded_asset,
-    core_pipeline::{bloom::Bloom, tonemapping::Tonemapping},
     image::{ImageAddressMode, ImageLoaderSettings, ImageSampler, ImageSamplerDescriptor},
     math::Affine2,
     pbr::{CascadeShadowConfigBuilder, NotShadowCaster, NotShadowReceiver},
     prelude::*,
     render::{
         camera::Exposure,
-        view::{ColorGrading, NoFrustumCulling, RenderLayers},
+        view::{NoFrustumCulling, RenderLayers},
     },
     scene::SceneInstanceReady,
 };
 use common::{
     sets::{PostUpdateSets, SceneSets},
-    structs::{sun_cascades, AppConfig, StageCamera, StageLight, MIN_CASCADE},
+    structs::{sun_cascades, AppConfig, StageLight, MIN_CASCADE},
 };
 use scene_runner::{initialize_scene::SuperUserScene, renderer_context::RendererSceneContext};
-use system_bridge::{settings::NewCameraEvent, LobbyStage, SystemApi};
+use system_bridge::{LobbyStage, SystemApi};
 use texture_camera::TextureLayersCache;
 
 use self::{
@@ -238,7 +237,6 @@ fn sync_stage(
     cache: Res<TextureLayersCache>,
     roots: Query<(Entity, &StageRequest, &GlobalTransform), SystemRoot>,
     cameras: Query<CameraItem, With<Camera3d>>,
-    mut new_cameras: EventWriter<NewCameraEvent>,
     asset_server: Res<AssetServer>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut builder: StageAssets,
@@ -263,7 +261,6 @@ fn sync_stage(
         .as_ref()
         .and_then(|(_, render_layer, ..)| camera_for(*render_layer))
         .map(|(c, ..)| c);
-    let mut released = Vec::new();
     let mut built = false;
     for (entity, mut stage) in &mut stages {
         let keep = wanted.as_ref().is_some_and(|(want, render_layer, ..)| {
@@ -273,22 +270,12 @@ fn sync_stage(
                 && want.feet.world_vec_to_vec3() == stage.feet
         });
         if !keep {
-            released.extend(stage.camera);
             commands.entity(entity).despawn();
             continue;
         }
         built = true;
         if stage.camera != wanted_camera {
-            released.extend(stage.camera);
             stage.camera = wanted_camera;
-            if let Some(camera) = wanted_camera {
-                unprocessed(&mut commands, camera);
-            }
-        }
-    }
-    for camera in released {
-        if Some(camera) != wanted_camera && cameras.contains(camera) {
-            processed(&mut commands, &mut new_cameras, camera);
         }
     }
 
@@ -321,8 +308,10 @@ fn sync_stage(
     } else {
         Quat::IDENTITY
     };
+    // The stage is lit to come out as its source draws it, with no post-processing (the engine's
+    // defaults crush its darkened rim): its camera is one of the system scene's cut-outs, which
+    // `texture_camera` draws with no tonemapping, grading or bloom.
     let exposure = exposure.copied().unwrap_or_default().exposure();
-    unprocessed(&mut commands, camera);
 
     let root = commands
         .spawn((
@@ -355,29 +344,6 @@ fn sync_stage(
         &asset_server,
         &mut meshes,
     );
-}
-
-/// The stage is lit to come out as its source draws it, with no post-processing: no tonemapping,
-/// grading or bloom on the camera that shows it (the engine's defaults crush its darkened rim).
-fn unprocessed(commands: &mut Commands, camera: Entity) {
-    commands
-        .entity(camera)
-        .try_insert((StageCamera, Tonemapping::None, ColorGrading::default()))
-        .try_remove::<Bloom>();
-}
-
-/// A camera the stage no longer shows gets the engine's processing back, and the settings
-/// re-applied over it.
-fn processed(
-    commands: &mut Commands,
-    new_cameras: &mut EventWriter<NewCameraEvent>,
-    camera: Entity,
-) {
-    commands
-        .entity(camera)
-        .try_remove::<StageCamera>()
-        .try_insert(platform::default_camera_components());
-    new_cameras.write(NewCameraEvent(camera));
 }
 
 #[derive(bevy::ecs::system::SystemParam)]
@@ -1127,55 +1093,6 @@ mod tests {
         send(&mut world, Some(stage));
         world.despawn(root);
         assert_eq!(world.query::<&StageRequest>().iter(&world).count(), 0);
-    }
-
-    /// Whichever of the stage and the bloom setting reaches a new camera first, the stage's
-    /// camera ends without bloom; once released it is processed again and follows the setting.
-    #[test]
-    fn the_stage_camera_keeps_no_bloom_and_gets_it_back_when_released() {
-        use bevy::ecs::system::RunSystemOnce;
-        use common::structs::BloomSetting;
-        use system_bridge::settings::AppSetting;
-
-        let bloom = |commands: &mut Commands, camera: Entity| {
-            BloomSetting::On.apply_to_camera(&(), commands.reborrow(), camera)
-        };
-        for stage_first in [true, false] {
-            let mut world = World::new();
-            world.init_resource::<Events<NewCameraEvent>>();
-            let camera = world.spawn(Camera3d::default()).id();
-            world
-                .run_system_once(move |mut commands: Commands| {
-                    if stage_first {
-                        unprocessed(&mut commands, camera);
-                        bloom(&mut commands, camera);
-                    } else {
-                        bloom(&mut commands, camera);
-                        unprocessed(&mut commands, camera);
-                    }
-                })
-                .unwrap();
-            let entity = world.entity(camera);
-            assert!(entity.contains::<StageCamera>());
-            assert!(!entity.contains::<Bloom>(), "stage first: {stage_first}");
-            assert_eq!(entity.get::<Tonemapping>(), Some(&Tonemapping::None));
-
-            world
-                .run_system_once(
-                    move |mut commands: Commands, mut new_cameras: EventWriter<NewCameraEvent>| {
-                        processed(&mut commands, &mut new_cameras, camera);
-                    },
-                )
-                .unwrap();
-            let entity = world.entity(camera);
-            assert!(!entity.contains::<StageCamera>());
-            assert_ne!(entity.get::<Tonemapping>(), Some(&Tonemapping::None));
-            assert_eq!(world.resource::<Events<NewCameraEvent>>().len(), 1);
-            world
-                .run_system_once(move |mut commands: Commands| bloom(&mut commands, camera))
-                .unwrap();
-            assert!(world.entity(camera).contains::<Bloom>());
-        }
     }
 
     const LOBBY_HALF_FOV: f32 = 0.228_638;

@@ -14,9 +14,9 @@ the avatar and camera render on, and the avatar's feet in the scene's coordinate
 The stage module (`crates/system_ui/src/lobby_stage`) keeps the request on the
 system scene's root and builds the set under that root on the render layer of that
 camera, so it moves with the scene, goes with it, and only that camera sees it. The
-camera shows the stage without tonemapping, grading or bloom: it carries the
-`StageCamera` marker, which the bloom setting leaves alone, and gets the engine's
-processing and the player's settings back once the stage is down. Every frame it
+camera shows the stage without tonemapping, grading or bloom, as every texture
+camera of the system scene that clears to transparent does (`crates/texture_camera`):
+it carries the `UnprocessedCamera` marker, which the bloom setting leaves alone. Every frame it
 refits the backdrop to the camera: the floor dissolves along a band ending at the
 look's screen height, and the backdrop covers the frame above it. The set's surfaces are engine materials (floor,
 mist, dust, contact shadow, vignette, mossy rocks) and embedded GLB props. The

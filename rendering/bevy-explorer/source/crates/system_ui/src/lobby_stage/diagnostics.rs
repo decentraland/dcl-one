@@ -3,7 +3,7 @@ use bevy::{
     prelude::*,
 };
 use bevy_console::ConsoleCommand;
-use common::structs::StageCamera;
+use common::structs::UnprocessedCamera;
 use console::{AddDebugSection, DebugSection, DoAddConsoleCommand};
 
 use super::{Stage, StageRequest};
@@ -37,7 +37,7 @@ fn lobby_stage_command(
     mut cmd: ConsoleCommand<LobbyStageCommand>,
     requests: Query<&StageRequest>,
     stages: Query<&Stage>,
-    cameras: Query<(Has<StageCamera>, Has<Bloom>, Option<&Tonemapping>)>,
+    cameras: Query<(Has<UnprocessedCamera>, Has<Bloom>, Option<&Tonemapping>)>,
 ) {
     let Some(Ok(_)) = cmd.take() else {
         return;

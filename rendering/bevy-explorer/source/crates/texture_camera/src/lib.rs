@@ -5,12 +5,13 @@ use std::f32::consts::FRAC_PI_4;
 use bevy::{
     app::{HierarchyPropagatePlugin, Propagate, PropagateSet, PropagateStop},
     asset::RenderAssetTransferPriority,
+    core_pipeline::{bloom::Bloom, tonemapping::Tonemapping},
     platform::collections::{HashMap, HashSet},
     prelude::*,
     render::{
         render_asset::RenderAssetUsages,
         render_resource::{Extent3d, TextureFormat, TextureUsages},
-        view::RenderLayers,
+        view::{ColorGrading, RenderLayers},
     },
 };
 use bevy_atmosphere::plugin::AtmosphereCamera;
@@ -18,14 +19,15 @@ use common::{
     dynamics::PLAYER_COLLIDER_RADIUS,
     sets::SceneSets,
     structs::{
-        AppConfig, PrimaryUser, SceneGlobalLight, SceneLoadDistance, GROUND_RENDERLAYER,
-        PRIMARY_AVATAR_LIGHT_LAYER,
+        AppConfig, PrimaryUser, SceneGlobalLight, SceneLoadDistance, UnprocessedCamera,
+        AMBIENT_BRIGHTNESS_DEFAULT, GROUND_RENDERLAYER, PRIMARY_AVATAR_LIGHT_LAYER,
     },
     util::{camera_to_render_layers, AudioReceiver, TryPushChildrenEx},
 };
 use comms::global_crdt::ForeignPlayer;
 use dcl_component::{
     proto_components::{
+        common::Color4,
         sdk::components::{PbCameraLayer, PbCameraLayers, PbTextureCamera},
         Color3DclToBevy, Color4DclToBevy,
     },
@@ -33,6 +35,7 @@ use dcl_component::{
 };
 use platform::default_camera_components;
 use scene_runner::{
+    initialize_scene::SuperUserScene,
     renderer_context::RendererSceneContext,
     update_world::{
         lights::update_directional_light, material::VideoTextureOutput, AddCrdtInterfaceExt,
@@ -211,6 +214,40 @@ pub fn layer_ambient_brightness(
     layer_override.unwrap_or(global_brightness) * setting as f32 * 20.0
 }
 
+/// The ambient brightness setting a layer's light is scaled by. The system scene's own override
+/// is taken at the setting's default: it lights the HUD's pictures (an avatar preview, the
+/// minimap), which are not the world the player's setting brightens or dims. At that default an
+/// override of 1 is one light unit (`toon.wgsl`), within 0.2%.
+fn layer_ambient_setting(system_scene: bool, layer_override: Option<f32>, setting: i32) -> i32 {
+    if system_scene && layer_override.is_some() {
+        AMBIENT_BRIGHTNESS_DEFAULT
+    } else {
+        setting
+    }
+}
+
+/// Whether a texture camera draws a cut-out for the HUD: a picture the system scene clears to
+/// transparent and lays over its page (the lobby's avatar, the Backpack's, a passport's, an
+/// outfit's thumbnail). A cut-out is drawn with no post-processing, so a colour comes out as
+/// its material has it: tonemapping would grey a white wearable and bloom would spill a bright
+/// one over the page. The system scene's opaque views (the minimap) and every other scene's
+/// texture cameras keep the engine's processing.
+fn is_hud_cutout(system_scene: bool, clear_color: Option<&Color4>) -> bool {
+    system_scene && clear_color.is_some_and(|color| color.a == 0.0)
+}
+
+/// Take the engine's post-processing off a camera: no tonemapping, grading or bloom. The marker
+/// keeps the bloom setting off it, whichever of the two reaches the camera first.
+fn unprocessed(camera: &mut EntityCommands) {
+    camera
+        .try_insert((
+            UnprocessedCamera,
+            Tonemapping::None,
+            ColorGrading::default(),
+        ))
+        .try_remove::<Bloom>();
+}
+
 fn update_texture_cameras(
     mut commands: Commands,
     q: Query<(
@@ -231,6 +268,7 @@ fn update_texture_cameras(
     layers: Res<SceneLayerProperties>,
     mut layer_cache: ResMut<TextureLayersCache>,
     scene_distance: Res<SceneLoadDistance>,
+    system_scenes: Query<(), With<SuperUserScene>>,
 ) {
     let active_scenes = player
         .single()
@@ -257,6 +295,7 @@ fn update_texture_cameras(
             }
 
             let maybe_layer = layers.layers.get(&layer_ix).map(|(_, layer)| layer);
+            let system_scene = system_scenes.contains(container.root);
 
             let image_size = Extent3d {
                 width: texture_cam.0.width.unwrap_or(256).clamp(16, 2048),
@@ -342,6 +381,10 @@ fn update_texture_cameras(
                 PropagateStop::<RenderLayers>::default(),
             ));
 
+            if is_hud_cutout(system_scene, texture_cam.0.clear_color.as_ref()) {
+                unprocessed(&mut camera);
+            }
+
             if maybe_layer.is_some_and(|l| l.show_fog()) {
                 let distance = texture_cam.0.far_plane.unwrap_or(
                     (scene_distance.load + scene_distance.unload)
@@ -368,15 +411,20 @@ fn update_texture_cameras(
             if maybe_layer.is_some_and(|l| {
                 l.ambient_brightness_override.is_some() || l.ambient_color_override.is_some()
             }) {
+                let layer_override = maybe_layer.and_then(|l| l.ambient_brightness_override);
                 camera.try_insert(AmbientLight {
                     color: maybe_layer
                         .and_then(|l| l.ambient_color_override)
                         .map(Color3DclToBevy::convert_srgb)
                         .unwrap_or(global_light.ambient_color),
                     brightness: layer_ambient_brightness(
-                        maybe_layer.and_then(|l| l.ambient_brightness_override),
+                        layer_override,
                         global_light.ambient_brightness,
-                        config.graphics.ambient_brightness,
+                        layer_ambient_setting(
+                            system_scene,
+                            layer_override,
+                            config.graphics.ambient_brightness,
+                        ),
                     ),
                     affects_lightmapped_meshes: false,
                 });
@@ -541,5 +589,80 @@ mod tests {
         let allocated = cache.get_layer(scene, 3);
         assert_eq!(cache.layer(scene, 3), Some(allocated));
         assert_eq!(cache.layer(scene, 0), Some(cache.get_layer(scene, 0)));
+    }
+
+    /// Whichever of the cut-out rule and the bloom setting reaches a new camera first, the camera
+    /// ends without bloom or tonemapping.
+    #[test]
+    fn a_cutout_camera_keeps_no_bloom_whichever_reaches_it_first() {
+        use bevy::ecs::system::RunSystemOnce;
+        use common::structs::BloomSetting;
+        use system_bridge::settings::AppSetting;
+
+        let bloom = |commands: &mut Commands, camera: Entity| {
+            BloomSetting::On.apply_to_camera(&(), commands.reborrow(), camera)
+        };
+        for cutout_first in [true, false] {
+            let mut world = World::new();
+            let camera = world
+                .spawn((Camera3d::default(), default_camera_components()))
+                .id();
+            world
+                .run_system_once(move |mut commands: Commands| {
+                    if cutout_first {
+                        unprocessed(&mut commands.entity(camera));
+                        bloom(&mut commands, camera);
+                    } else {
+                        bloom(&mut commands, camera);
+                        unprocessed(&mut commands.entity(camera));
+                    }
+                })
+                .unwrap();
+            let entity = world.entity(camera);
+            assert!(entity.contains::<UnprocessedCamera>());
+            assert!(!entity.contains::<Bloom>(), "cut-out first: {cutout_first}");
+            assert_eq!(entity.get::<Tonemapping>(), Some(&Tonemapping::None));
+        }
+    }
+
+    #[test]
+    fn only_transparent_system_scene_cameras_are_cutouts() {
+        let color = |a: f32| Color4 {
+            r: 0.0,
+            g: 0.0,
+            b: 0.0,
+            a,
+        };
+        assert!(is_hud_cutout(true, Some(&color(0.0))));
+        // the minimap clears to opaque black
+        assert!(!is_hud_cutout(true, Some(&color(1.0))));
+        // no clear colour is opaque black
+        assert!(!is_hud_cutout(true, None));
+        assert!(!is_hud_cutout(false, Some(&color(0.0))));
+    }
+
+    #[test]
+    fn a_system_scene_ambient_override_ignores_the_setting() {
+        let brightness = |system_scene: bool, layer_override: Option<f32>, setting: i32| {
+            layer_ambient_brightness(
+                layer_override,
+                1.0,
+                layer_ambient_setting(system_scene, layer_override, setting),
+            )
+        };
+        // the same light at every setting, and the one it had at the default
+        assert_eq!(brightness(true, Some(2.0), 10), 2000.0);
+        assert_eq!(brightness(true, Some(2.0), 100), 2000.0);
+        assert_eq!(
+            brightness(true, Some(2.0), AMBIENT_BRIGHTNESS_DEFAULT),
+            brightness(false, Some(2.0), AMBIENT_BRIGHTNESS_DEFAULT),
+        );
+        // an override of 1 is one light unit
+        let unit = common::sky_preset::LIGHT_UNIT_LUX / std::f32::consts::PI;
+        assert!((brightness(true, Some(1.0), 10) / unit - 1.0).abs() < 2e-3);
+        // a layer of the system scene that sets only a colour follows the world's light
+        assert_eq!(brightness(true, None, 10), 200.0);
+        // another scene's override follows the setting
+        assert_eq!(brightness(false, Some(2.0), 10), 400.0);
     }
 }

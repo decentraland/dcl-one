@@ -18,7 +18,10 @@ use bevy::{
     math::Vec3Swizzles,
     platform::collections::{HashMap, HashSet},
     prelude::*,
-    render::mesh::MeshTag,
+    render::{
+        mesh::{skinning::SkinnedMesh, MeshTag},
+        view::NoFrustumCulling,
+    },
     scene::InstanceId,
 };
 #[cfg(feature = "explorer")]
@@ -1332,6 +1335,7 @@ struct PlayParams<'w, 's> {
         (
             &'static Mesh3d,
             Option<&'static MeshMaterial3d<StandardMaterial>>,
+            Has<SkinnedMesh>,
         ),
     >,
     meshes: ResMut<'w, Assets<Mesh>>,
@@ -1555,7 +1559,7 @@ fn ensure_prop(
             .scene_spawner
             .iter_instance_entities(instance)
             .filter_map(|ent| params.prop_meshes.get(ent).ok())
-            .all(|(_, material)| {
+            .all(|(_, material, _)| {
                 material.is_none_or(|material| params.std_materials.contains(material))
             });
         if !materials_loaded {
@@ -1605,7 +1609,7 @@ fn ensure_prop(
 /// Its meshes are drawn with scene materials, as a scene's glTF models are, clipped by the
 /// avatar's bounds and faded near the camera as its body is (the player's own body is not, nor
 /// its prop). They take none of the avatar's style (toon shading, outline, facial lighting) and
-/// no hover glow.
+/// no hover glow. A skinned mesh is exempt from frustum culling.
 fn show_prop(
     commands: &mut Commands,
     params: &mut PlayParams,
@@ -1628,10 +1632,16 @@ fn show_prop(
     // prop would break the batch
     for spawned_ent in params.scene_spawner.iter_instance_entities(instance) {
         // a scene's preloaded glb keeps its meshes cpu-side for GltfContainer to upload
-        if let Ok((mesh, material)) = params.prop_meshes.get(spawned_ent) {
+        if let Ok((mesh, material, skinned)) = params.prop_meshes.get(spawned_ent) {
             upload_cpu_mesh(&mut params.meshes, mesh);
             let base = material.and_then(|material| params.std_materials.get(material));
             let mut mesh = commands.entity(spawned_ent);
+            if skinned {
+                // its bounds are the bind pose's, which its bones carry it out of (bubbles blown
+                // away from the avatar): culled by them it vanishes while still in view, so it
+                // is never culled, as a scene's skinned glTF meshes are not (`gltf_container`)
+                mesh.try_insert(NoFrustumCulling);
+            }
             if let (Some(material), Some(base)) = (material, base) {
                 let scene_material = params.prop_materials.get_or_add(
                     PropMatKey::new(material.id(), bounds.clone(), oob),
@@ -3276,7 +3286,8 @@ mod prop_tests {
     const PROP_EMOTE: &str = "urn:decentraland:matic:collections-v2:0xabc:0";
 
     /// An avatar with `bounds` playing an emote whose glb carries a prop: a lit mesh and an unlit
-    /// one, each with the glb's own material. The avatar is the player's own when `primary`.
+    /// one, each with the glb's own material; the unlit one is skinned. The avatar is the
+    /// player's own when `primary`.
     /// Returns the app once the prop is set up, and the two meshes.
     fn played_prop(bounds: SceneBounds, primary: bool) -> (App, Entity, Entity) {
         let (mut app, _) = prop_app(bounds, primary);
@@ -3324,6 +3335,7 @@ mod prop_tests {
             .register_type::<Mesh3d>()
             .register_type::<MeshMaterial3d<StandardMaterial>>()
             .register_type::<VisibilityClass>()
+            .register_type::<SkinnedMesh>()
             .add_systems(Update, play_systems());
         let world = app.world_mut();
 
@@ -3353,12 +3365,15 @@ mod prop_tests {
             .id();
         let lit_id = lit.id();
         for (name, material) in [("Glider", lit), ("Trim", unlit)] {
-            scene.spawn((
+            let mut mesh = scene.spawn((
                 Name::new(name),
                 Mesh3d(mesh.clone()),
                 MeshMaterial3d(material),
                 ChildOf(root),
             ));
+            if name == "Trim" {
+                mesh.insert(SkinnedMesh::default());
+            }
         }
         let scene = world.resource_mut::<Assets<Scene>>().add(Scene::new(scene));
         let clip = world
@@ -3464,6 +3479,15 @@ mod prop_tests {
         // the glb's rule for scene models: an unlit material casts no shadow
         assert!(prop_material(&app, unlit).base.unlit);
         assert!(world.get::<NotShadowCaster>(unlit).is_some());
+    }
+
+    #[test]
+    fn a_skinned_prop_mesh_is_never_frustum_culled() {
+        let (app, rigid, skinned) = played_prop(SceneBounds::unbounded(), false);
+
+        let world = app.world();
+        assert!(world.get::<NoFrustumCulling>(skinned).is_some());
+        assert!(world.get::<NoFrustumCulling>(rigid).is_none());
     }
 
     #[test]

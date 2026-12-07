@@ -22,9 +22,22 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   Backpack preview, a photo booth) has no Trilight ambient. The Backpack is lit flat, and so are
   the pictures `avatar_render` takes: a booth has no light of its own, and the cameras that
   render it carry the flat ambient.
+- **The HUD's avatar cut-outs are drawn with no post-processing.** A texture camera of the system
+  scene that clears to transparent (the lobby's avatar, the Backpack's, a passport's, an outfit's
+  thumbnail) takes no tonemapping, grading or bloom, as unity-explorer's avatar preview camera
+  renders with post-processing off: a white wearable comes out white, and a bright one does not
+  glow over the page. The minimap, which clears to opaque, and every other scene's texture
+  cameras keep the engine's processing, and so do the pictures `avatar_render` takes.
+- **The system scene's ambient override does not follow the ambient brightness setting.** It is
+  taken at the setting's default, where an override of 1 is one light unit; another scene's
+  override is scaled by the setting, as the world's ambient light is. The Backpack, the outfit
+  thumbnails and the passport ask for 2.2 units. The toon avatar is fully lit from a quarter of
+  a unit. An emote's prop is a PBR mesh, which the flat ambient lights at 0.45 of its base
+  colour for each unit, so 2.2 units draw it in its own colours, lifted by the ambient's
+  reflection term (0.03 to 0.08 in linear light, by roughness), which shows on dark colours.
 - **Face features are lit by the ambient alone.** As Unity's facial shader: no sun and no bands,
   so they are brighter than the body at noon and darker at night. A view without the sky envmap
-  takes the noon horizon colour, since its flat ambient would light them twentyfold. They keep
+  takes the noon horizon colour, since its flat ambient would light them several times over. They keep
   the body's outline, which Unity's face shader does not draw.
 - **The toon outline is a screen-space line, not an inverted hull.** It keeps Unity's colour,
   width falloff and 8 m cutoff. Kept differences: the cutoff is per mesh, not per avatar; an
