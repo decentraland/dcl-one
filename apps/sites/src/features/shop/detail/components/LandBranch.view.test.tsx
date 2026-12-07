@@ -433,18 +433,30 @@ describe("the LAND page", () => {
 
   it("names nobody for a registry-held parcel while its estate read is out or when it fails", async () => {
     const inEstate = parcel({ owner: landNetwork(1).estate, estate: { name: "Dragon City", tokenId: "6394" } });
-    let failEstate = false;
+    let estateReads = 0;
+    let failEstate: (reason: Error) => void = () => {};
     renderLand({
       nft: inEstate,
-      answers: { ...NO_ACTIVITY, "/v1/nfts": (url: URL) => (url.searchParams.get("tokenId") === "6394" ? (failEstate ? Promise.reject(new Error("down")) : new Promise(() => {})) : { data: [inEstate], total: 1 }) },
+      answers: {
+        ...NO_ACTIVITY,
+        "/v1/nfts": (url: URL) => {
+          if (url.searchParams.get("tokenId") !== "6394") return { data: [inEstate], total: 1 };
+          estateReads += 1;
+          return new Promise((_, reject) => {
+            failEstate = reject;
+          });
+        },
+      },
     });
     await screen.findByRole("heading", { level: 1, name: "Corner Lot" });
-    // still out
+    // the estate read is out
+    await waitFor(() => expect(estateReads).toBe(1));
     expect(within(screen.getByTestId("land-attributes")).queryByText("Owner")).toBeNull();
-    failEstate = true;
-    invalidateShopQueries('["land-parcel-estate"');
-    await new Promise((resolve) => setTimeout(resolve, 50));
-    // failed
+    // and then it fails
+    await act(async () => {
+      failEstate(new Error("down"));
+    });
+    await waitFor(() => expect(within(screen.getByTestId("land-attributes")).getByText("Estate")).toBeInTheDocument());
     expect(within(screen.getByTestId("land-attributes")).queryByText("Owner")).toBeNull();
     expect(screen.queryByRole("link", { name: (_, el) => el.getAttribute("href") === `/shop/accounts/${landNetwork(1).estate}` })).toBeNull();
   });
