@@ -4,8 +4,8 @@ use anyhow::Result;
 use bevy::{
     log::{
         debug, error, info,
-        tracing_subscriber::{self, EnvFilter},
-        warn,
+        tracing_subscriber::{self, fmt::writer::MakeWriterExt, EnvFilter},
+        warn, Level,
     },
     platform::collections::HashMap,
 };
@@ -121,6 +121,13 @@ impl ReplyChannels {
 fn main() -> Result<()> {
     tracing_subscriber::fmt()
         .with_env_filter(EnvFilter::try_from_default_env().unwrap_or(EnvFilter::new("info")))
+        .with_ansi(false)
+        .without_time()
+        .with_writer(
+            std::io::stderr
+                .with_max_level(Level::WARN)
+                .or_else(std::io::stdout),
+        )
         .init();
 
     info!("IPC scene host initializing");

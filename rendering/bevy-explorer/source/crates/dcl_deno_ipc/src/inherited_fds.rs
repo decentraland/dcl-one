@@ -9,7 +9,6 @@ pub(super) fn restrict(command: &mut Command) {
 }
 
 fn mark_close_on_exec() -> io::Result<()> {
-    const CLOSE_RANGE_CLOEXEC: libc::c_uint = 1 << 2;
     // Leave the three streams installed by Command in place. Mark rather than
     // close descriptors so Command's exec-error reporting still works.
     if unsafe {
@@ -17,7 +16,7 @@ fn mark_close_on_exec() -> io::Result<()> {
             libc::SYS_close_range,
             3 as libc::c_uint,
             libc::c_uint::MAX,
-            CLOSE_RANGE_CLOEXEC,
+            libc::CLOSE_RANGE_CLOEXEC,
         )
     } == 0
     {
@@ -106,7 +105,7 @@ mod tests {
     use super::next_descriptor;
 
     #[test]
-    fn proc_entries_include_descriptors_above_the_old_limit() {
+    fn parses_descriptors_above_u16_range() {
         let mut entries = [0; 40];
         entries[16..18].copy_from_slice(&32u16.to_ne_bytes());
         entries[19..25].copy_from_slice(b"131072");

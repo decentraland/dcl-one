@@ -196,6 +196,7 @@ async fn startup_reports_a_host_that_exits_before_connecting() {
             "--exact",
             "engine_ipc_tests::startup_stderr_fixture",
             "--nocapture",
+            "--ignored",
         ])
         .env("DCL_TEST_EMIT_STARTUP_STDERR", "1")
         .stdin(Stdio::null())
@@ -221,6 +222,7 @@ async fn startup_reports_a_host_that_exits_before_connecting() {
 }
 
 #[test]
+#[ignore = "run in a child process by startup_reports_a_host_that_exits_before_connecting"]
 fn startup_stderr_fixture() {
     use std::io::Write as _;
 

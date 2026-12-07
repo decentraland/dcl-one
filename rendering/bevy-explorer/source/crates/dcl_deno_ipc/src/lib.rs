@@ -213,7 +213,8 @@ async fn start_host() -> anyhow::Result<(
     }
     #[cfg(target_os = "linux")]
     inherited_fds::restrict(&mut command);
-    // Suppress a visible console window when launched by the GUI app on Windows.
+    // A console-subsystem child launched by the GUI app has no console to
+    // inherit, so Windows opens a visible one unless we suppress it.
     #[cfg(windows)]
     {
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;

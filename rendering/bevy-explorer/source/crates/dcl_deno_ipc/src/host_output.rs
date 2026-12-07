@@ -1,6 +1,5 @@
 use bevy::log::{info, warn};
 use common::{sync::MutexExt, token_bucket::TokenBucket};
-use once_cell::sync::Lazy;
 use std::{
     sync::{Arc, Mutex},
     time::{Duration, Instant},
@@ -9,11 +8,6 @@ use tokio::io::{AsyncBufReadExt, AsyncRead, BufReader};
 
 const LINE_BYTES: usize = 4096;
 const LINES_PER_STREAM: f64 = 200.0;
-const LINES_ACROSS_HOSTS: f64 = 1000.0;
-
-static LOG_CLOCK: Lazy<Instant> = Lazy::new(Instant::now);
-static HOST_LOG_BUDGET: Mutex<TokenBucket> =
-    Mutex::new(TokenBucket::new(LINES_ACROSS_HOSTS, LINES_ACROSS_HOSTS));
 
 #[derive(Clone, Copy, Debug)]
 pub(super) enum Stream {
@@ -60,6 +54,7 @@ pub(super) async fn forward(
     let mut output = BufReader::new(output);
     let mut line = Vec::with_capacity(256);
     let mut budget = StreamBudget {
+        start: Instant::now(),
         lines: TokenBucket::new(LINES_PER_STREAM, LINES_PER_STREAM),
         dropped: 0,
     };
@@ -108,19 +103,17 @@ pub(super) async fn forward(
 }
 
 struct StreamBudget {
+    start: Instant,
     lines: TokenBucket,
     dropped: u64,
 }
 
 impl StreamBudget {
     fn emit(&mut self, pid: u32, stream: Stream, line: &[u8]) {
-        let second = LOG_CLOCK.elapsed().as_secs() as f64;
-        if !self.lines.has_token(second) || !HOST_LOG_BUDGET.lock_ignore_poison().try_spend(second)
-        {
+        if !self.lines.try_spend(self.start.elapsed().as_secs_f64()) {
             self.dropped = self.dropped.saturating_add(1);
             return;
         }
-        self.lines.try_spend(second);
         let text = sanitize(line);
         match stream {
             Stream::Stdout => info!(target: "scene_host", "[scene host {pid}] {text}"),
