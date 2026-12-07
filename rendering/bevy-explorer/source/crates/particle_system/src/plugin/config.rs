@@ -174,9 +174,9 @@ fn range(range: Option<FloatRange>, default: f32) -> (f32, f32) {
 /// quaternion's Euler Z angle (Z, then X, then Y, in the proto's left-handed frame) in
 /// [0, 2π): the start roll for `initial_rotation`, radians per second for
 /// `rotation_over_time`. An angle less than [`ROLL_ZERO_TOLERANCE`] below zero, the rounding
-/// error of a quaternion with no Z turn, stays near zero rather than wrapping to a full turn,
-/// as the reference client reads it. A zero or invalid quaternion gives no roll; so does a
-/// quarter turn about X, where Z and Y coincide.
+/// error of a quaternion with no Z turn, stays near zero rather than wrapping to a full turn.
+/// A zero or invalid quaternion gives no roll; so does a quarter turn about X, where Z and Y
+/// coincide.
 fn billboard_roll(quat: Quaternion) -> f32 {
     let len = (quat.x * quat.x + quat.y * quat.y + quat.z * quat.z + quat.w * quat.w).sqrt();
     if !(len.is_finite() && len > 0.) {
