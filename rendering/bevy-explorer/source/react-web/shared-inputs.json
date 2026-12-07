@@ -16496,7 +16496,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/settings/KeyBindingsTab.tsx",
-      "sha256": "e22da9f8dcae24a55598b829df1de449ddd460d43cd2a2baabde7f065d875cb2"
+      "sha256": "fb52cf77d7c31b7fd711224298ab975f0955beb3c65893c17c1470b7bb70643c"
     },
     {
       "path": "library/ui/apps/hud/features/settings/LobbyStageTab.module.css",
