@@ -130,7 +130,8 @@ MLS payload with its owner before assigning it to a restricted tree.
     is recorded. The node keeps the producer's `Cache-Control` for every key,
     never serves a rewritten key as `immutable`, and revalidates a rewritten
     key against its source before serving a stored copy older than a short
-    lifetime. A newer copy replaces the old one whole.
+    lifetime. Rewritten keys are ordered through the publication ledger
+    below, so only a newer copy replaces the old one.
   - Today the read-through cache serves every key as immutable for a year and
     keeps the first copy it fetched, so a stale or failed manifest would never
     be refreshed on a mount that pods do not evict.
@@ -176,12 +177,19 @@ MLS payload with its owner before assigning it to a restricted tree.
 - **Upstream and conversion results go straight to the shared mounts.** No
   pod keeps a local disk copy of a bundle or an imposter archive; the memory
   cache stays.
-  - On a miss, the pod streams the upstream body to the client and into a
-    staging file on the destination mount, hashing as it writes. It checks
-    the size against `Content-Length`, and an imposter archive's ZIP and
-    spec, then hands the file to the ledger in a task of its own. The client
-    does not wait for the publication. When publishing fails, the client
-    still gets the bytes, nothing is kept, and the next miss tries again.
+  - On a miss for a key with no ledger row, the pod streams an asset-bundle
+    body to the client and into a staging file on the destination mount,
+    hashing as it writes, and checks the size against `Content-Length`. An
+    imposter archive is read whole and passes its ZIP and spec check before
+    any byte is served. A key that has a published or quarantined row is
+    fetched whole and hashed before any byte is served. The pod then hands
+    the staged file to the ledger in a task of its own; the client does not
+    wait for the publication.
+  - Each outcome has one answer. A storage or database outage serves the
+    fetched bytes and keeps nothing, and the next miss tries again. A failed
+    ZIP or spec check serves nothing and answers 502. A conflict with an
+    immutable key's recorded bytes serves the published copy. A quarantined
+    digest answers 404.
   - The asset-bundle conversion job reads a finished conversion's manifest
     from `ABGEN_RESULT_CDN`. After that check it publishes the manifest and
     the files it lists through the same path, so the node's own conversions
@@ -200,19 +208,35 @@ MLS payload with its owner before assigning it to a restricted tree.
 - **Publication ledger.** PostgreSQL decides which bytes an immutable key on
   the bundle and imposter mounts holds: S3 Files refuses hard links, so the
   filesystem cannot refuse a second writer by itself. `ops.file_publications`
-  keeps one row per namespace and key with the body's SHA-256 and size.
-  - A writer stages and syncs its bytes first. In one transaction it reserves
-    the row, locks it `FOR UPDATE`, compares the file on the mount with its
-    bytes and the recorded digest, and, when it places the file, writes the
-    new digest into the row before it renames, syncs the directory and
-    commits. A failed rename rolls the digest back.
+  keeps one row per namespace and key with the body's SHA-256, its size, a
+  generation that every placement, quarantine and retirement increments, and,
+  for a rewritten key, the producer's revision.
+  - A writer stages and syncs its bytes, reads the key's row, and hashes any
+    file already on the mount at that key, outside a transaction; a missing
+    file is a hash value of its own. In one short transaction it reserves the
+    row and locks it `FOR UPDATE`. A generation that changed since its read
+    means another writer acted, and the writer restarts, at most a few times
+    before it reports the key as busy. With the generation unchanged, a hash
+    equal to the recorded digest keeps the file, or reports a conflict for
+    other bytes, and a different hash means the file differs from its record
+    and is replaced. Attribute caching on the mount makes size and
+    modification time no proof that a file is unchanged.
+  - When it places the file, the writer writes the new digest and generation
+    into the row before it renames, syncs the directory and commits. When a
+    rename reports failure, the writer checks the target before it rolls
+    back, because a retried NFS rename can report failure after it took
+    effect.
   - The transaction outlives the slowest file step: it raises its own idle
     timeout above the pool's, and a writer whose hold is older than a fixed
     limit renames nothing. A publication runs as a task of its own, so a
     client that goes away does not end it half way.
-  - A row is authoritative only while the file matches it. A missing file is
-    refilled, a file that differs from its record is replaced, and a healthy
-    file with other bytes is kept and reported as a conflict.
+  - The row is authoritative. A writer that renamed and then failed to
+    commit, because its process died or its connection dropped, leaves a
+    file the row does not describe. Readers serve the file on the mount
+    meanwhile. The next publication of the key repairs it: with no row, a
+    file that passes the key's check is adopted with a new row; with a row,
+    the file differs from its record and is replaced with bytes that match
+    the writer's own. A missing file is refilled.
   - Quarantine locks the row, records the quarantined digest, the reason and
     the time, and renames the file to `.quarantined/<key>.<sha256>` on the
     same mount in one transaction, so a later quarantine of the same key keeps
@@ -221,8 +245,15 @@ MLS payload with its owner before assigning it to a restricted tree.
     answers as missing. Bytes with another digest, such as a fresh bake,
     replace it and end the quarantine. A release clears the state.
   - Retirement locks the row, removes the file and deletes the row in one
-    transaction. Reads never touch the table. Rewritten keys such as
-    manifests are not recorded and are replaced whole by rename.
+    transaction. Reads never touch the table.
+  - Rewritten keys, such as manifests, are recorded too. Revalidation and
+    publication of one key run under its row lock, one at a time on every
+    replica. A fetched copy replaces the stored one only when its producer
+    revision is newer: the manifest's `date`, or the upstream's
+    `Last-Modified` where a key has none. Retiring a rewritten key, as on an
+    upstream 404, keeps the row as a tombstone with the revision it had, so a
+    delayed response with that revision or an older one cannot bring it
+    back. A response with no revision never replaces a stored copy.
   - A body fetched from upstream that cannot be published is served without
     being kept.
 - **Badge art.** Give `/shared/badge-art` its own access point. For example,
@@ -395,6 +426,19 @@ cleanup in the new layout.
   same key. Verify the key answers as missing on every pod, that read-through
   and refill refuse the quarantined bytes, and that a bake with other bytes
   replaces it.
+- Kill a publisher between its rename and its commit while a second pod
+  reads and publishes the same key. Verify that readers get the placed file,
+  that the next publication adopts or replaces it as the row requires, and
+  that a retried rename reported as failed is not rolled back over the
+  bytes it placed.
+- Stream a bundle miss and make the ledger report a conflict, and fetch a
+  key whose recorded digest is quarantined. Verify the conflict serves the
+  published copy and the quarantined key answers 404 without sending the
+  quarantined bytes.
+- Deliver manifest revisions v1 and v2 to two pods with the responses in
+  reverse order, and verify v2 stays. Retire a manifest on an upstream 404
+  while a delayed 200 for the older revision arrives on another pod, and
+  verify the manifest stays retired.
 - Request the manifest of an entity this node holds and one it does not.
   Verify that only the held entity's manifest, files and LOD keys are
   published and that the other is served without being stored. Make the
