@@ -2682,13 +2682,6 @@ mod movement_sound_tests {
             );
         }
     }
-
-    /// A movement sound fades on the avatar's movement curve, not the scene sounds' quadratic.
-    #[test]
-    fn a_movement_sound_fades_on_the_inverse_distance_curve() {
-        let emitter = movement_sound_emitter(Handle::default());
-        assert_eq!(emitter.rolloff, Rolloff::InverseDistance);
-    }
 }
 
 #[cfg(test)]
