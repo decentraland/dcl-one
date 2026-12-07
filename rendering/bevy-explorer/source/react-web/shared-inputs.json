@@ -15734,7 +15734,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/friends/FriendsPanel.module.css",
-      "sha256": "5cb633c5d8e817f902e456a929288aa63d089abe8eacf843bbf96aa1baaad0b3"
+      "sha256": "366f63de64b115e24c9be2091ed1e28d59ecde78c589aa6d4a53e2d6db8359dd"
     },
     {
       "path": "library/ui/apps/hud/features/friends/FriendsPanel.tsx",
