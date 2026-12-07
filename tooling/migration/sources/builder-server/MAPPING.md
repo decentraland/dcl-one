@@ -215,10 +215,15 @@ under the earlier name `<STORAGE_ROOT_FOLDER>/item-files` has them moved into th
 first, with every node replica stopped: a running node keeps reading and writing the
 path it opened at startup. The copy refuses to move without `--replicas-stopped`, and
 while other sessions are connected to the target database. The directory is renamed when
-the namespace isn't there yet and both share a filesystem; otherwise each file moves to
-the same `<shard>/<hash>` in it, copied under a staging name and compared before its
-source is removed when the two are on different filesystems, so a copy that fails leaves
-the source whole and a re-run continues it. A file the namespace already holds with the
+the namespace isn't there yet and both share a filesystem. When the namespace isn't there
+and the two are on different filesystems, the whole tree is copied into a hidden
+`.<name>.moving` directory beside the namespace, each file compared with its source, and
+the staging directory renamed into place; only then is the source removed. A copy that
+fails leaves the source whole and the namespace absent, so the node keeps reading the
+earlier directory, and a re-run continues the staging. When the namespace already exists,
+each file moves to the same `<shard>/<hash>` in it, copied under a staging name and
+compared before its source is removed when the two are on different filesystems. A file
+the namespace already holds with the
 same bytes is removed from the earlier directory. Where the two hold other bytes under
 one name, the copy that hashes to its name is kept; where neither does, both stay and are
 reported, as are files that are not named by a content id (a staging file a crash left).

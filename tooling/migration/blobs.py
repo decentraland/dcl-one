@@ -380,6 +380,8 @@ def move_namespace(root, path, back=False):
             except OSError as e:
                 if e.errno != errno.EXDEV:
                     raise
+            _publish_copy(source, target)
+            return f'copied {source} to {target} and removed {source}; start the node again'
         moved, same, repaired, left = _move_files(Store(source.parent, source.name), Store(target.parent, target.name))
         for directory in sorted((d for d in source.rglob('*') if d.is_dir()), reverse=True) + [source]:
             with contextlib.suppress(OSError):
@@ -389,6 +391,36 @@ def move_namespace(root, path, back=False):
     return (f'moved {moved} files from {source} into {target}, {same} already there with the same bytes,'
             f' {repaired} replacing a copy there that did not hash to its name, {left} left in {source}'
             f' (not a content id, or neither copy hashes to its name); start the node again')
+
+
+def _publish_copy(source, target):
+    """Copies `source` whole into a staging directory beside `target` (kept and continued by a retry), compares
+    every file, renames it to `target`, and only then removes `source`."""
+    staging = target.with_name(f'.{target.name}.moving')
+    files = [p for p in sorted(source.rglob('*')) if p.is_file() and not p.is_symlink()]
+    for path in files:
+        copy = staging / path.relative_to(source)
+        if copy.is_file() and filecmp.cmp(path, copy, shallow=False):
+            continue
+        copy.parent.mkdir(parents=True, exist_ok=True)
+        partial = copy.with_name(f'{copy.name}.{os.getpid()}.{next(_seq)}.tmp')
+        try:
+            with path.open('rb') as src, partial.open('xb') as out:
+                shutil.copyfileobj(src, out, READ_SIZE)
+                out.flush()
+                os.fsync(out.fileno())
+            if not filecmp.cmp(path, partial, shallow=False):
+                raise OSError(errno.EIO, f'the copy of {path} differs from it')
+            os.replace(partial, copy)
+        except BaseException:
+            partial.unlink(missing_ok=True)
+            raise
+    os.rename(staging, target)
+    for path in files:
+        path.unlink()
+    for directory in sorted((d for d in source.rglob('*') if d.is_dir()), reverse=True) + [source]:
+        with contextlib.suppress(OSError):
+            directory.rmdir()
 
 
 def _move_files(source, target):

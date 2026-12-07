@@ -574,36 +574,46 @@ class Namespaces(unittest.TestCase):
             good_there: b'good earlier copy', neither: b'corrupt two', only_namespace: b'only in the namespace'})
         self.assertEqual(self.files(earlier), {neither: b'corrupt one', staging.name: b'half written'})
 
-    def test_across_filesystems_it_should_copy_compare_and_only_then_remove_each_source(self):
-        root, earlier, namespace = self.volume()
-        names = {self.put(earlier, data): data for data in (b'one', b'two')}
+    def across_filesystems(self, *trees):
         real_rename = os.rename
 
         def cross_device(src, dst, *rest, **kw):
-            if Path(src).is_relative_to(earlier):
+            if any(Path(src).is_relative_to(tree) for tree in trees):
                 raise OSError(errno.EXDEV, 'Invalid cross-device link')
             return real_rename(src, dst, *rest, **kw)
-        with unittest.mock.patch.object(blobs.os, 'rename', cross_device):
-            said = blobs.move_namespace(root, 'blobs/item-files')
-        self.assertIn('moved 2 files', said)
-        self.assertEqual(self.files(namespace), names)
-        self.assertFalse(earlier.exists())
+        return unittest.mock.patch.object(blobs.os, 'rename', cross_device)
 
-    def test_when_a_copy_across_filesystems_fails_it_should_leave_the_source_whole(self):
-        root, earlier, namespace = self.volume()
-        name = self.put(earlier, b'kept')
-        real_rename = os.rename
+    @staticmethod
+    def failing_second_copy():
+        real_copy, calls = shutil.copyfileobj, []
 
-        def cross_device(src, dst, *rest, **kw):
-            if Path(src).is_relative_to(earlier):
-                raise OSError(errno.EXDEV, 'Invalid cross-device link')
-            return real_rename(src, dst, *rest, **kw)
-        with unittest.mock.patch.object(blobs.os, 'rename', cross_device), \
-                unittest.mock.patch.object(blobs.shutil, 'copyfileobj', side_effect=OSError(errno.ENOSPC, 'No space left')), \
-                self.assertRaises(blobs.SourceError):
-            blobs.move_namespace(root, 'blobs/item-files')
-        self.assertEqual(self.files(earlier), {name: b'kept'})
-        self.assertEqual(self.files(namespace), {})
+        def copy(*args, **kw):
+            calls.append(1)
+            if len(calls) == 2:
+                raise OSError(errno.EIO, 'Input/output error')
+            return real_copy(*args, **kw)
+        return unittest.mock.patch.object(blobs.shutil, 'copyfileobj', copy)
+
+    def test_across_filesystems_a_copy_stopped_halfway_should_leave_the_source_whole_and_a_retry_finish_it(self):
+        for back in (False, True):
+            with self.subTest(back=back):
+                root, earlier, namespace = self.volume()
+                source, target = (namespace, earlier) if back else (earlier, namespace)
+                names = {self.put(source, data): data for data in (b'one', b'two')}
+                with self.across_filesystems(source), self.failing_second_copy(), \
+                        self.assertRaises(blobs.SourceError):
+                    blobs.move_namespace(root, 'blobs/item-files', back)
+                self.assertEqual(self.files(source), names)
+                self.assertFalse(target.exists())
+                self.assertEqual(blobs.namespace_dir(root, 'blobs/item-files'), source)
+
+                with self.across_filesystems(source):
+                    said = blobs.move_namespace(root, 'blobs/item-files', back)
+                self.assertIn(f'copied {source} to {target}', said)
+                self.assertEqual(self.files(target), names)
+                self.assertFalse(source.exists())
+                self.assertEqual(sorted(p.name for p in target.parent.iterdir() if p.name.startswith('.')), [])
+                self.assertEqual(blobs.namespace_dir(root, 'blobs/item-files'), target)
 
     def test_moving_back_should_restore_the_earlier_name(self):
         root, earlier, namespace = self.volume()
