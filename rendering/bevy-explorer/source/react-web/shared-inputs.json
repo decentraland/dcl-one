@@ -5681,6 +5681,14 @@
           "kind": "regular"
         },
         {
+          "name": "bindingLabels.bench.ts",
+          "kind": "regular"
+        },
+        {
+          "name": "bindingLabels.test.ts",
+          "kind": "regular"
+        },
+        {
           "name": "browser",
           "kind": "directory"
         },
@@ -10952,7 +10960,15 @@
       "path": "library/ui/components/ParcelAtlas",
       "entries": [
         {
+          "name": "InteractiveParcelMap.bench.ts",
+          "kind": "regular"
+        },
+        {
           "name": "InteractiveParcelMap.module.css",
+          "kind": "regular"
+        },
+        {
+          "name": "InteractiveParcelMap.test.tsx",
           "kind": "regular"
         },
         {
@@ -13573,7 +13589,7 @@
     },
     {
       "path": "library/shop/land/tiles.ts",
-      "sha256": "053acf28305bcb8202909291360f33591c5a99d89847ccd4ea03b04b5feea177"
+      "sha256": "30ef2e46b12c815535ec58c96a0c10e47234ff94d88c65b7944ce9a228e2e1c7"
     },
     {
       "path": "library/shop/model/address.ts",
@@ -16477,7 +16493,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/settings/KeyBindingsTab.tsx",
-      "sha256": "e9b9135c6407b3821d4a85de3d319230375aad6a9093c43dbdc9018d2d606a94"
+      "sha256": "e22da9f8dcae24a55598b829df1de449ddd460d43cd2a2baabde7f065d875cb2"
     },
     {
       "path": "library/ui/apps/hud/features/settings/LobbyStageTab.module.css",
@@ -16717,7 +16733,7 @@
     },
     {
       "path": "library/ui/apps/hud/lib/bindingLabels.ts",
-      "sha256": "d122b8b2238cd04f391667a79b31eb2f574ff8be6c409cd0d2a94db1cafc2909"
+      "sha256": "522d01fa1fc271c4d58033b21af777236003b113471eae1f675fa11914507808"
     },
     {
       "path": "library/ui/apps/hud/lib/engineWindow.ts",
@@ -16774,6 +16790,14 @@
     {
       "path": "library/ui/apps/hud/test/backpackModal.test.tsx",
       "sha256": "f21d9198421ac81f57ee14398efe4c349f97f34b9ab0759e699960dca4407c86"
+    },
+    {
+      "path": "library/ui/apps/hud/test/bindingLabels.bench.ts",
+      "sha256": "10758f470059794662e70248d730303e518ccae05c390041493bb72a9fc66d9b"
+    },
+    {
+      "path": "library/ui/apps/hud/test/bindingLabels.test.ts",
+      "sha256": "4871b31beb7010063d19b6269c87d075dc7db0d985376b3e205473c2a647c859"
     },
     {
       "path": "library/ui/apps/hud/test/browser/event-detail.tsx",
@@ -20205,7 +20229,7 @@
     },
     {
       "path": "library/ui/components/ParcelAtlas/InteractiveParcelMap.tsx",
-      "sha256": "a283f271898affed3a3fdbf0608dd1a442899e9c463bb60ceccfb26712e5f8b3"
+      "sha256": "ed7a2e1a90525faeaf37747350786416c10a15b645564aa47cc72c208f176c40"
     },
     {
       "path": "library/ui/components/ParcelAtlas/ParcelAtlas.module.css",
@@ -50487,6 +50511,66 @@
     {
       "from": "library/ui/apps/hud/test/backpackModal.test.tsx",
       "to": "library/ui/apps/hud/test/harness.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/bindingLabels.bench.ts",
+      "to": "library/ui/apps/hud/features/settings/KeyBindingsTab.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/bindingLabels.bench.ts",
+      "to": "library/ui/apps/hud/features/settings/KeyBindingsTab.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/bindingLabels.bench.ts",
+      "to": "library/ui/apps/hud/features/settings/KeyBindingsTab.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/bindingLabels.bench.ts",
+      "to": "library/ui/apps/hud/lib/bindingLabels.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/bindingLabels.bench.ts",
+      "to": "library/ui/apps/hud/lib/bindingLabels.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/bindingLabels.bench.ts",
+      "to": "library/ui/apps/hud/lib/bindingLabels.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/bindingLabels.test.ts",
+      "to": "library/ui/apps/hud/features/settings/KeyBindingsTab.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/bindingLabels.test.ts",
+      "to": "library/ui/apps/hud/features/settings/KeyBindingsTab.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/bindingLabels.test.ts",
+      "to": "library/ui/apps/hud/features/settings/KeyBindingsTab.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/bindingLabels.test.ts",
+      "to": "library/ui/apps/hud/lib/bindingLabels.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/bindingLabels.test.ts",
+      "to": "library/ui/apps/hud/lib/bindingLabels.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/bindingLabels.test.ts",
+      "to": "library/ui/apps/hud/lib/bindingLabels.ts",
       "kind": "test:runtime"
     },
     {
@@ -82752,6 +82836,16 @@
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/ui/apps/hud/test/backpackModal.test.tsx",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/ui/apps/hud/test/bindingLabels.bench.ts",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/ui/apps/hud/test/bindingLabels.test.ts",
       "kind": "type"
     },
     {
