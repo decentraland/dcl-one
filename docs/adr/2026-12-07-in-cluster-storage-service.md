@@ -37,8 +37,8 @@ Only the engine's storage client reaches an in-cluster service. It is a client o
 redirects off, no proxy, the same timeout and response cap as the https storage client, and a
 resolver that answers only for an in-cluster service name and only when every address is
 private (RFC 1918 or IPv6 unique-local; never loopback, link-local, shared, IPv4-mapped or
-public). The scene runtime has no in-cluster path: no scene fetch, signed fetch or WebSocket
-reaches a private address, whatever URL the scene gives.
+public). The scene runtime gets no in-cluster client: scene fetches, signed fetches and
+WebSockets keep their own address policy, and the storage service's value does not change it.
 
 The deployment must hold two requirements, which the engine does not check:
 
