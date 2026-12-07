@@ -1,192 +1,192 @@
-import { useEffect, useId, useState, type ComponentType, type ReactNode } from 'react'
+import { Fragment, useId, type ComponentType, type ReactNode } from 'react'
 import { t } from '../../../shop/discovery/intl'
-import { CATEGORIES, type Sub, type Top } from '../../../shop/discovery/lib/categories'
+import { CATEGORIES, type Sub } from '../../../shop/discovery/lib/categories'
 import { RARITIES, rarityColor, rarityLabel } from '../../../shop/discovery/lib/rarity'
+import { MaskIcon } from '../../components/MaskIcon/MaskIcon'
 import type { ShopCardLinkProps } from '../../components/ShopCard/ShopCard'
 import { ShopCategoryGlyph as Icon } from './ShopCategoryGlyph'
+import wearablesIcon from './assets/names/web/filter-wearables.svg'
+import emotesIcon from './assets/names/web/filter-emotes.svg'
+import namesIcon from './assets/names/web/filter-names-at.svg'
+import landsIcon from './assets/names/web/filter-lands.svg'
 import styles from './ShopCatalogueFilters.module.css'
 
-function parentOfLeaf(key: string | null): string | null {
-  for (const top of CATEGORIES)
-    for (const sub of top.subs ?? []) if (sub.subs?.some((leaf) => leaf.key === key)) return sub.key
-  return null
-}
-
+/**
+ * The design system's shop-filters categories, for the content of a ShopFilterSection: filter-wearables and
+ * filter-emotes (Head and Accessories inside Wearables are filter-sections of their own), then the NAMEs and Lands
+ * menu items. The browsed category pressed again goes back to every category (`onCategory('all')`).
+ */
 export function ShopCategoryFilter({
   category,
   subCategory,
   onCategory,
   onSub,
   hideNames = false,
-  hideAll = false,
   collections = false,
   onCollections,
-  title,
-  extraLabel,
-  collectionsTestId = 'filter-collections'
+  collectionsTestId = 'filter-collections',
+  lands,
+  linkComponent,
+  children
 }: {
   category: string
   subCategory: string | null
   onCategory: (key: string) => void
   onSub: (key: string | null) => void
   hideNames?: boolean
-  hideAll?: boolean
   collections?: boolean
   onCollections?: () => void
-  /** A heading above the list (My Items' "Items"). */
-  title?: string
-  /** The `onCollections` entry's label (My Items' "My Creations"); "Collections" by default. */
-  extraLabel?: string
   collectionsTestId?: string
+  /** The Lands row's link. */
+  lands?: { href: string }
+  linkComponent?: ComponentType<ShopCardLinkProps>
+  /** Rows after the categories, as ShopCategoryButton (My Items' My Creations, Lands and Bids). */
+  children?: ReactNode
 }) {
-  const [expandedKey, setExpandedKey] = useState<string | null>(() =>
-    CATEGORIES.some((top) => top.key === category && top.subs) ? category : null
-  )
-  const [expandedSubKey, setExpandedSubKey] = useState<string | null>(() =>
-    parentOfLeaf(subCategory)
-  )
+  // The browsed category with sub-categories is open; any other (another page's section, none) is closed.
+  const expandedKey = CATEGORIES.some((top) => top.key === category && top.subs) ? category : null
 
-  useEffect(() => {
-    // A category with sub-categories opens them; any other (another page's section, none) closes the open one.
-    if (CATEGORIES.some((top) => top.key === category && top.subs)) setExpandedKey(category)
-    else setExpandedKey(null)
-    const parent = parentOfLeaf(subCategory)
-    if (parent) setExpandedSubKey(parent)
-  }, [category, subCategory])
+  // Head and Accessories stay open with Wearables, as the design draws them: a header picks or drops its group.
+  const clickSub = (sub: Sub) => onSub(subCategory === sub.key ? null : sub.key)
 
-  const clickSub = (sub: Sub) => {
-    onSub(subCategory === sub.key ? null : sub.key)
-    if (sub.subs) setExpandedSubKey((prev) => (prev === sub.key ? null : sub.key))
-  }
-  const clickTop = (top: Top) => {
-    if (top.subs) {
-      const willOpen = expandedKey !== top.key
-      if (willOpen) onCategory(top.key)
-      setExpandedKey(willOpen ? top.key : null)
-    } else {
-      onCategory(top.key)
-      setExpandedKey(null)
-    }
-  }
-
+  const Anchor = linkComponent ?? 'a'
+  const topIcon: Record<string, string> = { wearable: wearablesIcon, emote: emotesIcon }
   return (
-    <div className={styles.categories} data-testid="category-filter">
-      {title ? <h2 className={styles.category_title}>{title}</h2> : null}
-      {CATEGORIES.filter(
-        (top) => !(hideAll && top.key === 'all') && !(hideNames && top.key === 'names')
-      ).map((top) => {
-        const open = expandedKey === top.key && !!top.subs
-        const selected = !collections && top.key === category && !subCategory
-        return (
-          <div key={top.key} className={styles.category_group}>
+    <div className={styles.fs_content} data-testid="category-filter">
+      {CATEGORIES.filter((top) => top.key !== 'all' && !(hideNames && top.key === 'names')).map((top) => {
+        const browsing = !collections && top.key === category
+        if (!top.subs) {
+          return (
             <button
+              key={top.key}
               type="button"
-              className={styles.category_cat}
-              data-selected={selected || undefined}
-              data-expanded={open || undefined}
-              aria-expanded={top.subs ? open : undefined}
-              aria-pressed={selected}
-              onClick={() => clickTop(top)}
+              className={styles.fs_item}
+              data-selected={browsing || undefined}
+              aria-pressed={browsing}
+              onClick={() => onCategory(browsing ? 'all' : top.key)}
             >
-              <span>{t(top.labelKey)}</span>
-              {top.expandable ? (
-                <Icon
-                  name="chevron-down"
-                  size={24}
-                  className={
-                    open
-                      ? [styles.category_chev, styles.category_chev__open].join(' ')
-                      : styles.category_chev
-                  }
-                />
-              ) : null}
+              {top.key === 'names' ? <MaskIcon src={namesIcon} size={20} /> : null}
+              <span className={styles.fs_label}>{t(top.labelKey)}</span>
             </button>
-            {top.subs ? (
-              <div
-                className={styles.category_subs}
-                data-open={open || undefined}
-                inert={!open || undefined}
-              >
-                <div className={styles.category_subsinner}>
-                  {top.subs.map((sub) => {
-                    const subOpen = expandedSubKey === sub.key && !!sub.subs
-                    return (
-                      <div key={sub.key}>
-                        <button
-                          type="button"
-                          className={styles.category_sub}
-                          data-active={subCategory === sub.key || undefined}
-                          aria-pressed={subCategory === sub.key}
-                          onClick={() => clickSub(sub)}
-                        >
-                          <span className={styles.category_left}>
-                            <Icon name={sub.icon} size={24} />
-                            <span className={styles.category_label}>{t(sub.labelKey)}</span>
-                          </span>
-                          {sub.expandable ? (
-                            <Icon
-                              name="chevron-down"
-                              size={24}
-                              className={
-                                subOpen
-                                  ? [styles.category_chev, styles.category_chev__open].join(' ')
-                                  : styles.category_chev
-                              }
-                            />
-                          ) : null}
-                        </button>
-                        {sub.subs ? (
-                          <div
-                            className={styles.category_subs}
-                            data-open={subOpen || undefined}
-                            inert={!subOpen || undefined}
-                          >
-                            <div className={styles.category_subsinner}>
-                              {sub.subs.map((leaf) => (
-                                <button
-                                  key={leaf.key}
-                                  type="button"
-                                  className={[styles.category_sub, styles.category_sub__leaf].join(
-                                    ' '
-                                  )}
-                                  data-active={subCategory === leaf.key || undefined}
-                                  aria-pressed={subCategory === leaf.key}
-                                  onClick={() => onSub(subCategory === leaf.key ? null : leaf.key)}
-                                >
-                                  <span className={styles.category_left}>
-                                    <Icon name={leaf.icon} size={24} />
-                                    <span className={styles.category_label}>
-                                      {t(leaf.labelKey)}
-                                    </span>
-                                  </span>
-                                </button>
-                              ))}
-                            </div>
-                          </div>
-                        ) : null}
-                      </div>
-                    )
-                  })}
-                </div>
-              </div>
-            ) : null}
-          </div>
+          )
+        }
+        const open = expandedKey === top.key
+        return (
+          <FilterSectionGroup
+            key={top.key}
+            icon={topIcon[top.key] ? <MaskIcon src={topIcon[top.key]!} size={16} /> : null}
+            label={t(top.labelKey)}
+            open={open}
+            selected={browsing && !subCategory}
+            onClick={() => onCategory(browsing ? 'all' : top.key)}
+          >
+            {top.subs.map((sub) =>
+              sub.subs ? (
+                <FilterSectionGroup
+                  key={sub.key}
+                  icon={<Icon name={sub.icon} size={16} />}
+                  label={t(sub.labelKey)}
+                  open
+                  selected={subCategory === sub.key}
+                  onClick={() => clickSub(sub)}
+                >
+                  {sub.subs.map((leaf) => (
+                    <button
+                      key={leaf.key}
+                      type="button"
+                      className={styles.fs_item}
+                      data-selected={subCategory === leaf.key || undefined}
+                      aria-pressed={subCategory === leaf.key}
+                      onClick={() => onSub(subCategory === leaf.key ? null : leaf.key)}
+                    >
+                      <Icon name={leaf.icon} size={20} />
+                      <span className={styles.fs_label}>{t(leaf.labelKey)}</span>
+                    </button>
+                  ))}
+                </FilterSectionGroup>
+              ) : (
+                <button
+                  key={sub.key}
+                  type="button"
+                  className={styles.fs_item}
+                  data-selected={subCategory === sub.key || undefined}
+                  aria-pressed={subCategory === sub.key}
+                  onClick={() => clickSub(sub)}
+                >
+                  <Icon name={sub.icon} size={20} />
+                  <span className={styles.fs_label}>{t(sub.labelKey)}</span>
+                </button>
+              )
+            )}
+          </FilterSectionGroup>
         )
       })}
-      {onCollections ? (
-        <div className={styles.category_group}>
-          <button
-            type="button"
-            className={styles.category_cat}
-            data-testid={collectionsTestId}
-            data-selected={collections || undefined}
-            aria-pressed={collections}
-            onClick={onCollections}
-          >
-            <span>{extraLabel ?? t('categories.collections')}</span>
-          </button>
-        </div>
+      {lands ? (
+        <Anchor className={styles.fs_item} href={lands.href}>
+          <ShopCategoryLandsIcon />
+          <span className={styles.fs_label}>{t('categories.lands')}</span>
+        </Anchor>
       ) : null}
+      {onCollections ? (
+        <button
+          type="button"
+          className={styles.fs_item}
+          data-testid={collectionsTestId}
+          data-selected={collections || undefined}
+          aria-pressed={collections}
+          onClick={onCollections}
+        >
+          <span className={styles.fs_label}>{t('categories.collections')}</span>
+        </button>
+      ) : null}
+      {children}
+    </div>
+  )
+}
+
+/**
+ * A category with its own rows inside the shop-filters categories (filter-wearables, filter-emotes, and Head and
+ * Accessories inside Wearables): the filter-section header (a 16px icon, the body/sm-strong label and the 16px
+ * chevron), then its rows space/16 in. `selected` is the design's selected header, the category being browsed.
+ */
+function FilterSectionGroup({
+  icon,
+  label,
+  open,
+  selected,
+  onClick,
+  children
+}: {
+  icon: ReactNode
+  label: string
+  open: boolean
+  selected: boolean
+  onClick: () => void
+  children: ReactNode
+}) {
+  const id = useId()
+  return (
+    <div className={styles.fs_group}>
+      <button
+        type="button"
+        className={styles.fs_head}
+        data-selected={selected || undefined}
+        aria-pressed={selected}
+        aria-expanded={open}
+        aria-controls={id}
+        onClick={onClick}
+      >
+        <span className={styles.fs_title}>
+          {icon}
+          {label}
+        </span>
+        <Icon name="chevron-down" size={16} className={styles.category_chev} />
+      </button>
+      <div id={id} className={styles.filter_collapse} data-open={open || undefined} inert={!open || undefined}>
+        <div className={styles.filter_inner}>
+          <div className={styles.fs_rows}>{children}</div>
+        </div>
+      </div>
     </div>
   )
 }
@@ -199,6 +199,7 @@ export function ShopFilterSection({
   desktopStatic,
   testId,
   variant = 'default',
+  divider = false,
   children
 }: {
   title: string
@@ -213,10 +214,12 @@ export function ShopFilterSection({
    * content, space/8 above and below. `default` is the catalogue's.
    */
   variant?: 'default' | 'filterSection'
+  /** Ends the section with the filter-section's divider (Transparencies/White 20), as shop-filters draws each one. */
+  divider?: boolean
   children: ReactNode
 }) {
   const id = useId()
-  return (
+  const section = (
     <section
       className={styles.filter_section}
       data-static={desktopStatic || undefined}
@@ -251,6 +254,14 @@ export function ShopFilterSection({
         <div className={styles.filter_inner}>{children}</div>
       </div>
     </section>
+  )
+  return divider ? (
+    <Fragment>
+      {section}
+      <hr className={styles.filter_divider} />
+    </Fragment>
+  ) : (
+    section
   )
 }
 
@@ -290,21 +301,30 @@ export function ShopRarityFilter({
     </div>
   )
 }
+/** The Lands row's 20px navbar/places, for another LAND row (My Items'): its pin inset in the box as the design's. */
+export function ShopCategoryLandsIcon() {
+  return (
+    <span className={styles.fs_places} aria-hidden="true">
+      <MaskIcon src={landsIcon} width="100%" height="100%" />
+    </span>
+  )
+}
+/** A filters column laid out as the design's shop-filters: its sections stacked, each closed by its divider. */
 export function ShopFilterSidebar({ children, testId }: { children: ReactNode; testId?: string }) {
   return (
-    <div data-testid={testId} className={styles.filters}>
+    <div data-testid={testId} className={styles.filters} data-layout="shop-filters">
       {children}
     </div>
   )
 }
-export function ShopCategoryActions({ children }: { children: ReactNode }) {
-  return <div className={styles.categories}>{children}</div>
-}
+/** A bold/menu-item row after ShopCategoryFilter's categories: a 20px icon and its label, pressed while shown. */
 export function ShopCategoryButton({
+  icon,
   label,
   selected,
   onClick
 }: {
+  icon?: ReactNode
   label: string
   selected: boolean
   onClick: () => void
@@ -312,27 +332,13 @@ export function ShopCategoryButton({
   return (
     <button
       type="button"
-      className={styles.category_cat}
+      className={styles.fs_item}
       data-selected={selected || undefined}
       aria-pressed={selected}
       onClick={onClick}
     >
-      {label}
+      {icon}
+      <span className={styles.fs_label}>{label}</span>
     </button>
-  )
-}
-export function ShopCategoryLink({
-  href,
-  Link,
-  children
-}: {
-  href: string
-  Link: ComponentType<ShopCardLinkProps>
-  children: ReactNode
-}) {
-  return (
-    <Link className={styles.category_cat} href={href}>
-      {children}
-    </Link>
   )
 }

@@ -223,7 +223,7 @@ export function ShopLandFilters({ filters, onChange, rentalPeriods }: ShopLandFi
 function StatusRadios({ value, onChange }: { value: ShopLandStatus; onChange: (status: ShopLandStatus) => void }) {
   const name = useId()
   return (
-    <div role="radiogroup" aria-label="Status">
+    <div role="radiogroup" aria-label="Status" className={styles.filter_radios}>
       {STATUSES.map((s) => (
         <RadioLabel
           key={s}
@@ -232,7 +232,6 @@ function StatusRadios({ value, onChange }: { value: ShopLandStatus; onChange: (s
           name={name}
           value={s}
           checked={value === s}
-          size="sm"
           onChange={() => onChange(s)}
         />
       ))}

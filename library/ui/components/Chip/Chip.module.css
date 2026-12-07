@@ -42,8 +42,10 @@
     background: var(--dcl-transparencies-white-20);
   }
 
+  /* body/sm on the design's 20px line: the chip is 28px tall. */
   .filter .label {
     font: inherit;
+    line-height: 20px;
     text-transform: none;
   }
 
