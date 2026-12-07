@@ -7870,6 +7870,7 @@ async fn a_publish_answers_the_first_failed_check_in_the_old_words() {
     refused(app, &owner, profile, &[file], message).await;
 
     let five = ["0,0", "0,1", "0,2", "0,3", "0,4"];
+    set_limit_override(&f.pool, &world, Some(4), None).await;
     let message = "Deployment failed: Max allowed scene dimensions is 4 parcels.";
     refused(
         app,
@@ -7879,6 +7880,7 @@ async fn a_publish_answers_the_first_failed_check_in_the_old_words() {
         message,
     )
     .await;
+    set_limit_override(&f.pool, &world, None, None).await;
 
     let extra: &[u8] = b"not listed";
     let message = format!(
@@ -7954,6 +7956,20 @@ fn limits_case(world: &WorldName, query: &str) -> Case {
 }
 
 #[tokio::test]
+async fn a_world_scene_can_deploy_more_than_four_parcels_by_default() {
+    let Some(f) = fixture().await else { return };
+    let (world, owner) = (world_name(), Wallet::random());
+    f.names.set(&owner.address, world.label());
+    let five = ["0,0", "0,1", "0,2", "0,3", "0,4"];
+    let d = deployment(&owner, &world, "Five parcels", "0,0", &five).await;
+    post_entity(&f.app, &d, 200).await;
+    assert_eq!(
+        deployed_entity_ids(&f.pool, &world).await,
+        vec![d.entity_id]
+    );
+}
+
+#[tokio::test]
 async fn world_limits_report_what_a_publish_is_checked_against() {
     let Some(f) = fixture().await else { return };
     let (world, owner) = (world_name(), Wallet::random());
@@ -7962,7 +7978,7 @@ async fn world_limits_report_what_a_publish_is_checked_against() {
 
     assert_eq!(
         expect(app, limits_case(&world, ""), 200).await,
-        json!({ "maxSceneSizeInBytes": crate::policy::MAX_SCENE_SIZE_BYTES.to_string(), "maxParcels": 4 })
+        json!({ "maxSceneSizeInBytes": crate::policy::MAX_SCENE_SIZE_BYTES.to_string(), "maxParcels": 90_000 })
     );
     expect(app, limits_case(&world, "?parcels=0,0&parcels=1,0"), 200).await;
     for bad in [
@@ -7985,7 +8001,7 @@ async fn world_limits_report_what_a_publish_is_checked_against() {
     set_limit_override(&f.pool, &unowned, None, Some(1234)).await;
     assert_eq!(
         expect(app, limits_case(&unowned, ""), 200).await,
-        json!({ "maxSceneSizeInBytes": "1234", "maxParcels": 4 }),
+        json!({ "maxSceneSizeInBytes": "1234", "maxParcels": 90_000 }),
         "an override's size needs no owner"
     );
 
@@ -9111,7 +9127,7 @@ async fn an_ens_world_publishes_for_its_holder_under_the_ens_cap() {
     let app = &f.app;
     assert_eq!(
         expect(app, limits_case(&world, ""), 200).await,
-        json!({ "maxSceneSizeInBytes": "10", "maxParcels": 4 })
+        json!({ "maxSceneSizeInBytes": "10", "maxParcels": 90_000 })
     );
     let file: &[u8] = b"twelve bytes";
     let content = json!([{ "file": "a.bin", "hash": hash_bytes_v1(file) }]);
@@ -9130,7 +9146,7 @@ async fn an_ens_world_publishes_for_its_holder_under_the_ens_cap() {
     refused(app, &owner, entity.clone(), &[file], message).await;
     assert_eq!(
         expect(app, limits_case(&world, ""), 200).await,
-        json!({ "maxSceneSizeInBytes": "10", "maxParcels": 4 }),
+        json!({ "maxSceneSizeInBytes": "10", "maxParcels": 90_000 }),
         "ENS_MAX_SIZE wins over an override, as upstream"
     );
     let file: &[u8] = b"tiny";
