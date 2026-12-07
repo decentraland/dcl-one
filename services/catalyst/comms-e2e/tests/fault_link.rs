@@ -628,10 +628,13 @@ async fn restore_after_the_client_left_is_a_no_op() {
     let tcp = FaultLink::tcp(&ctx, "tcp", ANY.parse().unwrap(), tcp_server)
         .await
         .unwrap();
+    // UDP has no leave the link can see, so the first client's socket stays bound until the next
+    // client has bound its own: released earlier, its port could go to the next client, whose
+    // datagrams the link would then take for the old, half-opened flow.
+    let left = UdpSocket::bind(ANY).await.unwrap();
+    left.connect(udp.address()).await.unwrap();
+    left.send(b"bye").await.unwrap();
     {
-        let client = UdpSocket::bind(ANY).await.unwrap();
-        client.connect(udp.address()).await.unwrap();
-        client.send(b"bye").await.unwrap();
         let mut stream = TcpStream::connect(tcp.address()).await.unwrap();
         stream.write_all(b"bye").await.unwrap();
         let _ = read_some(&mut stream, SOON).await;
@@ -645,11 +648,18 @@ async fn restore_after_the_client_left_is_a_no_op() {
     }
     // and the links still work for the next client
     let client = UdpSocket::bind(ANY).await.unwrap();
+    let ports = (
+        left.local_addr().unwrap().port(),
+        client.local_addr().unwrap().port(),
+    );
+    drop(left);
     client.connect(udp.address()).await.unwrap();
     client.send(b"next").await.unwrap();
     assert_eq!(
         receive(&client, SOON).await.as_deref(),
-        Some(&b"echo:next"[..])
+        Some(&b"echo:next"[..]),
+        "the next client's echo (ports: the one that left, the next): {ports:?}; uplink: {:?}",
+        udp.history(Direction::Uplink)
     );
 }
 

@@ -844,6 +844,11 @@ pub async fn preflight(
         .map_err(Refusal::into_response)
 }
 
+/// The catalogue refuses a profile read ([`profile_preflight`]).
+#[derive(Debug, thiserror::Error)]
+#[error("profile catalogue unavailable: {0}")]
+pub(super) struct ProfileCatalogueUnavailable(String);
+
 /// A short optional description read shares one deadline with the enrichment query.
 pub(super) async fn profile_preflight(
     state: &MarketplaceState,
@@ -860,7 +865,7 @@ pub(super) async fn profile_preflight(
         &states,
         Utc::now(),
     )
-    .map_err(|why| anyhow::anyhow!("profile catalogue unavailable: {why:?}"))?;
+    .map_err(|why| ProfileCatalogueUnavailable(format!("{why:?}")))?;
     Ok((copies.sources(), copies.stamp()))
 }
 

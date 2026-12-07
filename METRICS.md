@@ -1,5 +1,33 @@
 # Measured query workloads
 
+## Community ranking event reads (2026-12-06)
+
+The `community-ranking-events` job, every minute.
+
+**Before**, the dev deployment's `pg_stat_statements` since 2026-10-19, read 2026-12-06. The scan walked every `explore.event` id in pages of 100. The catalogue had 9,460 events; 726 of them were local events of local communities, the only ones that can contribute.
+
+| Statement | Calls | Buffers/call | Mean | Rows/call |
+| --- | ---: | ---: | ---: | ---: |
+| Event page (ids and occurrence counts, which detoast `raw`) | 3,014,362 | 678.2 | 3.62 ms | 98.3 |
+| Occurrence expansion of the page | 2,979,663 | 619.7 | 1.23 ms | 0.0 |
+
+That is about 92 calls a minute each, roughly 120,000 buffers a minute, nearly all of them returning nothing.
+
+**After**, on a local PostgreSQL 17 database at those volumes, with 201,148 receipts retained. Each credit call is measured warm, as the second call in its session:
+
+| Credit call | Buffers |
+| --- | ---: |
+| Idle: nothing due, empty live set (the whole call) | 8 |
+| 15 due: selection, verification, 15 receipts, counters once per community, pending rows deleted | 1,424 (3.5 ms) |
+| A community holding 150,000 distinct live values locked, plus an independent pending event | 136 to 184 |
+
+- **Before that last change,** the held community cost 152,911 buffers, because the live page scanned for lockable rows.
+- **Batches** of 100 credits over 150,000 distinct live values took 24–25 ms each.
+- **Under a held xmin horizon** (an old snapshot open for the whole run), 5,050 credits of two communities, 100 a pass on one session: 4–5 ms a pass from first to last. With a counter write per credit, passes grew from 0.02 s to 0.90 s (100 versions of the busy community's row a pass). With the receipt check as an anti-join, a session's generic plan read the community's receipts for each key (127,453 index entries over the run, against none with the per-key probe) and passes grew to 0.81 s.
+- **The 15-due call** with a counter write per credit read 1,454 buffers on the same database.
+- **The drain** classifies a 1.2M-date series in windows under the 2 s statement timeout.
+- **To measure on the dev deployment after the deploy:** the drain and credit statements by queryid, the journal's length, and a pass's time.
+
 ## Marketplace account inventory by wallet
 
 A request names up to 50 wallets and one or both networks. Inventory includes former transfer holders and recipients of v1 Issues and NAME registrations through each network's published block. The unfiltered inventory also enumerates accounts with no economic totals.
@@ -639,6 +667,34 @@ From outside, uncached: 6.94 s first and 1.79 s on repeat for road, 3.17 s and 1
 
 The page's plan reads no `shop.land_proximity` cell. In the staging statement, each subplan that reads an estate's cells runs once for the estate, however many offers it has.
 
+### LAND on-sale newest (2026-12-06)
+
+The LAND page's on-sale read sorted by newest: `/v1/nfts?first=24&skip=0&sortBy=newest&isLand=true&isOnSale=true&minEstateSize=1`.
+
+**Before, on the dev database (c08a4708e).** The page guard measured 2,577 ms first and 422 ms on repeat. The route builder's statement as the dev database runs it (listing legs reads off), with its parameters inlined, read 96,162 buffers in 285 ms and 96,149 on repeat. That was with every page cached; on a cold cache those buffers are reads. It verified every open LAND listing: 5,520 probes each of `trades_pkey` and `trade_assets_erc20`.
+
+**After: the mint time stored with each offer**, measured by `the_offers_read_a_bounded_number_of_buffers` (1,003 offers over 1,000 parcels). The newest page and total read 404 buffers, like the cheapest page's 429.
+
+### Bid fold idle pass (2026-12-06)
+
+The sales index's bid fold (`sales_index::FOLD_BIDS_SQL`), on every pass of both networks. Replays on the dev database are read-only SELECTs of the statement at the live parameters, with every queue empty and the fold mark at the nft cursor. They run without parallel workers, as the fold does: it writes, so PostgreSQL never plans it in parallel.
+
+**Before.** By pg_stat_statements, 622.8 to 629.6 buffers per pass, about 3.9 passes a minute. Replay:
+
+| Plan | Ethereum | Polygon |
+| --- | ---: | ---: |
+| custom | 1,212 buffers, 7.0 ms (1,189 in one bitmap scan of `sale_event_bidder_idx` on the network, 43,789 entries) | 18 |
+| generic | 1,206 buffers, 4.9 ms (the same scan) | 3,747 buffers, 1,310 ms (111,799 entries) |
+
+**After: each touched key's creation by one probe.** Replay of the new statement:
+
+| Plan | Ethereum | Polygon |
+| --- | ---: | ---: |
+| custom | 15 buffers, 0.7 ms | 16 to 22, 0.5 ms |
+| generic | 15, 0.4 ms | 16, 0.4 ms |
+
+`an_idle_bid_fold_reads_a_bounded_number_of_buffers` (3,000 bids folded once) reads 14 buffers on an idle pass under the custom plan. Under the custom plan, a generic one, and the custom plan without nested loops, an idle pass reads no creation and a pass that touches five keys probes each key once. A read-only comparison of the old and new `created` over every bid key gave identical multisets (Ethereum 24,875 keys, Polygon 66,445). A full fold reads 2.3 to 3.3 times the buffers in no more time (Ethereum 366 ms against 396, Polygon 1,407 ms against 1,817).
+
 ## Factory list hint revalidation
 
 On 2026-12-05, the collections walk held 6,250 verified hints and had zero
@@ -656,6 +712,41 @@ with a generic plan and 6 with a custom plan. None of the three window
 nodes ran. The full hint rows and pending counts matched the previous
 updates for empty, legacy, recorded, wrong-address and future-height cases
 in both plan modes.
+
+On 2026-12-06 the same-sized PostgreSQL 17.6 fixture compared the released
+pending guard with the maintained factory slots. Counts below include the
+writes from all proof updates. A full table hash and the number of pending
+hints agreed in all 15 cases under both generic and custom plans.
+
+| Work per pass | Released guard, generic | Maintained slots, generic |
+| --- | ---: | ---: |
+| Empty | 8 | 4 |
+| One newly written recorded hint | 168 | 19 |
+| One newly written legacy hint | 164 | 19 |
+| One displaced ordinal | 304 | 17 |
+| Eight newly written recorded hints | 240 | 76 |
+| Eight displaced ordinals | 374 | 61 |
+| 32 scattered pending hints across two factories | 572 | 391 |
+| 6,250 hints beyond the full-history cursor | 57,105 | 4 |
+| All 6,250 eligible | 75,595 | 62,597 |
+
+Across two factories, two and eight scattered hints used 32 and 98
+buffers. After a server restart, one newly written match or displacement
+used 18 or 16. When the hint was already pending at restart the first
+update used 27 or 25, exceeding the single-hint budget of 20. The persisted match took
+1.55 ms and the displacement 0.49 ms with the OS cache retained. Eight persisted hints used 84 or
+69 against 104. A full backlog took 196–226 ms with the slots and 101–124 ms
+with the guard.
+
+With 6,250 pending heights, the RPC fallback read the five heights beyond
+the cursor in 3 buffers, fetched the two sampled hashes in 3 and demoted
+one orphan in 9 under either plan mode. All three predicates use the
+network and proof height as index conditions.
+
+The source triggers made a single append cost 39 buffers (previously 7),
+eight batched appends 112 (previously 56) and one historical insertion
+displacing the tail 82 (previously 7). A batch of 1,000 ordinary events
+used 3,045 in both versions.
 
 ## Ethereum collections-v1 first walk
 
@@ -1996,6 +2087,30 @@ On the 307,988-execution fixture, PostgreSQL 17.6 reported 11.6–20.0 ms inside
 
 Separate cold `EXPLAIN (ANALYZE, BUFFERS)` runs of the standing query took 5.8 ms and 182 shared block reads for newest wearables, 0.7 ms and seven reads for Ethereum emotes, and 14.4 ms and 274 reads for price-ordered wearables. The wearable page read 24 keys per network before merging. The count consumed exactly 5,000 entries. After a historical rewrite the count needed 5,000 heap visibility checks. On an all-visible prefix the narrower count index used 31 buffer accesses and zero heap fetches, compared with 168 accesses using the time index for the same cap. On this fixture the height-count index used 12 MiB. The incrementally populated time and price indexes used 79 and 77 MiB respectively.
 
+## Profile ownership reads (2026-12-06)
+
+`POST /lambdas/profiles` checks each profile's wearables and emotes against `shop.nft` (`owned_items::TOKENS_V2_SQL` for collection-v2 items, `TOKENS_V1_SQL` for v1 ones). On the dev deployment (PostgreSQL 18.6, `pg_stat_statements` since 2026-10-19):
+
+| Statement | queryid | calls | buffers/call | storage reads/call | mean | max |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| v2 | -1064037050050040829 | 25,465 | 771.8 | 129.7 | 238 ms | 45.8 s |
+| v1 | -927136580443240724 | 18,420 | 1,327.4 | 330.2 | 111 ms | 24.5 s |
+
+A real batch of 23 profiles and 172 v2 pairs took 2,436 buffers, 1,078 of them storage reads (813 ms), and 855 ms on its first run: each pair a `BitmapAnd` of `nft_item_idx` (about 559 entries per item) and `nft_owner_idx` (about 910 per owner), then a heap visit per row. A v1 batch of the dev deployment's holders (124 pairs, missing matches included) took 31,329 buffers and 218 ms: `shop.collections` has no index on `urn`, so the planner read each pair's collection by `nft_pkey` (about 6,203 tokens per pair) and filtered owner and `wearable_id`. The v1 statement collections-first (the shipped form) took 9,135 buffers there with the indexes of the time.
+
+On a PostgreSQL 17.6 copy of `shop.nft` with the dev deployment's shape (5.4M tokens, owners power-law: p50 2, p99 44, max 161,813; heap 918 MB), with `nft_owner_items_idx` (812 MB, built in 16 to 24 s on an idle machine):
+
+| Read | Before | After |
+| --- | ---: | ---: |
+| v2, 184 pairs | 3,586 buffers | 811 |
+| v2, 92 pairs | | 438 (custom 444), index-only, 0 heap fetches |
+| v1 collections-first, 121 pairs, largest holder 4,414 Ethereum tokens | 45,713 (the plain join) | 637 custom, 634 generic |
+| A 30,614-token owner's inventory (`COPIES_SQL`), custom plan | 28,216, `nft_owner_idx` | 28,216, unchanged plan |
+| The same, generic plan | 119,814 | 119,814, unchanged plan |
+| `owner = $1 LIMIT` (the owner pages' shape) | `nft_owner_idx` | `nft_owner_idx` |
+
+The copy's buffers not in shared buffers follow a build and `VACUUM ANALYZE`, so they show the shape of the work, not device-cold I/O. Without the predicate `transferred_block >= 0`, the same index made the planner probe it once per catalogue item for that owner's inventory: 67,377 buffers and 262 ms (custom), 123,038 (generic). With it, only the two profile statements can use the index.
+
 ## Explorer map marks
 
 The map's build job reads Shop's marks every 5 s (`land_map::marks_sql`). On the dev deployment (PostgreSQL 18.6, 2026-12-05, shared buffers warm) the statement as built with the trade listing legs read (`TRADE_LISTING_LEGS_READS` on, the default in tests) read 8,590 buffers a poll in 47.5 ms: 6,350 for the open-trade digest, 814 for the count of live LAND and Estate orders, 814 for their newest order (a primary-key scan of all 14,190 and a sort), and 302 each for the count and the newest of the 12,467 names (two sequential scans). The same statement with the next expiry and the newest positions read by registry, run there before the two position indexes existed, read 7,782 buffers in 32.2 ms. Its next expiry was 7 buffers, an index-only seek of `nft_order_open_idx` per registry.
@@ -2082,3 +2197,61 @@ A separate local PostgreSQL 17.6 fixture measured the additional time each sourc
 Bootstrap started with empty standings. A correction changed one sale price or one item approval before publication. Each cold case followed a checkpoint and eviction of the database’s evictable shared buffers with direct data I/O enabled. Warm bootstrap and correction values are medians of three trials. Each remaining cell is one observation. The largest of the 40 intervals was 432.1 ms.
 
 The fixture matched the sampled source cardinalities with 759,476 executions, 732,489 assets, 12,572 items, 6,230 collections and 73,506 entries in the Issue index. The active window had 1,517 Polygon signals from 1,485 executions and two Ethereum signals from 16 candidates. The fixture used synthetic history and Issue records, with the captured creator and price distribution for the direct-ID input. Other NFT events were omitted. The local item primary key was 1.25 MiB versus 15.43 MiB in the sampled deployment. These are isolated writer timings on local storage. Production contention and storage latency can extend the lock interval.
+
+## Trending rail hydration by key (2026-12-06)
+
+`/v3/catalog/trending?first=12&includeSocialEmotes=false&listingType=primary` on the development deployment (PostgreSQL 18.6), read-only. The route hydrates the items its 7-day sales signal names (`build_items_by_keys_sql`), then ranks them.
+
+**Before, from `pg_stat_statements`** (20:11–20:35 UTC, the build with the key predicate in every branch): 9 calls at **21,533 buffers per call** (195 reads), 254 rows and a 204 ms mean. The route hydrated every signalled key, 463 of them.
+
+**After: this build's statement, replayed.**
+- It ran as the deployment reads it: live trades, listing legs off, the route's filters.
+- It ran with the day's signal, in one `REPEATABLE READ` transaction.
+- It was compared with the contract-scoped build on the same snapshot:
+
+| Keys | This build | Contract-scoped build | Rows |
+| --- | ---: | ---: | --- |
+| 48, the one round `first=12` takes | **1,353** (22 reads), 32.7 ms first, 7.7 ms repeat | 20,646 (131 reads), 92.3 ms first, 36.1 ms repeat | 26 = 26, identical |
+| 463, every signalled key | **6,068** (64 reads), 59.0 ms, 22.6 ms | 21,907, 83.6 ms, 80.7 ms | 253 = 253, identical |
+
+- The rounds run on the day's signal and availability: `first=12`, 24 and 50 each take one round, of 48, 96 and 200 keys.
+- The new statement's Query Identifier is -8185572014223130786.
+- Unchanged: the signal's sales read, at 7,185 buffers for 396 rows.
+
+## Creator directory and the feeds' creator profiles (2026-12-06)
+
+The creator directory (`search::CREATOR_DIRECTORY_SQL`) on the development deployment (PostgreSQL 18.6), read-only.
+
+**Before, from `pg_stat_statements`.** Three refreshes of 1,610 rows on 2026-12-06:
+
+| Buffers | Reads | Time |
+| ---: | ---: | ---: |
+| 683,475 | 101,735 | 35.2 s |
+| 686,808 | 86,263 | 19.5 s |
+| 682,557 | 103,332 | 36.7 s |
+
+A refresh ran after each process start, and again whenever a feed, the trending rail or a search found the 15-minute memo stale.
+
+**Where it goes.** On the first 100 creators by address, the statement read 55,215 buffers (19,499 of them reads) in 4.36 s:
+- 29,052 for the claimed-name probe;
+- 24,610 for the NAMEs list;
+- about 1,200 for the profiles;
+- about 490 for the item counts.
+
+Both NAME probes bitmap-scanned every NFT the creator holds; the sample's top holders hold 5,138, 3,445 and 2,299. The table holds 44,808 NAMEs, 7,432 of them held by creators. That is what `nft_named_owner_idx` indexes.
+
+**The feeds' page seek** (`ranked_profiles.sql`), measured for 48 creators: 658 buffers (162 reads), 18 profiles.
+
+**After.** The directory's two NAME probes read `nft_named_owner_idx` index-only (asserted in the plan test). The feeds and the trending rail start no directory read. The deployment's figures follow the deploy.
+
+**Series.** The serve process counts how each page's profiles were answered:
+- `catalyst_shop_ranked_profiles_total{caller,answer}` counts one answer per nonempty page.
+  - `caller` is `creators`, `unified` or `trending`.
+  - `answer` is `directory`, `seek`, `kept` or `none`.
+- `catalyst_shop_ranked_profile_seek_failures_total{caller,reason}` counts each seek that didn't answer, and the same call then counts as `kept` or `none`. `reason` is one of:
+  - `reader_wait`: behind other pages for the node's single reader;
+  - `pool`: no connection in time;
+  - `query`: admission, the statement timeout or the query itself;
+  - `sources_changed`, `unavailable` or `error`.
+
+A feed that needs a reader of its own shows a high `reader_wait` share for its `caller`.

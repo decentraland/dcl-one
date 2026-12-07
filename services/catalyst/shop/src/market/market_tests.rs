@@ -2056,28 +2056,23 @@ async fn the_mirrors_walk_the_subgraph_and_every_market_route_answers_over_them(
     assert!(carries_primary(&trending), "{trending}");
     let (_, body) = get(app(), "/v3/catalog/trending?first=3").await;
     assert!(!carries_primary(&body), "{body}");
-    // A read that names its item never reads the creator directory; a browse read does.
+    // No feed reads the creator directory: a browse read and the trending rail read their page's
+    // profiles only.
     use super::readers::Ttl;
     let directory = super::search::directory_key("mirror");
     selling.readers.clear();
-    let (status, body) = get(
-        app(),
-        &format!("/v3/catalog/unified?groupBy=item&contractAddress={c1}&itemId=1&source=native"),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK, "{body}");
-    assert!(!selling.readers.holds(Ttl::M15, &directory));
-    let (status, body) = get(app(), "/v3/catalog/unified?groupBy=item&first=3").await;
-    assert_eq!(status, StatusCode::OK, "{body}");
-    // The browse read started the directory's read in the background; it may land after the
-    // answer, which waits at most 500 ms for it.
-    tokio::time::timeout(Duration::from_secs(20), async {
-        while !selling.readers.holds(Ttl::M15, &directory) {
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-    })
-    .await
-    .expect("the browse read fills the creator directory");
+    for uri in [
+        format!("/v3/catalog/unified?groupBy=item&contractAddress={c1}&itemId=1&source=native"),
+        "/v3/catalog/unified?groupBy=item&first=3".to_string(),
+        "/v3/catalog/trending?first=3".to_string(),
+    ] {
+        let (status, body) = get(app(), &uri).await;
+        assert_eq!(status, StatusCode::OK, "{uri}: {body}");
+    }
+    assert!(
+        !selling.readers.holds(Ttl::M15, &directory),
+        "a feed starts no directory read"
+    );
 
     // The feeds apply the profile denylist per response and require revalidation.
     let profile_entity = format!("bafyprofile{t}");
@@ -2098,17 +2093,7 @@ async fn the_mirrors_walk_the_subgraph_and_every_market_route_answers_over_them(
         .await
         .unwrap();
     selling.readers.clear();
-    // Read the directory first, through the dropdown's own path, which has no 500 ms bound: the
-    // feeds below then find it fresh, start no refresh of their own, and never depend on how
-    // fast a cold read is.
-    {
-        // Dropped at once: an open snapshot would hold its connection to the end.
-        let mut read = Some(super::catalogue::begin_unchecked(&selling).await);
-        super::search::creator_directory(&selling, &mut read)
-            .await
-            .unwrap()
-            .unwrap();
-    }
+    // With no directory read: each feed reads its page's profiles on its own snapshot.
     let feeds = [
         "/v3/catalog/unified?groupBy=item&first=12",
         "/v3/catalog/trending?first=10&days=3650",
@@ -2138,6 +2123,10 @@ async fn the_mirrors_walk_the_subgraph_and_every_market_route_answers_over_them(
         );
         assert_eq!(cache, "no-cache", "{uri}");
     }
+    assert!(
+        !selling.readers.holds(Ttl::M15, &directory),
+        "the feeds named their creators without the directory"
+    );
     let listed = "https://registry.example/denylist";
     selling
         .denylist
@@ -2152,13 +2141,8 @@ async fn the_mirrors_walk_the_subgraph_and_every_market_route_answers_over_them(
         assert_eq!(cache, "no-cache", "{uri}");
     }
     selling.denylist.set_remote(listed, Vec::<String>::new());
-    // The other home rails can already be building the full directory when the
-    // creators rail arrives on a cold node. It can still seek its ranked page.
+    // The creators rail seeks its ranked page.
     selling.readers.clear();
-    let hold = selling
-        .readers
-        .begin_refresh(&directory, Duration::ZERO)
-        .unwrap();
     let creators_uri = "/v3/catalog/creators?days=7";
     let (body, cache) = get_cached(app(), creators_uri).await;
     assert_eq!(creator_profile(&body)["name"], "Creatorname");
@@ -2173,10 +2157,10 @@ async fn the_mirrors_walk_the_subgraph_and_every_market_route_answers_over_them(
     );
     assert_eq!(cache, "no-cache");
     selling.denylist.set_remote(listed, Vec::<String>::new());
-    selling.readers.end_refresh(&directory, hold, true);
 
-    // Block only profile lookup. The ranking still answers, and the same page
-    // can include profiles again as soon as the database releases the lock.
+    // Block only profile lookup. The ranking and the feeds still answer, within the profile
+    // seek's bound and without profiles, and the same page can include profiles again as soon
+    // as the database releases the lock.
     selling.readers.clear();
     let mut lock = pool.begin().await.unwrap();
     sqlx::query("LOCK TABLE content.active_pointers IN ACCESS EXCLUSIVE MODE")
@@ -2186,6 +2170,17 @@ async fn the_mirrors_walk_the_subgraph_and_every_market_route_answers_over_them(
     let (body, cache) = get_cached(app(), creators_uri).await;
     assert_eq!(creator_profile(&body), Value::Null);
     assert_eq!(cache, "public,max-age=60,s-maxage=60");
+    for uri in &feeds[..2] {
+        let started = std::time::Instant::now();
+        let (body, cache) = get_cached(app(), uri).await;
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "{uri} waited {:?} on the locked profiles",
+            started.elapsed()
+        );
+        assert_eq!(creator_profile(&body), Value::Null, "{uri}: {body}");
+        assert_eq!(cache, "no-cache", "{uri}");
+    }
     lock.rollback().await.unwrap();
     let (body, cache) = get_cached(app(), creators_uri).await;
     assert_eq!(creator_profile(&body)["name"], "Creatorname");
@@ -2200,14 +2195,8 @@ async fn the_mirrors_walk_the_subgraph_and_every_market_route_answers_over_them(
         .execute(&pool)
         .await
         .unwrap();
-    // The successful ranked seek also revalidates when no active pointer exists.
-    // A claim still live from the feeds above could not release this hold either: its release
-    // acts only on its own claim.
+    // The successful page seeks also revalidate when no active pointer exists.
     selling.readers.clear();
-    let hold = selling
-        .readers
-        .begin_refresh(&directory, Duration::ZERO)
-        .expect("a reset frees the directory's refresh");
     for uri in [
         "/v3/catalog/trending?first=10&days=3650",
         "/v3/catalog/creators?days=7",
@@ -2223,7 +2212,6 @@ async fn the_mirrors_walk_the_subgraph_and_every_market_route_answers_over_them(
         );
         assert_eq!(cache, "no-cache", "{uri}");
     }
-    selling.readers.end_refresh(&directory, hold, true);
 
     sqlx::query("DELETE FROM shop.usage_grants WHERE grantee_address = $1")
         .bind(WALLET_A)
@@ -11245,8 +11233,9 @@ async fn every_gated_route_follows_an_owned_networks_publication() {
     let (status, body) = import().await;
     assert_eq!(refused(status, &body), index, "a rewind: import: {body}");
 
-    // The creator directory: filed under the index serving Polygon, then
-    // anew under the mirrors once Polygon is handed back.
+    // The creator directory, which creator search reads: filed under the
+    // index serving Polygon, then anew under the mirrors once Polygon is
+    // handed back.
     sqlx::query("UPDATE shop.chain_cursor SET folded_block = 100, folded_at = timezone('UTC', now()) WHERE indexer = 'collections'")
         .execute(&pool)
         .await
@@ -11264,7 +11253,7 @@ async fn every_gated_route_follows_an_owned_networks_publication() {
             .is_ok()
         }
     };
-    let (status, body) = get(app(), "/v3/catalog/unified?groupBy=item&first=3").await;
+    let (status, body) = get(app(), "/v3/catalog/creators/search?search=cc").await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert!(filed("mirror|index:matic").await);
     assert!(
@@ -11285,7 +11274,7 @@ async fn every_gated_route_follows_an_owned_networks_publication() {
     .execute(&pool)
     .await
     .unwrap();
-    let (status, body) = get(app(), "/v3/catalog/unified?groupBy=item&first=3").await;
+    let (status, body) = get(app(), "/v3/catalog/creators/search?search=cc").await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert!(
         filed("mirror").await,

@@ -941,6 +941,47 @@ fn trade_kind_sql(listing_type: Option<super::shop::ShopListingType>) -> &'stati
 /// trade `t` and its received asset `recv`.
 pub(super) type TradeReads<'a> = &'a dyn Fn(super::shop::ShopListingType) -> String;
 
+/// Item keys a read is restricted to, as three bound `text[]` parameters of
+/// one length: each key's network (`shop.items.network`), contract and
+/// canonical item ID (`0` or `[1-9][0-9]{0,77}`, as `numeric::text` spells
+/// it). `unified_trades` then holds no item order and no listing leg of
+/// another item. Its rows remain a superset of the keys' rows: a read that
+/// keeps only the keys' items answers the same.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct ItemKeysSql<'a> {
+    pub networks: &'a str,
+    pub contracts: &'a str,
+    pub items: &'a str,
+}
+
+impl ItemKeysSql<'_> {
+    /// The sent assets of the keys' item orders, on any network (a
+    /// superset), through `trade_assets_item_contract_item_idx`, whose
+    /// partial predicate the regex repeats so that the planner can use it.
+    fn sent_item_assets(&self) -> String {
+        format!(
+            "SELECT ai.asset_id FROM unnest({c}::text[], {i}::text[]) k(contract_address, item_id) \
+             JOIN shop.trade_assets_item ai ON ai.contract_address = k.contract_address AND ai.item_id = k.item_id \
+             AND ai.item_id ~ '^(0|[1-9][0-9]{{0,77}})$'",
+            c = self.contracts,
+            i = self.items,
+        )
+    }
+
+    /// A listing leg (`l`) of one of the keys, through
+    /// `trade_listing_legs_read_item`.
+    fn legs_predicate(&self) -> String {
+        format!(
+            "(lower(l.network), l.contract_address_sent, l.item_id) IN (\
+             SELECT k.network, k.contract_address, k.item_id::numeric \
+             FROM unnest({n}::text[], {c}::text[], {i}::text[]) k(network, contract_address, item_id))",
+            n = self.networks,
+            c = self.contracts,
+            i = self.items,
+        )
+    }
+}
+
 /// The CTE of `unified_trades` holding the `trade_events` cursors its
 /// listable check reads (`trade_events::trade_cursors_sql`), read once per
 /// statement rather than once per trade.
@@ -1043,7 +1084,15 @@ pub(super) fn unified_trades_decision_cte(cutoff_p: &str, contracts_p: &str) -> 
         gate = super::trade_listing::gate_ctes_sql(),
         tail = listing_nft_tail_ctes_sql(),
         cursors = build_cursors_cte_sql(),
-        legs = unified_trades_legs_sql(time, Some(contracts_p), kind, None),
+        legs = unified_trades_legs_sql(
+            time,
+            TradeScope {
+                contracts: Some(contracts_p),
+                items: None,
+            },
+            kind,
+            None
+        ),
         dirty = unified_trades_live_sql(
             time,
             Some(contracts_p),
@@ -1082,17 +1131,36 @@ pub(super) fn unified_trades_cte_for_listing(
     listing_type: Option<super::shop::ShopListingType>,
     reads: Option<TradeReads>,
 ) -> String {
+    unified_trades_cte_for_items(now_p, since_p, contracts_p, None, listing_type, reads)
+}
+
+/// [`unified_trades_cte_for_listing`], with its item orders and listing
+/// legs restricted to `items` when given ([`ItemKeysSql`]). NFT orders read
+/// live keep the contract scope alone: an ERC-721 token's item comes from
+/// its ID, which no index lists.
+pub(super) fn unified_trades_cte_for_items(
+    now_p: &str,
+    since_p: &str,
+    contracts_p: Option<&str>,
+    items: Option<ItemKeysSql<'_>>,
+    listing_type: Option<super::shop::ShopListingType>,
+    reads: Option<TradeReads>,
+) -> String {
     let cursors = trade_cursors_cte_sql(now_p);
     let time = TradeTime::Live {
         now: now_p,
         since: since_p,
     };
+    let scope = TradeScope {
+        contracts: contracts_p,
+        items,
+    };
     if !super::trade_listing::reads_enabled() {
         return format!(
             "{cursors}, unified_trades AS ({})",
-            unified_trades_live_sql(
+            unified_trades_live_scoped_sql(
                 time,
-                contracts_p,
+                scope,
                 listing_type,
                 "shop.trades t",
                 "TRUE",
@@ -1104,18 +1172,18 @@ pub(super) fn unified_trades_cte_for_listing(
     let tail = listing_nft_tail_ctes_sql();
     format!(
         "{gate}, {tail}, {cursors}, unified_trades AS ({legs} UNION ALL {dirty} UNION ALL {stale})",
-        legs = unified_trades_legs_sql(time, contracts_p, listing_type, reads),
-        dirty = unified_trades_live_sql(
+        legs = unified_trades_legs_sql(time, scope, listing_type, reads),
+        dirty = unified_trades_live_scoped_sql(
             time,
-            contracts_p,
+            scope,
             listing_type,
             "trade_listing_dirty_ids d JOIN shop.trades t ON t.id = d.trade_id AND lower(t.network) = d.network",
             "TRUE",
             reads,
         ),
-        stale = unified_trades_live_sql(
+        stale = unified_trades_live_scoped_sql(
             time,
-            contracts_p,
+            scope,
             listing_type,
             "shop.trades t",
             "EXISTS (SELECT 1 FROM trade_listing_gate WHERE NOT use_table) \
@@ -1123,6 +1191,14 @@ pub(super) fn unified_trades_cte_for_listing(
             reads,
         ),
     )
+}
+
+/// What `unified_trades` sells from: the contracts of a bound `text[]`, and
+/// the item keys of [`ItemKeysSql`]; each, when given, a restriction.
+#[derive(Clone, Copy, Default)]
+struct TradeScope<'a> {
+    contracts: Option<&'a str>,
+    items: Option<ItemKeysSql<'a>>,
 }
 
 /// The live rows of `unified_trades`: the trades `trades_from` names (it
@@ -1140,9 +1216,25 @@ pub(super) fn unified_trades_live_sql(
     scope: &str,
     reads: Option<TradeReads>,
 ) -> String {
+    let contracts = TradeScope {
+        contracts: contracts_p,
+        items: None,
+    };
+    unified_trades_live_scoped_sql(time, contracts, listing_type, trades_from, scope, reads)
+}
+
+/// [`unified_trades_live_sql`] over the trades of `sells`.
+fn unified_trades_live_scoped_sql(
+    time: TradeTime<'_>,
+    sells: TradeScope<'_>,
+    listing_type: Option<super::shop::ShopListingType>,
+    trades_from: &str,
+    scope: &str,
+    reads: Option<TradeReads>,
+) -> String {
     use super::shop::ShopListingType::{Primary, Secondary};
     let arm = |kind: Option<super::shop::ShopListingType>, reads: Option<&str>| {
-        unified_trades_live_kind_sql(time, contracts_p, kind, trades_from, scope, reads)
+        unified_trades_live_kind_sql(time, sells, kind, trades_from, scope, reads)
     };
     match (listing_type, reads) {
         (None, Some(reads)) => [Primary, Secondary]
@@ -1153,10 +1245,12 @@ pub(super) fn unified_trades_live_sql(
 }
 
 /// [`unified_trades_live_sql`]'s rows of the trade kinds `listing_type`
-/// reads that `reads` accepts.
+/// reads that `reads` accepts. An arm of item orders alone with item keys
+/// starts from the keys' sent assets ([`ItemKeysSql::sent_item_assets`]),
+/// not from every sent asset of their contracts.
 fn unified_trades_live_kind_sql(
     time: TradeTime<'_>,
-    contracts_p: Option<&str>,
+    sells: TradeScope<'_>,
     listing_type: Option<super::shop::ShopListingType>,
     trades_from: &str,
     scope: &str,
@@ -1165,9 +1259,17 @@ fn unified_trades_live_kind_sql(
     // Two price legs can share a materialized CTE. Filter the trade kind
     // before it verifies rows that neither leg can use.
     let trade_kind = trade_kind_sql(listing_type);
-    let of = contracts_p
+    let contracts = sells
+        .contracts
         .map(|p| format!(" AND sent.contract_address IN (SELECT unnest({p}::text[]))"))
         .unwrap_or_default();
+    let items = match (sells.items, listing_type) {
+        (Some(keys), Some(super::shop::ShopListingType::Primary)) => {
+            format!(" AND sent.id IN ({})", keys.sent_item_assets())
+        }
+        _ => String::new(),
+    };
+    let of = format!("{contracts}{items}");
     let (eth, matic) = served_chains();
     let token_num = uint_or_null("sent_erc721.token_id");
     let item_num = uint_or_null("sent_item.item_id");
@@ -1210,10 +1312,11 @@ fn unified_trades_live_kind_sql(
 
 /// Part (A) of `unified_trades`: the listing legs of the networks whose legs
 /// are current, less the trades the journal names, through the same
-/// read-time fragments as the live rows.
+/// read-time fragments as the live rows. With item keys, each leg is one of
+/// the keys' items, of either kind ([`ItemKeysSql::legs_predicate`]).
 fn unified_trades_legs_sql(
     time: TradeTime<'_>,
-    contracts_p: Option<&str>,
+    sells: TradeScope<'_>,
     listing_type: Option<super::shop::ShopListingType>,
     reads: Option<TradeReads>,
 ) -> String {
@@ -1227,9 +1330,15 @@ fn unified_trades_legs_sql(
         )),
         (kind, reads) => kind.zip(reads).map(|(k, r)| r(k)),
     };
-    let of = contracts_p
+    let contracts = sells
+        .contracts
         .map(|p| format!(" AND l.contract_address_sent IN (SELECT unnest({p}::text[]))"))
         .unwrap_or_default();
+    let items = sells
+        .items
+        .map(|keys| format!(" AND {}", keys.legs_predicate()))
+        .unwrap_or_default();
+    let of = format!("{contracts}{items}");
     let (eth, matic) = served_chains();
     format!(
         "SELECT t.id, t.type, t.signer, t.created_at, t.expires_at, t.network, t.chain_id, t.trade_contract, \

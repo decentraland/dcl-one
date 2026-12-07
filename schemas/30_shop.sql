@@ -998,6 +998,18 @@ WITH (autovacuum_vacuum_scale_factor = 0, autovacuum_vacuum_threshold = 10000,
 -- /v1/nfts?owner=, the wallet leg of /v3/catalog/suggested and the
 -- co-ownership scan: WHERE owner = $1.
 CREATE INDEX nft_owner_idx ON shop.nft (owner) WHERE owner IS NOT NULL;
+-- The profile ownership reads (`owned_items::TOKENS_V2_SQL`, index-only on
+-- the four keys; `TOKENS_V1_SQL`, by owner, Ethereum and the collection's
+-- contract): one owner's tokens together, with what their order needs.
+-- Only bounded columns (`wearable_id` is unbounded text, read from the heap).
+-- `transferred_block >= 0` holds for every row (a block number), and only
+-- those two statements state it: no other reader can use the index, so an
+-- owner's inventory and pages keep `nft_owner_idx`'s plans (with it, the
+-- planner probed this index once per catalogue item for a large owner).
+-- Migrate builds it concurrently after its transaction (CONCURRENT_INDEXES in
+-- schema_migrate.rs); a prebuild by hand is optional (DATABASE.md).
+CREATE INDEX nft_owner_items_idx ON shop.nft (owner, network, contract_address, item_id)
+    INCLUDE (transferred_block, transferred_log, token_id) WHERE owner IS NOT NULL AND transferred_block >= 0;
 -- The copies of an item: WHERE (network, contract_address, item_id) = ...
 -- (the index-served /v1/nfts over a matched item set, ?itemId=).
 CREATE INDEX nft_item_idx ON shop.nft (network, contract_address, item_id) WHERE item_id IS NOT NULL;
@@ -1014,6 +1026,13 @@ CREATE INDEX nft_sold_order_idx ON shop.nft (network, sold_at DESC, contract_add
 -- read: worlds' owner and admission, the Admin Toolkit, the lambdas name
 -- owner): WHERE lower(ens_subdomain) = ANY($1).
 CREATE INDEX nft_ens_label_idx ON shop.nft (lower(ens_subdomain)) WHERE ens_subdomain IS NOT NULL;
+-- A holder's NAMEs, in mint order (the creator directory's NAMEs and its
+-- claimed-name check): WHERE owner = $1 AND ens_subdomain IS NOT NULL, read
+-- index-only. NAMEs are a few tens of thousands of `shop.nft`'s millions, so a
+-- creator who holds thousands of NFTs reads only its NAMEs. Built
+-- concurrently on an existing database (`schema_migrate::CONCURRENT_INDEXES`).
+CREATE INDEX nft_named_owner_idx ON shop.nft (owner) INCLUDE (ens_subdomain, minted_block)
+    WHERE ens_subdomain IS NOT NULL;
 
 -- The legacy Marketplace order per token, folded: the latest order event
 -- decides (created = open, successful = sold, cancelled = cancelled); a
@@ -17965,7 +17984,10 @@ CREATE TABLE shop.committee_event (
 
 -- Tip forwards (POST /events-notifier/forward-blockchain) waiting for the
 -- MANA transfer index to reach their transaction. Workload: one row per tip,
--- deleted once notified, rejected or an hour old; at most 20 per sender
+-- deleted once notified or rejected, or once the published index's head
+-- block is an hour past it with no transfer of the signer in it (never by
+-- the wall clock alone: an index outage keeps every row, and no forward is
+-- stored while the index does not serve); at most 20 per sender
 -- (under a per-sender advisory lock; past it the sender's oldest unmatched
 -- claim is evicted) and MARKETPLACE_TIP_MAX_PENDING in all (past it the
 -- oldest unmatched claim over 5 minutes old is evicted through
@@ -19009,6 +19031,114 @@ CREATE TABLE shop.collection_event (
         AND previous_account = lower(previous_account) AND beneficiary = lower(beneficiary))
 );
 
+-- A factory list appends one address per ProxyCreated, ordered by chain
+-- position. Revalidation looks up the ordinal directly. A changed position
+-- can displace only the suffix of that factory.
+CREATE INDEX collection_event_factory_position_idx
+    ON shop.collection_event (network, account, block_number, log_index)
+    INCLUDE (contract_address) WHERE kind = 'proxy_created' AND account IS NOT NULL;
+
+-- Thirty-two positions fit in one ordinary heap row, including full addresses.
+-- The gate fetches the requested groups once per factory.
+CREATE TABLE shop.collection_factory_slots (
+    network text NOT NULL,
+    factory varchar(42) NOT NULL,
+    slot_group bigint NOT NULL,
+    addresses varchar(42)[] NOT NULL,
+    blocks bigint[] NOT NULL,
+    first_log integer NOT NULL,
+    PRIMARY KEY (network, factory, slot_group),
+    CHECK (cardinality(addresses) BETWEEN 1 AND 32
+           AND cardinality(addresses) = cardinality(blocks))
+);
+CREATE INDEX collection_factory_slots_position_idx
+    ON shop.collection_factory_slots (network, factory, (blocks[1]), first_log);
+
+-- Writers of the same factory must agree on the prefix from which to number
+-- a suffix. Updating the fence also forces a stale repeatable-read writer to
+-- retry. Readers use only the committed slots.
+CREATE TABLE shop.collection_factory_revision (
+    network text NOT NULL,
+    factory varchar(42) NOT NULL,
+    revision bigint NOT NULL,
+    PRIMARY KEY (network, factory)
+);
+
+CREATE FUNCTION shop.refresh_collection_factory_slots() RETURNS trigger LANGUAGE plpgsql AS $$
+DECLARE
+    source_rows text := 'SELECT network, account, block_number, log_index FROM changed WHERE kind = ''proxy_created''';
+    cut record;
+    first_group bigint;
+    first_block bigint;
+    first_log integer;
+BEGIN
+    IF TG_OP = 'TRUNCATE' THEN
+        DELETE FROM shop.collection_factory_slots;
+        UPDATE shop.collection_factory_revision SET revision = revision + 1;
+        RETURN NULL;
+    END IF;
+    IF TG_OP = 'UPDATE' THEN
+        source_rows := 'WITH old_keys AS (
+            SELECT network, account, block_number, log_index, contract_address FROM prior WHERE kind = ''proxy_created''),
+          new_keys AS (
+            SELECT network, account, block_number, log_index, contract_address FROM changed WHERE kind = ''proxy_created'')
+          (TABLE old_keys EXCEPT TABLE new_keys) UNION ALL (TABLE new_keys EXCEPT TABLE old_keys)';
+    END IF;
+    FOR cut IN EXECUTE
+        'SELECT DISTINCT ON (network, account) network, account, block_number, log_index
+         FROM (' || source_rows || ') e WHERE account IS NOT NULL
+         ORDER BY network, account, block_number, log_index'
+    LOOP
+        INSERT INTO shop.collection_factory_revision AS f (network, factory, revision)
+        VALUES (cut.network, cut.account, 1)
+        ON CONFLICT (network, factory) DO UPDATE SET revision = f.revision + 1;
+
+        SELECT s.slot_group, s.blocks[1], s.first_log INTO first_group, first_block, first_log
+            FROM shop.collection_factory_slots s WHERE s.network = cut.network AND s.factory = cut.account
+              AND (s.blocks[1], s.first_log) <= (cut.block_number, cut.log_index)
+            ORDER BY s.blocks[1] DESC, s.first_log DESC LIMIT 1;
+        IF NOT FOUND THEN
+            first_group := 0;
+            first_block := cut.block_number;
+            first_log := cut.log_index;
+        END IF;
+        DELETE FROM shop.collection_factory_slots s
+            WHERE s.network = cut.network AND s.factory = cut.account AND s.slot_group >= first_group;
+        INSERT INTO shop.collection_factory_slots (network, factory, slot_group, addresses, blocks, first_log)
+            SELECT cut.network, cut.account, first_group + pos / 32, array_agg(contract_address ORDER BY pos),
+                   array_agg(block_number ORDER BY pos), min(log_index) FILTER (WHERE pos % 32 = 0)
+            FROM (SELECT contract_address, block_number, log_index,
+                         row_number() OVER (ORDER BY block_number, log_index) - 1 AS pos
+                  FROM shop.collection_event WHERE network = cut.network AND account = cut.account AND kind = 'proxy_created'
+                    AND (block_number, log_index) >= (first_block, first_log)) suffix
+            GROUP BY pos / 32;
+    END LOOP;
+    RETURN NULL;
+END;
+$$;
+
+CREATE TRIGGER collection_factory_slots_insert AFTER INSERT ON shop.collection_event
+    REFERENCING NEW TABLE AS changed FOR EACH STATEMENT EXECUTE FUNCTION shop.refresh_collection_factory_slots();
+CREATE TRIGGER collection_factory_slots_delete AFTER DELETE ON shop.collection_event
+    REFERENCING OLD TABLE AS changed FOR EACH STATEMENT EXECUTE FUNCTION shop.refresh_collection_factory_slots();
+CREATE TRIGGER collection_factory_slots_update AFTER UPDATE ON shop.collection_event
+    REFERENCING OLD TABLE AS prior NEW TABLE AS changed FOR EACH STATEMENT EXECUTE FUNCTION shop.refresh_collection_factory_slots();
+CREATE TRIGGER collection_factory_slots_truncate AFTER TRUNCATE ON shop.collection_event
+    FOR EACH STATEMENT EXECUTE FUNCTION shop.refresh_collection_factory_slots();
+
+-- On first creation the migrator installs the source triggers and seeds the
+-- existing list in the same transaction. Later migrations leave it in place.
+INSERT INTO shop.collection_factory_slots (network, factory, slot_group, addresses, blocks, first_log)
+    SELECT network, account, pos / 32, array_agg(contract_address ORDER BY pos),
+           array_agg(block_number ORDER BY pos), min(log_index) FILTER (WHERE pos % 32 = 0)
+    FROM (SELECT network, account, contract_address, block_number, log_index,
+                 row_number() OVER (PARTITION BY network, account ORDER BY block_number, log_index) - 1 AS pos
+          FROM shop.collection_event WHERE kind = 'proxy_created' AND account IS NOT NULL) creations
+    GROUP BY network, account, pos / 32;
+
+INSERT INTO shop.collection_factory_revision (network, factory, revision)
+    SELECT network, factory, 1 FROM shop.collection_factory_slots GROUP BY network, factory;
+
 -- The walked collections: the walk's address filter and the creation reads
 -- take them first.
 CREATE INDEX collection_event_created_idx ON shop.collection_event (network, contract_address)
@@ -19686,9 +19816,22 @@ CREATE TABLE shop.collection_hint (
 -- One finalized address per list index: the refresh counts them and finds
 -- the indexes still to read.
 CREATE UNIQUE INDEX collection_hint_final_idx ON shop.collection_hint (network, factory, idx) WHERE finalized;
--- Each factory proof first looks for a finalized hint still awaiting verification.
+-- Keep the raw-height index available to already-running walks during upgrade.
 CREATE INDEX collection_hint_pending_idx ON shop.collection_hint (network, read_block)
     WHERE finalized AND NOT verified;
+
+CREATE FUNCTION shop.collection_hint_proof_height(read_hash text, read_block bigint)
+RETURNS numeric LANGUAGE sql IMMUTABLE PARALLEL SAFE AS $$
+    SELECT COALESCE(CASE WHEN read_hash IS NOT NULL THEN read_block::numeric END, '-Infinity'::numeric)
+$$;
+
+-- Legacy hints have no recorded height to wait for. Giving them the lowest
+-- key lets the same bounded range find them even without a full walk.
+-- The proof queries use these IS TRUE / IS FALSE tests verbatim. With the
+-- raw-height index also installed, this keeps their range on proof height.
+CREATE INDEX collection_hint_pending_proof_idx ON shop.collection_hint
+    (network, shop.collection_hint_proof_height(read_hash, read_block))
+    WHERE finalized IS TRUE AND verified IS FALSE;
 
 -- What a collection's initialize set without an event (name, symbol,
 -- creator, approval, editability), read once by the collections index's
@@ -20156,6 +20299,10 @@ CREATE TABLE shop.land_listing (
     -- holds the same pair.
     distance_to_plaza smallint NOT NULL DEFAULT -1,
     adjacent_to_road boolean NOT NULL DEFAULT false,
+    -- The token's mint time as the live read takes it for `newest`: its first
+    -- `transfer`'s `block_time` in `land_authz.authz_event` (by block and log
+    -- index), 0 without one. Every row of a token holds the same value.
+    minted_at bigint NOT NULL DEFAULT 0,
     CONSTRAINT land_listing_kind_known CHECK (kind IN ('legacy', 'v3')),
     CONSTRAINT land_listing_category_known CHECK (category IN ('parcel', 'estate')),
     CONSTRAINT land_listing_legacy_columns CHECK ((kind = 'legacy') = (order_id IS NOT NULL AND legacy_expires_at IS NOT NULL)),
