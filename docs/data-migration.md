@@ -23,6 +23,9 @@ ways to obtain it:
 A database import is not continuous syncing. A working sync is not proof of a
 complete initial copy. Check the records and files required by each feature.
 This guide describes available tools; it does not say what has run on dcl.dev.
+Coverage below is checked against the repository mappings and named code paths,
+not a production database or object-store inventory. Confirmed tool limits, open
+implementation work and production checks are distinguished explicitly.
 
 **Order:** prepare the target → copy required files → copy Genesis content →
 import databases → copy remaining media/configuration → rebuild and verify.
@@ -253,11 +256,15 @@ retries only imported communities still without a thumbnail and keeps pictures
 already held by the node. Check its report: resolve failed, invalid or corrupt
 pictures, and distinguish genuinely absent upstream pictures from transfer
 failures. This retry is not a full audit of bytes already stored. The other four
-media sources above retain their supported `--verify` checks.
+media sources above retain their supported `--verify` checks: Camera rehashes
+stored files; Worlds, badge art and event posters check presence (and poster
+indexing), not a fresh checksum of every stored file.
 
-Use `--from-dir` or `--from-url` for those media commands when the documented CDN
-is not the export source. Seed World limits and events moderators from the actual
-source configuration (`EVENTS_MODERATOR_ADDRESSES` below is its `ADMIN_ADDRESSES`):
+Badge art, community pictures and event posters accept `--from-dir` or
+`--from-url` instead of their default CDN. Worlds accepts `--from-dir` or
+`--from-s3`; Camera requires the local folder and MIME inventory from step 2.
+
+Seed World limits and events moderators from the actual source configuration (`EVENTS_MODERATOR_ADDRESSES` below is its `ADMIN_ADDRESSES`):
 
 ```sh
 python3 tooling/migration/migrate.py worlds-limits "$WORLD_WHITELIST_FILE" --max-size-mb "$WORLD_DEFAULT_MAX_SIZE_MB"
@@ -285,9 +292,11 @@ still needs the catalogue's readiness to answer its published state. Follow the
 [chain cursor ownership decision](adr/2026-11-20-chain-index-cursor-ownership.md)
 and [catalogue mirror proof](adr/2026-11-25-mainnet-catalogue-mirror-proof.md).
 
-Asset bundles, manifests, screenshots and imposter/CDN objects are a separate
-result set: check fetching on request, or copy/rebuild the required objects
-and test the target's URLs. They are not included in the 16 SQL sources.
+Asset bundles, their manifests and imposter archives are outside the 16 SQL
+sources. The current imposter seed populates an evictable cache; it does not
+establish a durable archive. Check required generated-file URLs separately.
+See [generated files and pending storage work](#generated-files-and-pending-storage-work)
+before relying on an independent retained copy.
 
 For `dcl-lists`, `feature-flags` and remote denylists, configure the production
 sources and check the stored values against them. Follow the
@@ -317,7 +326,9 @@ The existing imports have these coverage limits:
 | Limit | Reason and affected use case |
 | --- | --- |
 | MANA-denominated credits are not a node balance | They remain spendable on-chain until expiry; importing them as a second balance would allow double spending. A holder can use the original credit on-chain, but does not see it added to the node's USD credit balance. |
-| Later Apple refunds do not reverse imported credits automatically | Apple purchases import as grants, but the node has no App Store refund integration. If a buyer receives a refund after handover, the imported credits are not automatically removed. |
+| Later Apple refunds do not reverse imported credits automatically | In this checkout, Apple purchases import as grants without App Store refund integration. [Pending #1773](https://github.com/decentraland/dcl-one/pull/1773) adds purchase/refund handling, including imported purchases; it is not available here. |
+| Held USD proceeds are not yet an available balance | Credits with a future `available_at` are excluded. The Credits mapping requires waiting until they are available; do not treat them as copied spendable funds. |
+| Unsettled payment intents block handover | The Credits guard refuses `PENDING` and `EXPIRED` intents without proof of release, as well as unresolved payment states listed in its mapping. Expiry alone is not proof that money is settled. |
 | Transaction relay history is not imported | The source history lacks the chain/contract mapping the target requires. Looking up an older relayed transaction in the target cannot rely on this migration to supply its record. |
 
 These limits need resolution or explicit acceptance before a live handover;
@@ -487,167 +498,92 @@ an incomplete feature, even if the row counts match.
 1. Identify every required file using the
    [Builder](../tooling/migration/sources/builder-server/MAPPING.md) or
    [Shop](../tooling/migration/sources/shop-server/MAPPING.md) mapping. These two
-   sources have no built-in file copier.
+   sources have no built-in file copier in this checkout. Builder already has
+   [pending copier work](https://github.com/decentraland/dcl-one/pull/3700);
+   check that work before commissioning another implementation. Shop thumbnail
+   bytes come from its source database, not an assumed external bucket.
 2. Transfer the exact bytes and record the required hash/size inventory before
    loading the rows. Keep automatic deletion of unreferenced files disabled.
 3. Independently verify stored bytes, then test representative item files and
    outfit picture URLs. An inventory entry does not prove the file is present.
    Shop's full import still requires the separate financial handover in step 7.
 
-#### Community chat history
+#### Generated files and pending storage work
 
-**Use case and why:** a member opens a copied community and expects to read an
-older conversation. Community membership is copied by Social; earlier messages
-and the encryption state needed to read them are not supplied by that import.
-A community appearing in the UI does not prove its conversations were preserved.
+The current checkout has bundle fetching and imposter caching/seeding. Fetching
+an object on request proves availability at that moment; it does not prove an
+independent, durable copy. A missing imposter affects distant scene imagery;
+that fact alone does not establish that the scene cannot load.
 
-1. Identify the production message store, history to retain, and encryption
-   dependencies, including MLS (the group-message encryption system) and any
-   required state held by clients. Keep access restricted to authorized members.
-2. Plan a separate supported transfer or continued access to that history. The
-   SQL importer provides no chat-history/key transfer procedure; copying member
-   rows or encrypted message bytes alone is insufficient.
-3. Verify an authorized member can read an older message and a nonmember cannot.
-   Until that works, record historical chat as uncovered; do not label a working
-   new conversation as proof of history migration.
+The following implementation work is already open. Status was checked on
+2026-12-07; these changes are **not available in this checkout**:
 
-#### Rewards campaigns and remaining stock
+| Pending change | Checked scope | What it does not establish |
+| --- | --- | --- |
+| [#3700](https://github.com/decentraland/dcl-one/pull/3700), head `de08575a735a` | Builder file copier from the source bucket's `contents/` or a local export into `<STORAGE_ROOT_FOLDER>/item-files`; checksum verification and repair. Builder reads also fall back to the content tree after authorization. | A completed production file transfer. It requires no physical namespace move. |
+| [#3643](https://github.com/decentraland/dcl-one/pull/3643), head `a86768cd3c2b` | Separate storage bindings, durable asset bundles/manifests and realm-scoped imposter publications, including published-imposter seeding. | A complete production archive inventory or transfer. Its full activation remains blocked on scratch admission, physical mount identity and shared-filesystem recovery/replacement/restore acceptance. |
+| [#3642](https://github.com/decentraland/dcl-one/pull/3642), head `72d263ae8d64` | Direct gateway content mount with protected-route handling. | Copying files, or proving the mounted deployment's recovery behavior. |
 
-**Use case and why:** a campaign has already issued some rewards and still has
-stock left. Copying users or Credits goals does not carry the campaign's rules,
-remaining stock or issued-reward history. Recreating it with its initial stock
-could offer rewards twice or make promises it cannot fulfill.
+After the relevant implementation is merged, inventory the actual required
+producer keys and realm names, transfer or seed those objects, and compare target
+URLs/checksums with the source. Existing bundle caches are not automatically
+promoted to durable publications by enabling the pending setting. Test required
+independent reads with target fallback/generation disabled. Do not infer an
+additional historical archive or registry history from a missing SQL importer.
 
-1. Identify the production campaign service and the records needed: rules,
-   remaining stock, completed grants and unresolved claims. Confirm which
-   campaigns actually need to continue in the target.
-2. Define a separate transfer or retain the original service. There is no campaign
-   source importer here. Keep target reward delivery disabled during the test.
-3. Before a live handover, reconcile completed and unresolved claims with the
-   provider, then verify eligibility and remaining stock without issuing a second
-   reward. A populated Credits table is not this verification.
+#### Connection records already covered
 
-#### Complete generated-file archive
+The identified source is Gatekeeper's PostgreSQL table
+`player_connection_info`. The
+[extract](../tooling/migration/sources/comms-gatekeeper/player_connection.extract.sql)
+selects the newest row per normalized wallet, retaining `address`, `ip_address`,
+`device_id`, `created_at` and `updated_at`. The
+[load](../tooling/migration/sources/comms-gatekeeper/player_connection.load.sql)
+writes `social.player_connections`, keeps a newer target observation and does
+not replace known IP/device values with nulls.
 
-**Use case and why:** a scene loads only because .dev fetches a generated file
-from the old server. Removing access to that server later breaks it. Rebuilding
-current files may be sufficient for a test, but does not preserve an archive of
-older outputs or registry history.
+This preserves the mapped wallet observation, not a sequence of every login.
+No additional production connection-history store has been identified by this
+guide. There is therefore no evidence here of a separate missing history
+transfer. Compare the selected source rows with the target using restricted
+operator access; keep IP/device values out of public reports.
 
-1. List the required loading bundles, manifests, screenshots, imposter images
-   (scene images for distant views) and any historical outputs. Identify which
-   can be rebuilt and which must be retained exactly.
-2. Use the specific existing copy/repair tools where supported. Plan a separate
-   transfer for the remaining archive; no general archive importer exists.
-3. Verify the required target files and URLs. Where an independent copy is
-   required, test with target-side fallback to the old store disabled, without
-   interrupting .org. Record historical files still dependent on the old store.
+#### Requirements not established by the checked sources
 
-#### Onboarding progress, old price quotes and admin history
+The Social mapping explicitly excludes chat because its source database has no
+chat-message tables. That establishes the SQL import's scope; it does not locate
+a production conversation archive, prove one is missing, or provide an encryption
+key transfer procedure.
 
-**Use cases and why:** a returning user should not need to repeat completed setup;
-a support investigation may need an old quote or who changed a setting. These
-are different needs. None is established merely by finding DCL-One tables for them.
-
-1. Find the corresponding .org source and actual records, if any. Specify the
-   user or operator workflow to preserve, its identifiers and required dates.
-2. Check whether an existing import, external store or existing read path already
-   supplies them. Current prices cannot stand in for historical quotes; target
-   defaults cannot prove a user completed setup.
-3. Only if required source records remain uncovered, document the precise gap
-   and plan their transfer or retention. Test a known completed setup or known
-   historical record afterward. If no source is identified, label it unverified,
-   not confirmed missing production data.
-
-#### Complete historical connection records
-
-**Use case and why:** an authorized moderator investigates a connection made
-before the copy. Gatekeeper imports mapped IP/device and moderation records,
-not every possible presence archive. A new connection working says nothing
-about that investigation; these records also contain private information.
-
-1. Compare the required dates and fields with the
-   [Gatekeeper mapping](../tooling/migration/sources/comms-gatekeeper/MAPPING.md).
-2. Identify any additional production archive that the investigation needs.
-   Retain authorized access or plan its transfer separately; do not copy live
-   player positions merely to preserve historical evidence.
-3. Check a known historical case and the target's access restrictions. State the
-   time range and fields preserved, rather than claiming all connection history.
+No production source was established here for onboarding history, historical
+price quotes, additional admin history or a
+separate campaign-stock archive. These are not confirmed migration gaps and
+must not become required implementation work on that basis. The Credits mapping
+does explicitly omit seasonal tables and held proceeds; review those documented
+omissions for a financial handover rather than assuming another campaign store.
 
 Credits and transaction relay limits remain in the
 [separate production handovers](#7-handle-explicit-handovers-separately).
 
 </details>
 
-### Data retained by external services
+### External service boundaries
 
-The SQL importer copies neither these providers nor their entire stores. For
-an initial .dev copy, decide whether authorized read access to the existing
-service is enough or a separate copy is required. Keep test writes and deliveries
-disabled: pointing .dev at a production provider must not create production work.
+These configured integrations are outside the PostgreSQL imports. Their presence
+in code establishes a dependency, not the contents, retention or accessibility of
+a production provider's store:
 
-<details>
-<summary>Examples and steps for external data</summary>
+| Checked integration | What is established | Separate operational check |
+| --- | --- | --- |
+| [Scene insights](../services/catalyst/scene-insights/README.md#configuration) | Reads telemetry from configured ClickHouse using a read-only account. | If earlier charts are required, verify the actual store, retained dates and authorized queries; retain access or arrange its transfer. |
+| [Social analytics](../services/catalyst/social/src/analytics.rs) | Sends events to the configured analytics HTTP endpoint. | Identify the actual provider and retained data before claiming any historical copy is needed. Isolate development measurements. |
+| [Builder forum](../services/catalyst/builder/src/curation/forum.rs) | Uses Discourse; the SQL mapping retains supported forum links, not topic/reply bodies. | Use the source's actual `FORUM_URL` for import. Verify an existing topic remains accessible; transferring Discourse is separate if that service is replaced. |
+| [Builder terms](../services/catalyst/builder/src/terms.rs) and [newsletter](../services/catalyst/builder/src/newsletter.rs) | Forward to configured warehouse/newsletter services; the source Builder mapping says it stores neither acceptances nor subscriptions locally. | Retain provider access or verify a separate transfer if replacing the provider. Keep test forwarding disabled. |
 
-#### Creator scene analytics
-
-**Use case and why:** a creator opens a scene's earlier usage charts or logs.
-Copying the scene does not copy its telemetry. New measurements collected after
-the move cannot reconstruct missing older measurements.
-
-1. Identify the production analytics store and required time range. Scene insights
-   reads ClickHouse; Social tracking uses an external analytics service. Confirm
-   that the requested history is still retained, rather than assuming it exists.
-2. For Scene insights, configure authorized read-only access to the retained
-   ClickHouse store, or arrange a separate data-store transfer and configure the
-   new store. Follow [Scene insights configuration](../services/catalyst/scene-insights/README.md#configuration).
-   Treat Social's analytics provider separately; the PostgreSQL import does not
-   transfer either provider's historical store.
-3. Compare the same scene and time range before/after, including access controls.
-   A chart of newly collected data is not proof of historical coverage. Keep
-   development tracking separate from production measurements.
-
-#### Creator review discussions and subscriptions
-
-**Use cases and why:** a creator follows an imported collection's forum link to
-read its review; an operator needs an existing newsletter subscription or review
-provider result. A saved link is not a copy of the discussion, and a collection
-record is not a copy of the newsletter or review provider's database.
-
-1. Inventory the external records and who owns them: Discourse topics/replies,
-   review provider state, warehouse records and newsletter subscriptions. Builder
-   imports supported forum links, not Discourse posts or those providers' stores.
-2. Decide separately for each provider whether to retain access or transfer its
-   data. For forum links, use the source's actual `FORUM_URL` during import, as the
-   [Builder mapping](../tooling/migration/sources/builder-server/MAPPING.md) requires.
-   A new forum address alone does not transfer old topics. Keep .dev's forum posts,
-   review callbacks, warehouse forwarding and newsletter submissions disabled or
-   routed to a separate test service.
-3. Verify an earlier topic and its replies, or a known provider record, through
-   authorized reads. For subscriptions, compare retained subscription status
-   without sending a test mailing to production users. Record unsupported links
-   or absent provider history explicitly.
-
-#### Governance and externally managed pages
-
-**Use case and why:** a person follows a governance link from dcl.dev and expects
-an earlier proposal or page. Moving DCL-One does not transfer that external
-application or its saved decisions; a new homepage working proves little.
-
-1. Identify the actual external application, its operator, the links used by
-   dcl.dev and the older records that must remain available. This is an inventory
-   task, not a claim that every external page has a database requiring import.
-2. Retain authorized access to the existing application, or plan a separate move
-   with its operator if it is being replaced. Do not assume `migrate.py` copies it.
-3. Open representative older records as the intended user and check permissions
-   and link destinations. Keep production voting or other writes out of the
-   development-copy test.
-
-Content peers are another availability boundary: Catalyst can copy only records
-and files its peers still provide. Verify required history; do not infer every
-past version exists. Do not import `content.*` through SQL.
-
-</details>
+No production provider database was queried for this guide. It does not assert
+that provider history is missing. Likewise, content peers can supply only the
+records/files they still retain; required content coverage must be compared with
+the actual source during the copy. Do not import `content.*` through SQL.
 
 ## Temporary requests and live session data
 

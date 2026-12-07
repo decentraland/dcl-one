@@ -39,6 +39,8 @@ and [known limits and data to check](../../docs/data-migration.md#known-limits-a
 The guide separates the initial copy from ongoing updates and production
 handover. Neither document establishes what has run on dcl.dev. Source mappings
 remain the detailed reference for omissions, files and financial limits.
+The guide distinguishes tools in this checkout from pending implementation work;
+neither a missing importer nor a target-only table proves production data is missing.
 
 ## Before a cutover run
 
