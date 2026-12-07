@@ -31,7 +31,6 @@ vi.mock('../../../redux/hooks', () => ({
         sceneInfo: { content: '' },
       },
       ui: { scenePreviewStarted: mocks.previewStarted },
-      featureFlags: { flags: {} },
     }),
 }));
 

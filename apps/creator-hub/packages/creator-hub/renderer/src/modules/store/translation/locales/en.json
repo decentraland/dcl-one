@@ -732,6 +732,10 @@
           "toggle": "Use development asset CDN",
           "help": "Load smart items from the development CDN instead of production, so assets uploaded from a pull request can be tested before release. Restart the editor and re-add items after changing this. Development builds only."
         },
+        "experimental_terrain": {
+          "toggle": "Terrain tool",
+          "help": "Adds a Terrain button to the scene editor toolbar, to sculpt the ground of your scene. The terrain is saved as ordinary models, so it shows in every Decentraland client. Open scenes reload when you change this."
+        },
         "ai_assistant": {
           "label": "Enable AI Assistant",
           "help": "Runs your installed Claude, Codex, Cursor, or Gemini CLI with full access to your machine, the same reach it has in your terminal. Only enable it if you trust what you ask it to do."

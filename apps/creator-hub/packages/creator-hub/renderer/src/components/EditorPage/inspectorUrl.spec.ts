@@ -117,6 +117,18 @@ describe('buildInspectorUrl', () => {
     });
   });
 
+  describe('when experimental tools are turned on', () => {
+    it('should list them for the inspector', () => {
+      expect(buildParams({ experimentalTools: ['dcl.terrain'] }).get('experimentalTools')).toBe(
+        'dcl.terrain',
+      );
+    });
+
+    it('should leave the parameter out when none are on', () => {
+      expect(buildParams({ experimentalTools: [] }).has('experimentalTools')).toBe(false);
+    });
+  });
+
   describe('when a project is open', () => {
     it('should identify the project to the inspector', () => {
       expect(buildParams({ project: fakeProject() }).get('projectId')).toBe('project-1');

@@ -46,6 +46,11 @@ export type InspectorConfig = {
   uiEditorSupported: boolean;
   /** The scene's persisted 2D/3D mode, seeded by the host from `.editor/project.json`. */
   uiDesignerOpen: boolean;
+  /**
+   * Ids of the experimental editor tools the creator turned on (`experimentalTools=a,b`), such
+   * as `dcl.terrain`. Creator Hub passes the ones enabled in its Experimental settings.
+   */
+  experimentalTools: string[];
 };
 
 export type GlobalWithConfig = typeof globalThis & {
@@ -71,6 +76,19 @@ function readBoolParam(
 ): boolean {
   if (params.has(key)) return params.get(key) === 'true';
   return fallback ?? defaultValue;
+}
+
+function readListParam(
+  params: URLSearchParams,
+  key: string,
+  fallback: string[] | undefined,
+): string[] {
+  const value = params.get(key);
+  if (value === null) return fallback ?? [];
+  return value
+    .split(',')
+    .map(item => item.trim())
+    .filter(Boolean);
 }
 
 export function getConfig(): InspectorConfig {
@@ -101,5 +119,6 @@ export function getConfig(): InspectorConfig {
     uiEditorEnabled: readBoolParam(params, 'uiEditorEnabled', config?.uiEditorEnabled),
     uiEditorSupported: readBoolParam(params, 'uiEditorSupported', config?.uiEditorSupported),
     uiDesignerOpen: readBoolParam(params, 'uiDesignerOpen', config?.uiDesignerOpen, false),
+    experimentalTools: readListParam(params, 'experimentalTools', config?.experimentalTools),
   };
 }

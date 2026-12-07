@@ -1,7 +1,6 @@
 import { TbMountain } from 'react-icons/tb';
 
 import { TerrainPanel } from '../../../components/EditorTools/TerrainPanel';
-import { InspectorFeatureFlags } from '../../../redux/feature-flags/types';
 import { EDITOR_TOOL_API_VERSION } from '../manifest';
 import type { EditorTool } from '../types';
 import { TERRAIN_DIR } from './codec';
@@ -22,7 +21,7 @@ export const terrainTool: EditorTool<TerrainState, TerrainAction> = {
   },
   label: 'Terrain',
   icon: TbMountain,
-  featureFlag: InspectorFeatureFlags.Terrain,
+  experimental: true,
   activate: startTerrainSession,
   Panel: TerrainPanel,
 };

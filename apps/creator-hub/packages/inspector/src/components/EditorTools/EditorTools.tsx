@@ -3,8 +3,7 @@ import React, { useCallback, useEffect, useMemo } from 'react';
 import '../../lib/tools/builtin';
 import { withSdk } from '../../hoc/withSdk';
 import { ESCAPE, useHotkey } from '../../hooks/useHotkey';
-import { useAppSelector } from '../../redux/hooks';
-import { getFeatureFlags } from '../../redux/feature-flags';
+import { getConfig } from '../../lib/logic/config';
 import { getEditorTools } from '../../lib/tools/registry';
 import { activateTool, deactivateTool, useActiveTool } from '../../lib/tools/active';
 import type { EditorTool } from '../../lib/tools/types';
@@ -12,12 +11,10 @@ import { cx } from '../../lib/utils/cx';
 import { ToolbarButton } from '../Toolbar/ToolbarButton';
 import { ToolButton, ToolGroup } from '../Toolbar/ToolButton';
 
-function useAvailableTools(): EditorTool[] {
-  const flags = useAppSelector(getFeatureFlags);
-  return useMemo(
-    () => getEditorTools().filter(tool => !tool.featureFlag || flags[tool.featureFlag]),
-    [flags],
-  );
+/** The host fixes the experimental tools for the editor's lifetime (a change reloads it). */
+function availableTools(): EditorTool[] {
+  const enabled = new Set(getConfig().experimentalTools);
+  return getEditorTools().filter(tool => !tool.experimental || enabled.has(tool.manifest.id));
 }
 
 type ButtonsProps = { variant: 'babylon' | 'bevy' };
@@ -27,14 +24,11 @@ type ButtonsProps = { variant: 'babylon' | 'bevy' };
  * it. Also leaves the tool on Esc, when the viewport changes and when the toolbar goes.
  */
 export const EditorToolButtons = withSdk<ButtonsProps>(({ sdk, variant }) => {
-  const tools = useAvailableTools();
+  const tools = useMemo(availableTools, []);
   const active = useActiveTool();
   const activeId = active?.tool.manifest.id;
 
   useEffect(() => deactivateTool, [sdk.renderer]);
-  useEffect(() => {
-    if (activeId && !tools.some(tool => tool.manifest.id === activeId)) deactivateTool();
-  }, [tools, activeId]);
   useHotkey([ESCAPE], () => deactivateTool(), undefined, { enabled: !!activeId });
 
   const toggle = useCallback(

@@ -29,7 +29,6 @@ vi.mock('../../../redux/hooks', () => ({
         undoRedoState: { canUndo: mocks.canUndo, canRedo: mocks.canRedo },
         sceneInfo: { content: '' },
       },
-      featureFlags: { flags: {} },
     }),
 }));
 

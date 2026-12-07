@@ -83,8 +83,8 @@ export interface EditorTool<State = any, Action = any> {
   manifest: ToolManifest;
   label: string;
   icon: React.ComponentType<{ size?: number }>;
-  /** Shown only while this Creator Hub feature flag is on. */
-  featureFlag?: string;
+  /** Shown only when the host lists the tool in `experimentalTools` (Creator Hub's Experimental settings). */
+  experimental?: boolean;
   activate(ctx: ToolContext): Promise<ToolSession<State, Action>>;
   Panel: React.ComponentType<ToolPanelProps<State, Action>>;
 }

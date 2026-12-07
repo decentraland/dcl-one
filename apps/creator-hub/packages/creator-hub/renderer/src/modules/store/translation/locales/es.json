@@ -732,6 +732,10 @@
           "toggle": "Usar CDN de activos de desarrollo",
           "help": "Carga los smart items desde el CDN de desarrollo en lugar del de producción, para probar activos subidos desde un pull request antes de publicarlos. Reinicia el editor y vuelve a agregar los items después de cambiar esto. Solo en compilaciones de desarrollo."
         },
+        "experimental_terrain": {
+          "toggle": "Herramienta de terreno",
+          "help": "Agrega un botón Terreno a la barra del editor de escenas para esculpir el suelo de tu escena. El terreno se guarda como modelos comunes, así que se ve en todos los clientes de Decentraland. Las escenas abiertas se recargan al cambiar esto."
+        },
         "ai_assistant": {
           "label": "Activar el Asistente IA",
           "help": "Ejecuta tu CLI de Claude, Codex, Cursor o Gemini instalada con acceso total a tu equipo, el mismo alcance que tiene en tu terminal. Actívalo solo si confías en lo que le pides."

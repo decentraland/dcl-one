@@ -98,16 +98,6 @@ export async function createSdkContext(
   // register some globals for debugging
   Object.assign(globalThis, { inspectorEngine: engine });
 
-  // Development builds take `?flags=a,b` to turn flags on in the standalone inspector,
-  // which has no host to supply them.
-  if (INSPECTOR_DEV_PARSER) {
-    const devFlags = new URLSearchParams(globalThis.location?.search ?? '').get('flags');
-    if (devFlags) {
-      const flags = Object.fromEntries(devFlags.split(',').map(flag => [flag.trim(), true]));
-      store.dispatch(setFeatureFlags({ ...store.getState().featureFlags.flags, ...flags }));
-    }
-  }
-
   // If embedded, initialize the scene RPC server. It handles both renderer-
   // agnostic host controls (feature flags, tab/panel toggles, debug console) and
   // Babylon-only ones (screenshots, camera). The agnostic half runs under ANY

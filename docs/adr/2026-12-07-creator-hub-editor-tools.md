@@ -39,8 +39,10 @@ terrain is its first tool.
    and then applies the component edits in one dispatch, inside the host's window that merges a
    file entry with the following CRDT changes.
 
-Each tool sits behind its own Creator Hub feature flag; terrain's is
-`creatorhub-inspector-terrain`.
+A tool can be marked experimental. The editor then shows it only when the host lists its id in
+the `experimentalTools` config parameter. Creator Hub passes `dcl.terrain` when the creator
+turns on "Terrain tool" in the Experimental tab of its settings. Like the rest of that tab, the
+toggle is shown and honoured only in non-production builds. A change reloads the open editor.
 
 ### Terrain
 
