@@ -1487,10 +1487,11 @@ one row is active: the newest.
   (METRICS.md, "Deleter queue drain").
 
 What could break it:
-- No writer in this tree. The sync flush (`lock_deployment_pointers`), the
-  local deploy functions and the unpublish function each take
+- No writer in this tree. The sync flush (`lock_deployment_pointers`) and the
+  local deploy functions, the only writers of `content.deployments` rows, take
   `pg_advisory_xact_lock(hashtext(pointer))` on every pointer they store, in
-  one order, before their first `content.deployments` statement.
+  one order, before their first statement on it; the unpublish function takes
+  the same locks before it writes.
   PostgreSQL makes a commit visible before it releases the committing
   transaction's locks, so a writer that waited on a pointer reads the other
   writer's row in its later statements (READ COMMITTED).
