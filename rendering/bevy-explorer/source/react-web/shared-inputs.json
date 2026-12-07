@@ -7826,10 +7826,6 @@
           "kind": "directory"
         },
         {
-          "name": "notifications-empty.webp",
-          "kind": "regular"
-        },
-        {
           "name": "referrals",
           "kind": "directory"
         },
@@ -9410,6 +9406,10 @@
         },
         {
           "name": "logo-pattern.webp",
+          "kind": "regular"
+        },
+        {
+          "name": "notifications-empty.webp",
           "kind": "regular"
         },
         {
@@ -16345,11 +16345,11 @@
     },
     {
       "path": "library/ui/apps/hud/features/notifications/NotificationsPanel.module.css",
-      "sha256": "24fd67c9dd01013b8c7516b94a2f81da3ef2630c1ef679a6819b402e5041606a"
+      "sha256": "c3759a7b59b7f116de43d1e66daedd639ebb3a1864cbeded7ceb5c8b4d9795ce"
     },
     {
       "path": "library/ui/apps/hud/features/notifications/NotificationsPanel.tsx",
-      "sha256": "87f3a6ce4feaefc614042a610b483f404cf258329aaac3308b839e958a035e81"
+      "sha256": "6b02bb1c59ad0ededdb7314a3dc06858ca3912132778a791c44185ba4beb59cd"
     },
     {
       "path": "library/ui/apps/hud/features/notifications/arrivalPopups.ts",
@@ -17337,7 +17337,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/notifications.render.test.tsx",
-      "sha256": "63bedb807b73154859fd48bb48d7edc227c345e68b27113cf5cfc43031b4ae7d"
+      "sha256": "ac57589938d283be1b3b8b29e3e8bf2104f232f66e699948db54c1484a59a10a"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/notifications.test.tsx",
@@ -18604,14 +18604,6 @@
       }
     },
     {
-      "path": "library/ui/apps/sites/assets/notifications-empty.webp",
-      "sha256": "5e7f677486d0aba9e1ca8ff5cf29e280121a23085e469294f72926a31632e13e",
-      "lfs": {
-        "oid": "5e7f677486d0aba9e1ca8ff5cf29e280121a23085e469294f72926a31632e13e",
-        "size": 12492
-      }
-    },
-    {
       "path": "library/ui/apps/sites/assets/notifications/AccessRestored.svg",
       "sha256": "0e9a90bae3bd642fc33ef538b0ad68119442a4be46fe36020ecb50822a304371"
     },
@@ -19053,11 +19045,11 @@
     },
     {
       "path": "library/ui/apps/sites/chrome/SitesNotificationsDialog.module.css",
-      "sha256": "d13e3e4b7cf7d9df3da474ded0d894d797c28c9cbc0088f5d23fae53aacfbfc7"
+      "sha256": "e21b2ed9582e2a7c1b83001593d060e216227aae38dcf6b9311ce71836d96e8f"
     },
     {
       "path": "library/ui/apps/sites/chrome/SitesNotificationsDialog.tsx",
-      "sha256": "bb815e9ea83a286f3953f4fa05d6f0ae9bc75d2e2d899863d9f67919af31838f"
+      "sha256": "d44eeda372f111bbfc0ecbea588c6b24ceabe8858103bc29039687c014c29804"
     },
     {
       "path": "library/ui/apps/sites/chrome/SitesSectionNavigation.module.css",
@@ -19748,6 +19740,14 @@
       }
     },
     {
+      "path": "library/ui/assets/notifications-empty.webp",
+      "sha256": "818ad3b6c0670a9a1c426dd1bedb3e484e9ab6d780ee4e371116fc055d0fa4db",
+      "lfs": {
+        "oid": "818ad3b6c0670a9a1c426dd1bedb3e484e9ab6d780ee4e371116fc055d0fa4db",
+        "size": 14376
+      }
+    },
+    {
       "path": "library/ui/assets/skeleton-sweep.webp",
       "sha256": "dee4bc1d859ac1dabb7f15db732c97ba56496af298bf29995c889dc2eb11e322",
       "lfs": {
@@ -20009,7 +20009,7 @@
     },
     {
       "path": "library/ui/components/DateRangePicker/DateRangePicker.module.css",
-      "sha256": "1dcfcb4bd3998f23d653d81a5abc6053a2c123b09bd8f02993719ca906d57d15"
+      "sha256": "61dc406beccd1f8ef0d4b9a8aed179fd88a37b53bb916d48a0358b11ad7aefe0"
     },
     {
       "path": "library/ui/components/DateRangePicker/DateRangePicker.tsx",
@@ -20413,7 +20413,7 @@
     },
     {
       "path": "library/ui/components/SpecialNotification/SpecialNotification.module.css",
-      "sha256": "abd623b6f2301b3b27231970f048b50b2b849be1e07902fd689fbaaf71467e50"
+      "sha256": "85270b16674ebdf96abd9ecf3ca7e775ffa66cfbb35c3a2832177b195a11cd6d"
     },
     {
       "path": "library/ui/components/SpecialNotification/SpecialNotification.tsx",
@@ -41948,6 +41948,21 @@
     },
     {
       "from": "library/ui/apps/hud/features/notifications/NotificationsPanel.tsx",
+      "to": "library/explorer-core/features/communities/analytics.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/notifications/NotificationsPanel.tsx",
+      "to": "library/explorer-core/features/communities/analytics.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/notifications/NotificationsPanel.tsx",
+      "to": "library/explorer-core/features/communities/analytics.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/notifications/NotificationsPanel.tsx",
       "to": "library/ui/apps/hud/design/index.ts",
       "kind": "native:runtime"
     },
@@ -41959,6 +41974,21 @@
     {
       "from": "library/ui/apps/hud/features/notifications/NotificationsPanel.tsx",
       "to": "library/ui/apps/hud/design/index.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/notifications/NotificationsPanel.tsx",
+      "to": "library/ui/apps/hud/features/communities/CommunityModal.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/notifications/NotificationsPanel.tsx",
+      "to": "library/ui/apps/hud/features/communities/CommunityModal.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/notifications/NotificationsPanel.tsx",
+      "to": "library/ui/apps/hud/features/communities/CommunityModal.tsx",
       "kind": "test:runtime"
     },
     {
@@ -41989,6 +42019,21 @@
     {
       "from": "library/ui/apps/hud/features/notifications/NotificationsPanel.tsx",
       "to": "library/ui/apps/hud/features/notifications/summary.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/notifications/NotificationsPanel.tsx",
+      "to": "library/ui/assets/notifications-empty.webp",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/notifications/NotificationsPanel.tsx",
+      "to": "library/ui/assets/notifications-empty.webp",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/notifications/NotificationsPanel.tsx",
+      "to": "library/ui/assets/notifications-empty.webp",
       "kind": "test:runtime"
     },
     {
@@ -57068,6 +57113,21 @@
     },
     {
       "from": "library/ui/apps/hud/test/hosted/notifications.render.test.tsx",
+      "to": "library/ui/apps/hud/features/communities/CommunityModal.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/notifications.render.test.tsx",
+      "to": "library/ui/apps/hud/features/communities/CommunityModal.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/notifications.render.test.tsx",
+      "to": "library/ui/apps/hud/features/communities/CommunityModal.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/notifications.render.test.tsx",
       "to": "library/ui/apps/hud/features/notifications/NotificationsPanel.tsx",
       "kind": "native:runtime"
     },
@@ -66473,21 +66533,6 @@
     },
     {
       "from": "library/ui/apps/sites/chrome/SitesNotificationsDialog.tsx",
-      "to": "library/ui/apps/sites/assets/notifications-empty.webp",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/chrome/SitesNotificationsDialog.tsx",
-      "to": "library/ui/apps/sites/assets/notifications-empty.webp",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/chrome/SitesNotificationsDialog.tsx",
-      "to": "library/ui/apps/sites/assets/notifications-empty.webp",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/chrome/SitesNotificationsDialog.tsx",
       "to": "library/ui/apps/sites/chrome/SitesNotificationsDialog.module.css",
       "kind": "native:runtime"
     },
@@ -66514,6 +66559,21 @@
     {
       "from": "library/ui/apps/sites/chrome/SitesNotificationsDialog.tsx",
       "to": "library/ui/apps/sites/chrome/notification-media.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/chrome/SitesNotificationsDialog.tsx",
+      "to": "library/ui/assets/notifications-empty.webp",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/chrome/SitesNotificationsDialog.tsx",
+      "to": "library/ui/assets/notifications-empty.webp",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/chrome/SitesNotificationsDialog.tsx",
+      "to": "library/ui/assets/notifications-empty.webp",
       "kind": "test:runtime"
     },
     {
@@ -92388,11 +92448,6 @@
     },
     {
       "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
-      "to": "library/ui/apps/sites/assets/notifications-empty.webp",
-      "kind": "test:asset"
-    },
-    {
-      "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
       "to": "library/ui/apps/sites/assets/notifications/AccessRestored.svg",
       "kind": "test:asset"
     },
@@ -92669,6 +92724,21 @@
     {
       "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
       "to": "library/ui/assets/logo-pattern.webp",
+      "kind": "test:asset"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
+      "to": "library/ui/assets/notifications-empty.webp",
+      "kind": "native:asset"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
+      "to": "library/ui/assets/notifications-empty.webp",
+      "kind": "production:asset"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
+      "to": "library/ui/assets/notifications-empty.webp",
       "kind": "test:asset"
     },
     {
