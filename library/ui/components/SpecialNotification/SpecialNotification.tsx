@@ -24,6 +24,11 @@ export function SpecialNotification({
   const content = (
     <>
       <span className={styles.frame} aria-hidden="true">
+        <span className={styles.shine}>
+          <span className={styles.glow} />
+          <span className={styles.rays} />
+          <span className={styles.sparkles} />
+        </span>
         {image && (
           <img
             className={styles.image}

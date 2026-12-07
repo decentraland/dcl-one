@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { fireEvent, render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
@@ -31,5 +33,47 @@ describe('SpecialNotification', () => {
       fireEvent.load(image)
       expect(image).toHaveAttribute('data-loaded')
     })
+  })
+
+  describe('when it arrives', () => {
+    it('should draw the shine inside the decorative frame, behind the artwork', () => {
+      const { container } = render(<SpecialNotification title="New Badge Unlocked!" image="/badge.png" />)
+      const frame = container.querySelector('.frame') as HTMLElement
+      const shine = frame.querySelector('.shine') as HTMLElement
+      expect(frame).toHaveAttribute('aria-hidden', 'true')
+      expect([...shine.children].map((layer) => layer.className)).toEqual(['glow', 'rays', 'sparkles'])
+      expect(shine.compareDocumentPosition(frame.querySelector('img') as HTMLImageElement)).toBe(Node.DOCUMENT_POSITION_FOLLOWING)
+    })
+
+    it('should draw the shine for a notification without artwork too', () => {
+      const { container } = render(<SpecialNotification title="New Badge Unlocked!" />)
+      expect(container.querySelector('.frame .shine')).not.toBeNull()
+    })
+  })
+})
+
+const css = readFileSync(join(process.cwd(), 'components/SpecialNotification/SpecialNotification.module.css'), 'utf8')
+
+/** The body of the first block whose prelude matches, braces balanced. */
+function block(source: string, prelude: RegExp): string {
+  const start = source.search(prelude)
+  if (start < 0) return ''
+  let depth = 0
+  for (let i = source.indexOf('{', start); i < source.length; i++) {
+    if (source[i] === '{') depth++
+    else if (source[i] === '}' && --depth === 0) return source.slice(source.indexOf('{', start) + 1, i)
+  }
+  return ''
+}
+
+describe('SpecialNotification shine stylesheet', () => {
+  it('should play the shipped badge timing: the rays grow by 1033ms and turn once in 3833ms', () => {
+    expect(block(css, /\.rays \{/)).toMatch(/animation:\s*shine-grow 1033ms both,\s*rays-turn 3833ms/)
+    expect(block(css, /\.glow \{/)).toMatch(/animation: shine-grow 1033ms both;/)
+    expect(block(css, /@keyframes rays-turn/)).toMatch(/to \{\s*rotate: 360deg;/)
+  })
+
+  it('should leave the shine out under reduced motion', () => {
+    expect(block(block(css, /@media \(prefers-reduced-motion: reduce\)/), /\.shine \{/)).toMatch(/^\s*display: none;\s*$/)
   })
 })
