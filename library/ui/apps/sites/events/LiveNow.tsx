@@ -1,6 +1,6 @@
 import { useId } from 'react'
 import { GeneralLive } from '../../../foundations/icons'
-import { DayCard, LiveNowPlaceCard } from './cards'
+import { DayCard } from './cards'
 import type { LiveEventCardProps, LivePlaceCardProps } from './types'
 import { Rail } from './Rail'
 import { useEventsCopy } from './locale'
@@ -27,7 +27,7 @@ function LiveNow({
       ))
     : fallback && (
         <div className={styles.slide}>
-          <LiveNowPlaceCard {...fallback} priority />
+          <DayCard {...fallback} live={false} placeFallback priority />
         </div>
       )
   if (!slides) return null

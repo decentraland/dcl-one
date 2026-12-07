@@ -161,6 +161,61 @@ describe('when Events cards reveal their controls', () => {
       }
     }
   )
+  it('should draw Genesis Plaza on the live surface without live metadata, the size of an event card', async () => {
+    await session.send('Emulation.setDeviceMetricsOverride', {
+      width: 1920,
+      height: 1000,
+      deviceScaleFactor: 1,
+      mobile: false
+    })
+    await evaluate(`document.querySelector('main').style.maxWidth='none';scrollTo(0,0)`)
+    try {
+      const card = await evaluate<{
+        live: boolean
+        surface: string
+        eventSurface: string
+        text: string
+        times: number
+        jump: string | null
+        size: [number, number]
+        event: [number, number]
+      }>(
+        `(()=>{const f=document.querySelector('[data-live-fallback] article'),e=document.querySelector(${JSON.stringify(LIVE_NOW_CARD)}),box=el=>{const r=el.getBoundingClientRect();return [r.width,r.height]};return {live:/isLive/.test(f.className),surface:getComputedStyle(f).backgroundColor,eventSurface:getComputedStyle(e).backgroundColor,text:f.innerText,times:f.querySelectorAll('time').length,jump:f.querySelector('a[aria-label^="Jump in"]')?.getAttribute('href')??null,size:box(f),event:box(e)}})()`
+      )
+      expect(card.live).toBe(true)
+      expect(card.surface).toBe(card.eventSurface)
+      expect(card.text).not.toMatch(/\bLIVE\b|online|Started|Tomorrow/)
+      expect(card.times).toBe(0)
+      expect(card.jump).toBe('/play?position=0%2C0')
+      expect(card.size[0]).toBeCloseTo(card.event[0], 0)
+      expect(card.size[1]).toBeCloseTo(card.event[1], 0)
+    } finally {
+      await evaluate(`document.querySelector('main').style.maxWidth=''`)
+    }
+  })
+  it.each(['[data-day] article', '[data-live-fallback] article'])(
+    'should keep the actions unclipped while they fade out after the pointer leaves %s',
+    async (selector) => {
+      await session.send('Emulation.setDeviceMetricsOverride', {
+        width: 1440,
+        height: 1000,
+        deviceScaleFactor: 1,
+        mobile: false
+      })
+      await evaluate(`document.activeElement?.blur()`)
+      const overflow = () =>
+        evaluate<string>(
+          `getComputedStyle(document.querySelector(${JSON.stringify(selector)}).querySelector('[class*="showOnHover"] [class*="revealInner"]')).overflow`
+        )
+      await hover(selector)
+      expect(await overflow()).toBe('visible')
+      await session.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 0, y: 0 })
+      await evaluate(`new Promise(r=>setTimeout(r,60))`)
+      expect(await overflow()).toBe('visible')
+      await evaluate(`new Promise(r=>setTimeout(r,400))`)
+      expect(await overflow()).toBe('hidden')
+    }
+  )
   it('should open the actions under the time without resizing the day card on hover and focus', async () => {
     await session.send('Emulation.setDeviceMetricsOverride', {
       width: 1440,

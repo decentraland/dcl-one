@@ -21,7 +21,6 @@ import type {
   EventCardCreator,
   ExperienceCardProps,
   JumpIn,
-  LivePlaceCardProps,
   MyEventCardProps,
   RemindControl
 } from './types'
@@ -239,8 +238,13 @@ function DayCard({
   remind,
   calendarHref,
   jumpIn,
-  priority = false
-}: Omit<ExperienceCardProps, 'time'> & { time?: ExperienceCardProps['time']; priority?: boolean }) {
+  priority = false,
+  placeFallback = false
+}: Omit<ExperienceCardProps, 'time'> & {
+  time?: ExperienceCardProps['time']
+  priority?: boolean
+  placeFallback?: boolean
+}) {
   const { text } = useEventsCopy()
   const copyFeedback = useCopyLink(href)
   return (
@@ -254,7 +258,7 @@ function DayCard({
       creator={creatorOf(creator)}
       byLabel={text('By')}
       liveLabel={text('LIVE')}
-      live={live}
+      {...(placeFallback ? { appearance: 'live' } : { live })}
       players={live ? users : undefined}
       playersLabel={live ? usersLabel : undefined}
       time={time}
@@ -262,45 +266,12 @@ function DayCard({
         <EventActions
           size="day"
           title={title}
-          live={live}
+          live={live || placeFallback}
           jumpIn={jumpIn}
           remind={remind}
           calendarHref={calendarHref}
           copyFeedback={copyFeedback}
         />
-      }
-      announcement={copyFeedback.status}
-    />
-  )
-}
-
-/**
- * Live Now's place when no event qualifies (Genesis Plaza): the large card's default (not live) state,
- * so it shares the event cards' frame, with the live action set (Jump In and Copy link) and no count.
- */
-function LiveNowPlaceCard({
-  title,
-  image,
-  href,
-  onOpen,
-  creator,
-  jumpIn,
-  priority = false
-}: LivePlaceCardProps & { priority?: boolean }) {
-  const { text } = useEventsCopy()
-  const copyFeedback = useCopyLink(href)
-  return (
-    <EventCard
-      variant="day"
-      title={title}
-      href={href}
-      onOpen={onOpen}
-      image={image}
-      priority={priority}
-      creator={creatorOf(creator)}
-      byLabel={text('By')}
-      actions={
-        <EventActions size="day" title={title} live jumpIn={jumpIn} copyFeedback={copyFeedback} />
       }
       announcement={copyFeedback.status}
     />
@@ -332,4 +303,4 @@ function MyEventCard({ title, image, href, creator, time, status }: MyEventCardP
   )
 }
 
-export { DayCard, LiveNowPlaceCard, MyEventCard, UpcomingCard }
+export { DayCard, MyEventCard, UpcomingCard }
