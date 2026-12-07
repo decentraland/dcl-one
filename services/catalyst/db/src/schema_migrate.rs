@@ -1439,6 +1439,7 @@ async fn migrate_in_one(
 /// never listed ([`concurrent_build`]).
 pub const CONCURRENT_INDEXES: &[&str] = &[
     "shop.nft_owner_items_idx",
+    "shop.nft_named_owner_idx",
     "shop.trade_listing_legs_offer_item",
 ];
 

@@ -4997,6 +4997,10 @@ async fn extended_holders_manage_stream_access_and_cast_presenters() {
         outsider("PUT", access, NOT_AUTHORIZED_TO_STREAM_MSG).await;
         let (status, body) = h.signed(KEY, "PUT", access, &metadata, None).await;
         assert_eq!(status, StatusCode::OK, "{role} reset: {body}");
+        // The reset leaves the replaced key's cleanup to a task of its own,
+        // and that cleanup edits this room's presenters too: a presenter
+        // edit while it runs can find the room's stored state changed.
+        settled(&pool, &room_name).await;
 
         let link = "/cast/generate-stream-link";
         outsider("GET", link, NOT_STREAM_LINK_ADMIN_MSG).await;
