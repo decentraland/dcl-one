@@ -321,7 +321,23 @@ Shop mirrors and the fence:
   meta row, so a rebuild from older holdings cannot replace a newer table.
   The swap also takes `pg_advisory_xact_lock(8421313)`: the session lock a
   rebuild holds while it computes is on another connection and can be lost
-  mid-rebuild, and two swaps never interleave.
+  mid-rebuild, and two swaps never interleave. Its schedule reads the same
+  meta row: a pass rebuilds only when no build exists, the last one was made
+  by another algorithm, it left out a network whose nft index has published
+  since (its `source_folded_block_*` is NULL), or
+  `MARKETPLACE_NEIGHBOURS_INTERVAL_SECS` (24 h by default) has passed since
+  its `built_at`. Otherwise it waits until then, plus up to 5 min, so a restart
+  leaves a fresh table alone. A build that left a network out, whether found
+  at a restart or just made, is looked at again after at most 10 min, with no
+  jitter. A pass reads the two nft `shop.chain_cursor` rows once, by the
+  publish marker alone (a fresh `folded_block`, as the owned-items reads of
+  the nft index do), and hands the same answer to the rebuild: the schedule
+  and the rebuild cannot disagree on which networks are published. Each pass
+  is one keyed read of `shop.item_neighbors_meta` and the two cursor rows,
+  plus a second meta read after a rebuild. A pass that fails (a database
+  error, or the fence refusing the swap after a lease handoff) waits the
+  interval, doubled for each failure in a row and capped at 6 h: 6 h at the
+  default.
 - Workload: one keyed `FOR SHARE` read per mirrored page, per state save and
   per swap.
 
@@ -11456,7 +11472,10 @@ on-chain owner.
 
 On mainnet the default Account on-sale query (`owner`, `isOnSale=true`,
 `first=24`, `skip=0`) reads `shop.account_listing_token` and
-`shop.account_listing_offer` once a build is active.
+`shop.account_listing_offer` once a build is active. So does the on-sale
+page of every seller: `isOnSale=true` with no owner and no other filter,
+with `first + skip` at most 1,000 (`LISTED_PAGE_WINDOW`; `first` is at most
+100 on every read). See "The page of every seller" below.
 
 **The rows.** A token row exists while a seller has an open legacy order or
 a static-live v3 offer leg on a token. It holds:
@@ -11483,6 +11502,36 @@ global flag.
 5. The selected keys hydrate as before. The v3 winner is evaluated at the detail instant and the detail mirror cutoff.
 
 **Named limit.** A seller with 1,000 tokens of 100 offers each, none of them live, makes every token's probe walk all its offers in the leader: an unloaded run measured 1,915 reads, about 1.27 s at the worst read latency (`METRICS.md`). It is accepted as is; a lower public-total cap would not change it, since the cost is the probes, not the count.
+
+**The page of every seller** is the reader above without the seller, on the
+request snapshot:
+1. The first statement reads the contracts' index bumps, with no signer. For each network it also reads the signers whose index rose past the trade cursor, with the venue bits of each, as two arrays in caller order.
+2. The page statement reads the table once and decides each owned row as the Account page does. A row's bumps are its contract's together with its own seller's, which it finds at its seller's position in the arrays: an array lookup, not a subquery per row.
+3. It keeps the rows on sale in a materialized CTE. The page is a top-N sort of them in page order, cut to the `first`/`skip` window. The total counts them up to 100,001 and is capped at 100,000, as the live reader's is.
+4. There is no custody merge. A lessor's LAND that the rentals venue holds is on sale on that lessor's page only, as with the live reader without an owner.
+5. The keys hydrate as on the Account page. Rows tied on mint time, contract and token keep the chain and kind order, where the live reader leaves it undefined.
+
+No index orders every seller's rows, so the page sorts every row on sale.
+The statement keeps to the table's sequential scan, which reads ahead:
+- It selects `kind`, which no covering index holds.
+- The scan filters on the row's own columns only, below `OFFSET 0`. The offer probe applies above it. With the probe costed inside the scan, the planner chose a scan of the whole page index instead. Such a scan reads one page at a time: on the dev database, 2,567 cold reads took 1.05 s.
+
+On the dev database the table has 2,904 pages and 73,703 rows on sale. The
+statement takes 124–134 ms warm at every window up to 1,000. Its rows (6.4 MB)
+pass `work_mem` (4 MB) and go to a temporary file. A cold sequential scan of
+the table read its 2,904 pages in 252 ms. See
+[On-sale page of every seller](METRICS.md#on-sale-page-of-every-seller-2026-12-07).
+
+**When to revisit.** Cold, the statement costs about 130 µs per table page:
+87 µs to read the page and 45 µs to decide, sort and count its rows. The rest
+of a cold call is about 0.33 s: the scalars, the hydration of the keys, the
+handler's other reads and the response. That is what a cold Account call
+took with its page statement at 1 ms. So the request reaches 1 s cold at
+about 5,000 pages (40 MB), 1.7 times today's size. Watch the table's
+`relpages` and the cold first call of `/v1/nfts?isOnSale=true`. Past that,
+an index in page order over the owned rows would let the page stop at its
+window, but the total would still count every row on sale. As with any new
+index, plan every reader of the table with and without it first.
 
 **The writer.** Row triggers on the sources record the keys a transaction
 touched in `shop.account_listing_capture`. A deferred trigger runs once per
@@ -11513,9 +11562,10 @@ with its capture rows. Build and recompute pages, prune batches and
 missing-set batches set `shop.account_listing_bounded` and never overflow:
 each is bounded by construction.
 
-While any network has `dirty > clean`, every default Account page reads the
-exact page (reason `network_recompute`). The page merges both networks into
-one order and one total, so one dirty network sends every Account page there.
+While any network has `dirty > clean`, every default Account page, and the
+page of every seller, reads the exact page (reason `network_recompute`). The
+page merges both networks into one order and one total, so one dirty network
+sends every such page there.
 
 **Recompute job.** Every 30 seconds a leased job (`account-listings-recompute`)
 passes over each dirty network. It runs on a mainnet catalogue only, and does
@@ -11564,7 +11614,7 @@ measured window, its parts and the exact reader's latency during it are in
 - `catalyst_account_listing_overflows{network,reason}`: cumulative overflows by `captures` or `collections`.
 - Both are gauges, read from the database by whichever replica holds the recompute job's lease, before and after each run's passes, also when a pass fails: a network whose passes keep failing shows its age rising.
 - A replica that loses the lease keeps its last values until it restarts, so alert on `max by (network)`, or together with `dcl_job_last_success_timestamp_seconds{worker="account-listings-recompute"}`.
-- `catalyst_account_listing_exact_reads_total{reason}` counts the Account pages the exact reader answered, by reason: `pre_cutover`, `not_activated`, `rollback`, `configuration_cutover`, `pruned_clock` or `network_recompute`. Each is also logged at debug level, with its latency.
+- `catalyst_account_listing_exact_reads_total{reason,page}` counts the pages that the exact reader answered, by reason: `pre_cutover`, `not_activated`, `rollback`, `configuration_cutover`, `pruned_clock` or `network_recompute`. The `page` label is `account` (an owner's) or `listed` (every seller's). Each is also logged at debug level, with its latency.
 - Info logs cover:
   - a pass's start (network, d), a settle that waits more than five seconds, its end (keys, pages, settle and enumeration time, elapsed), and a superseded pass;
   - a build's start, enumeration, pages and end;
@@ -11627,7 +11677,10 @@ candidates from the tokens with an open legacy order or v3 listing
 answers the same rows; the LAND source names those tokens on the registry's
 own rows, so its per-token lookups run for the listed parcels only. The
 capped total reads the order legs only when a filter needs them: they are
-left joins of at most one row, so a sort on them changes no count.
+left joins of at most one row, so a sort on them changes no count. On
+mainnet, while the Account rows are served, the on-sale page with no other
+filter and `first + skip` at most 1,000 reads those rows instead (see "The
+page of every seller" under the Account on-sale rows).
 
 For the Polygon collection feed with only `network=MATIC`, `isOnSale=true`
 and `sortBy=recently_listed`, the capped total and page share the eligible
