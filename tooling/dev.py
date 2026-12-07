@@ -630,7 +630,8 @@ def runtime_env(config, refuse_exposed_relayer=True):
             # serves the node under subdomains (a leading dot allows them all).
             'DEV_ALLOWED_HOSTS': host if ip_literal(host) else f'.{host}',
             # The API binds loopback, so its only peer is the front on this host: trusting it gives the
-            # `/contents` rate limit and the deploy and referral quotas each client's own address again.
+            # `/contents` rate limit, the transaction relay's burst limit and the deploy and referral quotas
+            # each client's own address again.
             'HTTP_TRUSTED_PROXY_CIDRS': '127.0.0.1/32,::1/128',
         })
         # Cast client composition: clients fetch the slide pictures at the presenter's host label, which the

@@ -1,6 +1,10 @@
 //! The shop's settings: the marketplace, the economy, credits and the shop fold.
 
-use std::num::NonZeroU32;
+use std::num::{NonZeroU32, NonZeroU64};
+
+/// The relay's default burst limit: 30 requests per client per minute.
+pub const DEFAULT_RELAY_MAX_REQUESTS: NonZeroU32 = NonZeroU32::new(30).unwrap();
+pub const DEFAULT_RELAY_WINDOW_MS: NonZeroU64 = NonZeroU64::new(60_000).unwrap();
 
 use clap::Args;
 
@@ -439,6 +443,15 @@ pub struct EconomyConfig {
 
     #[arg(long, env = "MAX_GAS_LIMIT", default_value_t = 1_500_000)]
     pub max_gas_limit: u64,
+
+    /// Relay requests per client in one fixed window (`RATE_LIMIT_WINDOW_MS`),
+    /// shared by every relay mount of this process.
+    #[arg(long, env = "RATE_LIMIT_MAX_REQUESTS", default_value_t = DEFAULT_RELAY_MAX_REQUESTS)]
+    pub rate_limit_max_requests: NonZeroU32,
+
+    /// The relay's fixed per-client window, in milliseconds.
+    #[arg(long, env = "RATE_LIMIT_WINDOW_MS", default_value_t = DEFAULT_RELAY_WINDOW_MS)]
+    pub rate_limit_window_ms: NonZeroU64,
 
     /// The highest fee per gas, in wei, the direct relay signer signs: EIP-1559
     /// `max_fee_per_gas`, a legacy `gas_price`. Unset, no cap; required under CREDITS_TRIAL_MODE.

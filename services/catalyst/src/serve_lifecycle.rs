@@ -71,6 +71,7 @@ fn registry() -> anyhow::Result<dcl_metrics::Registry> {
         crate::shop::market::lambdas_metrics::FAMILIES,
         crate::shop::market::notice_cursor::FAMILIES,
         crate::shop::credits::metrics::FAMILIES,
+        crate::shop::evm::metrics::FAMILIES,
         crate::shop::coupons::sync::FAMILIES,
         crate::shop::market::bids::FAMILIES,
         crate::shop::market::activity::FAMILIES,
