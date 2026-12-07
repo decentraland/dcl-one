@@ -64,19 +64,18 @@ on the ground in its reply (`src/vertical.ts`, `src/horizontal.ts`):
   ahead of the riser and reaches the tread with the face; a slower one climbs once it touches the
   face, over 0.1s;
 - steep face: off walkable ground, on a face steeper than 46.5 degrees, the avatar slides down
-  at g along the face, less a scene's steady force up (`src/slope.ts`). The reply sends the
-  slide along the face, so past its edge the avatar leaves it along the face, and cuts the move
-  into the face, which collide-and-slide would turn into a climb, except while a jump rises off
-  the face; a push loses its vertical speed on the face, as on the ground, unless it launches
-  the avatar off it or an air jump holds the height. Each tick takes the speed the avatar moved
-  at short of what the reply moves it at, so a move up, down or along the face gives the slide
-  no speed. When the engine takes the move over, the move goes on from the speed the avatar
-  moved at less the slide the last reply sent. This is an approximation, since the engine
-  applied a request other than that reply: only the part of that speed along the slide goes,
-  at most the slide's speed, and none while the avatar rises. After a reply with no slide,
-  such as one from the air or one while an air jump holds the height, the move keeps all of
-  that speed. A slide that leaves a face and
-  reaches one again within 0.14s, before the ground, a jump or the glider, keeps its speed.
+  at g along the face, less a scene's steady force up (`src/slope.ts`). The reply sends the slide
+  along the face, so past its edge the avatar leaves it along the face, and cuts the move into the
+  face, which collide-and-slide would turn into a climb, except while a jump rises off the face; a
+  push loses its vertical speed on the face, as on the ground, unless it launches the avatar off it
+  or an air jump holds the height. Each tick takes the speed the avatar moved at short of what the
+  reply moves it at, so a move up, down or along the face gives the slide no speed. When the engine
+  takes the move over, the move goes on from the speed the avatar moved at less the slide the last
+  reply sent. This is an approximation, since the engine applied a request other than that reply:
+  only the part of that speed along the slide goes, at most the slide's speed, and none while the
+  avatar rises. After a reply with no slide, such as one from the air or one while an air jump
+  holds the height, the move keeps all of that speed. A slide that leaves a face and reaches one
+  again within 0.14s, before the ground, a jump or the glider, keeps its speed.
   Sliding, it is in the air for the jump (the coyote time, then the air jump), and the glider
   stays closed. On a face the ground for the air jump is the walkable floor under the centre; a
   press on the step that reaches it is spent as a landing, as over the ground. Faces that hold it

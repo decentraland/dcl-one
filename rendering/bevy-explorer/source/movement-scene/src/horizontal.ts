@@ -25,8 +25,10 @@ export var movementAxis = Vector3.Zero();
 // Horizontal speed of the move alone, without the scene's pushes or the slide down a steep face, cut by a steep slope, a
 // wall or the steep face the avatar rests on as the velocity is (the animation's movement blend).
 export var moveSpeed = 0;
-// The reply's horizontal velocity as composed, before the scene caps the published velocity (recordSentSlide).
-var horizontalVelocity = Vector3.Zero();
+// The reply's horizontal velocity and the slide in it as composed, before the scene caps the published velocity
+// (composeHorizontalReply, recordSentSlide).
+const horizontalVelocity = { x: 0, z: 0 };
+const composedSlide = { x: 0, z: 0 };
 
 // ---------------------------------------------------------------- input
 
@@ -236,13 +238,7 @@ export function updateHorizontalVelocity() {
   launchTime = airLaunchTime();
   stunEnd = stunEndTime();
 
-  if (horizontalResync) {
-    const move = resyncMove(prevActualVelocity, sentSlide);
-    state.vx = move.x; state.vz = move.z;
-    state.ax = state.vx * right.x + state.vz * right.z;
-    state.az = state.vx * fwd.x + state.vz * fwd.z;
-    state.adx = 0; state.adz = 0; state.ex = 0; state.ez = 0;
-  }
+  if (horizontalResync) horizontalResyncMove(prevActualVelocity);
   state.ex += prevExternalVelocity.x;
   state.ez += prevExternalVelocity.z;
 
@@ -251,15 +247,11 @@ export function updateHorizontalVelocity() {
   if (leftEdge) prevInput.grounded = false;
   advance(state, prevInput, tickAdvance);
 
-  const out = replyVelocity(state.vx, state.vz, state.ex, state.ez,
+  composeHorizontalReply(state.vx, state.vz, state.ex, state.ez,
     input.grounded ? steepAhead() : null, input.grounded ? wallContact() : null, slope, velocity.y, slideVelocity());
-  velocity.x = out.x;
-  velocity.z = out.z;
-  moveSpeed = out.moveSpeed;
 
   copyInput(input, prevInput);
 
-  Vector3.multiplyToRef(velocity, VEC3_HORIZONTAL_MASK, horizontalVelocity);
   // the move velocity alone, without pushes and before the cuts: the avatar faces its heading
   setOrientation(state.vx, state.vz, stunned());
 }
@@ -291,12 +283,28 @@ export function replyVelocity(
   return reply;
 }
 
+// Sets this tick's reply: its horizontal velocity (replyVelocity) into the scene's velocity, the move's speed into
+// moveSpeed, and both that velocity and its slide `slide` as composed, for recordSentSlide.
+export function composeHorizontalReply(
+  vx: number, vz: number, ex: number, ez: number, steep: SteepAhead | null, wall: WallContact | null,
+  slope: Slope, vy: number, slide: HorizontalVelocity,
+) {
+  const out = replyVelocity(vx, vz, ex, ez, steep, wall, slope, vy, slide);
+  velocity.x = out.x;
+  velocity.z = out.z;
+  moveSpeed = out.moveSpeed;
+  horizontalVelocity.x = out.x;
+  horizontalVelocity.z = out.z;
+  composedSlide.x = slide.x;
+  composedSlide.z = slide.z;
+}
+
 // The horizontal velocity down a steep face that the last published reply sent (recordSentSlide).
 const sentSlide: HorizontalVelocity = { x: 0, z: 0 };
 
 // Records the slide's part of the published velocity `v` (sentSlideOf).
 export function recordSentSlide(v: Vector3) {
-  sentSlideOf(slideVelocity(), horizontalVelocity, v, sentSlide);
+  sentSlideOf(composedSlide, horizontalVelocity, v, sentSlide);
 }
 
 // Below this horizontal speed the composed reply gives no scale for its slide (m/s).
@@ -331,6 +339,18 @@ export function resyncMove(actual: Vector3, sent: HorizontalVelocity): Horizonta
     resynced.z -= along * sent.z / size;
   }
   return resynced;
+}
+
+// The takeover's step (horizontalResync): the move goes on from what the avatar moved at, `actual`, less the slide the
+// last published reply sent (resyncMove, recordSentSlide), its axes from that move, and with no pushes. Returns the move
+// the model goes on from.
+export function horizontalResyncMove(actual: Vector3): { readonly vx: number, readonly vz: number } {
+  const move = resyncMove(actual, sentSlide);
+  state.vx = move.x; state.vz = move.z;
+  state.ax = state.vx * right.x + state.vz * right.z;
+  state.az = state.vx * fwd.x + state.vz * fwd.z;
+  state.adx = 0; state.adz = 0; state.ex = 0; state.ez = 0;
+  return state;
 }
 
 function cutMove(x: number, z: number, steep: SteepAhead | null, wall: WallContact | null, face: Vector3 | null) {
