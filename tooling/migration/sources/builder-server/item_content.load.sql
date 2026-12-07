@@ -22,7 +22,9 @@ DO $refused$ DECLARE n bigint; ids text; BEGIN
 CREATE TEMP TABLE current_stage ON COMMIT DROP AS
 SELECT s.* FROM stage s
 JOIN builder.items i ON i.id = s.item_id AND i.updated_at = s.item_updated_at AT TIME ZONE 'UTC'
-WHERE s.item_id NOT IN (SELECT item_id FROM refused_item UNION SELECT item_id FROM lost_item);
+WHERE s.item_id NOT IN (SELECT item_id FROM refused_item UNION SELECT item_id FROM lost_item)
+  AND NOT (i.blockchain_item_id IS NULL AND i.content_hash IS NULL
+           AND (right(s.file, 1) = '/' OR s.hash = 'bafkreihdwdcefgh4dqkjv67uzcmw7ojee6xedzdetojuzjevtenxquvyku'));
 
 DO $missing$ DECLARE n bigint; BEGIN
   SELECT count(DISTINCT h.hash) INTO n

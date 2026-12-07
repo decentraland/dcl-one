@@ -1621,6 +1621,14 @@ SELECT encode(convert_to(o, 'UTF8'), 'hex'), encode(convert_to(k, 'UTF8'), 'hex'
         'steps': {'item_content'},
         'namespace': 'blobs/item-files',
         's3_prefix': 'contents/',
+        'verify_bytes': True,
+        'corrupt_named_by': """
+SELECT encode(convert_to(k, 'UTF8'), 'hex'), encode(convert_to(id::text, 'UTF8'), 'hex') FROM (
+    SELECT f.value AS k, i.id FROM items i
+    CROSS JOIN LATERAL json_each_text(CASE WHEN json_typeof(i.contents) = 'object' THEN i.contents ELSE '{{}}'::json END) f
+    UNION
+    SELECT video, id FROM items
+) x WHERE k = ANY({keys}) ORDER BY k, id""",
     },
 }
 RECORD_BATCH = 1000
@@ -1947,7 +1955,8 @@ def cmd_blobs(args, sources):
     target_url = database_url(args.target_env)
     log = lambda line: print(line, flush=True)  # noqa: E731
     if args.verify:
-        return verify_blobs(args.source, blob_store(args.source, storage_root(args)), target_url, log)
+        return verify_blobs(args.source, blob_store(args.source, storage_root(args)), target_url, log,
+                            rehash=BLOB_SETS[args.source].get('verify_bytes', False))
     namespace = BLOB_SETS[args.source].get('namespace')
     if args.move_back:
         if not namespace:
@@ -1977,7 +1986,7 @@ def cmd_blobs(args, sources):
     fresh = [k for k in keys if k not in inventory and k not in known_missing
              or k in inventory and not store.has(*inventory[k])]
     retried = [k for k in keys if k in known_missing and k not in inventory] if args.retry_missing else []
-    todo = fresh + retried
+    todo = fresh + retried + (held if args.repair else [])
     log(f'{args.source}: {len(keys)} objects named, {len(held)} already copied,'
         f' {len(known_missing.intersection(keys))} recorded missing{" (retrying)" if retried else ""};'
         f' copying {len(todo)} from {upstream.describe()} into {store.contents}')
@@ -2007,6 +2016,8 @@ def cmd_blobs(args, sources):
         log(f'{args.source}: {newly["missing"]} of {len(fresh)} new objects absent or unreadable upstream, over'
             f' --max-missing {args.max_missing:g}% and --max-missing-count {args.max_missing_count};'
             ' none recorded missing. Check the source and credentials, or pass --allow-missing to record them')
+        return 1
+    if refuse_corrupt(args, blobs, source_url, missing, log):
         return 1
     record_missing(record, missing)
     if report:
@@ -2111,9 +2122,28 @@ def recorded_missing(source, target_url):
                     f' WHERE source = {literal(source)};\n'), 1)}
 
 
-def verify_blobs(source, store, target_url, log, skip=frozenset()):
-    """Lists every imported row whose blobs the store lacks, but for the keys in `skip`; existence
-    only, the copy hashed them."""
+def refuse_corrupt(args, blobs, source_url, missing, log):
+    """For a set that names `corrupt_named_by`, logs each upstream object whose bytes do not hash to its
+    name, with the source rows naming it, unless --accept-corrupt names it; True when any is left."""
+    named_by = BLOB_SETS[args.source].get('corrupt_named_by')
+    corrupt = [key for key, reason in missing if reason == blobs.REASONS['corrupt'] and key not in args.accept_corrupt]
+    if not named_by or not corrupt:
+        return False
+    keys = 'ARRAY[' + ', '.join(literal(k) for k in corrupt) + ']::text[]'
+    owners = {}
+    for key, owner in hex_rows(psql(source_url, named_by.format(keys=keys) + ';\n', read_only=True), 2):
+        owners.setdefault(key, []).append(owner)
+    for key in corrupt:
+        log(f'{args.source}: {key}: {blobs.REASONS["corrupt"]}, named by items {", ".join(owners.get(key, [])) or "none"}')
+    log(f'{args.source}: {len(corrupt)} upstream objects do not hash to their names; none recorded missing. Repair'
+        f' the source and run again, or pass --accept-corrupt {corrupt[0]} (repeatable) to record a reviewed one'
+        ' as lost, which leaves out the items naming it')
+    return True
+
+
+def verify_blobs(source, store, target_url, log, skip=frozenset(), rehash=False):
+    """Lists every imported row whose blobs the store lacks, but for the keys in `skip`; with `rehash`, also
+    those whose stored bytes do not hash to their name."""
     if source == CAMERA:
         # Do not retain an unbounded target reference set in client memory.
         with tempfile.TemporaryDirectory(prefix='dcl-camera-verify-') as tmp:
@@ -2136,11 +2166,12 @@ def verify_blobs(source, store, target_url, log, skip=frozenset()):
         if key in skip:
             continue
         if key not in checked:
-            checked[key] = store.has(key)
+            checked[key] = store.has(key) and (not rehash or store.intact(key) is not None)
         if not checked[key]:
             lacking.setdefault(owner, []).append(key)
     for owner, keys in lacking.items():
-        log(f'{owner}: {len(keys)} missing: {", ".join(keys[:5])}{" ..." if len(keys) > 5 else ""}')
+        log(f'{owner}: {len(keys)} missing{" or corrupt" if rehash else ""}:'
+            f' {", ".join(keys[:5])}{" ..." if len(keys) > 5 else ""}')
     log(f'{source}: {len(checked)} blobs checked in {store.contents}, {len(lacking)} rows with missing blobs')
     return 1 if lacking else 0
 
@@ -2377,6 +2408,12 @@ def parser():
                             ' --max-missing)')
     blobs.add_argument('--skip-probe', action='store_true',
                        help='copy even when none of the sampled objects reads upstream')
+    blobs.add_argument('--accept-corrupt', action='append', default=[], metavar='KEY',
+                       help='builder-server: record this upstream object, whose bytes do not hash to its name, as'
+                            ' lost, leaving out the items naming it (repeatable); otherwise the copy fails on it')
+    blobs.add_argument('--repair', action='store_true',
+                       help='also hash the objects already copied, and copy again those whose bytes do not hash to'
+                            ' their name')
     blobs.add_argument('--replicas-stopped', action='store_true',
                        help="confirm every node replica is stopped, which moving a namespace's earlier directory"
                             ' (or --move-back) needs; refused anyway while other sessions use the target database')
@@ -2384,7 +2421,8 @@ def parser():
                        help="move the source's namespace back to its earlier directory, for a release that reads"
                             ' only the earlier name; copies nothing')
     blobs.add_argument('--verify', action='store_true',
-                       help='list imported rows whose blobs are missing from the store; copies nothing')
+                       help='list imported rows whose blobs are missing from the store (builder-server: or whose'
+                            ' bytes do not hash to their name); copies nothing')
     limits = sub.add_parser('worlds-limits', help='seed worlds.world_limit_overrides from a WCS whitelist JSON')
     limits.add_argument('whitelist', help='a copy of the document at the old service\'s WHITELIST_URL')
     limits.add_argument('--max-size-mb', type=int,

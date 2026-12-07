@@ -122,6 +122,9 @@ Each step reports in its log what it left out, by count and first ids:
   "Blobs").
 - An item naming a file upstream lost (see "Blobs"): restore the file
   upstream and copy it, or accept that the item stays out.
+- Before cutover, compare the upstream item ids with `builder.items` (a
+  left-out item has no file for `--verify` to check), and run
+  `blobs builder-server --verify`, which hashes every imported file.
 - A new item whose URN doesn't start with its collection's URN, or a changed
   one left as the node holds it: upstream holds an inconsistent item; fix it
   upstream or accept it.
@@ -223,7 +226,15 @@ Start the node again afterwards. With no earlier directory the copy skips that m
 `blobs builder-server --move-back --replicas-stopped` moves the namespace back to
 `item-files` the same way; a release that reads only the earlier name is not deployed
 over a moved volume until then. `blobs builder-server --verify` lists the imported items
-whose files the namespace lacks, and `run builder-server` ends with the same check.
+whose files the namespace lacks or holds with bytes that don't hash to their name, hashing
+each file once; `run builder-server` ends with the same check for presence only.
+`blobs builder-server --repair` also hashes the files already copied and copies again
+those whose bytes don't match.
+
+An upstream object whose bytes don't hash to its name fails the copy: it names each such
+hash with the items naming it and records none of them missing. Repair the source and run
+again, or pass `--accept-corrupt HASH` (repeatable) to record a reviewed one as lost, which
+leaves its items out as below.
 
 Upstream accepts any file name in `contents`; the node refuses an empty
 name, one over 256 characters and one with a backslash. An item whose
@@ -233,12 +244,22 @@ save (the node keeps the item's earlier save, or doesn't hold the item),
 and `item_content` writes none of its files and reports it by count and
 first ids. Once the name is fixed upstream, the next run takes the item.
 
+A draft (no `blockchain_item_id` and no curated content hash) loses the
+entries a Builder save drops (`sanitizeItemContents`): directory entries (a
+name ending in `/`) and files naming the empty-file hash `bafkreihdwdcef…`,
+and each representation's `contents` keeps only names its `contents` still
+holds, the rest of `data` kept as upstream wrote it. In the production data this changes 159
+drafts: 24 with such entries, and 135 from 2021–2022 whose representations
+name files their `contents` doesn't hold. Published and curated items keep
+their entries, which their content hash covers.
+
 An item whose `contents` or `video` names a hash the copy recorded in
-`dcl_migration.blob_missing` (absent upstream, or not a content id at all,
-such as `Qm1` or a URL) is left out the same way: `item` doesn't take that
+`dcl_migration.blob_missing` (absent upstream, not a content id at all,
+such as `Qm1` or a URL, or accepted with `--accept-corrupt`) is left out the same way: `item` doesn't take that
 save and `item_content` writes none of its files, both reported by count and
 first ids. In the production data these are 11 drafts naming made-up hashes
-and 2 naming the empty file, which upstream never stored; none is published.
+and 2 whose only file is the empty file under its CIDv0 name, which upstream
+never stored; none is published.
 Once the file is copied, `blobs builder-server --retry-missing` records it and
 the next run takes the item.
 

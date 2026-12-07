@@ -125,7 +125,7 @@ class ContentMigrationCases:
         self.in_tree(namespace, hashes['model.glb']).unlink()
         code, out = copy('--verify')
         self.assertEqual(code, 1, out)
-        self.assertIn(f"{ITEM}/model.glb: 1 missing: {hashes['model.glb']}", out)
+        self.assertIn(f"{ITEM}/model.glb: 1 missing or corrupt: {hashes['model.glb']}", out)
 
     def test_when_the_node_keeps_item_files_under_the_earlier_name_it_should_move_them_only_with_every_replica_stopped(self):
         _, tgt, upstream, node, copy, item = self.builder_blobs('builder_blobs_move')
@@ -179,6 +179,85 @@ class ContentMigrationCases:
         self.assertEqual(code, 0, out)
         self.assertFalse(namespace.exists())
         self.assertEqual(self.in_tree(node / 'item-files', earlier_cid).read_bytes(), b'uploaded on the node')
+
+    def test_when_an_upstream_file_does_not_hash_to_its_name_the_copy_should_fail_naming_it_until_accepted(self):
+        _, tgt, upstream, node, copy, item = self.builder_blobs('builder_blobs_corrupt')
+        hashes, _ = item(ITEM, {'model.glb': b'glb bytes', 'thumbnail.png': b'png bytes'})
+        damaged = hashes['model.glb']
+        (upstream / damaged).write_bytes(b'other bytes')
+
+        code, out = copy('--from-dir', str(upstream))
+        self.assertEqual(code, 1, out)
+        self.assertIn(f'{damaged}: bytes do not hash to the key, named by items {ITEM}', out)
+        self.assertIn(f'--accept-corrupt {damaged}', out)
+        self.assertEqual(self.sql(tgt, "SELECT count(*) FROM dcl_migration.blob_missing WHERE source = 'builder-server';\n")
+                         .strip(), '0')
+        self.assertTrue(self.in_tree(node / 'blobs' / 'item-files', hashes['thumbnail.png']).is_file())
+
+        code, out = copy('--from-dir', str(upstream), '--accept-corrupt', damaged)
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.sql(tgt, "SELECT object_key FROM dcl_migration.blob_missing WHERE source = 'builder-server';\n")
+                         .strip(), damaged)
+
+    def test_when_a_stored_file_is_corrupted_verify_should_fail_and_repair_should_fetch_it_again(self):
+        _, tgt, upstream, node, copy, item = self.builder_blobs('builder_blobs_repair')
+        hashes, _ = item(ITEM, {'model.glb': b'glb bytes'})
+        model = hashes['model.glb']
+        self.assertEqual(copy('--from-dir', str(upstream))[0], 0)
+        collection, _ = self.builder_rows('Files', '2026-02-01Z')
+        self.content_load(tgt, 'builder-server', 'collection', [collection])
+        self.content_load(tgt, 'builder-server', 'item', [
+            f"'{ITEM}', '{COLLECTION}', '{OWNER}', 'Files', 'd', NULL, NULL, 'wearable', 'common', NULL, NULL, "
+            f"'{{}}', NULL, NULL, NULL, NULL, NULL, false, 0, NULL, NULL, '2026-01-01Z', '2026-02-01Z'"])
+        self.content_load(tgt, 'builder-server', 'item_content', [
+            f"'{ITEM}', 'model.glb', '{model}', '{OWNER}', 0, '2026-02-01Z'"])
+        stored = self.in_tree(node / 'blobs' / 'item-files', model)
+        stored.write_bytes(b'xxx bytes')
+
+        code, out = copy('--verify')
+        self.assertEqual(code, 1, out)
+        self.assertIn(f'{ITEM}/model.glb: 1 missing or corrupt: {model}', out)
+        self.assertEqual(copy('--from-dir', str(upstream))[0], 0)
+        self.assertEqual(stored.read_bytes(), b'xxx bytes')
+
+        code, out = copy('--from-dir', str(upstream), '--repair')
+        self.assertEqual(code, 0, out)
+        self.assertEqual(stored.read_bytes(), b'glb bytes')
+        self.assertEqual(copy('--verify')[0], 0)
+
+    def test_when_a_draft_names_directories_and_empty_files_the_import_should_drop_them_as_a_builder_save_does(self):
+        draft, published = '7b200000-0000-4000-8000-00000000007a', '7b200000-0000-4000-8000-00000000007b'
+        empty = 'bafkreihdwdcefgh4dqkjv67uzcmw7ojee6xedzdetojuzjevtenxquvyku'
+        contents = {'male/model.glb': MODEL, 'male/assets/': empty, 'male/main.crdt': empty}
+        data = ('{"category":"hat","representations":[{"bodyShapes":[],"mainFile":"male/model.glb",'
+                '"contents":["male/model.glb","male/assets/","male/main.crdt"],"overrideHides":[]}],"tags":[]}')
+
+        def row(item_id, urn, chain_id):
+            return (f"('{item_id}', '{self.LINKED}', '{OWNER}', '{urn}', 'd', NULL, NULL, 'wearable', NULL, NULL, NULL, "
+                    f"'{data}', NULL, NULL, NULL, '{urn}', {chain_id}, 0, NULL, '{json.dumps(contents)}', "
+                    "'2026-01-01', '2026-01-02')")
+        original = self.builder_volume
+
+        def volume_with_the_empty_file(tgt, name):
+            node = original(tgt, name)
+            stored = node / 'blobs' / 'item-files' / harness.blobs.shard(empty) / empty
+            stored.parent.mkdir(parents=True)
+            stored.write_bytes(b'')
+            self.sql(tgt, "INSERT INTO dcl_migration.blob_inventory (source, object_key, hash, size, content_type) "
+                          f"VALUES ('builder-server', '{empty}', '{empty}', 0, NULL);\n")
+            return node
+        with patch.object(self, 'builder_volume', volume_with_the_empty_file):
+            tgt, code, out = self.builder_run('builder_sanitize', [row(draft, 'draft', 'NULL'),
+                                                                   row(published, 'minted', "'7'")])
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.sql(tgt, f"SELECT string_agg(file, ',' ORDER BY position) FROM builder.item_contents "
+                                       f"WHERE item_id = '{draft}';\n").strip(), 'male/model.glb')
+        self.assertEqual(self.sql(tgt, f"SELECT data FROM builder.items WHERE id = '{draft}';\n").strip(),
+                         data.replace('"male/model.glb","male/assets/","male/main.crdt"', '"male/model.glb"'))
+        self.assertEqual(self.sql(tgt, f"SELECT string_agg(file, ',' ORDER BY position) FROM builder.item_contents "
+                                       f"WHERE item_id = '{published}';\n").strip(),
+                         'male/model.glb,male/assets/,male/main.crdt')
+        self.assertEqual(self.sql(tgt, f"SELECT data FROM builder.items WHERE id = '{published}';\n").strip(), data)
 
     def test_when_planning_the_builder_import_it_should_carry_no_scene_step(self):
         source = harness.migrate.load_source(harness.migrate.SOURCES / 'builder-server')

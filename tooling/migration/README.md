@@ -169,6 +169,7 @@ python3 tooling/migration/migrate.py blobs worlds-content-server --from-dir DIR 
 python3 tooling/migration/migrate.py blobs worlds-content-server --verify --to "$STORAGE_ROOT_FOLDER"
 python3 tooling/migration/migrate.py blobs builder-server --from-s3 BUCKET --to "$STORAGE_ROOT_FOLDER" --replicas-stopped
 python3 tooling/migration/migrate.py blobs builder-server --verify --to "$STORAGE_ROOT_FOLDER"
+python3 tooling/migration/migrate.py blobs builder-server --from-s3 BUCKET --to "$STORAGE_ROOT_FOLDER" --repair
 python3 tooling/migration/migrate.py blobs badges --to "$BADGES_ASSETS_DIR"   # after `run badges`
 python3 tooling/migration/migrate.py blobs events --to "$STORAGE_ROOT_FOLDER"  # after `run events`
 python3 tooling/migration/migrate.py worlds-limits whitelist.json --max-size-mb 100

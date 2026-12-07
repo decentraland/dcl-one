@@ -9,7 +9,23 @@ SELECT i.id,
        i.rarity,
        i.price,
        i.beneficiary,
-       i.data,
+       CASE WHEN d.draft THEN coalesce((
+           SELECT ('{' || string_agg(to_json(f.key)::text || ':' || CASE
+               WHEN f.key = 'representations' AND json_typeof(f.value) = 'array' THEN (
+                   SELECT '[' || coalesce(string_agg(CASE WHEN json_typeof(r.value) = 'object' THEN (
+                       SELECT '{' || coalesce(string_agg(to_json(rf.key)::text || ':' || CASE
+                           WHEN rf.key = 'contents' AND json_typeof(rf.value) = 'array' THEN (
+                               SELECT '[' || coalesce(string_agg(n.value::text, ',' ORDER BY n.at), '') || ']'
+                               FROM json_array_elements(rf.value) WITH ORDINALITY n(value, at)
+                               WHERE json_typeof(n.value) = 'string'
+                                 AND (n.value #>> '{}') IN (SELECT json_object_keys(k.contents)))
+                           ELSE rf.value::text END, ',' ORDER BY rf.at), '') || '}'
+                       FROM json_each(r.value) WITH ORDINALITY rf(key, value, at))
+                   ELSE r.value::text END, ',' ORDER BY r.at), '') || ']'
+                   FROM json_array_elements(f.value) WITH ORDINALITY r(value, at))
+               ELSE f.value::text END, ',' ORDER BY f.at) || '}')::json
+           FROM json_each(CASE WHEN json_typeof(i.data) = 'object' THEN i.data END) WITH ORDINALITY f(key, value, at)
+       ), i.data) ELSE i.data END AS data,
        i.metrics,
        i.utility,
        i.mappings::jsonb AS mappings,
@@ -28,7 +44,7 @@ SELECT i.id,
        ic.content_hash,
        i.created_at AT TIME ZONE 'UTC' AS created_at,
        i.updated_at AT TIME ZONE 'UTC' AS updated_at,
-       ARRAY(SELECT f.value FROM json_each_text(v.contents) f
+       ARRAY(SELECT f.value FROM json_each_text(k.contents) f
              UNION SELECT v.video WHERE v.video IS NOT NULL) AS named_hashes
 FROM items i
 CROSS JOIN LATERAL (
@@ -46,6 +62,12 @@ LEFT JOIN LATERAL (
     ORDER BY created_at DESC, id DESC
     LIMIT 1
 ) ic ON true
+CROSS JOIN LATERAL (SELECT i.blockchain_item_id IS NULL AND ic.content_hash IS NULL AS draft) d
+CROSS JOIN LATERAL (
+    SELECT coalesce(json_object_agg(f.key, f.value ORDER BY f.at), '{}'::json) AS contents
+    FROM json_each_text(v.contents) WITH ORDINALITY f(key, value, at)
+    WHERE NOT (d.draft AND (right(f.key, 1) = '/' OR f.value = 'bafkreihdwdcefgh4dqkjv67uzcmw7ojee6xedzdetojuzjevtenxquvyku'))
+) k
 WHERE NOT EXISTS (
     SELECT 1
     FROM json_object_keys(CASE WHEN json_typeof(i.contents) = 'object' THEN i.contents ELSE '{}'::json END) AS f(file)
