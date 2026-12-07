@@ -44,8 +44,8 @@ const IDLE_PATH: &str = "embedded://animations/idle.glb";
 
 /// the wearable bounds (`process_avatar`): the idle moves the body off its bind pose, so the
 /// ghost's meshes are culled by these instead of their own extent
-const AVATAR_BOUNDS_MIN: Vec3 = Vec3::new(-1.24, 0.0, -0.7);
-const AVATAR_BOUNDS_MAX: Vec3 = Vec3::new(1.24, 2.42, 0.7);
+pub(crate) const AVATAR_BOUNDS_MIN: Vec3 = Vec3::new(-1.24, 0.0, -0.7);
+pub(crate) const AVATAR_BOUNDS_MAX: Vec3 = Vec3::new(1.24, 2.42, 0.7);
 
 pub struct GhostAvatarPlugin;
 

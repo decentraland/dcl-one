@@ -1334,6 +1334,7 @@ struct PlayParams<'w, 's> {
             Option<&'static MeshMaterial3d<StandardMaterial>>,
         ),
     >,
+    prop_transforms: Query<'w, 's, &'static GlobalTransform>,
     meshes: ResMut<'w, Assets<Mesh>>,
     std_materials: Res<'w, Assets<StandardMaterial>>,
     scene_materials: ResMut<'w, Assets<SceneMaterial>>,
@@ -1632,6 +1633,18 @@ fn show_prop(
             upload_cpu_mesh(&mut params.meshes, mesh);
             let base = material.and_then(|material| params.std_materials.get(material));
             let mut mesh = commands.entity(spawned_ent);
+            // skinning moves a prop off its vertices' rest box: cull it by the avatar's instead
+            if let (Ok(wrapper_gt), Ok(mesh_gt)) = (
+                params.prop_transforms.get(wrapper),
+                params.prop_transforms.get(spawned_ent),
+            ) {
+                let in_avatar = GlobalTransform::from(mesh_gt.reparented_to(wrapper_gt));
+                mesh.try_insert(crate::calculate_local_aabb(
+                    crate::ghost::AVATAR_BOUNDS_MIN,
+                    crate::ghost::AVATAR_BOUNDS_MAX,
+                    &in_avatar,
+                ));
+            }
             if let (Some(material), Some(base)) = (material, base) {
                 let scene_material = params.prop_materials.get_or_add(
                     PropMatKey::new(material.id(), bounds.clone(), oob),
@@ -3464,6 +3477,24 @@ mod prop_tests {
         // the glb's rule for scene models: an unlit material casts no shadow
         assert!(prop_material(&app, unlit).base.unlit);
         assert!(world.get::<NotShadowCaster>(unlit).is_some());
+    }
+
+    #[test]
+    fn an_emote_prop_is_culled_by_the_avatars_box() {
+        use bevy::render::primitives::Aabb;
+
+        use crate::ghost::{AVATAR_BOUNDS_MAX, AVATAR_BOUNDS_MIN};
+
+        let (app, lit, unlit) = played_prop(SceneBounds::unbounded(), false);
+
+        for mesh in [lit, unlit] {
+            let aabb = app
+                .world()
+                .get::<Aabb>(mesh)
+                .expect("a prop mesh is bounded");
+            assert_eq!(Vec3::from(aabb.min()), AVATAR_BOUNDS_MIN);
+            assert_eq!(Vec3::from(aabb.max()), AVATAR_BOUNDS_MAX);
+        }
     }
 
     #[test]
