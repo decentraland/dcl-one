@@ -225,7 +225,7 @@ def verify_http(inventory, base_url):
             is_manifest = identity[0] == "asset-bundles" and identity[1].startswith("manifest/")
             if is_manifest:
                 require(entry["size"] <= DOCUMENT_CAP, "manifest exceeds 4 MiB")
-            prefix = "/ab-cdn/" if identity[0] == "asset-bundles" else "/imposters/"
+            prefix = "/ab-cdn/" if identity[0] == "asset-bundles" else "/bvimposters/imposters/"
             # The realm directory is already encoded once; the HTTP path encodes it again.
             url = base_url.rstrip("/") + prefix + urllib.parse.quote(entry["key"], safe="/,-_.~")
             request = urllib.request.Request(url, headers={"Accept-Encoding": "identity", "Cache-Control": "no-cache"})

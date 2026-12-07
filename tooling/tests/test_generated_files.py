@@ -260,11 +260,13 @@ files.transfer(Path(sys.argv[1]), {'asset-bundles': Path(sys.argv[2])}, Path(sys
         self.add("v49/assets/bundle_mac")
         self.manifest()
         self.archive("https://realm.example.test/main")
+        self.archive("https://realm.example.test/other", b"other realm mesh")
         self.assertFalse(self.run_transfer()["errors"])
         web = self.root / "web"
         web.mkdir()
         (web / "ab-cdn").symlink_to(self.roots["asset-bundles"], target_is_directory=True)
-        (web / "imposters").symlink_to(self.roots["imposters"], target_is_directory=True)
+        (web / "bvimposters").mkdir()
+        (web / "bvimposters/imposters").symlink_to(self.roots["imposters"], target_is_directory=True)
         # This static fixture proves verifier behavior, not Catalyst's routing or mount durability.
         for _ in range(2):
             with subprocess.Popen([sys.executable, "-m", "http.server", "0", "--bind", "127.0.0.1",
@@ -275,7 +277,7 @@ files.transfer(Path(sys.argv[1]), {'asset-bundles': Path(sys.argv[2])}, Path(sys
                     port = int(line.split(" port ")[1].split(" ")[0])
                     result = files.verify_http(self.inventory, f"http://127.0.0.1:{port}")
                     self.assertEqual(result["errors"], [])
-                    self.assertEqual(result["verified"], 3)
+                    self.assertEqual(result["verified"], 4)
                 finally:
                     server.terminate()
                     server.wait(timeout=5)
