@@ -85,9 +85,8 @@ MLS payload with its owner before assigning it to a restricted tree.
   of the CID string. Spool request parts locally. S3 Files refuses hard links,
   so publishing a file from EBS copies it to a unique staging name in the
   destination shard, syncs it, then renames it into place within that
-  filesystem. A publish is no-clobber: under a file lock it checks the target
-  and renames only when the target is absent or truncated. An ordinary publish
-  keeps an existing file of the same length and refreshes its modification
+  filesystem. A CID names its bytes, so concurrent writers of one CID place
+  the same bytes. An ordinary publish keeps an existing file of the same length and refreshes its modification
   time; it does not re-verify the existing bytes. A corrupt-file repair
   verifies the replacement and coordinates with the collector. The
   remote-deploy eviction of a corrupt entity file, which renames it aside and
@@ -163,10 +162,31 @@ MLS payload with its owner before assigning it to a restricted tree.
   archive is set aside through the quarantine command. A pod adds a file
   through the publish path: fetch, convert or bake on local scratch, verify,
   copy to a unique name under the mount's `.staging/` directory, sync, and
-  rename into place. Concurrent publishes of an immutable key converge on the
-  same bytes. Only the newer copy of a rewritten key may replace the old one.
-  Each publisher sweeps its own `.staging/` directory. CID garbage collection
-  has no deletion authority on these mounts.
+  rename into place under the publication ledger below. Only the newer copy
+  of a rewritten key may replace the old one. Each publisher sweeps its own
+  `.staging/` directory. CID garbage collection has no deletion authority on
+  these mounts.
+- **Publication ledger.** PostgreSQL decides which bytes an immutable key on
+  the bundle and imposter mounts holds: S3 Files refuses hard links, so the
+  filesystem cannot refuse a second writer by itself. `ops.file_publications`
+  keeps one row per namespace and key with the body's SHA-256 and size.
+  - A writer stages and syncs its bytes first. In one transaction it reserves
+    the row, locks it `FOR UPDATE`, compares the file on the mount with its
+    bytes and the recorded digest, and, when it places the file, writes the
+    new digest into the row before it renames, syncs the directory and
+    commits. A failed rename rolls the digest back.
+  - The transaction outlives the slowest file step: it raises its own idle
+    timeout above the pool's, and a writer whose hold is older than a fixed
+    limit renames nothing. A publication runs as a task of its own, so a
+    client that goes away does not end it half way.
+  - A row is authoritative only while the file matches it. A missing file is
+    refilled, a file that differs from its record is replaced, and a healthy
+    file with other bytes is kept and reported as a conflict.
+  - Retirement locks the row, removes the file and deletes the row in one
+    transaction. Reads never touch the table. Rewritten keys such as
+    manifests are not recorded and are replaced whole by rename.
+  - A body fetched from upstream that cannot be published is served without
+    being kept.
 - **Badge art.** Give `/shared/badge-art` its own access point. For example,
   `/badges/assets/traveler/starter/2d/normal.png` resolves directly to
   `/shared/badge-art/traveler/starter/2d/normal.png`. Preserve admin
@@ -364,6 +384,11 @@ cleanup in the new layout.
 - **A per-pod cache for asset bundles and imposters.** Each replica would
   hold and refetch its own copy of the same files, and converted assets would
   have to be migrated when conversion moves into the node.
+- **File locks or hard links for publication.** A hard link refuses a second
+  writer, but S3 Files answers every link with EMLINK. A file lock with a
+  check and a rename works across pods, but records nothing to verify bytes
+  against or to retire by, and a client cut off from the server can lose its
+  lock and still finish the rename.
 - **Imposter bake markers on the shared mount.** File locks work across pods
   on S3 Files, but a table keeps the queue and the failures visible and
   durable without depending on directory listings.
