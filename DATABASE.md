@@ -12025,6 +12025,14 @@ The procedure:
 
 Where the Account listing guards are installed, the reset also needs Account capture stopped first (`catalyst shop account-listings-stop`, with `ACCOUNT_LISTINGS=off` on the index role) and `shop.account_listing_offline_reset = on` in the same session; the Account rows are rebuilt afterwards (see the Account on-sale rows under [Wearable and emote ownership workload](#wearable-and-emote-ownership-workload)).
 
+### LAND fold statistics and plans
+
+The fold analyzes `land_authz.authz_event` only when it rebuilds, with `folded_block` NULL: the first fold, a replay, a reorg rewind or a rights reset. A rebuild follows a bulk insert, and without statistics its legs nest loops over a mis-sized key set.
+
+An incremental fold reads its keys by index at any statistics age, so it leaves the statistics to autovacuum. Incremental folds no longer refresh them, and autoanalyze seldom reaches its threshold on this slowly growing log, so if a sample turns out bad for a reader, the remedy is a manual `ANALYZE land_authz.authz_event`.
+
+Every statement in the fold's transaction is planned for its own bound (`plan_cache_mode = force_custom_plan`). A generic plan cannot see `since` and scans the log. See [LAND fold statistics](METRICS.md#land-fold-statistics-2026-12-07).
+
 ### The LAND on-sale offers: the LAND page's recently listed, cheapest and newest reads
 
 The LAND page's on-sale reads verified every open LAND listing per request: its verdict, its signer's ownership, the token's legacy order. On the dev database, the 24-row recently listed page touched 96,072 buffers (legs off) and its price histogram 73,654. Ranking from the open trades does not bound it: `idx_trades_type_expires` ranges over every open NFT order to find LAND's. Instead, a job of its own keeps the offers that could be live, from what the trade-listing drain copies to it, and the reads take each token's winner from them.
