@@ -337,6 +337,13 @@
       color: CanvasText;
     }
 
+    /* Their own fill and text colour outrank the plain root's: give them the system colours too. */
+    .root[data-variant='item'],
+    .root[data-appearance='overlay'] {
+      background: Canvas;
+      color: CanvasText;
+    }
+
     .root[data-variant='live'],
     .root[data-variant='online'],
     .root[data-variant='voiceStream'],

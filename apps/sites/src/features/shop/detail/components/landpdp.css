@@ -311,11 +311,11 @@
   width: 24px;
   height: 24px;
 }
-.shop-landpdp .shop-landtoken__primary[aria-disabled="true"],
 .shop-landpdp button.shop-landtoken__bid {
   font-family: inherit;
   cursor: default;
 }
+.shop-landpdp .shop-landtoken__primary[aria-disabled="true"],
 .shop-landpdp .shop-landtoken__bid[aria-disabled="true"] {
   opacity: 0.4;
   cursor: default;

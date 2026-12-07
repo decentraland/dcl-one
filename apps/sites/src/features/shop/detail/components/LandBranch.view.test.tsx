@@ -431,6 +431,24 @@ describe("the LAND page", () => {
     expect(screen.queryByRole("link", { name: (_, el) => el.getAttribute("href") === `/shop/accounts/${landNetwork(1).estate}` })).toBeNull();
   });
 
+  it("names nobody for a registry-held parcel while its estate read is out or when it fails", async () => {
+    const inEstate = parcel({ owner: landNetwork(1).estate, estate: { name: "Dragon City", tokenId: "6394" } });
+    let failEstate = false;
+    renderLand({
+      nft: inEstate,
+      answers: { ...NO_ACTIVITY, "/v1/nfts": (url: URL) => (url.searchParams.get("tokenId") === "6394" ? (failEstate ? Promise.reject(new Error("down")) : new Promise(() => {})) : { data: [inEstate], total: 1 }) },
+    });
+    await screen.findByRole("heading", { level: 1, name: "Corner Lot" });
+    // still out
+    expect(within(screen.getByTestId("land-attributes")).queryByText("Owner")).toBeNull();
+    failEstate = true;
+    invalidateShopQueries('["land-parcel-estate"');
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    // failed
+    expect(within(screen.getByTestId("land-attributes")).queryByText("Owner")).toBeNull();
+    expect(screen.queryByRole("link", { name: (_, el) => el.getAttribute("href") === `/shop/accounts/${landNetwork(1).estate}` })).toBeNull();
+  });
+
   it("names nobody for a parcel the Estate registry holds when it names no estate", async () => {
     renderLand({ nft: parcel({ owner: landNetwork(1).estate }) });
     await screen.findByRole("heading", { level: 1, name: "Corner Lot" });

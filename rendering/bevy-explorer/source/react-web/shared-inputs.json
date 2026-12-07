@@ -20408,7 +20408,7 @@
     },
     {
       "path": "library/ui/components/Tag/Tag.module.css",
-      "sha256": "fb82d82ee23faaa7268fd5fcd403ab428e06afee4cd393d479efcd6474752371"
+      "sha256": "a6477037661e292d8a4d2d8fc607420d826aeea304c85269d3c0115522017d57"
     },
     {
       "path": "library/ui/components/Tag/Tag.tsx",
