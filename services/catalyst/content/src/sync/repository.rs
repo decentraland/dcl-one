@@ -176,44 +176,24 @@ impl LiveDeploymentRepository {
         Ok(())
     }
 
-    /// Whether this version of the deleter repair has already run on this database.
-    pub async fn deleter_repair_done(&self) -> Result<bool, SyncError> {
-        let value: Option<String> =
-            sqlx::query_scalar("SELECT value FROM content.system_properties WHERE key = $1")
-                .bind(DELETER_REPAIR_KEY)
-                .fetch_optional(&self.pool)
-                .await
-                .map_err(|e| SyncError::Storage(e.to_string()))?;
-        Ok(value
-            .and_then(|v| v.parse::<i64>().ok())
-            .is_some_and(|v| v >= DELETER_REPAIR_VERSION))
-    }
-
-    /// Repairs `deleter_deployment` for every row an intra-batch overwrite could not see:
-    /// each pointer's successor chain, ordered by (entity_timestamp, lower(entity_id)), per type.
-    /// An unpublished local scene is a link of the chain like any other (its parcels stay
-    /// empty); a row the repair gives a deleter gives up its pointers, and the snapshot windows
-    /// that may still list it are marked for regeneration, in the same transaction.
+    /// The whole-table deleter repair: each active row takes as its deleter
+    /// its nearest newer row of the same type on any of its pointers, by
+    /// (entity_timestamp, lower(entity_id)), whatever that row's status (the
+    /// rule of the sync flush and the local deploy: a pointer never moves back
+    /// to an older entity).
+    /// An unpublished local scene is a link of the chain like any other (its
+    /// parcels stay empty); a row the repair gives a deleter gives up its
+    /// pointers, and the snapshot windows that may still list it are marked for
+    /// regeneration, in the same transaction.
+    ///
+    /// No production path runs it: the deleter drain ([`super::deleter_drain`])
+    /// applies the same rule to the queued rows and, once per database, to the
+    /// rows held before the queue. It is the rule the drain is tested against,
+    /// and how a test settles its fixture.
     pub async fn resolve_deleter_deployments(&self) -> Result<(), SyncError> {
-        self.resolve_deleter_deployments_reporting(None).await
-    }
-
-    /// [`Self::resolve_deleter_deployments`], storing its transaction's backend pid in
-    /// `backend` so the caller can cancel the statement in progress.
-    pub async fn resolve_deleter_deployments_reporting(
-        &self,
-        backend: Option<&std::sync::atomic::AtomicI32>,
-    ) -> Result<(), SyncError> {
         let start = std::time::Instant::now();
         let storage = |e: sqlx::Error| SyncError::Storage(e.to_string());
         let mut tx = self.pool.begin().await.map_err(storage)?;
-        if let Some(backend) = backend {
-            let pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
-                .fetch_one(&mut *tx)
-                .await
-                .map_err(storage)?;
-            backend.store(pid, std::sync::atomic::Ordering::SeqCst);
-        }
         // Waits out a window write in progress, so its row takes the mark below.
         sqlx::query("SELECT pg_advisory_xact_lock($1)")
             .bind(crate::snapshot_gen::SNAPSHOT_ROWS_LOCK)
@@ -223,22 +203,23 @@ impl LiveDeploymentRepository {
         let (superseded, cleared, outdated): (i64, i64, i64) = sqlx::query_as(
             r#"
             WITH pointer_successors AS (
-                SELECT id AS older_id,
+                SELECT id AS older_id, active,
                        lead(id) OVER (
                            PARTITION BY entity_type, pointer
                            ORDER BY entity_timestamp, lower(entity_id)
                        ) AS newer_id
                 FROM (
                     SELECT DISTINCT id, entity_type, entity_timestamp, entity_id,
+                           deleter_deployment IS NULL AS active,
                            unnest(entity_pointers) AS pointer
                     FROM content.deployments d
-                    WHERE deleter_deployment IS NULL
                 ) pointers
                 WHERE pointer IS NOT NULL
             ), successors AS (
                 SELECT DISTINCT ON (p.older_id) p.older_id, newer.id AS newer_id
                 FROM pointer_successors p
                 JOIN content.deployments newer ON newer.id = p.newer_id
+                WHERE p.active
                 ORDER BY p.older_id, newer.entity_timestamp, lower(newer.entity_id)
             ), superseded AS (
                 UPDATE content.deployments older
@@ -286,8 +267,8 @@ impl LiveDeploymentRepository {
              ON CONFLICT (key) DO UPDATE SET value =
                  GREATEST(content.system_properties.value::bigint, EXCLUDED.value::bigint)::text",
         )
-        .bind(DELETER_REPAIR_KEY)
-        .bind(DELETER_REPAIR_VERSION.to_string())
+        .bind(super::deleter_drain::DELETER_REPAIR_KEY)
+        .bind(super::deleter_drain::DELETER_REPAIR_VERSION.to_string())
         .execute(&mut *tx)
         .await
         .map_err(storage)?;
@@ -303,11 +284,6 @@ impl LiveDeploymentRepository {
         Ok(())
     }
 }
-
-/// The `content.system_properties` key the deleter repair records its version under.
-const DELETER_REPAIR_KEY: &str = "deleter_repair_version";
-/// Bumped whenever the repair's rules change, so every database runs the new rules once.
-const DELETER_REPAIR_VERSION: i64 = 2;
 
 /// GREATEST-monotonic upsert: a stale offer can never rewind the persisted frontier.
 const ADVANCE_SYNC_FRONTIER_SQL: &str = "INSERT INTO content.system_properties (key, value) VALUES ('sync_frontier', $1) ON CONFLICT (key) DO UPDATE SET value = GREATEST(content.system_properties.value::bigint, EXCLUDED.value::bigint)::text";
@@ -572,221 +548,13 @@ mod tests {
         .unwrap()
     }
 
-    /// The repair a process without a sync worker runs at startup: skipped while a
-    /// sync leader holds the `sync` lease, applied once the lease is free.
-    #[tokio::test]
-    async fn the_startup_repair_runs_only_without_a_sync_leader() {
-        use crate::jobs::{JobState, Jobs, LeaseSettings, Leases};
-        let Some((admin, pool, name)) = repair_database().await else {
-            return;
-        };
-        insert_scene(&pool, "bafyolder", 1_000.0, "0,0").await;
-        insert_scene(&pool, "bafynewer", 2_000.0, "0,0").await;
-        let lease_settings = LeaseSettings {
-            namespace: format!("repair-{}", &unique()[..12]),
-            ..LeaseSettings::default()
-        };
-        let leader = Arc::new(Leases::new(pool.clone(), lease_settings.clone()));
-        let held = leader
-            .try_acquire("sync")
-            .await
-            .unwrap()
-            .expect("sync lease");
-
-        let run = |jobs: Arc<Jobs>| {
-            let pool = pool.clone();
-            async move {
-                super::super::worker::spawn_startup_repair(&jobs, pool);
-                for _ in 0..200 {
-                    let report = jobs.report();
-                    let job = report.iter().find(|j| j.name == "deleter-repair").unwrap();
-                    if job.state == JobState::Finished {
-                        return job.progress.clone();
-                    }
-                    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-                }
-                panic!(
-                    "the repair job never finished: {:?}",
-                    jobs.report()
-                        .iter()
-                        .map(|j| (&j.name, j.state))
-                        .collect::<Vec<_>>()
-                );
-            }
-        };
-        let jobs = Arc::new(Jobs::with_leases(pool.clone(), lease_settings.clone()));
-        let progress = run(jobs.clone()).await;
-        assert_eq!(
-            progress.as_deref(),
-            Some("skipped: a sync leader holds the sync lease")
-        );
-        jobs.shutdown(std::time::Duration::from_secs(5)).await;
-        assert_eq!(
-            deleters(&pool).await,
-            vec![("bafynewer".into(), None), ("bafyolder".into(), None)]
-        );
-
-        held.release().await;
-        let jobs = Arc::new(Jobs::with_leases(pool.clone(), lease_settings.clone()));
-        assert_eq!(run(jobs.clone()).await.as_deref(), Some("done"));
-        jobs.shutdown(std::time::Duration::from_secs(5)).await;
-        assert_eq!(
-            deleters(&pool).await,
-            vec![
-                ("bafynewer".into(), None),
-                ("bafyolder".into(), Some("bafynewer".into())),
-            ]
-        );
-
-        // Once per database: the next start skips it, whatever it would find.
-        sqlx::query("UPDATE content.deployments SET deleter_deployment = NULL")
-            .execute(&pool)
-            .await
-            .unwrap();
-        let jobs = Arc::new(Jobs::with_leases(pool.clone(), lease_settings));
-        assert_eq!(
-            run(jobs.clone()).await.as_deref(),
-            Some("skipped: this database already had this repair")
-        );
-        jobs.shutdown(std::time::Duration::from_secs(5)).await;
-        assert_eq!(
-            deleters(&pool).await,
-            vec![("bafynewer".into(), None), ("bafyolder".into(), None)]
-        );
-        drop(leader);
-
-        drop_repair_database(admin, pool, &name).await;
-    }
-
-    /// The startup repair stops when the lease connection drops: what it had
-    /// written rolls back, and a sync leader that takes the lease meanwhile
-    /// owns the database.
-    #[tokio::test]
-    async fn the_startup_repair_rolls_back_when_its_lease_is_lost() {
-        use crate::jobs::{Jobs, LeaseSettings};
-        use std::time::Duration;
-        let Some((admin, pool, name)) = repair_database().await else {
-            return;
-        };
-        insert_scene(&pool, "bafyolder", 1_000.0, "0,0").await;
-        insert_scene(&pool, "bafynewer", 2_000.0, "0,0").await;
-        let lease_settings = LeaseSettings {
-            namespace: format!("repair-{}", &unique()[..12]),
-            keepalive: Duration::from_millis(200),
-            ..LeaseSettings::default()
-        };
-        let waiters = || async {
-            sqlx::query_scalar::<_, i64>(
-                "SELECT count(*) FROM pg_stat_activity
-                 WHERE datname = current_database() AND wait_event_type = 'Lock'",
-            )
-            .fetch_one(&pool)
-            .await
-            .unwrap()
-        };
-
-        // The row the repair updates is held, so the repair stops mid-statement.
-        let mut hold = pool.begin().await.unwrap();
-        sqlx::query("SELECT 1 FROM content.deployments WHERE entity_id = 'bafyolder' FOR UPDATE")
-            .execute(&mut *hold)
-            .await
-            .unwrap();
-        let jobs = Arc::new(Jobs::with_leases(pool.clone(), lease_settings.clone()));
-        super::super::worker::spawn_startup_repair(&jobs, pool.clone());
-        let deadline = std::time::Instant::now() + Duration::from_secs(20);
-        while waiters().await < 1 {
-            assert!(std::time::Instant::now() < deadline, "the repair never ran");
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-        let leader = tokio::spawn({
-            let mut conn = pool.acquire().await.unwrap().detach();
-            let namespace = lease_settings.namespace.clone();
-            async move {
-                sqlx::query("SELECT pg_advisory_lock(hashtext($1), hashtext('sync'))")
-                    .bind(namespace)
-                    .execute(&mut conn)
-                    .await
-                    .unwrap();
-                conn
-            }
-        });
-        while waiters().await < 2 {
-            assert!(
-                std::time::Instant::now() < deadline,
-                "the leader never queued"
-            );
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-
-        let pid = jobs.leases().unwrap().backend_pid().await.unwrap();
-        let killed: bool = sqlx::query_scalar("SELECT pg_terminate_backend($1)")
-            .bind(pid)
-            .fetch_one(&pool)
-            .await
-            .unwrap();
-        assert!(killed);
-        let held = tokio::time::timeout(deadline - std::time::Instant::now(), leader)
-            .await
-            .expect("the sync lease never freed")
-            .unwrap();
-
-        while !jobs.report().iter().any(|j| {
-            j.name == "deleter-repair"
-                && j.last_error.as_deref().is_some_and(|e| e.contains("lost"))
-        }) {
-            assert!(
-                std::time::Instant::now() < deadline,
-                "the loss was never seen"
-            );
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-        // The repair's statement is cancelled on the server while the row is still held:
-        // nothing waits, its transaction is gone and the snapshot lock is free.
-        let repair_running = || async {
-            sqlx::query_scalar::<_, i64>(
-                "SELECT count(*) FROM pg_stat_activity
-                 WHERE datname = current_database() AND pid <> pg_backend_pid()
-                   AND query LIKE '%pointer_successors%' AND state <> 'idle'",
-            )
-            .fetch_one(&pool)
-            .await
-            .unwrap()
-        };
-        while waiters().await > 0 || repair_running().await > 0 {
-            assert!(
-                std::time::Instant::now() < deadline,
-                "the repair's statement still runs on the server"
-            );
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-        let mut probe = pool.acquire().await.unwrap();
-        let free: bool = sqlx::query_scalar("SELECT pg_try_advisory_lock($1)")
-            .bind(crate::snapshot_gen::SNAPSHOT_ROWS_LOCK)
-            .fetch_one(&mut *probe)
-            .await
-            .unwrap();
-        assert!(free, "the repair still holds the snapshot lock");
-        sqlx::query("SELECT pg_advisory_unlock($1)")
-            .bind(crate::snapshot_gen::SNAPSHOT_ROWS_LOCK)
-            .execute(&mut *probe)
-            .await
-            .unwrap();
-        drop(probe);
-        hold.rollback().await.unwrap();
-        assert_eq!(
-            deleters(&pool).await,
-            vec![("bafynewer".into(), None), ("bafyolder".into(), None)]
-        );
-
-        jobs.shutdown(Duration::from_secs(5)).await;
-        drop(held);
-        drop_repair_database(admin, pool, &name).await;
-    }
-
     /// The repair's version marker only rises: a newer version recorded on the
     /// database survives a run of this one, and counts as done.
     #[tokio::test]
     async fn the_deleter_repair_marker_is_never_lowered() {
+        use super::super::deleter_drain::{
+            DELETER_REPAIR_KEY, DELETER_REPAIR_VERSION, repair_done,
+        };
         let Some((admin, pool, name)) = repair_database().await else {
             return;
         };
@@ -800,7 +568,13 @@ mod tests {
             .await
             .unwrap()
         };
-        assert!(!repo.deleter_repair_done().await.unwrap());
+        // A database stamped before the deleter queue: no marker yet.
+        sqlx::query("DELETE FROM content.system_properties WHERE key = $1")
+            .bind(DELETER_REPAIR_KEY)
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert!(!repair_done(&pool).await.unwrap());
         repo.resolve_deleter_deployments().await.unwrap();
         assert_eq!(marker().await, DELETER_REPAIR_VERSION.to_string());
 
@@ -813,12 +587,12 @@ mod tests {
             .unwrap();
         repo.resolve_deleter_deployments().await.unwrap();
         assert_eq!(marker().await, newer);
-        assert!(repo.deleter_repair_done().await.unwrap());
+        assert!(repair_done(&pool).await.unwrap());
 
         drop_repair_database(admin, pool, &name).await;
     }
 
-    /// The bootstrap repair walks each pointer's chain of undeleted rows; an
+    /// The whole-table repair walks each pointer's chain of rows; an
     /// unpublished local scene is a link of it like any other, so the peer scene
     /// older than it gains the tombstone as its deleter.
     #[tokio::test]
