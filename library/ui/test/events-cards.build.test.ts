@@ -116,7 +116,7 @@ describe('when Events cards reveal their controls', () => {
       expect(sectionAfter.y - after.y).toBeCloseTo(sectionBefore.y - before.y, 1)
     }
   )
-  it.each([390, 1024, 1440, 1920])(
+  it.each([390, 1024, 1440, 1920, 2560, 3200])(
     'should cap the Live Now cards and the Genesis Plaza fallback at the design size at %ipx',
     async (width) => {
       await session.send('Emulation.setDeviceMetricsOverride', {

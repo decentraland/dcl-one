@@ -64,7 +64,8 @@
 .slide {
   container-type: inline-size;
   flex: 1 1 0;
-  min-width: max(300px, calc((100% - 48px) / 4));
+  /* The fluid minimum never passes the cap: on ultrawide screens a quarter row is wider than 629px. */
+  min-width: min(629px, max(300px, calc((100% - 48px) / 4)));
   max-width: 629px;
   scroll-snap-align: start;
 }
