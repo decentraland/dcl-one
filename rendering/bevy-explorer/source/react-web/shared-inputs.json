@@ -9567,6 +9567,18 @@
           "kind": "regular"
         },
         {
+          "name": "SectionSubnav.module.css",
+          "kind": "regular"
+        },
+        {
+          "name": "SectionSubnav.test.tsx",
+          "kind": "regular"
+        },
+        {
+          "name": "SectionSubnav.tsx",
+          "kind": "regular"
+        },
+        {
           "name": "SiteLayout.module.css",
           "kind": "regular"
         },
@@ -17262,7 +17274,7 @@
     },
     {
       "path": "library/ui/apps/shop/ShopChrome.tsx",
-      "sha256": "6232092ebaee06c3f7cd9ecc95956bf3d555be1d1a1d6d856c1bb616c571f5af"
+      "sha256": "9fd12a4f5897c9ded530f05e18763c8f3f7cc562ed2af983a7cadbc9eea17073"
     },
     {
       "path": "library/ui/apps/shop/ShopCollection.module.css",
@@ -19189,6 +19201,14 @@
       "sha256": "2211bcb6cd9b4a25a236306c81abe9d38eb4b14773ba2858d41c1606ff40b2be"
     },
     {
+      "path": "library/ui/components/AppChrome/SectionSubnav.module.css",
+      "sha256": "97dfeab8eebeef738c84a77def9bee5f12cd21b6a93e05cad073e77d8492b261"
+    },
+    {
+      "path": "library/ui/components/AppChrome/SectionSubnav.tsx",
+      "sha256": "cc2ee0f876f0f4793f5648d944abbb8474f6f303044155691ee15401afb864f9"
+    },
+    {
       "path": "library/ui/components/AppChrome/SiteLayout.module.css",
       "sha256": "b3aed56b501965f1d753bd59fe71c8615f580f20e470b37645c2a860cef7aaa1"
     },
@@ -20002,7 +20022,7 @@
     },
     {
       "path": "library/ui/index.ts",
-      "sha256": "da883bfe1d49b03ffcdce4464c7989314d1371114e84cd5617c6beefde6b75eb"
+      "sha256": "cec554daad6bca1ce2734c7021e9d496288e3442967331f0fc365485b777bf67"
     },
     {
       "path": "library/ui/link.helpers.ts",
@@ -60053,6 +60073,21 @@
     },
     {
       "from": "library/ui/apps/shop/ShopChrome.tsx",
+      "to": "library/ui/components/AppChrome/SectionSubnav.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopChrome.tsx",
+      "to": "library/ui/components/AppChrome/SectionSubnav.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopChrome.tsx",
+      "to": "library/ui/components/AppChrome/SectionSubnav.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopChrome.tsx",
       "to": "library/ui/components/AppChrome/SiteLayout.tsx",
       "kind": "native:runtime"
     },
@@ -72682,6 +72717,21 @@
       "kind": "test:runtime"
     },
     {
+      "from": "library/ui/components/AppChrome/SectionSubnav.tsx",
+      "to": "library/ui/components/AppChrome/SectionSubnav.module.css",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/AppChrome/SectionSubnav.tsx",
+      "to": "library/ui/components/AppChrome/SectionSubnav.module.css",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/AppChrome/SectionSubnav.tsx",
+      "to": "library/ui/components/AppChrome/SectionSubnav.module.css",
+      "kind": "test:runtime"
+    },
+    {
       "from": "library/ui/components/AppChrome/SiteLayout.tsx",
       "to": "library/ui/components/AppChrome/SiteLayout.module.css",
       "kind": "native:runtime"
@@ -75889,6 +75939,21 @@
     {
       "from": "library/ui/index.ts",
       "to": "library/ui/components/AppChrome/ChromeLink.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/index.ts",
+      "to": "library/ui/components/AppChrome/SectionSubnav.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/index.ts",
+      "to": "library/ui/components/AppChrome/SectionSubnav.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/index.ts",
+      "to": "library/ui/components/AppChrome/SectionSubnav.tsx",
       "kind": "test:runtime"
     },
     {
@@ -82379,6 +82444,11 @@
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/ui/components/AppChrome/ChromeLink.tsx",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/ui/components/AppChrome/SectionSubnav.tsx",
       "kind": "type"
     },
     {
