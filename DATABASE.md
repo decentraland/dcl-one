@@ -321,7 +321,29 @@ Shop mirrors and the fence:
   meta row, so a rebuild from older holdings cannot replace a newer table.
   The swap also takes `pg_advisory_xact_lock(8421313)`: the session lock a
   rebuild holds while it computes is on another connection and can be lost
-  mid-rebuild, and two swaps never interleave.
+  mid-rebuild, and two swaps never interleave. Its schedule reads the same
+  meta row: a pass rebuilds only when no build exists, the last one was made
+  by another algorithm, it left out a network whose nft index has published
+  since (its `source_folded_block_*` is NULL), or
+  `MARKETPLACE_NEIGHBOURS_INTERVAL_SECS` (24 h by default) has passed since
+  its `built_at`. Otherwise it waits until then, plus up to 5 min, so a restart
+  leaves a fresh table alone. A build that left a network out, whether found
+  at a restart or just made, is looked at again after at most 10 min, with no
+  jitter. A pass reads the two nft `shop.chain_cursor` rows once, by the
+  publish marker alone: a fresh `folded_block` on the chain the catalogue
+  serves on that network, mainnet or testnet, as the owned-items reads
+  check it. It hands the same answer to the rebuild, so the schedule and the
+  rebuild cannot disagree on which networks are published. Unlike those
+  reads, the rebuild reads the holdings in a later transaction: while a walk
+  is ahead of its fold, a build can take the rows of the next fold,
+  committed but not yet published, while `source_folded_block_*` names the
+  published block (harmless for statistical neighbours; the blocks are only
+  checked for NULL). Each pass is one keyed read of
+  `shop.item_neighbors_meta` and the two cursor rows, plus a second meta read
+  after a rebuild. A pass that fails (a database error, the cursors' read
+  included, or the fence refusing the swap after a lease handoff) builds
+  nothing and waits the interval, doubled for each failure in a row and
+  capped at 6 h: 6 h at the default.
 - Workload: one keyed `FOR SHARE` read per mirrored page, per state save and
   per swap.
 
@@ -3210,9 +3232,10 @@ contract ("Builder chain state workload"). The feature switch reads, never
 writes, `explore_api.feature_flags` (`app`, `document`) and
 `explore_api.feature_flags_local` (`app`, `name`, `value`) for app
 `builder` on the caller's connection, each by its primary key (or its
-prefix), once per publication, submission and validator call, and decides
-with `shared::feature_flags` (on only for the boolean `true`); Explore's
-flags mirror writes the `builder` document.
+prefix), once per publication, submission and validator call, through
+`shared::feature_flags::stored`, which holds both statements, and decides
+on its snapshot (on only for the boolean `true`); Explore's flags mirror
+writes the `builder` document.
 
 Invariants:
 
@@ -4137,7 +4160,9 @@ removed during maintenance. Authority errors remain undecided.
 
 Access edits commit a unique revision and database-clock cutoff to
 `social.world_access_rechecks` in the same transaction. Community closures persist
-retry intent before their advisory wakeups. The primary's `comms-room-maintenance`
+retry intent before their advisory wakeups: Worlds reads the allow-list worlds
+listing the community, and one statement makes their rows due. Both writes are
+functions of `comms::gatekeeper::revocation`, which Worlds calls. The primary's `comms-room-maintenance`
 pass shares one room inventory between 16 due edits and a rotating batch of 16
 live worlds. Cutoffs stay after success so an old token cannot regain access by
 reconnecting. World tokens carry
@@ -5682,8 +5707,10 @@ databases, without resetting wallet, photo or notification data.
 Credits keeps its own in-memory feature-flag snapshots, fetched with the
 configured Credits audience outside SQL transactions. Social's persisted
 `dapps` answer and Explorer's site answer cannot authorize these rewards.
-Local flag overrides remain in `explore_api.feature_flags_local`; missing
-remote policy is retryable rather than a completed photo decision.
+Local flag overrides remain in `explore_api.feature_flags_local`, read for
+both apps in one statement by `shared::feature_flags::local_overrides_of` on
+the gate's connection; missing remote policy is retryable rather than a
+completed photo decision.
 
 `credits.captcha_attempts` holds a wallet's failure count and most recent
 failure time. Three failures block claims for 24 hours from the last failure;
@@ -8484,6 +8511,52 @@ builder (`market::items::build_items_query`).
   item order, compared by the value its credit price comes from: the
   USD-pegged amount, or the MANA amount at the read's rate. Ties go to the
   newest. The other readers keep the newest open order by id.
+- **The open item orders, read once:** some `/v3/catalog/items` pages need
+  the open order of more items than they show. These are the price sorts,
+  `isOnSale`, a price range in credits or in MANA, and the search relevance,
+  which `/v1/search`'s items section reads too. For them, a lateral per
+  item would verify every filtered item's orders before the LIMIT.
+  Instead the read runs up to three statements on its snapshot, at its clock
+  and trades floor (`items::items_rows`):
+  1. **The winners:** each item key's order, as the lateral picks it, from
+     the item orders of `unified_trades` (`DISTINCT ON` in the same order).
+     The statement doesn't read the item, so a sold-out or unapproved item
+     keeps its order.
+  2. **The page:** it joins the winners on the item's key, from bound
+     arrays.
+  3. **The total:** run when the page is full and a predicate reads the
+     order.
+
+  The winners' statement is prepared once. The page and the total are
+  unnamed, so each is planned for its own arrays; a generic plan would take
+  them for 10 rows.
+
+  The page and the total run with nested loops off (`SET LOCAL
+  enable_nestloop = off`). After each, the transaction's own value is put
+  back, whatever the caller set (`items::fetch_items`). A page that walks
+  an index to its LIMIT expects
+  to stop early. Custom plan or generic, the planner then puts the winners
+  on a Nested Loop's inner side and scans all of them again for each item
+  it walks. Under a price range few items meet, that is every item times
+  every winner. Hashed, a walked item is one probe, and each statement
+  reads `shop.items` and `shop.collections` once.
+
+  The other pages stop at their LIMIT after one lateral per row, and keep
+  it: newest, name, `ids=`, and one contract with one item id.
+- **Known limit:** each such request re-verifies every open item order, and
+  its page and total read every filtered item.
+  - **Warm:** on the development deployment (2026-12-07) the winners cost
+    1,485 orders, 24,186 buffers and about 70 ms. A page or a total then
+    reads at most about 2,970 buffers, both tables whole, in 15–125 ms.
+  - **Cold:** the winners' rows span about 5,000 pages, past a second at
+    that deployment's random-read cost. They stay cached only while the
+    grouped on-sale reads verify the same trades on every request. The
+    page's and the total's reads are sequential scans.
+  - **When to revisit:** the winners pass 100,000 buffers, or a page or a
+    total takes more than 250 ms warm. In `pg_stat_statements`, the winners'
+    statement starts `WITH unified_trade_cursors` and selects
+    `DISTINCT ON (lower(u.network)`.
+  - **Measurements:** [Items grid winners (2026-12-07)](METRICS.md#items-grid-winners-2026-12-07).
 
 Workload of `items_served_idx (search_is_collection_approved, network,
 chain_id, testnet_verified)`:
@@ -11312,7 +11385,10 @@ on-chain owner.
 
 On mainnet the default Account on-sale query (`owner`, `isOnSale=true`,
 `first=24`, `skip=0`) reads `shop.account_listing_token` and
-`shop.account_listing_offer` once a build is active.
+`shop.account_listing_offer` once a build is active. So does the on-sale
+page of every seller: `isOnSale=true` with no owner and no other filter,
+with `first + skip` at most 1,000 (`LISTED_PAGE_WINDOW`; `first` is at most
+100 on every read). See "The page of every seller" below.
 
 **The rows.** A token row exists while a seller has an open legacy order or
 a static-live v3 offer leg on a token. It holds:
@@ -11339,6 +11415,36 @@ global flag.
 5. The selected keys hydrate as before. The v3 winner is evaluated at the detail instant and the detail mirror cutoff.
 
 **Named limit.** A seller with 1,000 tokens of 100 offers each, none of them live, makes every token's probe walk all its offers in the leader: an unloaded run measured 1,915 reads, about 1.27 s at the worst read latency (`METRICS.md`). It is accepted as is; a lower public-total cap would not change it, since the cost is the probes, not the count.
+
+**The page of every seller** is the reader above without the seller, on the
+request snapshot:
+1. The first statement reads the contracts' index bumps, with no signer. For each network it also reads the signers whose index rose past the trade cursor, with the venue bits of each, as two arrays in caller order.
+2. The page statement reads the table once and decides each owned row as the Account page does. A row's bumps are its contract's together with its own seller's, which it finds at its seller's position in the arrays: an array lookup, not a subquery per row.
+3. It keeps the rows on sale in a materialized CTE. The page is a top-N sort of them in page order, cut to the `first`/`skip` window. The total counts them up to 100,001 and is capped at 100,000, as the live reader's is.
+4. There is no custody merge. A lessor's LAND that the rentals venue holds is on sale on that lessor's page only, as with the live reader without an owner.
+5. The keys hydrate as on the Account page. Rows tied on mint time, contract and token keep the chain and kind order, where the live reader leaves it undefined.
+
+No index orders every seller's rows, so the page sorts every row on sale.
+The statement keeps to the table's sequential scan, which reads ahead:
+- It selects `kind`, which no covering index holds.
+- The scan filters on the row's own columns only, below `OFFSET 0`. The offer probe applies above it. With the probe costed inside the scan, the planner chose a scan of the whole page index instead. Such a scan reads one page at a time: on the dev database, 2,567 cold reads took 1.05 s.
+
+On the dev database the table has 2,904 pages and 73,703 rows on sale. The
+statement takes 124–134 ms warm at every window up to 1,000. Its rows (6.4 MB)
+pass `work_mem` (4 MB) and go to a temporary file. A cold sequential scan of
+the table read its 2,904 pages in 252 ms. See
+[On-sale page of every seller](METRICS.md#on-sale-page-of-every-seller-2026-12-07).
+
+**When to revisit.** Cold, the statement costs about 130 µs per table page:
+87 µs to read the page and 45 µs to decide, sort and count its rows. The rest
+of a cold call is about 0.33 s: the scalars, the hydration of the keys, the
+handler's other reads and the response. That is what a cold Account call
+took with its page statement at 1 ms. So the request reaches 1 s cold at
+about 5,000 pages (40 MB), 1.7 times today's size. Watch the table's
+`relpages` and the cold first call of `/v1/nfts?isOnSale=true`. Past that,
+an index in page order over the owned rows would let the page stop at its
+window, but the total would still count every row on sale. As with any new
+index, plan every reader of the table with and without it first.
 
 **The writer.** Row triggers on the sources record the keys a transaction
 touched in `shop.account_listing_capture`. A deferred trigger runs once per
@@ -11369,9 +11475,10 @@ with its capture rows. Build and recompute pages, prune batches and
 missing-set batches set `shop.account_listing_bounded` and never overflow:
 each is bounded by construction.
 
-While any network has `dirty > clean`, every default Account page reads the
-exact page (reason `network_recompute`). The page merges both networks into
-one order and one total, so one dirty network sends every Account page there.
+While any network has `dirty > clean`, every default Account page, and the
+page of every seller, reads the exact page (reason `network_recompute`). The
+page merges both networks into one order and one total, so one dirty network
+sends every such page there.
 
 **Recompute job.** Every 30 seconds a leased job (`account-listings-recompute`)
 passes over each dirty network. It runs on a mainnet catalogue only, and does
@@ -11420,7 +11527,7 @@ measured window, its parts and the exact reader's latency during it are in
 - `catalyst_account_listing_overflows{network,reason}`: cumulative overflows by `captures` or `collections`.
 - Both are gauges, read from the database by whichever replica holds the recompute job's lease, before and after each run's passes, also when a pass fails: a network whose passes keep failing shows its age rising.
 - A replica that loses the lease keeps its last values until it restarts, so alert on `max by (network)`, or together with `dcl_job_last_success_timestamp_seconds{worker="account-listings-recompute"}`.
-- `catalyst_account_listing_exact_reads_total{reason}` counts the Account pages the exact reader answered, by reason: `pre_cutover`, `not_activated`, `rollback`, `configuration_cutover`, `pruned_clock` or `network_recompute`. Each is also logged at debug level, with its latency.
+- `catalyst_account_listing_exact_reads_total{reason,page}` counts the pages that the exact reader answered, by reason: `pre_cutover`, `not_activated`, `rollback`, `configuration_cutover`, `pruned_clock` or `network_recompute`. The `page` label is `account` (an owner's) or `listed` (every seller's). Each is also logged at debug level, with its latency.
 - Info logs cover:
   - a pass's start (network, d), a settle that waits more than five seconds, its end (keys, pages, settle and enumeration time, elapsed), and a superseded pass;
   - a build's start, enumeration, pages and end;
@@ -11483,7 +11590,10 @@ candidates from the tokens with an open legacy order or v3 listing
 answers the same rows; the LAND source names those tokens on the registry's
 own rows, so its per-token lookups run for the listed parcels only. The
 capped total reads the order legs only when a filter needs them: they are
-left joins of at most one row, so a sort on them changes no count.
+left joins of at most one row, so a sort on them changes no count. On
+mainnet, while the Account rows are served, the on-sale page with no other
+filter and `first + skip` at most 1,000 reads those rows instead (see "The
+page of every seller" under the Account on-sale rows).
 
 For the Polygon collection feed with only `network=MATIC`, `isOnSale=true`
 and `sortBy=recently_listed`, the capped total and page share the eligible
@@ -11595,6 +11705,53 @@ in two parts, as such an owner's page is now read), and its capped total
 with no category 7 to 8 s. A statement
 repeated on one connection is planned generically from its sixth run: that
 plan took 1.0 s for the 78 ms page and 1.3 to 1.6 s for the price-sorted one.
+
+An owner's read that looks each candidate's orders up (`isOnSale=false`,
+page and total, or a sort by price or listing time without `isOnSale`)
+reads the owner's listings once. `owner_v3`, a MATERIALIZED CTE, holds the
+tokens of the unexpired NFT orders the owner signed: `shop.trades` by
+signer, each trade's sent token looked up by its trade
+(`idx_trade_assets_trade`; `OFFSET 0` keeps the lookup per trade, which a
+join would turn into a hash of every sent asset for an owner with thousands
+of expired listings). Each candidate's listing lookup is gated by
+`b.owner <> <owner> OR <token> IN owner_v3`, which the planner evaluates as
+a one-time filter over a hashed subplan: a token of the owner's outside the
+set skips the lookup. Every `unified_trades` row, composed live or copied
+into the listing legs, takes its signer, kind, expiry, network, contract
+and token from one such trade and its sent asset, and trades are only
+inserted, so the set holds every key the lookup can find for a candidate
+the owner holds; a candidate held by another wallet (a lessor's LAND, held
+by the rentals venue) is looked up as before. The set is only read through
+`IN`: a MATERIALIZED CTE is estimated at one row, and joined it would drive
+a nested loop over the candidates. These reads also put `OFFSET 0` on the
+legacy order lookup: without it a generic plan pulls the lookup up into a
+join on the owner's open orders, materializes them and scans them again
+for every candidate (1.01 million rows removed, 235 ms, on a seller with
+1,400 open orders). A large owner's page sorted by price reads its listed
+part from `on_sale` and its unlisted part through the gate, whose CTE joins
+the statement's prefix.
+
+Measured on the development deployment's data (PostgreSQL 18, warm cache,
+`first=48`, wearables newest `isOnSale=false`, page and total of four
+owners, each pair before and after on one snapshot with identical rows; ms
+and shared buffers):
+
+| Owner | Total before | Total after | Page before | Page after |
+|---|---|---|---|---|
+| 1,400 open legacy orders | 130 ms, 29 k | 37 ms, 16 k | 137 ms, 35 k | 48 ms, 21 k |
+| 2,300 live v3 listings, 5,700 signed | 791 ms, 113 k | 68 ms, 20 k | 785 ms, 117 k | 69 ms, 24 k |
+| 400 tokens | 366 ms, 34 k | 12 ms, 4 k | 408 ms, 35 k | 15 ms, 6 k |
+| 8,200 tokens | 368 ms, 122 k | 175 ms, 72 k | 73 ms, 5 k | 68 ms, 5 k |
+
+The generic plans match these within noise, except the 8,200-token owner's
+page (243 ms, 114 k: per-token work, no order lookup). The worst first load (total
+and page) of these owners over seven not-for-sale shapes went from 1.86 s
+to 0.41 s. The NAMEs page of the listings' signer went from 4 to 6–13 ms
+(`owner_v3` reads its 5,700 signed trades).
+`the_owner_gate_reads_what_the_per_candidate_lookup_reads` compares both
+forms row for row and
+`an_owners_listings_gate_each_candidate_lookup_in_both_plans` checks the
+custom and generic plans.
 
 The earlier seed (3.0M Polygon tokens, 3,500 legacy orders, no v3 listing)
 gave, before and after the per-source windows: newest wearables 1,605 ms to
@@ -12060,6 +12217,8 @@ Where the Account listing guards are installed, the reset also needs Account cap
 
 The fold analyzes `land_authz.authz_event` only when it rebuilds, with `folded_block` NULL: the first fold, a replay, a reorg rewind or a rights reset. A rebuild follows a bulk insert, and without statistics its legs nest loops over a mis-sized key set.
 
+Until a rebuild is published, `folded_block` stays NULL, so each pass rebuilds and analyzes the whole log again. A pass does not publish while `LAND_AUTHZ_STOP_BLOCK` holds the index short of the confirmed head, when the head moves more than `HEAD_LAG_BLOCKS` during the pass, or before a full replay is recorded. A network held or lagging before its rebuild is published therefore shows the ANALYZE once per pass in `pg_stat_statements`: the old per-pass cost, limited to those states. Once published, a held or lagging pass keeps the previous `folded_block` and folds without it, so a published network shows none.
+
 An incremental fold reads its keys by index at any statistics age, so it leaves the statistics to autovacuum. Incremental folds no longer refresh them, and autoanalyze seldom reaches its threshold on this slowly growing log, so if a sample turns out bad for a reader, the remedy is a manual `ANALYZE land_authz.authz_event`.
 
 Every statement in the fold's transaction is planned for its own bound (`plan_cache_mode = force_custom_plan`). A generic plan cannot see `since` and scans the log. See [LAND fold statistics](METRICS.md#land-fold-statistics-2026-12-07).
@@ -12151,7 +12310,7 @@ Version 4 adds the mint time: step `0125_shop_land_listing_minted_at` (`ALTER TA
 
 ### The item offers: what the grouped item reads will read
 
-The grouped item reads (the catalogue grid, the home rails) verify every open trade of the catalogue per request: 16 to 35 buffers per offer, past a second cold. A job of its own keeps the offers decided instead, so that a read will pay about 0.05 buffers per stored offer and take the winners, the count and the page from all of them on its own snapshot. No reader serves them yet; the grouped reads read live.
+The grouped item reads (the catalogue grid, the home rails) verify every open trade of the catalogue per request: 16 to 35 buffers per offer, past a second cold. A job of its own keeps the offers decided instead, so that a read reads only the stored offers (their heap: 294 pages on dcl.dev, 2026-12) and takes the winners, the count and the page from all of them on its own snapshot. A grouped read serves from them when its gate passes on that snapshot, and reads live otherwise (below, "The reader").
 
 **What is stored** (`shop.item_offer`, published with `shop.item_offer_state`):
 - One row per offer today's grouped read could serve: native and legacy item orders, NFT orders received in USD-pegged MANA, and CollectionStore items (`acquisition = 'store'`). Legacy MANA resales are not stored: only `includeLegacySecondary=true`, which no client sends, reads them.
@@ -12197,11 +12356,45 @@ The decision names a leg's network as `lower(l.network)`, this index's leading e
 
 A failure rolls everything back, the consumed entries included. An entry committed after step 1 stays for the next pass.
 
-A full build is the decision over every key: on dcl.dev the comparable live grouped read touched about 86,000 buffers, 0.3 s hot and 3.7 s cold. Its publication adds two hash anti joins of the stored offers against the candidates, each reading the table once. At 20,005 synthetic offers that is 636 buffers each: 29 to 34 ms for the delete and 36 to 75 ms for the insert check (METRICS.md, "Item offers"). A full build runs on deploy, after a legs rebuild or a cancellation, and in the background.
+A full build is the decision over every key: on dcl.dev the comparable live grouped read touched about 86,000 buffers, 0.3 s hot and 3.7 s cold. Its publication adds two hash anti joins of the stored offers against the candidates, the delete's and the insert check's, and the insert repeats its check: the table is read three times. At 20,005 synthetic offers that is 636 buffers each: 29 to 34 ms for the delete and 36 to 75 ms for the insert check (METRICS.md, "Item offers"). A full build runs on deploy, after a legs rebuild or a cancellation, and in the background.
 
-**Known limit.** Every grouped read that serves from the offers will scan all of them: about 0.05 buffers per stored offer, 230 today. `catalyst_shop_item_offer_heap_pages` exports the heap's size and `catalyst_shop_item_offer_nft_offers` the stored NFT offers, each of which will cost a read up to four random touches of its token's checks. Revisit the design when the heap passes 2,000 pages, or the stored NFT offers pass 16 (0 today; about 25 would take the worst admitted read past a second cold). `CatalystItemOfferHeapLarge` and `CatalystItemOfferNftOffersHigh` alert on both.
+**The reader** (`shop::item_offers_read`), behind `ITEM_OFFER_READS` (`serve` or `off`, read once at startup; off by default, on in tests). A grouped item read (`groupBy=item`) runs one gate statement on its catalogue snapshot (repeatable read, read only; `item_offer::gate`), then its read on the same snapshot. The gate's clauses, in order; the first that fails sends the read live, as today's statement, and names its path in `catalyst_shop_item_offer_reads_total{path}`:
+- `state`: the offers were built by this `VERSION`, fingerprint and served chains;
+- `trade_events`: each network's trade-event log is caught up on its cursor, so no event past the fold needs reading;
+- `legs_state`: both networks' listing legs serve (the legs' own gate), so the drains copy what they consume and the live keys read through the legs;
+- `over_journal`: more than 64 visible rows over the item journal and the legs journal together, or more than 8 distinct entries among them. One change writes several rows: a new trade journals its trade and its assets on both networks' legs journal, and the drain copies them into the item journal. A `trade` or `asset` entry maps the same whatever network journaled it, so it counts once: a new trade is three entries;
+- `owed_rebuild`, `owed_collection`: a `rebuild` or a `collection` entry among them;
+- `over_keys`: the entries map to more than 4 item keys;
+- `over_rows`: those keys' open legs rows the accepted legs' index holds, plus the journaled trades, are more than 16;
+- `clock`: the read's clock is before the offers' `cutoff`.
+
+A read with `includeLegacySecondary=true` reads MANA resales, which the offers don't store; it reads live without a gate (`legacy_secondary`), as every read does while the switch is off (`off`).
+
+The gate maps the entries as the refresh does (above), at the state's `cutoff`, with two differences. It maps no `collection` entry: one owes the read instead. And each read of an `nft` entry takes at most 9 rows: the token's stored NFT offers, and its item's open accepted legs on `trade_listing_legs_offer_item`. If either read reaches 9 rows, the token's item is mapped whether or not one of them sells it.
+
+The read is the same statement as today's grouped read, with every key's rows taken from one of two sources, disjoint by key:
+- **The keys the gate named:** read live, as the lookup by key reads them (`build_items_by_keys_sql`). They use the listing legs' composition whatever `TRADE_LISTING_LEGS_READS` says, since the gate proved both networks' legs current, and the legs arm repeats the accepted legs' index predicate verbatim.
+- **Every other key:** its stored offers, through the clauses the decision leaves to the reader:
+  - expiry and `effective_since` at the read's clock;
+  - the trades floor;
+  - the verdict's height within its network's trade-events cursor, published at the read's clock;
+  - for an NFT order, its backing over the stored copy of its token.
+
+Then come today's winner, `listing_count`, filters, coupons, sort, total and page. The winner and the count are per item, so on any snapshot the gate passes, the page is today's. A test checks that for every sort, filter and a page past the first, against today's statement and a legs-free oracle, through every clause.
+
+**A collection's change owes the read** until the refresh, which runs every second, consumes it. A `collection` entry's keys are its contract's stored item orders and open accepted legs: up to 29 open on one dcl.dev contract, more than the 4 keys a read takes live. Mapping it would bound the gate by a planner's choice of index: on dcl.dev the refresh's `collection` mapping reads `trade_listing_legs_read_token`, every leg of the contract (3,142 on the busiest). Owing makes the cost a rate instead: a live read for the second or two after a change to a collection's minters, chain or testnet flag. Those changes were 0 in 153 s on dcl.dev (2026-12). If `owed_collection` passes 0.5% of grouped reads over a day, map each `collection` entry in a statement of its own, with scalar binds, instead.
+
+**The `nft` mapping's bound rests on a plan.** Its legs read is `trade_listing_legs_offer_item`, keyed on the network, contract, item and expiry. A plan test pins it under custom and generic plans, on an item with 3,000 MANA resales: at most 9 rows read. `trade_listing_legs_read_item` shares its first three key columns. If the planner flips to it, an `nft` entry reads its item's legs instead of 9: still bounded, by the item's legs and at most 8 entries a read, but not by 9. ANALYZE can't steer this choice. The planner takes an expression's statistics only from non-partial indexes, so the partial index's `lower(network)` has none of its own: it borrows `trade_listing_legs_read_token`'s and `_read_item`'s, 2 distinct values.
+
+**Known limit.** Every grouped read that serves from the offers reads all of them. On dcl.dev (2026-12: 4,823 offers in 294 heap pages, 514 of them USD item orders) a read takes 1,949 buffers and 65 to 67 ms warm for every sort, plus 5 to 10 ms of planning; a session's first read took 85 ms, 9 of them reading 299 pages from disk. The buffers are:
+- the heap once per branch (native, legacy, store): about 2.9 buffers a heap page. The second and third reads hit the pages the first one read, so a cold read still reads each page once;
+- a creator-coupon lookup per stored USD item order: about 2.1 buffers each, on a few index pages.
+
+Most of the time is CPU: sorting and deduplicating every candidate, which exact totals take, is about 40 of the 66 ms. With the scans, a read takes about 16 µs per stored offer. So a read grows by about 2.9 buffers a heap page plus 2.1 a stored USD item order, and by about 16 µs a stored offer: at 1,000 pages, about 6,600 buffers and 0.26 s of CPU. `catalyst_shop_item_offer_heap_pages` exports the heap's size and `catalyst_shop_item_offer_nft_offers` the stored NFT offers, each of which costs a read up to four random touches of its token's checks. Revisit the design when the heap passes 1,000 pages, or the stored NFT offers pass 16 (0 today). The worst read the gate admits (8 entries, 4 live keys, 16 rows) took 217 ms with planning, as a session's first run. In the cold model (its at most 534 random touches each a disk read, plus the scan, the CPU and the planning) it is 0.44 s today at this database's 0.54 ms a cold read, and about 0.65 s at 1,000 pages. Each stored NFT offer adds at most 2.2 ms, so 16 add 35 ms. At the 1.46 ms a cold read measured on the same database before, the model is 0.93 s today, and about 11 stored NFT offers or 220 more heap pages would take it past a second. `CatalystItemOfferHeapLarge` and `CatalystItemOfferNftOffersHigh` alert on both, from the instance that holds the refresh's lease.
 
 **Migration.** New objects only, in the object pass: the sequence, the three tables, the trigger functions, the triggers and the partial legs index. The legs' predicate version moves to 3, so each network's legs rebuild once after deploy; LAND's gate reads the same version, so the LAND page and the map read live until its legs and offers rebuild too. The first refresh after deploy builds every key. A version-2 legs drain still running during a rollout consumes without copying into this journal; it stands down while a version-3 drain has passed in the last 10 minutes.
+
+The reader adds no object. `ITEM_OFFER_READS` is off by default, so a deploy changes no read until the switch is set and the process restarts.
 
 Version 2 of the decision reads the legs by `lower(l.network)` (above). Its statement and fingerprint change, so the first version-2 refresh builds every key once; a version-1 refresh still running during a rollout stands down while a version-2 refresh has run in the last 10 minutes.
 
