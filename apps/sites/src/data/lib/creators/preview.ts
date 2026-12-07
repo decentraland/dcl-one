@@ -15,7 +15,7 @@ import {
   type WearableWithBlobs
 } from '@dcl/schemas'
 import type { AvatarAttributes } from './avatar'
-import { getContentsStorageUrl } from './builder'
+import { getContentsStorageUrl, storageNeedsSigning } from './builder'
 import { isImageFile, isModelFile } from './itemFiles'
 import { ItemType, type Item } from './items'
 
@@ -150,7 +150,8 @@ export type UnsavedFiles = { itemId: string; blobs: Record<string, Blob> }
 
 /**
  * What the avatar preview shows: saved items (storage URLs), optionally one of them with unsaved
- * model files, or one in-memory definition (blobs).
+ * model files, or one in-memory definition (blobs). A private draft (`isPrivateDraft`) is drawn only from
+ * `unsaved` and left out without it.
  */
 export type AvatarPreviewSource =
   | { kind: 'items'; items: Item[]; unsaved?: UnsavedFiles }
@@ -241,6 +242,14 @@ export function getPreviewZoom(emote: PreviewEmote | undefined): number {
 }
 
 /**
+ * Whether the preview iframe can't load an item's files from their storage URLs: it reads them unsigned, and the
+ * node keeps a draft's files private until it is published. A Decentraland host's builder-server serves them all.
+ */
+export function isPrivateDraft(item: Pick<Item, 'isPublished'>): boolean {
+  return !item.isPublished && storageNeedsSigning()
+}
+
+/**
  * The full option set the iframe needs to dress and animate the avatar. Sent whole on every change:
  * wearable-preview replaces its overrides with each UPDATE rather than merging them.
  */
@@ -267,8 +276,9 @@ export function buildPreviewOptions(
     const unsaved =
       unsavedItem && source.unsaved ? unsavedItemPreview(unsavedItem, source.unsaved.blobs, avatar.bodyShape) : null
     options.base64s = source.items.flatMap(item => {
-      if (item !== unsavedItem) return [definitionToBase64(itemToDefinition(item))]
-      return unsaved && 'item' in unsaved ? [definitionToBase64(itemToDefinition(unsaved.item))] : []
+      if (isPrivateDraft(item)) return []
+      const stored = item !== unsavedItem ? item : unsaved && 'item' in unsaved ? unsaved.item : null
+      return stored ? [definitionToBase64(itemToDefinition(stored))] : []
     })
     if (unsaved && 'blob' in unsaved) options.blob = unsaved.blob
   } else {

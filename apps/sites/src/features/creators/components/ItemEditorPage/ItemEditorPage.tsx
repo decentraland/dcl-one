@@ -251,7 +251,8 @@ const ItemEditorPage = () => {
       : items
     return pickDressedItems(withDraft, dressedItemIds, bodyShape)
   }, [items, previewSelected, form.draft.category, dressedItemIds, bodyShape])
-  const draftFiles = useDraftPreviewFiles(previewSelected)
+  const draftPreview = useDraftPreviewFiles(previewSelected)
+  const draftFiles = draftPreview.files
   const source = useMemo<AvatarPreviewSource>(
     () => ({
       kind: 'items',
@@ -655,6 +656,8 @@ const ItemEditorPage = () => {
       onLoad={onPreviewLoad}
       onError={onPreviewError}
       onController={setController}
+      isPending={draftPreview.isPending}
+      error={draftPreview.isError ? t('item_editor.preview_error') : undefined}
     >
       <PlaybackBar
         previewId={PREVIEW_ID}

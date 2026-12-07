@@ -6,6 +6,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import type { ReactNode } from 'react'
 import type { Session } from '@/data/lib/creators/auth'
 import { ItemType, type Item } from '@/data/lib/creators/items'
+import { privateKey } from '@/data/lib/creators/queryKeys'
 import { useWallet } from '../store/wallet'
 
 const api = vi.hoisted(() => ({ fetchContent: vi.fn() }))
@@ -62,19 +63,46 @@ afterEach(() => {
 })
 
 describe('when the item is a draft', () => {
+  it('should be pending while its files are read', () => {
+    api.fetchContent.mockImplementation(() => new Promise(() => undefined))
+    const { result } = renderHook(() => useDraftPreviewFiles(item(false)), { wrapper })
+    expect(result.current).toEqual({ files: undefined, isPending: true, isError: false })
+  })
+
   it('should read the files its representations use, signed, keyed by path', async () => {
     const { result } = renderHook(() => useDraftPreviewFiles(item(false)), { wrapper })
-    await waitFor(() => expect(result.current).toBeDefined())
-    expect(Object.keys(result.current!).sort()).toEqual(['female/hat.glb', 'female/tex.png', 'male/hat.glb'])
-    expect(await result.current!['female/tex.png'].text()).toBe('baftex')
+    await waitFor(() => expect(result.current.files).toBeDefined())
+    expect(result.current).toMatchObject({ isPending: false, isError: false })
+    expect(Object.keys(result.current.files!).sort()).toEqual(['female/hat.glb', 'female/tex.png', 'male/hat.glb'])
+    expect(await result.current.files!['female/tex.png'].text()).toBe('baftex')
     expect(api.fetchContent.mock.calls.map(([hash]) => hash).sort()).toEqual(['baffemale', 'bafmale', 'baftex'])
   })
 
-  it('should give nothing for a file that cannot be read', async () => {
-    api.fetchContent.mockRejectedValueOnce(new Error('404'))
+  it('should share each read with the thumbnails, under the same cache entry', async () => {
     const { result } = renderHook(() => useDraftPreviewFiles(item(false)), { wrapper })
-    await waitFor(() => expect(api.fetchContent).toHaveBeenCalled())
-    expect(result.current).toBeUndefined()
+    await waitFor(() => expect(result.current.files).toBeDefined())
+    expect(client.getQueryData(privateKey(CREATOR, 'item-file', 'bafmale'))).toBe(result.current.files!['male/hat.glb'])
+  })
+
+  it('should keep the same files across renders, so the preview is not sent them again', async () => {
+    const { result, rerender } = renderHook(({ draft }) => useDraftPreviewFiles(draft), {
+      wrapper,
+      initialProps: { draft: item(false) }
+    })
+    await waitFor(() => expect(result.current.files).toBeDefined())
+    const files = result.current.files
+    rerender({ draft: item(false) })
+    expect(result.current.files).toBe(files)
+  })
+
+  it('should fail when a file cannot be read', async () => {
+    api.fetchContent.mockImplementation(async (hash: string) => {
+      if (hash === 'baftex') throw new Error('404')
+      return new Blob([hash])
+    })
+    const { result } = renderHook(() => useDraftPreviewFiles(item(false)), { wrapper })
+    await waitFor(() => expect(result.current.isError).toBe(true))
+    expect(result.current).toEqual({ files: undefined, isPending: false, isError: true })
   })
 })
 
@@ -85,7 +113,7 @@ describe('when the page is on a Decentraland host, where stored files are served
 
   it('should read nothing, as the preview loads the draft from the storage address', () => {
     const { result } = renderHook(() => useDraftPreviewFiles(item(false)), { wrapper })
-    expect(result.current).toBeUndefined()
+    expect(result.current).toEqual({ files: undefined, isPending: false, isError: false })
     expect(api.fetchContent).not.toHaveBeenCalled()
   })
 })
@@ -93,7 +121,7 @@ describe('when the page is on a Decentraland host, where stored files are served
 describe('when the item is published', () => {
   it('should read nothing, as the preview loads its public files', () => {
     const { result } = renderHook(() => useDraftPreviewFiles(item(true)), { wrapper })
-    expect(result.current).toBeUndefined()
+    expect(result.current).toEqual({ files: undefined, isPending: false, isError: false })
     expect(api.fetchContent).not.toHaveBeenCalled()
   })
 })

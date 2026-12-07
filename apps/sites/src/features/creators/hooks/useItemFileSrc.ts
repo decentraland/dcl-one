@@ -8,18 +8,23 @@ import { useObjectURL } from './useObjectURL'
 
 const readDraftFile = createLimiter(4)
 
+/** The query of an item's stored file `hash`, read by the session `address` and kept under its account. */
+export function itemFileQuery(address: string | undefined, hash: string | null | undefined, enabled: boolean) {
+  return {
+    queryKey: privateKey(address, 'item-file', hash),
+    queryFn: ({ signal }: { signal: AbortSignal }) => readDraftFile(() => fetchContent(hash!, signal), signal),
+    enabled: enabled && !!hash,
+    staleTime: Infinity
+  }
+}
+
 /**
  * An item's stored file `hash` itself, read by the session and kept under its account.
  * @param enabled whether this caller needs the bytes; every caller of one hash shares the single read
  */
 export function useItemFile(hash: string | null | undefined, enabled: boolean) {
   const address = useWallet(state => state.session?.address)
-  return useQuery({
-    queryKey: privateKey(address, 'item-file', hash),
-    queryFn: ({ signal }) => readDraftFile(() => fetchContent(hash!, signal), signal),
-    enabled: enabled && !!hash,
-    staleTime: Infinity
-  })
+  return useQuery(itemFileQuery(address, hash, enabled))
 }
 
 /**
