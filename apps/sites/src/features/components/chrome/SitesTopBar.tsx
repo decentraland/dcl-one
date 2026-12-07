@@ -124,7 +124,9 @@ function manaBalanceQuery(account: string | null, chainId: number, reader: Pick<
   return {
     queryKey: manaBalanceKey(account, chainId),
     enabled: account !== null,
-    staleTime: 30_000,
+    // The header reads it on every page: a purchase invalidates the key, so a focus need not ask the chain again.
+    staleTime: 5 * 60_000,
+    refetchOnWindowFocus: false,
     queryFn: () => readManaBalanceWei(account!, chainId, reader),
   };
 }

@@ -361,6 +361,8 @@ describe("creators and a collection in the URL", () => {
     expect(feedUrl(client).searchParams.get("contractAddress")).toBe(COLLECTION);
     expect(feedUrl(client).searchParams.get("creator")).toBe(CREATOR);
     expect(await screen.findByRole("button", { name: "Remove Nacho Collection filter" })).toBeTruthy();
+    // One chip for the creator besides the collection's; the junk address gets none.
+    expect(screen.getAllByRole("button", { name: /^Remove .+ filter$/ })).toHaveLength(2);
   });
 });
 
