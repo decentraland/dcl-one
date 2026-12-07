@@ -405,8 +405,9 @@ async fn send_request(
         None => common::util::assert_public_url(&url, allow_private).await?,
     }
     // errors name the URL the scene asked for, never a rewritten one
-    let transport_error =
-        |err: reqwest::Error| type_error(format!("{} ({requested_url})", err.without_url()));
+    let transport_error = |err: reqwest::Error| {
+        type_error(format!("{} for url ({requested_url})", err.without_url()))
+    };
 
     let request = if let Some(body) = request_body {
         let mut buf = Vec::new();

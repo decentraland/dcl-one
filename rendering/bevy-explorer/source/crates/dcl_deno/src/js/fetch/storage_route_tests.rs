@@ -249,14 +249,16 @@ async fn client_and_hardcoded_storage_service_keep_todays_request() {
 /// Only a Fetch permission for `storage` is granted, so a request that was not rerouted never
 /// leaves. Returns the outcome and the origins the permission was asked for.
 async fn fetch_rerouted(preview: bool, storage: &str) -> (String, Vec<String>) {
-    fetch_rerouted_with(preview, storage, None).await
+    fetch_rerouted_with(preview, storage, None, false).await
 }
 
-/// [`fetch_rerouted`], resolving the in-cluster transport with `lookup`.
+/// [`fetch_rerouted`], resolving the in-cluster transport with `lookup`, and passing the scene's
+/// own `createHttpClient` client when `custom_client`.
 async fn fetch_rerouted_with(
     preview: bool,
     storage: &str,
     lookup: Option<in_cluster::StorageLookup>,
+    custom_client: bool,
 ) -> (String, Vec<String>) {
     let mut runtime = runtime(true, preview, Some(storage));
     if let Some(lookup) = lookup {
@@ -266,11 +268,24 @@ async fn fetch_rerouted_with(
     runtime
         .execute_script(
             "<test>",
-            ascii_str!(
-                r#"fetch("https://storage.decentraland.org/values/k")
-                .then((r) => `status ${r.status}`, (e) => `error ${e}`)
-                .then((s) => globalThis.__outcome = s);"#
-            ),
+            if custom_client {
+                ascii_str!(
+                    r#"const { HttpClientPrototype } =
+                        Deno.core.loadExtScript("ext:deno_fetch/22_http_client.js");
+                    const client = Object.create(HttpClientPrototype);
+                    client[Deno.core.internalRidSymbol] =
+                        Deno.core.ops.op_fetch_custom_client({ caCerts: [] });
+                    fetch("https://storage.decentraland.org/values/k", { client })
+                    .then((r) => `status ${r.status}`, (e) => `error ${e}`)
+                    .then((s) => globalThis.__outcome = s);"#
+                )
+            } else {
+                ascii_str!(
+                    r#"fetch("https://storage.decentraland.org/values/k")
+                    .then((r) => `status ${r.status}`, (e) => `error ${e}`)
+                    .then((s) => globalThis.__outcome = s);"#
+                )
+            },
         )
         .unwrap();
     let op_state = runtime.op_state();
@@ -381,14 +396,22 @@ fn recording_lookup(
 
 #[tokio::test]
 async fn rerouted_request_to_an_in_cluster_storage_service_resolves_to_a_private_address() {
-    // the pre-flight check accepts the private answer and the connect resolver is asked next
-    let (lookup, looked_up) = recording_lookup("10.0.0.5:0".parse().unwrap(), 1);
-    let (outcome, asked) = fetch_rerouted_with(false, INTERNAL, Some(lookup)).await;
-    assert_eq!(asked, vec![INTERNAL.to_owned()]);
-    assert_eq!(
-        *looked_up.lock_ignore_poison(),
-        vec![INTERNAL_HOST.to_owned(), INTERNAL_HOST.to_owned()]
-    );
+    // the pre-flight check accepts the private answer and the connect resolver is asked next,
+    // with or without a scene's own client: only the in-cluster client resolves through it
+    for custom_client in [true, false] {
+        let (lookup, looked_up) = recording_lookup("10.0.0.5:0".parse().unwrap(), 1);
+        let (outcome, asked) =
+            fetch_rerouted_with(false, INTERNAL, Some(lookup), custom_client).await;
+        assert_eq!(asked, vec![INTERNAL.to_owned()], "{outcome}");
+        assert_eq!(
+            *looked_up.lock_ignore_poison(),
+            vec![INTERNAL_HOST.to_owned(), INTERNAL_HOST.to_owned()],
+            "{custom_client}"
+        );
+        assert!(outcome.starts_with("error "), "{outcome}");
+    }
+    let (lookup, _) = recording_lookup("10.0.0.5:0".parse().unwrap(), 1);
+    let (outcome, _) = fetch_rerouted_with(false, INTERNAL, Some(lookup), false).await;
     assert!(outcome.starts_with("error "), "{outcome}");
     // the scene sees the URL it asked for
     assert!(!outcome.contains(INTERNAL_HOST), "{outcome}");
@@ -408,7 +431,7 @@ async fn rerouted_request_to_an_in_cluster_storage_service_is_refused_off_the_cl
         "8.8.8.8:0",
     ] {
         let (lookup, looked_up) = recording_lookup(answer.parse().unwrap(), usize::MAX);
-        let (outcome, _) = fetch_rerouted_with(false, INTERNAL, Some(lookup)).await;
+        let (outcome, _) = fetch_rerouted_with(false, INTERNAL, Some(lookup), false).await;
         assert_eq!(
             *looked_up.lock_ignore_poison(),
             vec![INTERNAL_HOST.to_owned()],
