@@ -133,6 +133,7 @@ fn expected_pending_steps() -> Vec<&'static str> {
             "0122_shop_nft_autovacuum",
             "0123_shop_land_listing_geography",
             "0125_shop_land_listing_minted_at",
+            "0126_onboarding_checkpoints_retired",
         ])
         .collect()
 }

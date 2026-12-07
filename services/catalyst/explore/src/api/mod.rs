@@ -29,7 +29,6 @@ pub mod feature_flags;
 pub mod lists;
 pub mod map;
 pub mod mirror;
-pub mod onboarding;
 pub mod posters;
 mod projection_reload;
 pub mod realm_provider;
@@ -226,8 +225,6 @@ pub struct Settings {
     /// `upstream.mirrorEvents` gate); `None`: the poster index alone answers.
     pub poster_upstream: Option<String>,
     pub opensea: opensea::Settings,
-    /// `ONBOARDING_API_KEY`: the bearer of `/onboarding/*`; unset, both routes answer 401.
-    pub onboarding_api_key: Option<String>,
     pub(crate) magic_deletion: Option<auth_api::MagicDeletion>,
     /// `HTTP_TRUSTED_PROXY_CIDRS`: peers whose `X-Real-IP` names the client.
     pub trusted_proxy_cidrs: Vec<ipnet::IpNet>,
@@ -348,11 +345,6 @@ impl Settings {
                     rpc_polygon,
                 }
             },
-            onboarding_api_key: config
-                .node
-                .onboarding_api_key
-                .clone()
-                .filter(|k| !k.trim().is_empty()),
             magic_deletion: auth_api::MagicDeletion::from_config(config),
             trusted_proxy_cidrs: config.node.http_trusted_proxy_cidrs.clone(),
         }
@@ -397,7 +389,6 @@ impl Settings {
                 fallback: None,
                 ..opensea::Settings::defaults()
             },
-            onboarding_api_key: None,
             magic_deletion: None,
             trusted_proxy_cidrs: Vec::new(),
         }
@@ -542,10 +533,6 @@ pub struct State {
     pub opensea: opensea::Runtime,
     /// The operator's runtime key/value map (process state).
     pub runtime_config: runtime_config::RuntimeConfigState,
-    /// The onboarding checkpoints (`explore_api.onboarding_checkpoints` over
-    /// this pool), shared with the Segment webhooks that forward them
-    /// (`social::segment_webhooks`).
-    pub onboarding: Arc<onboarding::OnboardingState>,
     /// `GET /asset-bundle-registry/denylist`'s read of `content.denylist`.
     pub registry_denylist: registry::LocalDenylist,
     /// The ONE EIP-1654 validator, attached after construction (`attach_eip1654`).
@@ -588,7 +575,6 @@ impl State {
             settings.ab_cdn_cache_dir.clone(),
             settings.ab_cdn_cache_max_bytes,
         )?;
-        let onboarding = Arc::new(onboarding::OnboardingState::new(pool.clone()));
         let state = Arc::new(Self {
             settings,
             pool,
@@ -606,7 +592,6 @@ impl State {
             posters: posters::PosterState::default(),
             opensea: opensea::Runtime::default(),
             runtime_config: runtime_config::RuntimeConfigState::default(),
-            onboarding,
             registry_denylist: Default::default(),
             eip1654: std::sync::OnceLock::new(),
             contract_checks: Default::default(),
@@ -826,7 +811,6 @@ pub fn service_routers(state: Shared) -> Vec<(&'static str, Router)> {
             realm_provider::routes().with_state(state.clone()),
         ),
         ("auth-api", auth_api::routes().with_state(state.clone())),
-        ("onboarding", onboarding::routes().with_state(state.clone())),
         (REGISTRY_PREFIX, registry::routes(state.clone())),
         ("dcl-lists", lists::routes().with_state(state.clone())),
         ("config", denylist::routes().with_state(state.clone())),

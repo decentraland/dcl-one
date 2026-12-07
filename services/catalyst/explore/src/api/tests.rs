@@ -369,7 +369,6 @@ async fn node_on_pool(settings: Settings, pool: PgPool) -> Node {
         posters: posters::PosterState::default(),
         opensea: opensea::Runtime::default(),
         runtime_config: runtime_config::RuntimeConfigState::default(),
-        onboarding: Arc::new(onboarding::OnboardingState::new(pool)),
         registry_denylist: Default::default(),
         eip1654: std::sync::OnceLock::new(),
         contract_checks: Default::default(),
@@ -6030,4 +6029,17 @@ async fn changed_manifest_discards_old_bytes_on_read_errors_and_recovers_without
         "known replacement with failed authority cannot retain the old document"
     );
     db.teardown().await;
+}
+
+#[tokio::test]
+async fn retired_onboarding_routes_are_not_mounted() {
+    let node = node_without_db(Settings::for_tests(Sources::defaults())).await;
+    let app = router(node.state.clone());
+    for (method, path) in [
+        ("POST", "/onboarding/checkpoint"),
+        ("GET", "/onboarding/pending-nudges?sequence=1"),
+    ] {
+        let (status, _, _) = call(&app, method, path, Some(json!({}))).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{method} {path}");
+    }
 }

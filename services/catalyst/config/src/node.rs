@@ -99,11 +99,6 @@ pub struct NodeConfig {
     #[arg(long, env = "MAP_SATELLITE_BASE_URL", default_value = "")]
     pub map_satellite_base_url: String,
 
-    /// The bearer of `/onboarding/{checkpoint,pending-nudges}` (or
-    /// ONBOARDING_API_KEY_FILE); unset, both answer 401.
-    #[arg(long, env = "ONBOARDING_API_KEY", hide_env_values = true)]
-    pub onboarding_api_key: Option<String>,
-
     /// Magic application audience for account deletion.
     #[arg(long, env = "MAGIC_CLIENT_ID")]
     pub magic_client_id: Option<String>,
