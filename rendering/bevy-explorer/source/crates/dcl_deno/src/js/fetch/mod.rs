@@ -21,11 +21,10 @@ use dcl_js::fetch_transport as transport;
 use fetch_response_body_resource::FetchResponseBodyResource;
 pub(crate) use transport::{allow_private_network, outstanding_calls};
 use transport::{
-    build_scene_client, count_finished, count_started, host_ip_literal, permitted,
-    public_only_redirect, read_body, scene_client_builder, scene_request,
+    build_scene_client, count_finished, count_refused, count_started, host_ip_literal, permitted,
+    public_only_redirect, read_body, route_request, scene_client_builder, scene_request,
 };
 
-use common::storage_route::{route_scene_request, SceneRequest};
 use dcl_types::{interface::crdt_context::CrdtContext, SceneResourceCounters};
 
 /// The cancel handle `op_fetch` returns alongside the request.
@@ -90,26 +89,11 @@ pub fn op_fetch(
     debug!("op_fetch");
     // TODO scene permissions
 
-    let (storage_service, is_server) = storage_route_inputs(state);
     // the engine signs the same final URL (restricted_actions `validate_signed_fetch`), and
     // everything below (permission, address checks, the request) reads only this one
     let requested_url = url;
-    let routed = match deno_core::url::Url::parse(&requested_url) {
-        Ok(parsed) => route_scene_request(storage_service.as_deref(), is_server, &parsed),
-        Err(_) => Ok(SceneRequest {
-            rewritten: None,
-            storage: false,
-        }),
-    };
-    // a refused request counts as a failed storage request
-    let (url, is_storage, refused) = match routed {
-        Ok(SceneRequest { rewritten, storage }) => (
-            rewritten.map_or_else(|| requested_url.clone(), String::from),
-            storage,
-            None,
-        ),
-        Err(why) => (requested_url.clone(), true, Some(why)),
-    };
+    let routed = route_request(state, &requested_url);
+    let is_storage = routed.as_ref().map_or(true, |routed| routed.is_storage);
     count_started(state.borrow_mut::<SceneResourceCounters>(), is_storage);
 
     // Deno transfers ownership of a streaming upload to op_fetch. Take its RID
@@ -123,12 +107,14 @@ pub fn op_fetch(
         }
         (true, None, None) => return Err(type_error("missing fetch body").into()),
     };
-    if let Some(why) = refused {
-        let counters = state.borrow_mut::<SceneResourceCounters>();
-        counters.fetch_failed += 1;
-        counters.storage_failed += 1;
-        return Err(type_error(format!("storage request refused: {why}")).into());
-    }
+    let url = match routed {
+        Ok(routed) => routed.url,
+        Err(refused) => {
+            count_refused(state.borrow_mut::<SceneResourceCounters>());
+            return Err(type_error(refused).into());
+        }
+    };
+    let is_server = state.borrow::<CrdtContext>().is_server;
 
     // On the authoritative server redirects are never auto-followed, so a 3xx onto a private
     // host can't bypass the per-request SSRF check or leak signed headers. The desktop/web
@@ -353,12 +339,6 @@ impl deno_core::Resource for ClientResource {}
 /// connections follow the scene's private-network allowance (see [`PublicOnlyResolver`]);
 /// on the server, redirects are disabled too.
 struct SceneHttpClient(reqwest::Client);
-
-/// The scene's storage service and server flag, which the storage route reads.
-pub(super) fn storage_route_inputs(state: &OpState) -> (Option<String>, bool) {
-    let context = state.borrow::<CrdtContext>();
-    (context.storage_service.clone(), context.is_server)
-}
 
 /// Vet a scene-supplied proxy endpoint. Only an IP *literal* needs checking here: reqwest's
 /// proxy connector is an `HttpConnector<DynResolver>`, which dials an IP literal directly but

@@ -95,13 +95,13 @@ Pulse also accepts the `PULSE_SERVER` environment variable. Configure a private 
 are the headless server's alone, so only the headless binary takes their flags. Storage
 delegates authorize an origin, so select the intended storage origin explicitly with
 `--storage https://storage.example.org`. A scene's SDK addresses `storage.decentraland.org` or
-`.zone` itself, so a server whose storage service is another origin sends a scene's fetches to
-those hosts, signed and plain, to its storage service with the same path and query, and refuses
-the ones it cannot send there (http, another port, credentials, or an http storage service) and
-every scene WebSocket to them. Scene stats count those refusals as failed storage requests. A
-server refuses to start when `--storage` is neither one of those hosts nor an origin (a path,
-credentials, query or fragment), and logs the route at startup. Clients, and a server whose
-storage service is one of those hosts, send them unchanged. A server that pays scene Credits signs its Credits
+`.zone` itself, so a native server whose storage service is another origin sends a scene's
+fetches to those hosts, signed and plain, to its storage service with the same path and query.
+It refuses the ones it cannot send there (http, another port, credentials, or an http storage
+service) and every scene WebSocket to them. Scene stats count those refusals as failed storage
+requests. A server refuses to start when `--storage` is neither one of those hosts nor an origin
+(a path, credentials, query or fragment), and logs the route at startup. Clients, and a server
+whose storage service is one of those hosts, send them unchanged. A server that pays scene Credits signs its Credits
 requests the same way: set `--credits https://credits.example.org` when it is not the base
 domain's, over HTTPS only. The authentication page and public Reels links
 also keep their configured destinations, set with `--auth-page https://example.org/auth`

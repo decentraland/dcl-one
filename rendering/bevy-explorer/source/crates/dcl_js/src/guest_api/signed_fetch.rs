@@ -4,15 +4,17 @@ use super::prelude::*;
 use crate::{
     fetch,
     http::{self as client, HttpRequest, Redirect},
+    request_policy,
 };
 
 pub const METHODS: &[&str] = &["SignedFetch", "GetHeaders"];
 pub const SYNC: &[&str] = &[];
 
 // What `modules/SignedFetch.js` does around its op, with the request taken whole from the
-// message: what is signed is what is sent.
+// message: what is signed is what is sent, after the storage route.
 pub async fn call(state: Rc<RefCell<impl State>>, method: &str, request: &[u8]) -> Reply {
     let request = decode::<proto::SignedFetchRequest>(request)?;
+    let url = request_policy::route_request(&*state.borrow(), &request.url)?.url;
     let init = request.init.unwrap_or_default();
     // the scene may not supply the signature's own headers: the engine's are added below
     let mut headers = init
@@ -25,7 +27,7 @@ pub async fn call(state: Rc<RefCell<impl State>>, method: &str, request: &[u8]) 
         .collect::<Vec<_>>();
     let signing = fetch::start_signed_fetch_headers(
         state.clone(),
-        request.url.clone(),
+        url.clone(),
         init.method.clone(),
         init.body.clone(),
     )
@@ -54,7 +56,7 @@ pub async fn call(state: Rc<RefCell<impl State>>, method: &str, request: &[u8]) 
                 &state,
                 HttpRequest {
                     method: init.method.unwrap_or_default(),
-                    url: request.url,
+                    url,
                     headers,
                     body: init.body.map(String::into_bytes),
                     redirect: Redirect::Follow,
