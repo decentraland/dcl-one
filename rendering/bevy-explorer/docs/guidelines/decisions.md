@@ -991,10 +991,12 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   `requiredPermissions` declares, and refuses what it did not declare. Here a smart wearable is a
   portable like any other: each restricted action goes through the stored rules and the per-use
   prompt, which shows what is being done (the URL to open, the realm to change to). So
-  `requiredPermissions` is ignored, and nothing is asked before the scene starts. On native,
-  `fetch` and WebSocket are asked per use like the rest (`dcl_deno`); on web they are not
-  permission-gated for any scene. WebSocket handshakes use the browser's WebSocket transport.
-  The sandbox's Content Security Policy blocks module loads.
+  `requiredPermissions` is ignored, and nothing is asked before the scene starts. `fetch`
+  and WebSocket go through the same path per use on both platforms, and are allowed unless
+  the player has stored another rule. The exception is a web page opened with `sceneJs`,
+  which runs scenes in the worker's own engine and asks for neither. On web, WebSocket
+  handshakes use the browser's WebSocket transport. The sandbox's Content Security Policy
+  blocks module loads.
 - **`portableExperiences: disabled` pauses every listed portable.** unity-explorer unloads smart
   wearables while the player stands in a scene that disables portable experiences and loads them
   again on leaving. Here every portable the player can see (not startup ones, not the HUD's scene)
