@@ -2,7 +2,7 @@
 
 - Status: Proposed
 - Date: 2026-11-24
-- Revised: 2026-12-04
+- Revised: 2026-12-07
 
 ## Context
 
@@ -12,6 +12,13 @@ mounts, `/data/content/contents` and `/data/content/item-files`, use separate
 access points on Amazon S3 Files. A pod replacement preserves files under
 those two mounts and discards its local upload spools and caches. Pulse runs
 separately and needs its replay history when its pod is replaced.
+
+This revision replaces the shared `STORAGE_ROOT_FOLDER` root and the
+per-replica `NODE_LOCAL_DIR` root proposed in #3507. Upload spools move to
+pod-local scratch. Asset bundles and imposter archives move to shared mounts
+that their producers publish to, so no pod lands in or evicts from them. The
+current keyed caches do not support a root shared between processes. They
+keep that limit for any pod-local cache.
 [API image](../../infra/containers/images.nix) · [Deployment and mount layout](https://github.com/decentraland/dcl-one-infra/blob/118d8a9b61e2a0c829d1479ff3f89dc9fbae7030/README.md#L790-L800)
 
 ## Decision
@@ -54,13 +61,17 @@ finds the file, who may read it, and what must survive a pod replacement.
 | Incoming entity, world scene and item video uploads | `/data/content/tmp/{content-uploads,worlds-uploads,item-videos}` by default | `/local/scratch/entity-uploads`, `/local/scratch/world-scene-uploads`, `/local/scratch/item-video-uploads` | A request owns its incomplete parts. Once a resumable batch is acknowledged, another pod needs the accepted bytes and their SQL receipt. |
 | Peer snapshot download in progress | Staging file in the shared content shard | `/local/scratch/peer-snapshots` | The sync worker verifies and processes this input locally. A failed download can restart from the peer. |
 | Avatar render work | `PROFILE_IMAGES_RENDER_WORKDIR`, defaulting under `PROFILE_IMAGES_CACHE_DIR` | `/local/scratch/avatar-renders` | The renderer owns its intermediate files. Only the finished image referenced by the profile needs shared storage. |
+| Imposter quarantine: failing tiles, the operator's bad-archive list and the archives set aside | `quarantine.json`, `readthrough-quarantine.txt` (`BVIMPOSTERS_QUARANTINE_LIST`) and `quarantined/` under `BVIMPOSTERS_STORE_ROOT` | `/local/scratch/imposter-bakes/quarantine`, which the scratch sweep leaves to the baker | Dropping cached archives or sweeping abandoned bakes must not discard the quarantine. A replacement pod starts with an empty one. |
 | Imposter bake work, markers and locks | Under `BVIMPOSTERS_STORE_ROOT/bake` | `/local/scratch/imposter-bakes`, retaining the baker's local ownership and recovery rules | A local worker owns the in-flight render and locks. The worker publishes a completed archive to shared content. |
 | Pulse handshake replay journal, lock and compaction files | `PULSE_REPLAY_STATE_PATH`, currently `/tmp/pulse-replay.tsv` in Kubernetes | `/local/state/pulse-replay/journal.tsv` and its siblings on a retained single-writer EBS claim | Admission after restart depends on earlier handshakes. One fenced writer must recover the same journal and its time floor. |
 
 World permissions, player storage, catalog records and upload receipts stay in
 PostgreSQL. Preserve domain-specific read policies for derived media, including
 moderation on content delivery. Determine the intended delivery scope of each
-MLS payload with its owner before assigning it to a restricted tree.
+MLS payload with its owner before assigning it to a restricted tree. Camera
+reel photos that are not public sit in the common content tree today, where
+the CID alone opens them. Moving them to a restricted tree is a separate
+change.
 
 ### Write and read contracts
 
@@ -70,7 +81,9 @@ MLS payload with its owner before assigning it to a restricted tree.
   staging name in the destination shard, sync it, then publish the complete file
   within that filesystem. Concurrent writers of the same CID converge on verified
   bytes. An ordinary publish preserves an existing valid blob. A corrupt-file
-  repair verifies the replacement and coordinates with the collector.
+  repair verifies the replacement and coordinates with the collector. The
+  remote-deploy eviction of a corrupt entity file, which renames it aside and
+  unlinks it today, moves to the storage handle.
   [Blob writer](../../services/catalyst/storage/src/content.rs)
 - **References and collection.** Use the shared PostgreSQL advisory lock when
   confirming bytes and committing a reference. A resumable upload acknowledges
@@ -83,6 +96,8 @@ MLS payload with its owner before assigning it to a restricted tree.
   and limits. Restricted routes authorize the owning record before revealing
   bytes or existence. The optional gateway alias gets read-only access to the
   content tree and serves only after the application's delivery decision.
+  The `<shard>/<cid>` shape it reads is a contract shared with the import
+  tooling and changes only together with both.
   [Collector](../../services/catalyst/storage/src/gc.rs)
 - **Asset bundles.** Give `/shared/asset-bundles` a durable mount and resolve
   validated keys directly beneath it. The abgen Lambda publishes scene

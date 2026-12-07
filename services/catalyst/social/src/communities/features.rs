@@ -211,9 +211,6 @@ impl super::State {
     /// soon as it takes the lease, so a holder that died just before its next fetch does
     /// not add a second interval to the document's age.
     pub fn spawn_flags_job(self: &Arc<Self>, jobs: &Jobs, api: crate::explore::api::Shared) {
-        if !self.flags_configured() {
-            return;
-        }
         self.spawn_flags_jobs_every(jobs, api, self.flags_interval(), FLAGS_RELOAD_INTERVAL);
     }
 
@@ -225,15 +222,17 @@ impl super::State {
         fetch: Duration,
         reload: Duration,
     ) {
-        let state = self.clone();
-        jobs.spawn_periodic_leased(
-            "social-dapps-flags",
-            PeriodicCfg::every(fetch),
-            move |ctx| {
-                let (state, api) = (state.clone(), api.clone());
-                async move { state.refresh_flags_fenced(&api, ctx.fence()).await }
-            },
-        );
+        if self.flags_configured() {
+            let state = self.clone();
+            jobs.spawn_periodic_leased(
+                "social-dapps-flags",
+                PeriodicCfg::every(fetch),
+                move |ctx| {
+                    let (state, api) = (state.clone(), api.clone());
+                    async move { state.refresh_flags_fenced(&api, ctx.fence()).await }
+                },
+            );
+        }
         let state = self.clone();
         jobs.spawn_periodic(
             "social-dapps-flags-reload",

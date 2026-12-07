@@ -436,12 +436,17 @@ pub async fn list(
     // grouping every membership row cost 17.7 of a 20.8 ms page at 137k
     // memberships and grew with the table, not the page (METRICS.md,
     // "Stage 5: social bundle").
+    let total_column = if only_with_active_voice_chat {
+        "0::bigint"
+    } else {
+        "COUNT(*) OVER ()"
+    };
     let select_sql = format!(
         "WITH page AS ( \
          SELECT c.id, c.name, c.description, c.owner_address, c.private, c.active, c.unlisted, \
                 {role_select} AS role, \
                 (t.community_id IS NOT NULL) AS has_thumbnail, \
-                COUNT(*) OVER () AS total, \
+                {total_column} AS total, \
                 c.editors_choice, c.ranking_score \
          FROM social.communities c \
          LEFT JOIN social.community_thumbnails t ON t.community_id = c.id \
@@ -462,15 +467,19 @@ pub async fn list(
     q = q.bind(pagination.limit).bind(pagination.offset);
     let rows = q.fetch_all(pool).await?;
 
-    let total = page_total(rows.first().map(|r| r.11), pagination.offset, async {
-        let count_sql = format!("SELECT COUNT(*) FROM social.communities c WHERE {where_sql}");
-        let mut cq = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(count_sql));
-        for p in &params {
-            cq = cq.bind(p);
-        }
-        cq.fetch_one(pool).await
-    })
-    .await?;
+    let total = if only_with_active_voice_chat {
+        0
+    } else {
+        page_total(rows.first().map(|r| r.11), pagination.offset, async {
+            let count_sql = format!("SELECT COUNT(*) FROM social.communities c WHERE {where_sql}");
+            let mut cq = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(count_sql));
+            for p in &params {
+                cq = cq.bind(p);
+            }
+            cq.fetch_one(pool).await
+        })
+        .await?
+    };
 
     // The source includes friendship facts in its fallible core query, even
     // for an empty page. Active-provider early returns above skip this read.

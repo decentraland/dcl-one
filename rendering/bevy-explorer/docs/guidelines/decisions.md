@@ -309,11 +309,18 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
     press and "Press [T] to stop speaking" otherwise, with the bound key's label. It follows
     the mic state poll, so it can trail the key by up to 1 s.
   - Don't start a call's mic from a stored setting. It goes up on the call's first connect for
-    whoever may speak (both sides of a private call, a stream's speakers). Don't turn it back on
+    both sides of a private call and a community speaker whose room metadata allows it. Don't turn it back on
     after a re-dial: what the user chose since then stands.
   - Don't keep a muted mic's track published. Muting unpublishes it, so no audio leaves a muted
     user. In a stream `MuteSpeakerFromCommunityVoiceChat` is still sent, so every client shows the
     same state (a focus pause is the exception, below).
+  - Don't leave a speaker's mic up when a moderator mutes it. The gatekeeper's mute only sets
+    `muted` in the speaker's room metadata and leaves the track published, so this client takes
+    the mic down and keeps it down across a re-dial. A speaker who raises the mic gives the
+    room two seconds to reflect the unmute. If the room still shows the speaker muted at the
+    deadline, the mic goes down again. Demotion takes effect immediately. `decentraland/unity-explorer` at
+    `9bc94865ce347f29ae47f5db907d7fa57603e42c` only shows the muted icon, so a speaker it runs
+    keeps publishing.
   - Don't play calls at the nearby-voice volume. Calls and community voice streams follow
     `Voice Chat Volume` and nearby players `Voice Volume`, both scaled by `Master`.
   - Don't rebuild a microphone route to change its input. On the web, Settings › Sounds ›
@@ -984,10 +991,12 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   `requiredPermissions` declares, and refuses what it did not declare. Here a smart wearable is a
   portable like any other: each restricted action goes through the stored rules and the per-use
   prompt, which shows what is being done (the URL to open, the realm to change to). So
-  `requiredPermissions` is ignored, and nothing is asked before the scene starts. On native,
-  `fetch` and WebSocket are asked per use like the rest (`dcl_deno`); on web they are not
-  permission-gated for any scene. WebSocket handshakes use the browser's WebSocket transport.
-  The sandbox's Content Security Policy blocks module loads.
+  `requiredPermissions` is ignored, and nothing is asked before the scene starts. `fetch`
+  and WebSocket go through the same path per use on both platforms, and are allowed unless
+  the player has stored another rule. The exception is a web page opened with `sceneJs`,
+  which runs scenes in the worker's own engine and asks for neither. On web, WebSocket
+  handshakes use the browser's WebSocket transport. The sandbox's Content Security Policy
+  blocks module loads.
 - **`portableExperiences: disabled` pauses every listed portable.** unity-explorer unloads smart
   wearables while the player stands in a scene that disables portable experiences and loads them
   again on leaving. Here every portable the player can see (not startup ones, not the HUD's scene)
@@ -1543,6 +1552,24 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
     state blended from.
 
   Jog_Stop is left out, as in Unity, where its transition is muted.
+- **A requested emote waits at most 1.5 s for the player to stand.** `animate` holds the
+  local player's full-body emote while the movement scene's animation is not idle (moving, in
+  the air, landing) and plays it once the animation is idle; a request not taken within 1.5 s
+  ends unplayed (`EMOTE_HOLD_LIMIT_SECS`). The limit counts game (virtual) time from the frame
+  the hold starts, not from the request's arrival. 1.5 s covers a full jump at the default
+  jump height: the animation stays non-idle until the landing has blended into locomotion,
+  0.95 s after the take-off for a jump key released on its first frame, 1.07 s for one held
+  0.1 s and 1.37 s at full height, so a request at the take-off plays after the landing. Only
+  played emotes are broadcast, and remote players' requests wait with no limit. Kept differences:
+  - Unity drops a scene's waiting emote at once on movement or jump input. Here it plays when
+    the animation turns idle within 1.5 s of the hold starting: a stop from a walk takes about
+    0.13 s to turn idle, so a player who stops within about 1.35 s still sees it. A scene's
+    request at a jump's take-off plays after the landing too.
+  - Unity holds a scene's emote requested in the air with no input until the landing, and the
+    player's own emote until they stand, however long. Here a fall, a glide or a walk that
+    keeps the animation non-idle for 1.5 s ends either. So does a jump that a scene raises
+    (`jump_height`, `run_jump_height`) or a double jump, when it keeps the animation non-idle
+    past 1.5 s from the take-off; Unity plays the player's own emote after the landing.
 - **The local player turns toward its heading at the same pace at every frame rate.** The
   movement scene's facing takes 1/6 of the rotation left to its heading every 1/60 s
   (`movement-scene/src/turn.ts`): a frame runs its whole steps, then the part of a step left
@@ -1553,6 +1580,53 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   heading in one frame. Don't copy the per-frame share, and don't give a part of a step a share
   compounded from 1/6: the lerp's share does not add up over a wide gap, and an about-turn at
   144 fps runs 2° behind 60 fps after 0.1 s.
+- **The lobby backgrounds are listed Game World first.** Unity lists Halloween 2026 first, and
+  the first entry is the default whenever the `alfa-lobby-backgrounds` feature flag names none.
+  Here Game World is first (`LOBBY_STAGE_PRESETS` in `library/explorer-core/engine/lobbyStage.ts`),
+  so a session without the flag, or whose flag gives no default on offer, opens on Game World
+  instead of Halloween. The `config` variant must also be enabled for its payload to count, as
+  for every flag payload this client reads (`FeatureFlags::payload`); Unity asks only for the
+  variant's name. The flag's rule is otherwise Unity's: the `config` variant's JSON payload,
+  `available` kept in the client's own order, `default` moved first, names matched exactly. See the
+  [decision record](../../../../docs/adr/2026-12-02-lobby-backgrounds-flag.md).
+- **The lobby stage waits for the feature flags.** Unity has its flags before its lobby is
+  built. Here the flags are read without holding the start up, so the system scene draws no
+  stage until the engine has answered with the flag that names the looks on offer (a 5 second
+  read at most), and the HUD's stand-in shows the look remembered from the session before, or
+  no backdrop picture on a first start.
+- **The Holidays props are placed again on a wide frame.** The stage's backdrop is fitted to the
+  frame's width while its props keep their size in the frame's height, so on a frame wider than
+  about 1.89:1 the props slide over the backdrop's picture: on a maximised browser window the
+  Holidays fireplace stood on the painted curtains. Unity fits the same way and has no limit.
+  A look with `seat_props` (`lobby_stage::presets`; Holidays alone) has each prop moved along
+  the floor and resized past that shape (`lobby_stage::seat`), so it stands as far from the
+  frame's centre line and below its top edge, and looks as large, as in a 1.89:1 frame of the
+  same width. A prop is not brought nearer than 0.8 m behind the avatar, past the podium's back
+  edge: the presents stop there at the size they would have had nearer, a little higher and
+  smaller than in that frame. The camera, the avatar and the podium are untouched, and the other
+  looks keep their props where they are.
+- **The Holidays props take 30% of the lobby view's ambient light.** The lobby camera's flat
+  ambient is set for the avatar. Under all of it the Christmas tree's shaded boughs and the
+  fireplace's bricks came out pale next to Unity's, whose stage shows little ambient on them. The
+  look's `prop_ambient` (`lobby_stage::presets`) scales the ambient its props take, through the
+  stage's own prop material (`lobby_prop.wgsl`); 0.3 brings the bricks and the darker leaves to
+  Unity's values. The avatar, the podium and the floor keep the whole ambient, and the other looks
+  keep theirs at 1.
+- **The lobby vignette's oval is measured from the top of the frame.** Unity's vignette shader
+  writes frame positions as they are, and its stage is drawn into a texture, which turns the
+  frame upside down for that pass: the protected oval sits near the top of what the player sees,
+  so the sky above the avatar stays bright and the bottom darkens across its width.
+  `lobby_vignette.wgsl` measures the oval's centre and reaches from the top for the same picture.
+- **The Holidays fire is drawn by one shader, not by the engine's particle systems.** Unity runs
+  nine particle systems for the hearth's glow, flames and sparks and the six candle flames. The
+  engine's own (`crates/particle_system`) belong to scenes: an emitter needs a scene entity
+  (`ContainerEntity`) under a scene's `RendererSceneContext`, and only the scenes the player
+  stands in are simulated. The stage's entities belong to no scene, so they cannot hold one.
+  Here each is a mesh of one quad per particle moved by the frame's time (`lobby_fire.wgsl`),
+  with Unity's rate, lifetime, speed, size, lift and its size, colour and opacity over life. The
+  turbulence
+  is a scrolling value noise sampled where the particle is, not Unity's noise module integrated
+  over its path, and the particles do not spin, so the flames' motion differs in detail.
 - **The local player's footsteps.** The movement scene (`movement-scene/src/sounds.ts`) steps
   on the foot-down frames of the clip it plays, only on the ground and above a movement blend of
   0.1. The sounds and the least interval between steps (walk 0.37 s, jog 0.31 s, run 0.25 s)
