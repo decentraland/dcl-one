@@ -4,8 +4,6 @@ use std::{cell::RefCell, rc::Rc};
 #[cfg(test)]
 mod cancel_tests;
 mod fetch_response_body_resource;
-#[cfg(test)]
-mod storage_route_tests;
 
 use bevy::{asset::AsyncReadExt, prelude::debug};
 use deno_core::{
@@ -21,8 +19,8 @@ use dcl_js::fetch_transport as transport;
 use fetch_response_body_resource::FetchResponseBodyResource;
 pub(crate) use transport::{allow_private_network, outstanding_calls};
 use transport::{
-    build_scene_client, count_finished, count_refused, count_started, host_ip_literal, permitted,
-    public_only_redirect, read_body, route_request, scene_client_builder, scene_request,
+    build_scene_client, count_finished, count_started, host_ip_literal, is_storage_url, permitted,
+    public_only_redirect, read_body, scene_client_builder, scene_request,
 };
 
 use dcl_types::{interface::crdt_context::CrdtContext, SceneResourceCounters};
@@ -57,11 +55,8 @@ struct FetchRequestResource {
     request: reqwest::RequestBuilder,
     request_body: Option<ResourceToBodyAdapter>,
     body_bytes: Option<Vec<u8>>,
-    /// Where the request goes, after the storage route.
     url: String,
-    /// What the scene asked for, reported back as the response URL.
-    requested_url: String,
-    /// It counts as a storage request (`common::storage_route::route_scene_request`).
+    /// URL host is the world-storage service (`storage.decentraland.*`).
     is_storage: bool,
     range_request: bool,
 }
@@ -89,11 +84,7 @@ pub fn op_fetch(
     debug!("op_fetch");
     // TODO scene permissions
 
-    // the engine signs the same final URL (restricted_actions `validate_signed_fetch`), and
-    // everything below (permission, address checks, the request) reads only this one
-    let requested_url = url;
-    let routed = route_request(state, &requested_url);
-    let is_storage = routed.as_ref().map_or(true, |routed| routed.is_storage);
+    let is_storage = is_storage_url(&url);
     count_started(state.borrow_mut::<SceneResourceCounters>(), is_storage);
 
     // Deno transfers ownership of a streaming upload to op_fetch. Take its RID
@@ -107,19 +98,12 @@ pub fn op_fetch(
         }
         (true, None, None) => return Err(type_error("missing fetch body").into()),
     };
-    let url = match routed {
-        Ok(routed) => routed.url,
-        Err(refused) => {
-            count_refused(state.borrow_mut::<SceneResourceCounters>());
-            return Err(type_error(refused).into());
-        }
-    };
-    let is_server = state.borrow::<CrdtContext>().is_server;
 
     // On the authoritative server redirects are never auto-followed, so a 3xx onto a private
     // host can't bypass the per-request SSRF check or leak signed headers. The desktop/web
     // client still follows them, but under the public-only redirect policy (see
     // `build_scene_client` / `public_only_redirect`).
+    let is_server = state.borrow::<CrdtContext>().is_server;
     let allow_private = allow_private_network(state);
     let client = if let Some(rid) = client_rid {
         let r = state.resource_table.get::<ClientResource>(rid)?;
@@ -151,7 +135,6 @@ pub fn op_fetch(
         request_body,
         request,
         url,
-        requested_url,
         is_storage,
         range_request,
     });
@@ -247,7 +230,6 @@ async fn send_request(
         body_bytes,
         request_body,
         url,
-        requested_url,
         range_request,
         ..
     } = resource;
@@ -299,7 +281,7 @@ async fn send_request(
         status: status.as_u16(),
         status_text: status.canonical_reason().unwrap_or("").to_string(),
         headers,
-        url: requested_url,
+        url,
         response_rid,
         content_length,
         body_decoded: false,
@@ -443,10 +425,7 @@ pub fn op_signed_fetch_headers(
     #[string] method: Option<String>,
     #[string] body: Option<String>,
 ) -> impl Future<Output = Result<Vec<(String, String)>, OpError>> {
-    // the engine routes and refuses the same way; this counts the refusal
-    let rx = dcl_js::request_policy::route_signed_fetch(&state, &uri)
-        .map_err(crate::js::errors::generic_error)
-        .and_then(|_| dcl_js::fetch::start_signed_fetch_headers(state, uri, method, body));
+    let rx = dcl_js::fetch::start_signed_fetch_headers(state, uri, method, body);
     async move { Ok(dcl_js::fetch::finish_signed_fetch_headers(rx?).await?) }
 }
 

@@ -179,7 +179,6 @@ fn parse_args() -> Args {
     // latch the process-global server-role flags before the app is built
     if args.server_mode {
         common::structs::set_server_mode();
-        check_storage_route();
     }
     if args.orchestrated {
         common::structs::set_multi_tenant();
@@ -211,24 +210,6 @@ fn parse_args() -> Args {
         }
     }
     args
-}
-
-/// A server reroutes its scenes' requests to the hardcoded storage hosts to its storage service,
-/// which must therefore be an origin unless it is one of those hosts.
-fn check_storage_route() {
-    let storage = common::base_domain::service(common::base_domain::Service::Storage);
-    if let Some(why) = common::storage_route::refuses_to_start(&storage) {
-        usage_error(format!("--storage: {why}"));
-    }
-    let hosts = "storage.decentraland.{org,zone}";
-    match common::storage_route::parse(&storage) {
-        Ok(None) => {}
-        Ok(Some(origin)) => println!(
-            "[headless] storage: requests to {hosts} go to {}",
-            origin.as_str().trim_end_matches('/')
-        ),
-        Err(why) => println!("[headless] storage: requests to {hosts} are refused: {why}"),
-    }
 }
 
 /// harness support: a seeded wallet gives a deterministic address, so livekit tokens

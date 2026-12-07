@@ -397,20 +397,6 @@ impl Harness {
         self
     }
 
-    /// The scene runs on a server whose storage service is `storage`.
-    fn on_server_with_storage(self, storage: &str) -> Self {
-        {
-            let state = self.runtime.op_state();
-            let mut state = state.borrow_mut();
-            let context = state.borrow_mut::<CrdtContext>();
-            context.is_server = true;
-            context.storage_route = Some(common::storage_route::StorageRoute {
-                service: Some(storage.to_owned()),
-            });
-        }
-        self
-    }
-
     fn start(&mut self, body: &str) {
         let script = format!(
             "globalThis.__result = 'pending'; (async () => {{ {body} }})().then((x) => {{ __result = String(x); }}, (e) => {{ __result = 'threw ' + String(e); }});"
@@ -632,48 +618,6 @@ fn a_denied_permission_never_reaches_the_server() {
     ));
     assert_eq!(outcome, "1005");
     assert_eq!(server.handshakes().len(), 1);
-}
-
-#[test]
-fn a_server_that_reroutes_storage_refuses_websockets_to_the_hardcoded_hosts() {
-    let server = WsServer::start();
-    // a preview scene, so the loopback server is reachable over ws
-    let harness = |storage: &str, calls: &Rc<Cell<usize>>| {
-        Harness::new(Scene::Preview)
-            .on_server_with_storage(storage)
-            .with_net(WsNet {
-                resolver: Rc::new(ScriptedResolver {
-                    answers: vec![vec![server.addr]],
-                    calls: calls.clone(),
-                }),
-                ..WsNet::default()
-            })
-    };
-    let connect = "const r = await connect('ws://storage.decentraland.org/echo'); if (r.ok) await close(r.ws); return r.ok ? 'open' : r.error;";
-
-    let calls = Rc::new(Cell::new(0));
-    let mut rerouting = harness("https://storage.example", &calls);
-    let outcome = rerouting.run(connect);
-    assert!(outcome.contains("storage request refused"), "{outcome}");
-    let outcome = rerouting
-        .run("const r = await connect('wss://storage.decentraland.zone/x'); return r.error;");
-    assert!(outcome.contains("storage request refused"), "{outcome}");
-    assert!(rerouting.prompts.is_empty());
-    assert_eq!(calls.get(), 0);
-    assert_eq!(rerouting.counters().ws_refused, 2);
-    assert_eq!(server.connections(), 0);
-
-    // the same socket on a server whose storage service is a hardcoded host
-    let calls = Rc::new(Cell::new(0));
-    let mut unchanged = harness("https://storage.decentraland.org", &calls);
-    assert_eq!(unchanged.run(connect), "open");
-    assert_eq!(
-        unchanged.prompts,
-        vec![Some("ws://storage.decentraland.org:80".to_owned())]
-    );
-    assert_eq!(calls.get(), 1);
-    assert_eq!(server.handshakes().len(), 1);
-    assert!(server.handshakes()[0].contains("\r\nHost: storage.decentraland.org\r\n"));
 }
 
 // ---- limits and lifecycle ----

@@ -95,69 +95,17 @@ pub fn outstanding_calls(state: &impl State) -> u64 {
         .map_or(0, |budget| budget.outstanding())
 }
 
-/// A scene's request after the storage route (`common::storage_route`).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RoutedRequest {
-    /// The URL that is sent: the requested one, or where the route rewrote it to.
-    pub url: String,
-    /// The route rewrote it.
-    pub rewritten: bool,
-    /// It counts as a storage request.
-    pub is_storage: bool,
-}
-
-/// The storage service and whether the scene's requests are routed, as the engine decided
-/// (`CrdtContext::storage_route`).
-pub(crate) fn storage_route_inputs(state: &impl State) -> (Option<String>, bool) {
-    match state
-        .try_borrow::<CrdtContext>()
-        .and_then(|context| context.storage_route.as_ref())
-    {
-        Some(route) => (route.service.clone(), true),
-        None => (None, false),
-    }
-}
-
-/// Where a scene's request to `url` goes, as the engine signs it: on a native server whose
-/// storage service is another origin, a request to a hardcoded storage host goes there with the
-/// same path and query, or is refused with the error the scene receives.
-pub fn route_request(state: &impl State, url: &str) -> Result<RoutedRequest, String> {
-    let (storage, server) = storage_route_inputs(state);
-    let Ok(parsed) = url::Url::parse(url) else {
-        return Ok(RoutedRequest {
-            url: url.to_owned(),
-            rewritten: false,
-            is_storage: false,
-        });
-    };
-    let routed = common::storage_route::route_scene_request(storage.as_deref(), server, &parsed)
-        .map_err(|why| format!("storage request refused: {why}"))?;
-    Ok(RoutedRequest {
-        rewritten: routed.rewritten.is_some(),
-        url: routed
-            .rewritten
-            .map_or_else(|| url.to_owned(), String::from),
-        is_storage: routed.storage,
-    })
-}
-
-/// Routes a signed fetch's URL as the engine signs it. One the route refuses counts as a refused
-/// fetch does in the scene's client.
-pub fn route_signed_fetch(state: &RefCell<impl State>, url: &str) -> Result<RoutedRequest, String> {
-    let routed = route_request(&*state.borrow(), url);
-    if routed.is_err() {
-        let mut state = state.borrow_mut();
-        let counters = state.borrow_mut::<SceneResourceCounters>();
-        count_started(counters, true);
-        count_refused(counters);
-    }
-    routed
-}
-
-/// Counts a request the route refused, after [`count_started`] counted it as a storage request.
-pub fn count_refused(counters: &mut SceneResourceCounters) {
-    counters.fetch_failed += 1;
-    counters.storage_failed += 1;
+/// URL host is the world-storage service (`storage.decentraland.*`).
+pub fn is_storage_url(url: &str) -> bool {
+    url::Url::parse(url)
+        .ok()
+        .and_then(|u| {
+            u.host_str().map(|h| {
+                h.strip_prefix("storage.decentraland.")
+                    .is_some_and(|tld| !tld.contains('.'))
+            })
+        })
+        .unwrap_or(false)
 }
 
 pub fn count_started(counters: &mut SceneResourceCounters, is_storage: bool) {
@@ -265,26 +213,16 @@ pub fn allow_private_network(state: &impl State) -> bool {
 /// resolving it, then handed to `network` in one of the scene's slots and within the server's
 /// deadline. The scene's state is held weakly: the client lives in it.
 pub fn client<S: State + 'static>(state: Weak<RefCell<S>>, network: HttpClient) -> HttpClient {
-    HttpClient::new(move |mut request: HttpRequest| {
+    HttpClient::new(move |request: HttpRequest| {
         let state = state.clone();
         let network = network.clone();
         async move {
             let state = state.upgrade().ok_or("the scene has ended")?;
-            let routed = route_request(&*state.borrow(), &request.url);
-            let is_storage = routed.as_ref().map_or(true, |routed| routed.is_storage);
+            let is_storage = is_storage_url(&request.url);
             count_started(
                 state.borrow_mut().borrow_mut::<SceneResourceCounters>(),
                 is_storage,
             );
-            let routed = match routed {
-                Ok(routed) => routed,
-                Err(refused) => {
-                    count_refused(state.borrow_mut().borrow_mut::<SceneResourceCounters>());
-                    return Err(refused);
-                }
-            };
-            // the permission, the address check and the request see only the final URL
-            let requested_url = std::mem::replace(&mut request.url, routed.url);
             let started = Instant::now();
             let url = request.url.clone();
             let result = permitted(&state, url, move |_, allow_private| async move {
@@ -303,21 +241,10 @@ pub fn client<S: State + 'static>(state: Weak<RefCell<S>>, network: HttpClient) 
                 is_storage,
                 started,
             );
-            // the scene sees the URL it asked for
-            result
-                .map(|mut response| {
-                    if routed.rewritten {
-                        response.url = requested_url;
-                    }
-                    response
-                })
-                .map_err(|error| error.to_string())
+            result.map_err(|error| error.to_string())
         }
     })
 }
-
-#[cfg(all(test, not(target_arch = "wasm32")))]
-mod storage_route_tests;
 
 #[cfg(test)]
 mod tests {
