@@ -390,9 +390,11 @@ impl DecentralandArguments {
     /// an explicit realm (`--realm`, or a
     /// `--deep-link`'s, which is how a link reaches a launch) that `trusted` does not vouch for.
     /// The home realm is the player's own pin and is never asked about. Exempt, as local scene
-    /// development is there: `--preview` and `--editor`. Exempt because nobody could answer and
-    /// the realm comes from the same command line as the flag: `--autopilot`, test mode and a
-    /// launch without the react HUD (`--system-scene`). No link can set any of these
+    /// development is there: `--preview`, `--editor` and `--content-server`, whose override is
+    /// handed to the realm the engine boots on and would otherwise go to the home realm the world
+    /// is held on, and never reach the one the player continues to. Exempt because nobody could
+    /// answer and the realm comes from the same command line as the flag: `--autopilot`, test
+    /// mode and a launch without the react HUD (`--system-scene`). No link can set any of these
     /// (`platform::deeplink::parse_place_link`).
     pub fn realm_awaits_consent(&self, trusted: impl Fn(&str) -> bool) -> bool {
         let Some(realm) = self.launch.realm.as_deref() else {
@@ -401,6 +403,7 @@ impl DecentralandArguments {
         self.hud
             && !self.test_mode()
             && !self.launch.preview
+            && self.launch.content_server.is_none()
             && !self.client.editor
             && !self.client.autopilot
             && !trusted(realm)
@@ -1264,6 +1267,15 @@ mod tests {
             let arguments = hud_launch(&["--realm", "https://realm.example", flag]);
             assert!(!arguments.realm_awaits_consent(never), "{flag}");
         }
+        // the content server override goes to the realm the engine boots on: held, it would go
+        // to the home realm and never reach this one
+        let overridden = hud_launch(&[
+            "--realm",
+            "https://realm.example",
+            "--content-server",
+            "http://127.0.0.1:5000/content",
+        ]);
+        assert!(!overridden.realm_awaits_consent(never));
         // no react HUD (an explicit --system-scene): nothing could show the question
         let mut no_hud = hud_launch(&["--realm", "https://realm.example"]);
         no_hud.hud = false;
