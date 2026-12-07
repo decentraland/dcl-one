@@ -343,7 +343,7 @@ export function resyncMove(actual: Vector3, sent: HorizontalVelocity): Horizonta
 
 // The takeover's step (horizontalResync): the move goes on from what the avatar moved at, `actual`, less the slide the
 // last published reply sent (resyncMove, recordSentSlide), its axes from that move, and with no pushes. Returns a copy of
-// the move the model goes on from.
+// the move the model goes on from, for the tests; the scene does not read it.
 export function horizontalResyncMove(actual: Vector3): { vx: number, vz: number } {
   const move = resyncMove(actual, sentSlide);
   state.vx = move.x; state.vz = move.z;

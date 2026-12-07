@@ -3,20 +3,14 @@ import { test } from 'node:test'
 import { AnimationParameters, ENGINE_JOG_SPEED, ENGINE_RUN_SPEED, engineMoveGait, ModelState, PlayedClip } from '../src/animation-parameters'
 import { Animator } from '../src/animator'
 import { CHARACTER_ANIMATOR } from '../src/character-animator'
-import { GlideProp } from '../src/glide-prop'
 import { GaitKey, initParameters, jogSpeed, keyGait, sprintSpeed, walkSpeed } from '../src/parameters'
-import { noSlope } from '../src/slope'
 import { PBInputModifier_StandardInput } from '@dcl/sdk/ecs'
 import { replyVelocity } from '../src/horizontal'
 import { EXTERNAL_ENV_DRAG, EXTERNAL_GROUND_FRICTION } from '../src/constants'
+import { model } from './player'
 
 const DT = 1 / 60
 const name = (src: string | undefined) => src?.replace(/^.*\//, '').replace(/\.glb$/, '')
-
-const model = (o: Partial<ModelState> = {}): ModelState => ({
-  gait: 'idle', horizontalSpeed: 0, verticalSpeed: 0, grounded: true, jumpCount: 0, isDoubleJump: false,
-  jumpStartHeight: undefined, glideProp: GlideProp.CLOSED, stunned: false, slope: noSlope(), ...o,
-})
 
 // Holds a gait at a ground speed for 2 s, as the scene updates the parameters and the base layer, then jumps. Returns
 // the locomotion clip before the jump and the clip the jump takes off on.

@@ -12,6 +12,15 @@ const NEVER = initialVState().airLaunchT
 
 export const rad = (deg: number) => deg * Math.PI / 180
 
+// Whether `a` and `b` are equal but for rounding.
+export const near = (a: number, b: number) => Math.abs(a - b) < 1e-9
+
+// The model standing on the ground, unless `o` says otherwise, as the scene hands it to the animation parameters.
+export const model = (o: Partial<ModelState> = {}): ModelState => ({
+  gait: 'idle', horizontalSpeed: 0, verticalSpeed: 0, grounded: true, jumpCount: 0, isDoubleJump: false,
+  jumpStartHeight: undefined, glideProp: GlideProp.CLOSED, stunned: false, slope: noSlope(), ...o,
+})
+
 // The unit normal of a face `deg` degrees from the horizontal, facing up and +x.
 export const face = (deg: number) => Vector3.create(Math.sin(rad(deg)), Math.cos(rad(deg)), 0)
 
@@ -22,18 +31,25 @@ export function nextSlopeFacingX(s: Slope, angle: number, speed: number, normal?
   nextSlope(s, angle, speed, normal ?? face(angle), asked)
 }
 
+// The engine's collide-and-slide of a move `d` from `p` against the plane face of unit normal `n` through the origin
+// and the floor at y 0, where they meet: `d` slides off each plane in turn, over at most 4 passes, until it enters
+// neither.
+export function slideOffFaceAndFloor(p: Vector3, d: Vector3.MutableVector3, n: Vector3) {
+  const up = Vector3.create(0, 1, 0)
+  for (let k = 0; k < 4; k++) {
+    for (const [m, g] of [[n, Vector3.dot(p, n)], [up, p.y]] as const) {
+      const into = g + Vector3.dot(d, m)
+      if (into < 0) Vector3.subtractToRef(d, Vector3.scale(m, into), d)
+    }
+  }
+}
+
 // The slope as the scene finds it after ticks on a face of `angle` degrees that faces +x: sliding, or stuck.
 export function on(angle: number, stuck = false): Slope {
   const s = noSlope()
   nextSlopeFacingX(s, angle, 5)
   nextSlopeFacingX(s, angle, stuck ? 0 : 5)
   return s
-}
-
-// The model's height as the scene sets it before the vertical model (src/vertical.ts, applyJumpAndGravity): on the
-// ground or on a steep face, unless it rises, the model stands where the avatar stands, at `y`.
-export function standOnGround(s: VState, onGround: boolean, slope: Slope, y: number) {
-  if ((onGround || slope.angle > 0) && s.vy <= 0) s.y = y
 }
 
 export class Player {

@@ -462,6 +462,11 @@ export function vadvance(
   }
 }
 
+// On the ground, or on a steep face, the model stands where the avatar stands, at `y`, unless it rises.
+export function standOnGround(s: VState, onGround: boolean, slope: Slope, y: number) {
+  if ((onGround || slope.angle > 0) && s.vy <= 0) s.y = y;
+}
+
 function applyJumpAndGravity(noGravity: boolean) {
   const pressed = inputSystem.isPressed(InputAction.IA_JUMP);
   const running = inputSystem.isPressed(InputAction.IA_MODIFIER) && (
@@ -480,8 +485,7 @@ function applyJumpAndGravity(noGravity: boolean) {
     setGrounded(false);
   }
   const onGround = grounded;
-  // on the ground, or on a steep face, the model stands where the avatar stands
-  if ((onGround || slope.angle > 0) && vstate.vy <= 0) vstate.y = playerPosition.y - Math.max(0, groundDistance);
+  standOnGround(vstate, onGround, slope, playerPosition.y - Math.max(0, groundDistance));
   slideResync(vstate, slope, prevActualVelocity.y);
   // in the air the stun's top is the avatar's highest point since the ground (above where the engine placed it), or its
   // height while gliding

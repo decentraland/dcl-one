@@ -9,7 +9,7 @@ import { composeHorizontalReply, horizontalResyncMove, recordSentSlide, replyVel
 import { capSpeed, velocity } from '../src/index'
 import { alongFace, intoFace, nextSlope, noSlope, Slope } from '../src/slope'
 import { expectSlide, GlideProp, initialVState, resyncVertical, slideResync, verticalTick, VState } from '../src/vertical'
-import { DT, face, nextSlopeFacingX, on, Player, rad } from './player'
+import { DT, face, near, nextSlopeFacingX, on, Player, rad } from './player'
 
 const G = -GRAVITY.y
 const R = 0.3 // the capsule's radius
@@ -27,7 +27,6 @@ function reaching(angle: number): Slope {
 }
 
 test('the capsule rests on a steep face where the ray from the centre finds that face or one as steep, or nothing out of its reach', () => {
-  const near = (a: number, b: number) => Math.abs(a - b) < 1e-9
   assert.ok(near(steepContactAngle(capsule(85), ray(85, under(85))), 85))
   assert.ok(near(steepContactAngle(capsule(60), ray(60, under(60))), 60))
   assert.ok(near(steepContactAngle(capsule(47), ray(47, under(47))), 47))
@@ -60,7 +59,6 @@ test('walkable ground, an overhang, a face out of reach and the edge of a step o
 })
 
 test('the capsule keeps the steep face it rested on near the foot of the face, where the ray finds the ground in front of it', () => {
-  const near = (a: number, b: number) => Math.abs(a - b) < 1e-9
   // 2 m over the floor at the foot of an 85 degree face, whose plane passes 3.4 m under the centre
   assert.equal(steepContactAngle(capsule(85), ray(0, 2.3)), 0, 'first touched there, it reads as the edge of a ledge')
   assert.ok(near(steepContactAngle(capsule(85), ray(0, 2.3), face(85)), 85), 'slid down to there')
@@ -73,7 +71,6 @@ test('the capsule keeps the steep face it rested on near the foot of the face, w
 })
 
 test('tick by tick, the steep face the capsule rested on high up carries it down to the foot of the face', () => {
-  const near = (a: number, b: number) => Math.abs(a - b) < 1e-9
   const last = Vector3.Zero()
   // high on an 85 degree face, where the ray finds the face under the centre; a cast's normal need not be unit
   const cast = { length: R + 0.01, normal: Vector3.scale(face(85), 2) }
@@ -126,7 +123,6 @@ test('the avatar is stuck on a steep face where a frame that asked it along the 
 
 test('a frame asks the avatar along a steep face at what collide-and-slide leaves of its velocity', () => {
   const n = face(60)
-  const near = (a: number, b: number) => Math.abs(a - b) < 1e-9
   const press = Vector3.create(STUCK_PRESS_SPEED * Math.cos(rad(60)), -STUCK_PRESS_SPEED * Math.sin(rad(60)), 0)
   assert.ok(near(alongFace(press, n), STUCK_PRESS_SPEED), 'the press down the face')
   // a jog into the face while a jump rises: the climb collide-and-slide turns it into
@@ -350,7 +346,6 @@ test('a jump off a steep face within the coyote time keeps a push of the same ti
   // standing on the ground; sliding down the face, last on the ground within the coyote time
   const ground = (push: number) => gain(true, { lastGroundedEnd: t }, noSlope(), push)
   const face = (push: number) => gain(false, { vy: -1, vg: -1, lastGroundedEnd: t - 0.05 }, on(60), push)
-  const near = (a: number, b: number) => Math.abs(a - b) < 1e-9
   // a hit down arrives at once on both
   for (const k of ['reply', 've'] as const) {
     assert.ok(near(face(-3)[k], -3) && near(ground(-3)[k], -3), `${k}: ${face(-3)[k]} off the face, ${ground(-3)[k]} off the ground`)

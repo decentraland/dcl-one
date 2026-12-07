@@ -8,8 +8,8 @@ import { capSpeed, prevActualVelocity, prevRequestedVelocity } from '../src/inde
 import { steepNormal } from '../src/ground'
 import { initParameters } from '../src/parameters'
 import { slope, updateSlope } from '../src/slope'
-import { expectSlide, initialVState, slideResync, verticalTick, VState } from '../src/vertical'
-import { face, rad, standOnGround } from './player'
+import { expectSlide, initialVState, slideResync, standOnGround, verticalTick, VState } from '../src/vertical'
+import { face, rad, slideOffFaceAndFloor } from './player'
 
 // The scene's slope for a tick on a face of `deg` degrees with the unit normal `n` (0: none), from the engine's report
 // of the last frame: the velocity it applied, `applied`, and the one the avatar moved at, `actual` (updateSlope).
@@ -96,17 +96,16 @@ test('a move down or along a steep face does not speed the slide up', () => {
 
 // The avatar on flat ground 0.5 m from the foot of a plane face `deg` degrees from the horizontal that rises toward -x,
 // moving into it at `u` m/s and pressing the jump on every tick, the key held or not, for `seconds` at `fps`, with the
-// collide-and-slide of slide() against the face and the ground. On the ground the reply cuts the move into the face
-// ahead (steepAhead) and the model's jump starts from the ground's height. Returns the highest a ground jump launched
-// from, the highest point reached in the first two seconds (the first jump and its air jump, at 10 fps too) and over the
-// whole run.
+// collide-and-slide of slideOffFaceAndFloor() (test/player.ts) against the face and the ground. On the ground the reply
+// cuts the move into the face ahead (steepAhead) and the model's jump starts from the ground's height. Returns the
+// highest a ground jump launched from, the highest point reached in the first two seconds (the first jump and its air
+// jump, at 10 fps too) and over the whole run.
 function jumpAtFace(deg: number, u: number, held: boolean, fps: number, seconds = 5) {
   initParameters(undefined, undefined)
   // off the face of the last run
   updateSlope(0)
   const dt = 1 / fps
   const n = face(deg)
-  const up = Vector3.create(0, 1, 0)
   const s = initialVState()
   const v = Vector3.create(0, 0, 0)
   const p = Vector3.create(0.5, 0, 0)
@@ -127,13 +126,8 @@ function jumpAtFace(deg: number, u: number, held: boolean, fps: number, seconds 
     const ahead = onGround ? { x: 1, z: 0, distance: Math.max(0, gap) / n.x } : null
     reply(s, v, -u, 0, ahead)
     const d = Vector3.scale(v, dt)
-    // the corner where the face meets the ground: slide off each plane in turn until neither is entered
-    for (let k = 0; k < 4; k++) {
-      for (const [m, g] of [[n, Vector3.dot(p, n)], [up, p.y]] as const) {
-        const into = g + Vector3.dot(d, m)
-        if (into < 0) Vector3.subtractToRef(d, Vector3.scale(m, into), d)
-      }
-    }
+    // the corner where the face meets the ground
+    slideOffFaceAndFloor(p, d, n)
     Vector3.addToRef(p, d, p)
     actual = Vector3.scale(d, 1 / dt)
     top = Math.max(top, p.y)
@@ -160,9 +154,10 @@ test('jumps into a steep face, pressed at every chance, do not climb it, at any 
 
 // The avatar falling into a groove between a face `a` degrees from the horizontal that rises toward -x and one `b`
 // degrees that rises toward +x, their foot along the z axis, with no move of its own, ticked `fps` times a second with
-// the collide-and-slide of jumpAtFace() against both faces. It rests on the steeper face within GROUNDED_HEIGHT of it.
-// `until(seconds, done, press, held)` runs ticks until `done` or `seconds` pass, the jump pressed on the first or not and
-// the key held or not, and tells whether `done` came.
+// a collide-and-slide against both faces like slideOffFaceAndFloor(), written out here since it differs: it takes the
+// faces a pass enters before the pass, and ends a move still into both on the line where they meet. It rests on the
+// steeper face within GROUNDED_HEIGHT of it. `until(seconds, done, press, held)` runs ticks until `done` or `seconds`
+// pass, the jump pressed on the first or not and the key held or not, and tells whether `done` came.
 function groove(a: number, b: number, fps: number) {
   initParameters(undefined, undefined)
   // off the face of the last run
@@ -254,7 +249,6 @@ function liveClimb(deg: number, start: number, seed: number, slow: number) {
   const random = () => (r = (Math.imul(r, 1664525) + 1013904223) >>> 0) / 2 ** 32
   const frame = () => (random() < slow ? 2 : 1) / 60
   const n = face(deg)
-  const up = Vector3.create(0, 1, 0)
   const s = initialVState()
   const v = Vector3.create(0, 0, 0)
   const p = Vector3.create(start, 0, 0)
@@ -281,12 +275,7 @@ function liveClimb(deg: number, start: number, seed: number, slow: number) {
     const ahead = onGround ? { x: 1, z: 0, distance: Math.max(0, gap) / n.x } : null
     reply(s, v, -u, 0, ahead)
     const d = Vector3.scale(v, dt)
-    for (let k = 0; k < 4; k++) {
-      for (const [m, g] of [[n, Vector3.dot(p, n)], [up, p.y]] as const) {
-        const into = g + Vector3.dot(d, m)
-        if (into < 0) Vector3.subtractToRef(d, Vector3.scale(m, into), d)
-      }
-    }
+    slideOffFaceAndFloor(p, d, n)
     Vector3.addToRef(p, d, p)
     actual = Vector3.scale(d, 1 / dt)
     if (Vector3.distance(p, sent) > 0.01) sent = Vector3.clone(p)

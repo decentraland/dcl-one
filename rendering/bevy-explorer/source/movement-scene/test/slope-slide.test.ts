@@ -12,7 +12,7 @@ import { GlideProp } from '../src/glide-prop'
 import { initParameters } from '../src/parameters'
 import { noSlope, Slope } from '../src/slope'
 import { animationVerticalSpeed, expectSlide, initialVState, slideResync, verticalTick } from '../src/vertical'
-import { nextSlopeFacingX, on, rad } from './player'
+import { model, nextSlopeFacingX, on, rad } from './player'
 
 const ANIM = 'assets/animations/'
 const DT = 1 / 60
@@ -349,10 +349,8 @@ const FALLS_WITHOUT_SLIDE: AnimatorController = (() => {
 })()
 
 test('with no steep face the fall states play, time and leave as fall states without the slide do', () => {
-  const model = (o: Partial<ModelState>): ModelState => ({
-    gait: 'jog', horizontalSpeed: 8, verticalSpeed: 0, grounded: true, jumpCount: 0, isDoubleJump: false,
-    jumpStartHeight: undefined, glideProp: GlideProp.CLOSED, stunned: false, slope: noSlope(), ...o,
-  })
+  // the model standing on the ground at a jog, unless `o` says otherwise
+  const jogging = (o: Partial<ModelState>): ModelState => model({ gait: 'jog', horizontalSpeed: 8, ...o })
   // a gait on the ground, a jump or a walk off a ledge, a fall that turns into a long fall or not while the keys change
   // the gait, and a landing that stuns or not
   const runs: ModelState[][] = []
@@ -360,20 +358,20 @@ test('with no steep face the fall states play, time and leave as fall states wit
     for (const jump of [false, true]) {
       for (const [fallTicks, stuns] of [[25, false], [90, false], [90, true]] as const) {
         const run: ModelState[] = []
-        for (let i = 0; i < 30; i++) run.push(model({ gait, horizontalSpeed }))
+        for (let i = 0; i < 30; i++) run.push(jogging({ gait, horizontalSpeed }))
         if (jump) {
           for (let i = 0; i < 30; i++) {
-            run.push(model({ gait, horizontalSpeed, grounded: false, verticalSpeed: 5 - 10 * i * DT, jumpCount: 1, jumpStartHeight: 0 }))
+            run.push(jogging({ gait, horizontalSpeed, grounded: false, verticalSpeed: 5 - 10 * i * DT, jumpCount: 1, jumpStartHeight: 0 }))
           }
         }
         for (let i = 0; i < fallTicks; i++) {
           const idle = i > fallTicks / 2
-          run.push(model({
+          run.push(jogging({
             gait: idle ? 'idle' : gait, horizontalSpeed: idle ? 0 : horizontalSpeed, grounded: false,
             verticalSpeed: -10 * i * DT, jumpCount: jump ? 1 : 0,
           }))
         }
-        for (let i = 0; i < 90; i++) run.push(model({ gait: 'idle', horizontalSpeed: 0, stunned: stuns && i < 60 }))
+        for (let i = 0; i < 90; i++) run.push(jogging({ gait: 'idle', horizontalSpeed: 0, stunned: stuns && i < 60 }))
         runs.push(run)
       }
     }
