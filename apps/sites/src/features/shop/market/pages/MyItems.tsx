@@ -324,8 +324,8 @@ export function MyItemsView({
             category={CATEGORY_OF_SECTION[shown] ?? ""}
             subCategory={subCategory}
             onCategory={(key) => {
-              // The shown section pressed again: all of it, without its sub-category.
-              if (key === "all") return pickSub(null);
+              // My Items has no every-section view: the shown section pressed again (with no sub-category) stays.
+              if (key === "all") return;
               const next = SECTION_OF_CATEGORY[key];
               if (!next || next === shown) return;
               // Wearables and Emotes open their sub-categories in place: the mobile drawer stays open to choose one.

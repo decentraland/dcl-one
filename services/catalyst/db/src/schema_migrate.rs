@@ -1094,6 +1094,14 @@ pub enum MigrateError {
         "0016_report_upload_capabilities requires the canonical CREATE for explore.place_reports. Nothing was applied."
     )]
     ReportPrerequisite,
+    #[error(
+        "trigger {trigger} on {table}: its lock was not granted in {attempts} attempts (a write or a vacuum held {table} each time; the log names the sessions). Nothing was applied; the next run tries again."
+    )]
+    TriggerLock {
+        trigger: String,
+        table: String,
+        attempts: u32,
+    },
     #[error(transparent)]
     Sqlx(#[from] sqlx::Error),
 }
@@ -1117,6 +1125,10 @@ pub struct Migrated {
     /// reports each as missing; once it is dropped (`DROP INDEX
     /// CONCURRENTLY`), the next run creates it.
     pub invalid_kept: Vec<Object>,
+    /// When the first trigger created on a table that was there before the
+    /// run took its lock ([`create_trigger_bounded`]): the lock is held from
+    /// then until the commit, and the run logs that span.
+    pub trigger_lock_since: Option<std::time::Instant>,
 }
 
 impl Migrated {
@@ -1263,9 +1275,18 @@ async fn create_missing(
             done.invalid_kept.push(object.clone());
             return Ok(());
         }
-        sqlx::raw_sql(sqlx::AssertSqlSafe(sql.to_owned()))
-            .execute(conn)
-            .await?;
+        match object {
+            Object::Trigger { name, table } if !made.contains(&Object::Relation(table.clone())) => {
+                create_trigger_bounded(conn, name, table, sql).await?;
+                done.trigger_lock_since
+                    .get_or_insert_with(std::time::Instant::now);
+            }
+            _ => {
+                sqlx::raw_sql(sqlx::AssertSqlSafe(sql.to_owned()))
+                    .execute(conn)
+                    .await?;
+            }
+        }
         made.insert(object.clone());
         done.created.push(object.clone());
     } else if let Some(replace) = view_replacement(sql) {
@@ -1275,6 +1296,112 @@ async fn create_missing(
         done.views.push(object.clone());
     }
     Ok(())
+}
+
+/// How long one attempt at a trigger on a table that was there before the
+/// run waits for the table's lock, how many attempts a run makes, and how
+/// long the writers go on between two attempts ([`create_trigger_bounded`]).
+const TRIGGER_LOCK_TIMEOUT: &str = if cfg!(test) { "300ms" } else { "5s" };
+const TRIGGER_LOCK_ATTEMPTS: u32 = 6;
+const TRIGGER_LOCK_PAUSE: std::time::Duration = if cfg!(test) {
+    std::time::Duration::from_millis(300)
+} else {
+    std::time::Duration::from_secs(5)
+};
+
+/// Creates trigger `name` on `table`, a table that was there before the run.
+/// CREATE TRIGGER takes SHARE ROW EXCLUSIVE: it waits for every write in
+/// flight on the table, every new write waits behind it, and once taken it is
+/// held until the run commits. Each attempt waits at most
+/// [`TRIGGER_LOCK_TIMEOUT`]; one that times out is rolled back to its
+/// savepoint, the sessions holding a lock on the table are logged, the
+/// writers go on for [`TRIGGER_LOCK_PAUSE`], and the next attempt starts.
+/// After [`TRIGGER_LOCK_ATTEMPTS`] the run fails and applies nothing; the
+/// next activation tries again. A write is thus held at most one attempt's
+/// wait, never the whole of a long writer (an anti-wraparound vacuum, a bulk
+/// load).
+async fn create_trigger_bounded(
+    conn: &mut sqlx::PgConnection,
+    name: &str,
+    table: &str,
+    sql: &str,
+) -> Result<(), MigrateError> {
+    for attempt in 1..=TRIGGER_LOCK_ATTEMPTS {
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+            "SAVEPOINT trigger_lock; SET LOCAL lock_timeout = '{TRIGGER_LOCK_TIMEOUT}'"
+        )))
+        .execute(&mut *conn)
+        .await?;
+        match sqlx::raw_sql(sqlx::AssertSqlSafe(sql.to_owned()))
+            .execute(&mut *conn)
+            .await
+        {
+            Ok(_) => {
+                sqlx::raw_sql("SET LOCAL lock_timeout TO DEFAULT; RELEASE SAVEPOINT trigger_lock")
+                    .execute(&mut *conn)
+                    .await?;
+                tracing::info!(trigger = %name, %table, attempt,
+                    "schema migrate: trigger created; its table's writes wait for this run's commit");
+                return Ok(());
+            }
+            Err(e) if is_lock_timeout(&e) => {
+                // Also undoes the SET LOCAL: the next statement waits as the run's default.
+                sqlx::raw_sql("ROLLBACK TO SAVEPOINT trigger_lock")
+                    .execute(&mut *conn)
+                    .await?;
+                report_table_lockers(conn, name, table, attempt).await;
+                if attempt < TRIGGER_LOCK_ATTEMPTS {
+                    tokio::time::sleep(TRIGGER_LOCK_PAUSE).await;
+                }
+            }
+            Err(e) => return Err(e.into()),
+        }
+    }
+    Err(MigrateError::TriggerLock {
+        trigger: name.to_owned(),
+        table: table.to_owned(),
+        attempts: TRIGGER_LOCK_ATTEMPTS,
+    })
+}
+
+/// SQLSTATE 55P03, `lock_not_available`: what `lock_timeout` raises.
+fn is_lock_timeout(e: &sqlx::Error) -> bool {
+    e.as_database_error()
+        .and_then(|d| d.code())
+        .is_some_and(|code| code == "55P03")
+}
+
+/// Logs the sessions holding a lock on `table` that a trigger's attempt
+/// timed out behind (every mode that conflicts with SHARE ROW EXCLUSIVE, so
+/// not the readers): pid, application, lock mode and transaction age.
+async fn report_table_lockers(
+    conn: &mut sqlx::PgConnection,
+    name: &str,
+    table: &str,
+    attempt: u32,
+) {
+    let holders: Result<Vec<(i32, String, String, String)>, _> = sqlx::query_as(
+        "SELECT a.pid, coalesce(nullif(a.application_name, ''), '-'), l.mode, \
+                coalesce((now() - a.xact_start)::text, '-') \
+         FROM pg_locks l JOIN pg_stat_activity a ON a.pid = l.pid \
+         WHERE l.locktype = 'relation' AND l.relation = to_regclass($1) AND l.granted \
+           AND l.mode NOT IN ('AccessShareLock', 'RowShareLock') AND l.pid <> pg_backend_pid() \
+         ORDER BY a.xact_start",
+    )
+    .bind(table)
+    .fetch_all(&mut *conn)
+    .await;
+    let holders = holders
+        .map(|rows| {
+            rows.into_iter()
+                .map(|(pid, application, mode, age)| format!("{pid} {application} {mode} {age}"))
+                .collect::<Vec<_>>()
+                .join("; ")
+        })
+        .unwrap_or_else(|e| format!("(not read: {e})"));
+    tracing::warn!(trigger = %name, %table, attempt, attempts = TRIGGER_LOCK_ATTEMPTS,
+        timeout = TRIGGER_LOCK_TIMEOUT, %holders,
+        "schema migrate: a trigger's lock wait timed out; retrying after the writers go on");
 }
 
 /// A `CREATE VIEW` as the `CREATE OR REPLACE VIEW` that brings an existing
@@ -1509,6 +1636,12 @@ async fn migrate_in_one(
     }
 
     tx.commit().await?;
+    if let Some(since) = done.trigger_lock_since {
+        tracing::info!(
+            held_ms = u64::try_from(since.elapsed().as_millis()).unwrap_or(u64::MAX),
+            "schema migrate: committed; writes to a table that took a trigger waited for the run at most this long"
+        );
+    }
     build_concurrently(pool, &deferred, &mut done)
         .await
         .map_err(|e| match e {
@@ -4249,6 +4382,108 @@ INSERT INTO {schema}.env_variables SELECT * FROM {schema}.world_storage;
                 .await
                 .unwrap();
         }
+        db.drop().await;
+    }
+
+    /// A trigger on a table that was there before the run waits for the
+    /// table's lock one bounded attempt at a time. A run whose every attempt
+    /// times out behind an open write fails and applies nothing: the new
+    /// table of the same layout is not there either. A run that starts behind
+    /// an open write holds a writer that comes after it for one attempt at
+    /// most, and creates the trigger and the table once the write commits.
+    #[tokio::test]
+    async fn a_trigger_on_a_table_in_use_waits_a_bounded_time_per_attempt() {
+        let objects = "CREATE TABLE cx.u (id int PRIMARY KEY);\n\
+            CREATE FUNCTION cx.queue() RETURNS trigger AS $$ BEGIN RETURN NULL; END; $$ LANGUAGE plpgsql;\n\
+            CREATE TRIGGER t_queue AFTER INSERT ON cx.t FOR EACH STATEMENT EXECUTE FUNCTION cx.queue()";
+        let Some((db, layout)) = concurrent_fixture("cx-trigger", objects).await else {
+            return;
+        };
+        let pool = db.pool.clone();
+        let applied = || async {
+            sqlx::query_as::<_, (bool, bool)>(
+                "SELECT EXISTS (SELECT 1 FROM pg_trigger WHERE tgname = 't_queue'), \
+                        to_regclass('cx.u') IS NOT NULL",
+            )
+            .fetch_one(&pool)
+            .await
+            .unwrap()
+        };
+
+        // The writer stays open until the test ends it: the pool's 30 s
+        // idle_in_transaction_session_timeout would otherwise end it (and
+        // release its lock) whenever a loaded host makes the run slower.
+        let mut writer = pool.begin().await.unwrap();
+        sqlx::raw_sql(
+            "SET LOCAL idle_in_transaction_session_timeout = 0; \
+             INSERT INTO cx.t VALUES (1001, 1001)",
+        )
+        .execute(&mut *writer)
+        .await
+        .unwrap();
+        // An unbounded wait never returns while the writer is open.
+        let failed = tokio::time::timeout(
+            std::time::Duration::from_secs(120),
+            migrate_in_one(&pool, &layout, crate::MIGRATIONS_SQL, None, &[]),
+        )
+        .await
+        .expect("the run gives up after its attempts")
+        .unwrap_err();
+        assert!(
+            matches!(
+                failed,
+                MigrateError::TriggerLock {
+                    attempts: TRIGGER_LOCK_ATTEMPTS,
+                    ..
+                }
+            ),
+            "{failed}"
+        );
+        assert_eq!(applied().await, (false, false), "nothing was applied");
+
+        let migrating = tokio::spawn({
+            let (pool, layout) = (pool.clone(), layout.clone());
+            async move { migrate_in_one(&pool, &layout, crate::MIGRATIONS_SQL, None, &[]).await }
+        });
+        tokio::time::timeout(std::time::Duration::from_secs(120), async {
+            loop {
+                let waiting: bool = sqlx::query_scalar(
+                    "SELECT EXISTS (SELECT 1 FROM pg_stat_activity \
+                     WHERE wait_event_type = 'Lock' AND query LIKE 'CREATE TRIGGER t_queue%')",
+                )
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+                if waiting {
+                    return;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("the run waits for the table's lock");
+        let mut other = pool.acquire().await.unwrap();
+        let held = std::time::Instant::now();
+        sqlx::raw_sql("SET lock_timeout = '5s'; INSERT INTO cx.t VALUES (1002, 1002)")
+            .execute(&mut *other)
+            .await
+            .expect("a writer behind the run gets its lock");
+        assert!(
+            held.elapsed() < std::time::Duration::from_secs(1),
+            "a writer was held {:?}, more than one attempt",
+            held.elapsed()
+        );
+        drop(other);
+        writer.commit().await.unwrap();
+        let done = migrating.await.unwrap().unwrap();
+        assert!(
+            done.created
+                .iter()
+                .any(|o| matches!(o, Object::Trigger { name, .. } if name == "t_queue")),
+            "{done:?}"
+        );
+        assert!(done.trigger_lock_since.is_some());
+        assert_eq!(applied().await, (true, true));
         db.drop().await;
     }
 
