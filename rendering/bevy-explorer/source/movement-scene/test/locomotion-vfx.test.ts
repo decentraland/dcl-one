@@ -211,8 +211,8 @@ class Recorder implements Emitter {
 
 // A wind that records the glide of each tick.
 class WindRecorder implements Wind {
-  updates: [number, boolean, number][] = []
-  update(now: number, gliding: boolean, horizontalSpeed: number) { this.updates.push([now, gliding, horizontalSpeed]) }
+  updates: [boolean, number][] = []
+  update(gliding: boolean, horizontalSpeed: number) { this.updates.push([gliding, horizontalSpeed]) }
 }
 
 test('dust puffs at most once a DUST_INTERVAL for jumps and for landings apart; the ring every air jump', () => {
@@ -335,9 +335,19 @@ function counts(particles: PBParticleSystem): [number, number] {
 // m: the width of a lump, half opaque, at its full size, of a particle `size` m across (tools/textures.ts)
 const seenAcross = (size: number) => size * LUMP_WIDTH
 
-// The frame of the dust's sheet a particle shows `t` into its life (0 to 1).
+// The frame of the dust's sheet a particle shows `t` into its life (0 to 1), as the engine picks it: from its age,
+// wrapping past the last frame (crates/particle_system, sprite_sheet.wgsl).
 const frameAt = (particles: PBParticleSystem, t: number) =>
-  Math.min(Math.floor(t * particles.lifetime! * particles.spriteSheet!.framesPerSecond!), DUST_FRAMES - 1)
+  Math.floor(t * particles.lifetime! * particles.spriteSheet!.framesPerSecond!) % DUST_FRAMES
+
+// The frame a lump is last drawn in at `fps` frames a second, its frames drawn `phase` (0 to 1) of a frame after its
+// birth: the engine draws a particle while its age is under its lifetime.
+function lastFrameDrawn(particles: PBParticleSystem, fps: number, phase: number): number {
+  const lifetime = particles.lifetime!
+  let age = phase / fps
+  while (age + 1 / fps < lifetime) age += 1 / fps
+  return frameAt(particles, age / lifetime)
+}
 
 test('a puff of dust: 2 to 5 lumps of 0.12 to 0.26 m that rise 0.3 to 0.7 m and drift back about 1.5 to 2 m/s', () => {
   const { particles, rotation } = DUST
@@ -374,8 +384,21 @@ test("every lump plays the dust's sheet once over its life: grown at once, held,
   assert.equal(DUST_FRAMES, LUMP_SIZE.length)
   assert.ok(LUMP_SIZE[0] >= 0.8, 'a lump from its first frame')
   assert.equal(Math.max(...LUMP_SIZE), 1)
-  assert.ok(LUMP_SIZE[DUST_FRAMES - 1] <= 0.5, 'going at its end')
-  assert.ok(LUMP_OPACITY.slice(0, DUST_FRAMES - 2).every((a) => a === 1), 'opaque until its last frames')
+  assert.ok(LUMP_OPACITY.slice(0, DUST_FRAMES / 2).every((a) => a === 1), 'opaque through the first half of its life')
+  for (let f = 1; f < DUST_FRAMES; f++) assert.ok(LUMP_OPACITY[f] <= LUMP_OPACITY[f - 1], `no brighter at frame ${f}`)
+})
+
+test('a lump melts away by its end at any frame rate from 20 fps: the last frame drawn shows it small and faint', () => {
+  for (const { particles } of [DUST, RING, FOOT_DUST, RUN_DUST]) {
+    for (const fps of [20, 24, 30, 40, 60, 144]) {
+      for (let phase = 0; phase < 1; phase += 0.05) {
+        const last = lastFrameDrawn(particles, fps, phase)
+        assert.ok(last >= DUST_FRAMES - 2, `at ${fps} fps the last frame drawn is ${last}, not a wrapped first frame`)
+        assert.ok(LUMP_SIZE[last] <= 0.3 && LUMP_OPACITY[last] <= 0.2,
+          `at ${fps} fps, phase ${phase.toFixed(2)}: last drawn at frame ${last}, ${LUMP_SIZE[last]} its size, ${LUMP_OPACITY[last]} opaque`)
+      }
+    }
+  }
 })
 
 test("the dust is white, turning light blue as it goes, and opaque: the sheet's lumps carry the shading and the fade", () => {
@@ -391,8 +414,7 @@ test("an air jump's ring: 20 white lumps of 0.29 m thrown out level for 0.2 s, 1
   const { start: size, end: largest } = particles.initialSize!
   assert.equal(largest, size, 'all of one size')
   assert.ok(Math.abs(seenAcross(size) - 0.29) < 0.01, `lumps of ${seenAcross(size)} m`)
-  const { start, end } = particles.colorOverTime!
-  assert.deepEqual([start, end], [Color4.White(), Color4.White()], 'white to the end')
+  assert.equal(particles.colorOverTime, undefined, 'white to the end: the engine keeps a particle white without one')
   const { start: speed, end: fastest } = particles.initialVelocitySpeed!
   assert.equal(fastest, speed, 'all at one speed')
   const lifetime = particles.lifetime!
@@ -401,11 +423,13 @@ test("an air jump's ring: 20 white lumps of 0.29 m thrown out level for 0.2 s, 1
   const { angle, radius } = particles.shape.cone
   assert.equal(angle, 90, 'its rim particles leave level')
   const across = (t: number) => 2 * (radius! + speed * t)
-  // three quarters into their life the lumps are last seen well
-  const late = frameAt(particles, 0.75)
-  assert.ok(LUMP_SIZE[late] >= 0.7 && LUMP_OPACITY[late] >= 0.9, `frame ${late}`)
-  // 2.45 to 2.55 m/s
-  assert.ok(Math.abs(across(0.75 * lifetime) - 1.15) <= 0.015, `${across(0.75 * lifetime)} m across`)
+  // the lumps are last seen well (most of their size, near opaque) at the end of this frame
+  let seen = 0
+  while (LUMP_SIZE[seen + 1] >= 0.7 && LUMP_OPACITY[seen + 1] >= 0.9) seen++
+  const late = (seen + 1) / DUST_FRAMES
+  assert.ok(late >= 0.5, `seen well for ${late} of their life`)
+  // 2.95 to 3.05 m/s
+  assert.ok(Math.abs(across(late * lifetime) - 1.15) <= 0.015, `${across(late * lifetime)} m across`)
 })
 
 test('the emitters ride on the player: children of its entity at its feet, and a burst plays them where they are', () => {
@@ -550,7 +574,7 @@ test("the effects hand each tick's glide to the glider wind", () => {
   const vfx = new LocomotionVfx(new Recorder(), new Recorder(), new Recorder(), wind)
   vfx.update(1, NONE, undefined, GROUND)
   vfx.update(1.1, NONE, undefined, { gliding: true, horizontalSpeed: 6 })
-  assert.deepEqual(wind.updates, [[1, false, 0], [1.1, true, 6]])
+  assert.deepEqual(wind.updates, [[false, 0], [true, 6]])
 })
 
 // The pose the engine writes back to a foot's attached entity: its position from the player's, not turned into the
@@ -718,28 +742,35 @@ test("the glider's wind blows three streaks a second, the first as it starts, an
   assert.ok(maxParticles! >= Math.ceil(rate! * lifetime!) + 1, 'room for every streak of its life and the first')
 })
 
+test("each streak of the glider's wind fades from its start to clear at its end", () => {
+  const { start, end } = WIND_PARTICLES.colorOverTime!
+  assert.ok(start!.a >= 0.9, `${start!.a} opaque at its start`)
+  assert.equal(end!.a, 0, 'clear at its end')
+  assert.deepEqual([start!.r, start!.g, start!.b, end!.r, end!.g, end!.b], [1, 1, 1, 1, 1, 1], 'white: the texture is the streak')
+})
+
 test("the glider's wind plays while the avatar glides, blows only faster than 1 m/s across the ground, and stops at once when the glider closes", () => {
   const wind = new GliderWind()
   wind.init()
   const states = () => wind.emitters.map((e) => [isPlaying(e), emitting(e)])
-  wind.update(1, false, 8)
+  wind.update(false, 8)
   assert.deepEqual(states(), [[false, false], [false, false]], 'not gliding')
-  wind.update(1.1, true, 1)
+  wind.update(true, 1)
   assert.deepEqual(states(), [[true, false], [true, false]], 'gliding, too slow for the wind')
-  wind.update(1.2, true, 6)
+  wind.update(true, 6)
   assert.deepEqual(states(), [[true, true], [true, true]], 'the wind blows')
-  wind.update(1.3, true, 0.5)
+  wind.update(true, 0.5)
   assert.deepEqual(states(), [[true, false], [true, false]], 'too slow: no more streaks, those blown live on')
-  wind.update(1.4, false, 6)
+  wind.update(false, 6)
   assert.deepEqual(states(), [[false, false], [false, false]], 'the glider closes: stopped, which clears the streaks')
 })
 
 test('a glide whose speed dips under 1 m/s on every other tick keeps its emitters playing: the first streak plays once', () => {
   const wind = new GliderWind()
   wind.init()
-  wind.update(1, true, 6)
+  wind.update(true, 6)
   for (let i = 1; i < 120; i++) {
-    wind.update(1 + i / 60, true, i % 2 === 0 ? 0.99 : 1.01)
+    wind.update(true, i % 2 === 0 ? 0.99 : 1.01)
     // a restart from stopped would play the first streak's burst again
     for (const entity of wind.emitters) assert.ok(isPlaying(entity), `stopped on tick ${i}`)
   }

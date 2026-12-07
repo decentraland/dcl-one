@@ -93,10 +93,12 @@ constants there.
   for the wind starts none but lets those started live on.
 
 The dust and the ring are lit lumps: each particle plays the frames of a sprite sheet,
-`assets/textures/dust.png`, over its life, in which the lump grows, holds and shrinks away, so it
-keeps its shape to its end. `tools/textures.ts` bakes the sheet: a lump lit from above with a
-lilac grey underside and a highlight. The particles' colour multiplies it. They stay where they
-were thrown (world space).
+`assets/textures/dust.png`, over its life, in which the lump grows, holds and melts away, so it
+keeps its shape to its end. The lump is all but gone in the last two frames, so it melts at frame
+rates too low to draw the last one. `tools/textures.ts` bakes the sheet: a lump lit from above with
+a lilac grey underside and a highlight, its clear texels in the lump's colour so its filtered edge
+has no dark fringe. The particles' colour multiplies it. They stay where they were thrown (world
+space).
 
 Each burst effect has a fixed pool of emitters, sized so that no event is dropped on ticks up to
 the longest each allows (`slotsFor`). The jump, landing and ring emitters are children of the

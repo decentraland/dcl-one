@@ -139,7 +139,7 @@ const UP_AND_BACK = Quaternion.fromEulerDegrees(-130, 0, 0);
 // s: a lump's life
 const LUMP_LIFE = 0.2;
 // The dust's and the ring's lump: a lit lump of dust over its life, a sprite sheet of DUST_FRAMES frames that
-// tools/textures.ts bakes. It grows, holds and shrinks away within its square, so a lump keeps its shape to its end,
+// tools/textures.ts bakes. It grows, holds and melts away within its square, so a lump keeps its shape to its end,
 // which the SDK's linear colour and size over a particle's life cannot give it. The engine turns a camera-facing
 // particle to the camera alone, so the lumps take no rotation: they differ in size.
 export const DUST_SHEET = { src: 'assets/textures/dust.png', tilesX: 4, tilesY: 2 } as const;
@@ -148,8 +148,6 @@ const LUMP = {
   texture: { src: DUST_SHEET.src },
   spriteSheet: { tilesX: DUST_SHEET.tilesX, tilesY: DUST_SHEET.tilesY, framesPerSecond: DUST_FRAMES / LUMP_LIFE },
 };
-// the ring's: white throughout the particles' lifetime
-const RING_COLOUR = { start: Color4.White(), end: Color4.White() };
 // the dust's: white, turning light blue as it goes
 const DUST_COLOUR = { start: Color4.White(), end: Color4.create(0.75, 0.88, 1, 1) };
 
@@ -170,13 +168,14 @@ const DUST_PARTICLES: PBParticleSystem = {
   bursts: { values: [{ time: 0, count: 2 }, ...[1, 2, 3].map(() => ({ time: 0, count: 1, probability: 0.5 }))] },
 };
 
-// An air jump's ring: lumps of one size thrown out at one speed from a disc, the outer ones level, white to the end.
+// An air jump's ring: lumps of one size thrown out at one speed from a disc, the outer ones level, white to the end (no
+// colour over their life).
 const RING_PARTICLES: PBParticleSystem = {
   ...DUST_PARTICLES,
-  colorOverTime: RING_COLOUR,
+  colorOverTime: undefined,
   maxParticles: 20,
   initialSize: { start: 0.34, end: 0.34 },
-  initialVelocitySpeed: { start: 2.5, end: 2.5 },
+  initialVelocitySpeed: { start: 3, end: 3 },
   shape: { $case: 'cone', cone: { angle: 90, radius: 0.2 } },
   bursts: { values: [{ time: 0, count: 20 }] },
 };
@@ -271,7 +270,7 @@ function underFoot(bone: Place): Place {
 }
 
 export type Wind = {
-  update(now: number, gliding: boolean, horizontalSpeed: number): void;
+  update(gliding: boolean, horizontalSpeed: number): void;
 };
 
 // The glide on a tick: whether the avatar glides, and its speed across the ground in m/s.
@@ -291,7 +290,7 @@ export class LocomotionVfx {
     this.dust.tick(now);
     this.ring.tick(now);
     this.feet.tick(now);
-    this.wind.update(now, glide.gliding, glide.horizontalSpeed);
+    this.wind.update(glide.gliding, glide.horizontalSpeed);
     // every step the sounds hear puffs: their interval holds the steps apart
     if (step !== undefined) this.feet.burst(now, step.src === LOCOMOTION.run, step.foot);
     if (events.jump && now - this.lastJumpDust >= DUST_INTERVAL && this.dust.burst(now)) {
@@ -394,7 +393,7 @@ export class GliderWind implements Wind {
     }
   }
 
-  update(_now: number, gliding: boolean, horizontalSpeed: number) {
+  update(gliding: boolean, horizontalSpeed: number) {
     const blowing = gliding && horizontalSpeed > GLIDER_WIND_SPEED;
     if (gliding === this.gliding && blowing === this.blowing) return;
     this.gliding = gliding;

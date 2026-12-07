@@ -13,10 +13,11 @@ export const DUST_TILES = { x: 4, y: 2 } as const
 export const DUST_FRAMES = DUST_TILES.x * DUST_TILES.y
 export const LUMP_TILE = 128
 
-// Frame by frame: the lump's size in its tile, grown at once, held, then shrinking away; its opacity, held until the
-// last frames; and a little squash and lean, so it tumbles as it goes.
-export const LUMP_SIZE = [0.82, 0.97, 1, 1, 0.96, 0.86, 0.7, 0.5]
-export const LUMP_OPACITY = [1, 1, 1, 1, 1, 1, 0.92, 0.75]
+// Frame by frame: the lump's size in its tile, grown at once, held, then melting away; its opacity, held until it
+// melts; and a little squash and lean, so it tumbles as it goes. By its last two frames the lump is all but gone, so
+// that at a frame rate too low to draw the last frame the lump still melts instead of vanishing.
+export const LUMP_SIZE = [0.82, 0.97, 1, 1, 0.9, 0.62, 0.3, 0.1]
+export const LUMP_OPACITY = [1, 1, 1, 1, 1, 0.55, 0.15, 0]
 // the lump's width, half opaque, at its full size, over its tile's
 export const LUMP_WIDTH = 0.85
 const SQUASH = [1, 1.05, 0.97, 1.03, 0.98, 1.02, 0.97, 1]
@@ -109,8 +110,8 @@ function lumpColour(x: number, y: number, frame: number): V3 | undefined {
 }
 
 // A texel of a frame, (u, v) from 0 to 1 across its tile from its top left: the mean colour of 3 by 3 rays through it,
-// as opaque as the share of them that meet the lump.
-function lumpTexel(u: number, v: number, frame: number): [number, number, number, number] {
+// as opaque as the share of them that meet the lump; undefined where none does.
+function lumpTexel(u: number, v: number, frame: number): [number, number, number, number] | undefined {
   const sum: V3 = [0, 0, 0]
   let hits = 0
   const n = 3
@@ -122,19 +123,39 @@ function lumpTexel(u: number, v: number, frame: number): [number, number, number
       for (let c = 0; c < 3; c++) sum[c] += colour[c]
     }
   }
-  if (hits === 0) return [0, 0, 0, 0]
+  if (hits === 0) return undefined
   const channel = (c: number) => Math.round((255 * sum[c]) / hits)
   return [channel(0), channel(1), channel(2), Math.round((255 * LUMP_OPACITY[frame] * hits) / (n * n))]
 }
 
+// The engine filters a texture's texels before it blends them by their opacity, so a clear texel's colour bleeds into
+// its opaque neighbours': a black one would ring the lump with a dark fringe. Each frame's clear texels take the colour
+// of the nearest texel the lump covers, so the lump's edge blends towards its own colour.
 export function dust(): Image {
   const width = DUST_TILES.x * LUMP_TILE, height = DUST_TILES.y * LUMP_TILE
   const rgba = new Uint8Array(width * height * 4)
   for (let frame = 0; frame < DUST_FRAMES; frame++) {
     const left = (frame % DUST_TILES.x) * LUMP_TILE, top = Math.floor(frame / DUST_TILES.x) * LUMP_TILE
+    // the tile's texels by (x, y) in it, coloured or not; and the coloured ones, nearest the lump first
+    const coloured = new Uint8Array(LUMP_TILE * LUMP_TILE)
+    const queue: number[] = []
     for (let y = 0; y < LUMP_TILE; y++) {
       for (let x = 0; x < LUMP_TILE; x++) {
-        rgba.set(lumpTexel(x / LUMP_TILE, y / LUMP_TILE, frame), ((top + y) * width + left + x) * 4)
+        const texel = lumpTexel(x / LUMP_TILE, y / LUMP_TILE, frame)
+        if (texel === undefined) continue
+        rgba.set(texel, ((top + y) * width + left + x) * 4)
+        coloured[y * LUMP_TILE + x] = 1
+        queue.push(y * LUMP_TILE + x)
+      }
+    }
+    for (let next = 0; next < queue.length; next++) {
+      const x = queue[next] % LUMP_TILE, y = Math.floor(queue[next] / LUMP_TILE)
+      const from = ((top + y) * width + left + x) * 4
+      for (const [nx, ny] of [[x - 1, y], [x + 1, y], [x, y - 1], [x, y + 1]]) {
+        if (nx < 0 || ny < 0 || nx >= LUMP_TILE || ny >= LUMP_TILE || coloured[ny * LUMP_TILE + nx]) continue
+        rgba.set(rgba.subarray(from, from + 3), ((top + ny) * width + left + nx) * 4)
+        coloured[ny * LUMP_TILE + nx] = 1
+        queue.push(ny * LUMP_TILE + nx)
       }
     }
   }
@@ -144,7 +165,7 @@ export function dust(): Image {
 // ---------------------------------------------------------------- the wind's streak
 
 // The glider's wind: a particle turned along its travel, drawn as a thin white streak down the middle of its square,
-// clear at its ends and edges. STREAK_WIDTH texels across the particle, STREAK_LENGTH along it.
+// clear at its ends and edges. Every texel is white, the clear ones too, so the filtered streak has no dark fringe. STREAK_WIDTH texels across the particle, STREAK_LENGTH along it.
 export const STREAK_WIDTH = 256
 export const STREAK_LENGTH = 512
 // texels: the streak's half width

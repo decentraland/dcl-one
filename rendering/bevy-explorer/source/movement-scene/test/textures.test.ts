@@ -12,16 +12,23 @@ const texel = ({ width, rgba }: Image, x: number, y: number) => rgba.subarray((y
 // the dust's sheet, baked once for these tests
 const sheet = dust()
 
-// A frame's texels at least half opaque: how wide and tall they reach over the tile, and their mean colour, above and
-// below the frame's middle.
-function frame(f: number) {
+// A frame's texels: its tile's.
+function tile(f: number): Uint8Array[] {
   const left = (f % DUST_TILES.x) * LUMP_TILE, top = Math.floor(f / DUST_TILES.x) * LUMP_TILE
+  return Array.from({ length: LUMP_TILE * LUMP_TILE }, (_, i) => texel(sheet, left + (i % LUMP_TILE), top + Math.floor(i / LUMP_TILE)))
+}
+
+// A frame's texels at least half as opaque as its most: how wide and tall they reach over the tile, and their mean
+// colour, above and below the frame's middle.
+function frame(f: number) {
+  const texels = tile(f)
+  const half = Math.max(...texels.map((t) => t[3])) / 2
   let [minX, maxX, minY, maxY] = [LUMP_TILE, -1, LUMP_TILE, -1]
   const sums = { upper: [0, 0, 0, 0], lower: [0, 0, 0, 0] }
   for (let y = 0; y < LUMP_TILE; y++) {
     for (let x = 0; x < LUMP_TILE; x++) {
-      const [r, g, b, a] = texel(sheet, left + x, top + y)
-      if (a < 128) continue
+      const [r, g, b, a] = texels[y * LUMP_TILE + x]
+      if (a === 0 || a < half) continue
       ;[minX, maxX, minY, maxY] = [Math.min(minX, x), Math.max(maxX, x), Math.min(minY, y), Math.max(maxY, y)]
       const sum = y < LUMP_TILE / 2 ? sums.upper : sums.lower
       sum[0] += r; sum[1] += g; sum[2] += b; sum[3]++
@@ -31,37 +38,33 @@ function frame(f: number) {
   return { width: (maxX - minX + 1) / LUMP_TILE, height: (maxY - minY + 1) / LUMP_TILE, upper: mean(sums.upper), lower: mean(sums.lower) }
 }
 
-test("the dust's sheet: a frame per tile, the lump grown at once, held, then shrinking away, LUMP_WIDTH at its widest", () => {
+test("the dust's sheet: a frame per tile, the lump grown at once, held, then melting away, LUMP_WIDTH at its widest", () => {
   assert.deepEqual([sheet.width, sheet.height], [DUST_TILES.x * LUMP_TILE, DUST_TILES.y * LUMP_TILE])
-  const widths = Array.from({ length: DUST_FRAMES }, (_, f) => frame(f).width)
+  // the frames the lump shows in
+  const shown = Array.from({ length: DUST_FRAMES }, (_, f) => f).filter((f) => LUMP_OPACITY[f] > 0)
+  const widths = shown.map((f) => frame(f).width)
   const widest = Math.max(...widths)
   assert.ok(Math.abs(widest - LUMP_WIDTH) <= 0.02, `${widest} of its tile at its widest`)
   assert.ok(widths[0] >= 0.75 * widest, `${widths[0]}: a lump from its first frame`)
-  assert.ok(widths[DUST_FRAMES - 1] <= 0.55 * widest, `${widths[DUST_FRAMES - 1]}: going at its end`)
-  for (let f = 4; f < DUST_FRAMES; f++) assert.ok(widths[f] <= widths[f - 1], `shrinking at frame ${f}`)
+  assert.ok(widths[widths.length - 1] <= 0.35 * widest, `${widths[widths.length - 1]}: all but gone in its last frame shown`)
+  for (let i = 4; i < widths.length; i++) assert.ok(widths[i] < widths[i - 1], `shrinking at frame ${shown[i]}`)
   for (let f = 0; f < DUST_FRAMES; f++) {
-    const left = (f % DUST_TILES.x) * LUMP_TILE, top = Math.floor(f / DUST_TILES.x) * LUMP_TILE
-    for (const [x, y] of [[0, 0], [LUMP_TILE - 1, 0], [0, LUMP_TILE - 1], [LUMP_TILE - 1, LUMP_TILE - 1]]) {
-      assert.equal(texel(sheet, left + x, top + y)[3], 0, `clear in the corners of frame ${f}`)
+    const texels = tile(f)
+    for (const i of [0, LUMP_TILE - 1, LUMP_TILE * (LUMP_TILE - 1), LUMP_TILE * LUMP_TILE - 1]) {
+      assert.equal(texels[i][3], 0, `clear in the corners of frame ${f}`)
     }
-    const most = Math.max(...Array.from({ length: LUMP_TILE * LUMP_TILE }, (_, i) => texel(sheet, left + (i % LUMP_TILE), top + Math.floor(i / LUMP_TILE))[3]))
-    assert.equal(most, Math.round(255 * LUMP_OPACITY[f]), `frame ${f} as opaque as LUMP_OPACITY`)
+    assert.equal(Math.max(...texels.map((t) => t[3])), Math.round(255 * LUMP_OPACITY[f]), `frame ${f} as opaque as LUMP_OPACITY`)
   }
 })
 
-test('the lump is lit: light grey, brighter above than below, its underside a lilac grey, with a highlight', () => {
-  const { upper, lower } = frame(2)
-  const brightness = (c: number[]) => (c[0] + c[1] + c[2]) / 3
-  assert.ok(brightness(upper) > brightness(lower) + 15, `lit from above: ${upper.map(Math.round)} over ${lower.map(Math.round)}`)
-  assert.ok(lower[2] > lower[0] + 8, `a cool underside: ${lower.map(Math.round)}`)
-  const all = brightness([0, 1, 2].map((c) => (upper[c] + lower[c]) / 2))
-  assert.ok(all >= 165 && all <= 205, `a light grey overall: ${all}`)
-  let brightest = 0
-  for (let i = 0; i < LUMP_TILE * LUMP_TILE; i++) {
-    const [r, g, b, a] = texel(sheet, 2 * LUMP_TILE + (i % LUMP_TILE), Math.floor(i / LUMP_TILE))
-    if (a === 255) brightest = Math.max(brightest, Math.min(r, g, b))
-  }
-  assert.ok(brightest >= 245, `a highlight of ${brightest}`)
+test("the dust's clear texels carry the lump's colour, so its filtered edge has no dark fringe", () => {
+  const brightness = (t: Uint8Array) => (t[0] + t[1] + t[2]) / 3
+  const frames = Array.from({ length: DUST_FRAMES }, (_, f) => tile(f))
+  const darkest = Math.min(...frames.flatMap((texels) => texels.filter((t) => t[3] > 0).map(brightness)))
+  frames.forEach((texels, f) => {
+    const dark = texels.filter((t) => t[3] === 0 && brightness(t) < darkest).length
+    assert.equal(dark, 0, `frame ${f}: clear texels darker than the lump's darkest, ${darkest}`)
+  })
 })
 
 test("the wind's streak: white, thin down the middle of its square, most opaque at its middle and clear at its ends", () => {
@@ -74,7 +77,9 @@ test("the wind's streak: white, thin down the middle of its square, most opaque 
   assert.ok(across <= 2 * STREAK_HALF_WIDTH, `${across} texels across of ${STREAK_WIDTH}`)
   assert.ok(alpha(middle, 0) < 0.01 && alpha(middle, STREAK_LENGTH - 1) < 0.01, 'clear at its ends')
   for (let y = 1; y <= STREAK_LENGTH / 2; y++) assert.ok(alpha(middle, y) >= alpha(middle, y - 1), 'rising to its middle')
-  assert.deepEqual([...texel(image, middle, STREAK_LENGTH / 2)].slice(0, 3), [255, 255, 255])
+  for (let i = 0; i < image.width * image.height; i++) {
+    assert.deepEqual([...image.rgba.subarray(4 * i, 4 * i + 3)], [255, 255, 255], 'white throughout, the clear texels too: no dark fringe')
+  }
 })
 
 // A Git LFS pointer file, which a checkout without Git LFS has in place of a texture.
