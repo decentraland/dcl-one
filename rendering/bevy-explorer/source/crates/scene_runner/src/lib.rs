@@ -256,10 +256,6 @@ impl Toaster<'_, '_> {
     ) {
         self.do_add_toast(key, message, Some(on_click))
     }
-
-    pub fn clear_toast(&mut self, key: &str) {
-        self.toasts.0.remove(key);
-    }
 }
 
 pub struct Toast {
@@ -533,8 +529,7 @@ impl Plugin for SceneRunnerPlugin {
     }
 }
 
-fn run_scene_loop(world: &mut World) {
-    let mut window_query = world.query_filtered::<Entity, With<PrimaryWindow>>();
+fn run_scene_loop(world: &mut World, window_query: &mut QueryState<Entity, With<PrimaryWindow>>) {
     let winit_windows = world.get_non_send_resource::<WinitWindows>();
     let refresh_rate = window_query
         .single(world)
@@ -662,7 +657,11 @@ fn update_scene_priority(
     }
 
     // check all in-flight scenes still exist
-    let mut missing_in_flight = updates.jobs_in_flight.clone();
+    let mut missing_in_flight = if updates.jobs_in_flight.is_empty() {
+        HashSet::default()
+    } else {
+        updates.jobs_in_flight.clone()
+    };
 
     // scene-frames lost this frame, tallied locally: the two closures below cannot
     // both borrow `updates` mutably at once.
@@ -720,7 +719,11 @@ fn update_scene_priority(
         .sort_by_key(|(_, priority)| *priority);
 
     // remove any scenes we didn't see from the in-flight set
-    updates.jobs_in_flight = &updates.jobs_in_flight - &missing_in_flight;
+    if !missing_in_flight.is_empty() {
+        updates
+            .jobs_in_flight
+            .retain(|scene| !missing_in_flight.contains(scene));
+    }
 }
 
 /// The scenes the player is in and the scenes the engine wakes ([`player_scenes`]).
@@ -1321,6 +1324,30 @@ mod player_scenes_tests {
         world.run_system_once(update_scene_priority).unwrap();
         assert!(wakes(&world, east) && wakes(&world, portable));
         assert!(!wakes(&world, here));
+    }
+
+    #[test]
+    fn a_scene_that_is_gone_leaves_the_in_flight_set_and_a_running_one_stays() {
+        let mut world = World::new();
+        let Scenes { here, east, .. } = scenes(&mut world);
+        live_scene(&mut world, here, IVec2::new(2, 2));
+        live_scene(&mut world, east, IVec2::new(3, 2));
+        world
+            .get_mut::<RendererSceneContext>(here)
+            .unwrap()
+            .set_in_flight(true);
+        let gone = world.spawn_empty().id();
+        world.despawn(gone);
+        let mut updates = crate::scene_spawn_slice::tests::scene_updates(None);
+        updates.jobs_in_flight = HashSet::from_iter([here, gone]);
+        world.insert_resource(updates);
+        world.init_resource::<Time>();
+
+        world.run_system_once(update_scene_priority).unwrap();
+        assert_eq!(
+            world.resource::<SceneUpdates>().jobs_in_flight,
+            HashSet::from_iter([here])
+        );
     }
 }
 

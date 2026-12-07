@@ -330,6 +330,7 @@ pub fn parent_position_sync<T: ParentPositionSyncStage>(
     globals: Query<&GlobalTransform>,
     gt_helper: TransformHelperPub,
     inherited_visibility: Query<&InheritedVisibility>,
+    visibilities: Query<&Visibility>,
     mut contexts: Query<&mut RendererSceneContext>,
     mut buf: Local<Vec<u8>>,
 ) {
@@ -407,14 +408,26 @@ pub fn parent_position_sync<T: ParentPositionSyncStage>(
             })
         };
 
-        commands
-            .entity(ent)
-            .modify_component(move |t: &mut Transform| *t = transform.with_scale(t.scale))
-            .modify_component(move |v: &mut Visibility| {
-                if let Some(override_visibility) = maybe_override_visibility {
-                    *v = override_visibility;
-                }
-            });
+        // a write marks the component changed, so an equal value is not written
+        let moved = gt_helper
+            .transform_query
+            .get(ent)
+            .is_ok_and(|t| *t != transform.with_scale(t.scale));
+        if moved {
+            commands
+                .entity(ent)
+                .modify_component(move |t: &mut Transform| *t = transform.with_scale(t.scale));
+        }
+        if let Some(override_visibility) = maybe_override_visibility {
+            if visibilities
+                .get(ent)
+                .is_ok_and(|v| *v != override_visibility)
+            {
+                commands
+                    .entity(ent)
+                    .modify_component(move |v: &mut Visibility| *v = override_visibility);
+            }
+        }
     }
 }
 
@@ -540,5 +553,102 @@ impl TransformHelperPub<'_, '_> {
         }
 
         Ok(transform)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use bevy::ecs::{component::Tick, system::SystemId};
+
+    use super::*;
+
+    /// A proxy of `target` under a scene root, with the system that syncs it.
+    struct Synced {
+        world: World,
+        target: Entity,
+        proxy: Entity,
+        sync: SystemId,
+    }
+
+    fn synced() -> Synced {
+        let mut world = World::new();
+        let target = world
+            .spawn((Transform::from_xyz(1.0, 2.0, 3.0), Visibility::default()))
+            .id();
+        let root = world.spawn(Transform::default()).id();
+        let proxy = world
+            .spawn((
+                ParentPositionSync::<SceneProxyStage>::new(target),
+                Transform::from_scale(Vec3::splat(2.0)),
+                Visibility::default(),
+                ChildOf(root),
+            ))
+            .id();
+        let sync = world.register_system(parent_position_sync::<SceneProxyStage>);
+        Synced {
+            world,
+            target,
+            proxy,
+            sync,
+        }
+    }
+
+    impl Synced {
+        fn run(&mut self) {
+            self.world.run_system(self.sync).unwrap();
+        }
+
+        /// When the proxy's transform and visibility were last written.
+        fn written(&self) -> (Tick, Tick) {
+            let proxy = self.world.entity(self.proxy);
+            (
+                proxy.get_ref::<Transform>().unwrap().last_changed(),
+                proxy.get_ref::<Visibility>().unwrap().last_changed(),
+            )
+        }
+    }
+
+    #[test]
+    fn a_proxy_takes_its_targets_position_and_visibility_and_keeps_its_scale() {
+        let mut synced = synced();
+        synced.run();
+
+        let proxy = synced.world.entity(synced.proxy);
+        assert_eq!(
+            proxy.get::<Transform>(),
+            Some(&Transform::from_xyz(1.0, 2.0, 3.0).with_scale(Vec3::splat(2.0)))
+        );
+        // nothing has made the target visible
+        assert_eq!(proxy.get::<Visibility>(), Some(&Visibility::Hidden));
+    }
+
+    #[test]
+    fn a_proxy_whose_target_did_not_change_is_not_written_again() {
+        let mut synced = synced();
+        synced.run();
+        let written = synced.written();
+
+        synced.run();
+
+        assert_eq!(synced.written(), written);
+    }
+
+    #[test]
+    fn a_proxy_follows_a_change_of_its_target() {
+        let mut synced = synced();
+        synced.run();
+        let (moved, shown) = synced.written();
+
+        let mut target = synced.world.entity_mut(synced.target);
+        target.get_mut::<Transform>().unwrap().translation.x = 5.0;
+        target.insert(InheritedVisibility::VISIBLE);
+        synced.run();
+
+        let proxy = synced.world.entity(synced.proxy);
+        assert_eq!(proxy.get::<Transform>().unwrap().translation.x, 5.0);
+        assert_eq!(proxy.get::<Visibility>(), Some(&Visibility::Visible));
+        let (moved_again, shown_again) = synced.written();
+        assert_ne!(moved_again, moved);
+        assert_ne!(shown_again, shown);
     }
 }
