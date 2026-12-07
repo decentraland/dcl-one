@@ -664,6 +664,28 @@ describe("/shop/token/:contract/:tokenId/manage", () => {
     expect(last.get("page")).toBeNull();
   });
 
+  it("goes back to the last page of rentals when a later page comes back empty", async () => {
+    let firstPageReads = 0;
+    const rentals = Array.from({ length: 13 }, (_, i) => rentalListing({ id: `rental-${i}`, status: "executed", tenant: TENANT }));
+    renderManage(
+      "web3",
+      parcelResult(),
+      {
+        "GET /shop-api/v1/rentals-listings": (_req, url) => {
+          if (url.searchParams.get("offset") !== "0") return { body: { ok: true, data: { results: [], total: 12 } } };
+          firstPageReads += 1;
+          return { body: { ok: true, data: { results: rentals.slice(0, 12), total: firstPageReads === 1 ? 13 : 12 } } };
+        },
+      },
+      fakeWallet({ account: OWNER, chainId: 1 }),
+    );
+    const history = await screen.findByRole("region", { name: "Latest rentals" });
+    expect(within(history).getAllByRole("row")).toHaveLength(13);
+    fireEvent.click(within(history).getByRole("button", { name: "Next" }));
+    await waitFor(() => expect(firstPageReads).toBe(2));
+    await waitFor(() => expect(within(screen.getByRole("region", { name: "Latest rentals" })).getAllByRole("row")).toHaveLength(13));
+  });
+
   it("shows the owner's sell and rent boxes, the Builder boundary and the highlights", async () => {
     const result = parcelResult({ order: saleOrder((4000n * MANA).toString()) });
     renderManage("web3", result, {}, fakeWallet({ account: OWNER, chainId: 1 }));

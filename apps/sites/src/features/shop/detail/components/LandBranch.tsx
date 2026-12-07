@@ -242,14 +242,22 @@ function LandTokenView({ result, tiles, account, backTo, onSignIn, onChanged }: 
 
 /**
  * Who holds the LAND, as the owner row names it. A parcel inside an estate is held by the Estate registry, so its
- * holder is the estate's: that NFT is read on its own (no row until it answers). While the Rentals contract holds the
- * LAND, or its estate, the page has no proof of whose it is and names nobody.
+ * holder is the estate's: that NFT is read on its own, and named only once it answers and still lists the parcel
+ * among its members. A registry-held parcel that names no estate, or whose estate no longer lists it, names nobody:
+ * the two reads disagree, and the page has no proof of whose it is. While the Rentals contract holds the LAND, or its
+ * estate, it names nobody either.
  */
 function useLandHolder(nft: NftResult["nft"], land: LandNftData): { owner: string | null; heldByRentals: boolean } {
   const registry = estateContract(nft.chainId);
-  const estateId = land.kind === "parcel" && land.estate && sameAddress(nft.owner, registry) ? land.estate.tokenId : null;
+  const inRegistry = land.kind === "parcel" && sameAddress(nft.owner, registry);
+  const estateId = inRegistry && land.kind === "parcel" && land.estate ? land.estate.tokenId : null;
   const estate = useShopQuery(estateId ? ["land-parcel-estate", registry, estateId] : null, (signal) => fetchNftResult(registry, estateId!, { client: shopClient(), signal }));
-  const holder = estateId ? (estate.data?.nft ?? null) : nft;
+  let holder: NftResult["nft"] | null = nft;
+  if (inRegistry) {
+    const read = estate.data ? landData(estate.data) : null;
+    const lists = land.kind === "parcel" && read?.kind === "estate" && read.parcels.some((p) => p.x === land.x && p.y === land.y);
+    holder = estateId && lists ? (estate.data?.nft ?? null) : null;
+  }
   if (!holder) return { owner: null, heldByRentals: false };
   const heldByRentals = isHeldByRentals(holder);
   return { owner: heldByRentals ? null : holder.owner || null, heldByRentals };

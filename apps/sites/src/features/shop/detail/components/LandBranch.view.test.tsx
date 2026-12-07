@@ -418,6 +418,26 @@ describe("the LAND page", () => {
     expect(screen.queryByRole("link", { name: (_, el) => el.getAttribute("href") === `/shop/accounts/${landNetwork(1).estate}` })).toBeNull();
   });
 
+  it("names nobody when the estate a parcel names no longer lists it, or when a registry-held parcel names no estate", async () => {
+    const ESTATE_OWNER = evmAddress("0x00000000000000000000000000000000000e5ae7");
+    const inEstate = parcel({ owner: landNetwork(1).estate, estate: { name: "Dragon City", tokenId: "6394" } });
+    // the estate now holds (13,-4) only
+    const moved = { nft: { ...parcel().nft, id: "estate-6394", category: "estate", contractAddress: landNetwork(1).estate, tokenId: "6394", owner: ESTATE_OWNER, name: "Dragon City", data: { estate: { size: 1, parcels: [{ x: 13, y: -4 }], description: null } } }, order: null, rental: null };
+    renderLand({ nft: inEstate, answers: { ...NO_ACTIVITY, "/v1/nfts": (url: URL) => ({ data: [url.searchParams.get("tokenId") === "6394" ? moved : inEstate], total: 1 }) } });
+    await screen.findByRole("heading", { level: 1, name: "Corner Lot" });
+    await waitFor(() => expect(screen.getByTestId("land-attributes")).toHaveTextContent("Estate"));
+    expect(within(screen.getByTestId("land-attributes")).queryByText("Owner")).toBeNull();
+    expect(screen.queryByRole("link", { name: (_, el) => el.getAttribute("href") === `/shop/accounts/${ESTATE_OWNER}` })).toBeNull();
+    expect(screen.queryByRole("link", { name: (_, el) => el.getAttribute("href") === `/shop/accounts/${landNetwork(1).estate}` })).toBeNull();
+  });
+
+  it("names nobody for a parcel the Estate registry holds when it names no estate", async () => {
+    renderLand({ nft: parcel({ owner: landNetwork(1).estate }) });
+    await screen.findByRole("heading", { level: 1, name: "Corner Lot" });
+    expect(within(screen.getByTestId("land-attributes")).queryByText("Owner")).toBeNull();
+    expect(screen.queryByRole("link", { name: (_, el) => el.getAttribute("href") === `/shop/accounts/${landNetwork(1).estate}` })).toBeNull();
+  });
+
   describe("an open offer of the visitor's", () => {
     const BIDDER = evmAddress("0x00000000000000000000000000000000000b1dde");
     const bid = { id: "bid-1", bidder: BIDDER, seller: RESELLER, price: "1000000000000000000", network: "ETHEREUM", chainId: 1, contractAddress: BOOK.land, tokenId: "77", status: "open", createdAt: Date.now() - 60_000, expiresAt: Date.now() + 86_400_000, tradeId: null, fingerprint: "0x", blockchainId: "1", blockNumber: "1", updatedAt: Date.now() };

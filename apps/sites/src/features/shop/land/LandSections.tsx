@@ -3,7 +3,7 @@
 // RentalHistory/utils}.tsx, webapp/src/components/ManageAssetPage/{Highlights/Highlights,Map/Map}.tsx,
 // webapp/src/components/DetailsBox/DetailsBox.tsx, webapp/src/components/EstateUpgradeWarning/EstateUpgradeWarning.tsx
 // Copyright 2020 Metaverse Holdings Ltd. Licensed under the Apache License, Version 2.0.
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 
 import { Button } from "@dcl/one-ui";
 import type { NftResult } from "@catalyst-api/market/NftResult";
@@ -165,8 +165,15 @@ export function RentalHistory({ contractAddress, tokenId, client }: { contractAd
     [contractAddress, tokenId, page, client],
   );
   const rows = history.data?.results ?? [];
+  const total = history.data?.total ?? 0;
+  const pages = Math.max(1, Math.ceil(total / HISTORY_PAGE));
+  // A later page that came back empty while rentals remain (the total shrank under it): back to the last page with
+  // rows, which reads afresh.
+  const outOfRange = history.status === "ready" && rows.length === 0 && total > 0 && page > pages;
+  useEffect(() => {
+    if (outOfRange) setPage(pages);
+  }, [outOfRange, pages]);
   if (history.status !== "ready" || rows.length === 0) return null;
-  const pages = Math.max(1, Math.ceil((history.data?.total ?? 0) / HISTORY_PAGE));
   return (
     <section className="shop-land-box" aria-labelledby="shop-land-rentals">
       <h3 id="shop-land-rentals">Latest rentals</h3>
