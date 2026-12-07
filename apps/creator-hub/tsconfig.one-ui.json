@@ -86,5 +86,9 @@
     "../../library/web-core/status-copy.ts",
     "../../library/ui/css-modules.d.ts"
   ],
-  "exclude": ["../../library/ui/**/*.test.*", "../../library/ui/**/*.figma.ts"]
+  "exclude": [
+    "../../library/ui/**/*.test.*",
+    "../../library/ui/**/*.bench.ts",
+    "../../library/ui/**/*.figma.ts"
+  ]
 }
