@@ -61,7 +61,8 @@
 
   /* The arrival shine of a badge or gift notification: a glow and rays grow behind the artwork from 783ms to 1033ms,
      the rays turn once in 3833ms, and sparkles fade in and sway. Each layer then holds its last frame. Sizes are
-     relative to the frame. The pale yellow tint has no token. */
+     relative to the frame: the rays reach 15px past it, which a toast 16px below the top of the screen still
+     shows whole, and stay under the copy. The pale yellow tint has no token. */
   .shine {
     position: absolute;
     inset: 0;
@@ -85,10 +86,10 @@
   }
 
   .rays {
-    width: 143%;
-    height: 143%;
-    background: repeating-conic-gradient(rgb(255 254 186 / 0.05) 0deg 9deg, transparent 9deg 30deg);
-    mask: radial-gradient(closest-side, #000 15%, transparent);
+    width: 160%;
+    height: 160%;
+    background: repeating-conic-gradient(rgb(255 254 186 / 0.6) 0deg 9deg, transparent 9deg 30deg);
+    mask: radial-gradient(closest-side, #000 45%, transparent);
     animation:
       shine-grow 1033ms both,
       rays-turn 3833ms cubic-bezier(0.333, 0, 0.667, 0.667) both;

@@ -73,6 +73,20 @@ describe('SpecialNotification shine stylesheet', () => {
     expect(block(css, /@keyframes rays-turn/)).toMatch(/to \{\s*rotate: 360deg;/)
   })
 
+  it('should draw the rays clearly past the frame, less than 19px beyond it so a toast near the top keeps them whole', () => {
+    const rays = block(css, /\.rays \{/)
+    const size = Number(/width: (\d+(?:\.\d+)?)%;/.exec(rays)?.[1])
+    const alpha = Number(/repeating-conic-gradient\(rgb\([\d ]+\/ (\d*\.?\d+)\)/.exec(rays)?.[1])
+    const frameRule = block(css, /\.frame \{/)
+    const frame = Number(/width: (\d+)px;/.exec(frameRule)?.[1])
+    const border = Number(/border: (\d+)px/.exec(frameRule)?.[1])
+    // The rays are sized on the frame's padding box and centred on it.
+    const beyond = ((frame - 2 * border) * size) / 100 / 2 - frame / 2
+    expect(beyond).toBeGreaterThanOrEqual(12)
+    expect(beyond).toBeLessThanOrEqual(19)
+    expect(alpha).toBeGreaterThanOrEqual(0.3)
+  })
+
   it('should leave the shine out under reduced motion', () => {
     expect(block(block(css, /@media \(prefers-reduced-motion: reduce\)/), /\.shine \{/)).toMatch(/^\s*display: none;\s*$/)
   })
