@@ -81,18 +81,26 @@ the data and its operations.
    test shows both bodies agree on every input a generated column can pass
    them (`0033_explore_recurrence_one_pass`; `raw` is NOT NULL, and a SQL
    NULL `raw` is the one input where the `live_until` bodies differ).
-   The `deleter_deployment` repair runs once per database and repair version
-   (`content.system_properties` key `deleter_repair_version`, only ever
-   raised), at a sync leader's bootstrap or a non-syncing process's startup.
-   During a rolling deploy an older binary still writing can leave rows the
-   repair's rules would change after the marker is set; the next sync leader
-   bootstrap repairs them, or restart a sync leader once the rollout is done.
-   The repair marks each snapshot window whose rows it superseded with
-   `content.snapshots.outdated` (step `0026_content_snapshots_outdated`, a
-   constant default without a rewrite; the table holds a few dozen rows, one
-   per generation window). The generator's tick scans for the flag and
-   regenerates those windows; the row keeps its real `generation_time`, which
-   `/snapshots` publishes as upstream does.
+   A new object on a table that holds rows needs no step when it only adds:
+   `migrate` creates every missing object of the layout. A trigger on such a
+   table takes SHARE ROW EXCLUSIVE, which waits for every write in flight on
+   it and holds every new one until the run commits. So:
+   - its file sorts last (`schemas/99_content_deleter_queue.sql`), and the
+     trigger is created as one of the transaction's last statements. The lock
+     is held for the commit alone.
+   - each attempt waits at most 5 s for the lock (`lock_timeout`, rolled back
+     to a savepoint), 6 attempts 5 s apart. The log names the sessions
+     holding the table.
+   - a run that never gets the lock fails and applies nothing, and the next
+     run tries again. A write waits one attempt at most, never the whole of a
+     long writer (an anti-wraparound vacuum, a bulk load).
+   The drain of [the deleter queue](#the-deleter-queue) marks each snapshot
+   window whose rows it superseded with `content.snapshots.outdated` (step
+   `0026_content_snapshots_outdated`, a constant default without a rewrite;
+   the table holds a few dozen rows, one per generation window). The
+   generator's tick scans for the flag and regenerates those windows; the row
+   keeps its real `generation_time`, which `/snapshots` publishes as upstream
+   does.
 
 Content sync looks up peer snapshot receipts by primary key in batches during
 bootstrap and periodic refresh. A receipt records the entity types already
@@ -187,7 +195,7 @@ Invariants:
 - A lock key is 32 bits of `hashtext(name)`. `serve` and `index` refuse to
   start when two of the leased jobs they spawn share a key. A name a job takes
   itself (the chain index supervisors' per-index leases, `sync` taken by the
-  deleter repair) is not in that check: it is refused when it is acquired, if
+  deleter drain of a process without a sync worker) is not in that check: it is refused when it is acquired, if
   its key belongs to another name the process already asked for, and the job
   reports the collision and stands by.
   Across processes, `ops.job_lease_fence` holds one name per key in a
@@ -803,7 +811,7 @@ import, community thumbnails and contents, MLS blobs, cached profile images,
 worlds settings thumbnails, event posters, outfit thumbnails and the snapshot
 generator's window files (stored first, then checked again with the
 `content.snapshots` row, the shared side taken after the snapshot rows lock so
-a wait behind the deleter repair holds no store lock). One collector run at a
+a wait behind a deleter drain chunk holds no store lock). One collector run at a
 time holds the run lock across the fleet; `POST /gc` answers busy and
 `catalyst storage gc` exits with an error while another run holds it. A worlds mirror pass re-checks the blobs its rows name under
 the shared side and fails when one is gone, for the next pass to fetch
@@ -1416,9 +1424,9 @@ after taking it. The horizon never trails the database clock by
 more than 10 minutes: a writer open longer than that (every writer statement
 runs under the 60 s `statement_timeout`) is passed, and a reader paging by
 `local_timestamp` can skip its rows until its next full resync. The trade-off favours
-a moving feed over that skip. A long deleter repair, which updates
-`content.deployments` in one transaction, holds the feed back for its duration
-up to that bound. `content_pointer_changes_horizon_lag_seconds` reports the
+a moving feed over that skip. A deleter drain chunk that supersedes rows
+updates `content.deployments` in one transaction of at most 500 queue entries
+and 1,000 pointers, and holds the feed back for that transaction's duration. `content_pointer_changes_horizon_lag_seconds` reports the
 last lag, and a warning (at most once a minute) names a horizon held past the
 grace or cut at the bound. `xact_start` is visible only for sessions of the
 reading role, or to a role with `pg_read_all_stats`; every writer runs as the
@@ -1454,6 +1462,118 @@ At most eight shared reads run at once; a new key at capacity fails retryably.
 Failed or timed-out reads are not retained, and process restart rebuilds from
 the events API. Page views reuse the same calendar read within the freshness
 budget while live/catalogue reads stay uncached.
+
+### The deleter queue
+
+The rule. In `content.deployments`, a row's deleter is its nearest newer row
+of the same type on any of its pointers, by (`entity_timestamp`,
+`lower(entity_id)`), whatever that newer row's status. A row with no newer row
+is active (`deleter_deployment IS NULL`), and on each (type, pointer) at most
+one row is active: the newest.
+- The sync flush (`sync_deployer::flush_batch`) and the local deploy function
+  keep this rule per row.
+- A pointer therefore never moves back to an older entity, even when the
+  newer one was superseded in turn on another pointer.
+- Under this rule a row's status and deleter depend only on the set of rows,
+  never on the order rows were written or resolved in. Setting one row's
+  deleter changes no other row's answer, so the drain's chunks may run in any
+  order. (A chain of active rows alone would not have this property. Once the
+  newer of two racing rows is superseded on another pointer, the older one
+  finds no active successor and stays active.)
+- The rule needs the newer row to exist when the drain resolves the older
+  one. The history prune keeps a superseded row for
+  `CONTENT_HISTORY_PRUNE_GRACE_HOURS` (24 h by default) after it was
+  superseded. The queue alerts when its oldest entry is 10 minutes old
+  (METRICS.md, "Deleter queue drain").
+
+What breaks it:
+- two flushes racing (`SYNC_FLUSH_CONCURRENCY` of them run at once, with no
+  per-pointer lock);
+- a flush racing a local deploy, which takes per-pointer advisory locks that
+  the flush does not take.
+
+Either can miss the other's uncommitted row and leave two active rows on a
+pointer.
+
+`content.deleter_pending` (`deployment` primary key, `queued_at`) names
+every row that may break the rule. It is filled by two triggers on
+`content.deployments` (`schemas/99_content_deleter_queue.sql`), and by
+nothing else:
+- `deployments_deleter_pending_insert`: statement-level, after insert, over
+  the statement's transition table. It queues every row inserted active, in
+  one insert per statement. A row inserted with a deleter is not queued.
+- `deployments_deleter_pending_update`: per row, after an update of
+  `deleter_deployment`, `entity_pointers` or `entity_type`. Its `WHEN` queues
+  a row made active again, or an active row moved to other pointers or
+  another type. Neither happens in production today; the trigger is a guard,
+  and a test pins its condition. A row given a deleter is never queued.
+
+A duplicate is ignored (`ON CONFLICT DO NOTHING`). The queue has no foreign
+key to `content.deployments`, because the history prune deletes rows a queue
+entry may still name. The invariant is that every entry names a deployment
+id. The only writers are the two triggers; the only deleter is the drain. An
+entry whose row is gone names no chain, and the next chunk removes it.
+
+The workload on dev:
+- about 2,000 rows a day;
+- the 12-02 burst was 17,778 rows.
+
+The drain runs one loop per database, paced at no more than half the
+wall time (it sleeps as long as a chunk took) and every 60 s once the queue
+is empty:
+- In the sync leader, the scoped job `deleter-drain` starts when the
+  leader's bootstrap completes.
+- A process without a sync worker runs a `deleter-drain` job that borrows
+  the `sync` lease each tick for at most 10 s of work. While a sync leader
+  holds the lease, it skips.
+
+A chunk is the oldest queue entries, up to 500 entries and 1,000 pointers.
+A row with more pointers than that is a chunk alone. For each chunk:
+1. One read without a lock finds the active rows to supersede:
+   - the chunk's rows by primary key (`dirty` is their pointers, whether
+     they are still active or not);
+   - one GIN scan (`deployments_entity_pointers_index`) of every row on
+     those pointers;
+   - a second GIN scan of the rows on the other pointers of the active rows
+     found (usually none);
+   - a window per (type, pointer) over those rows, leaving out the ones older
+     than the oldest active row found.
+2. If it finds a row to supersede, one transaction under the snapshot rows
+   lock runs the same statement again. It gives each such row still without
+   a deleter its nearest newer row, and removes the row's `active_pointers`
+   entries. It marks the snapshot windows that may list the row and bumps
+   `deleter_repair_runs`. A deleter set meanwhile by a flush is kept.
+3. It deletes exactly the entries it read (`deployment = ANY($ids)`). An
+   entry queued after the read stays for the next chunk.
+
+On dev, chunks at the caps took:
+- about 0.48 s for 500 profiles;
+- 0.63 s for 1,000 scene pointers;
+- up to 0.70 s (custom plan) and 0.78 s (generic plan) for the worst set
+  measured: 500 recently superseded scenes, 1,010 pointers.
+
+Nearly all of it is the GIN scan. The job's progress line shows each chunk's
+rows, dirty keys, extra keys (the other pointers of the active rows found: the
+one input the cap does not bound, non-zero only where two rows are active on
+one pointer), superseded rows and time.
+
+Rows a database held before the queue existed carry no entry. Once per
+repair version (`content.system_properties` key `deleter_repair_version`,
+only ever raised; a new database is seeded with the current one), the same
+loop walks the active rows by `id` up to `W0`:
+- `W0` is `max(id)`, read and stored at the walk's first run
+  (`deleter_repair_v3_w0`);
+- the walk keeps its position in `deleter_repair_v3_cursor` and starts 15 min
+  after the loop starts;
+- the queue goes first in every pass;
+- rows above `W0` are the queue's.
+
+The triggers are the database's, so during a rolling deploy rows written by
+an older binary are queued like any other.
+
+`content_deleter_pending_rows` and `content_deleter_pending_oldest_age_seconds`
+report the queue, and `content_deleter_superseded_total` reports the rows it
+superseded.
 
 ## Place visits workload
 
