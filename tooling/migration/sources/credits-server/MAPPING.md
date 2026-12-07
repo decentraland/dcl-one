@@ -68,6 +68,19 @@ proof, so even old EXPIRED rows block cutover. This is deliberately conservative
 accounts with historical EXPIRED rows need a separately reviewed release-proof
 mechanism before migrating; do not delete rows or relabel them to bypass it.
 
+Legacy order-only reversal evidence also blocks cutover until a complete Stripe
+dispute listing has been retained upstream. This includes old mixed reversal
+amounts, explicit dispute amounts, retained legacy activity and reversal or
+restoration timestamps not attributed to the facts reconciler. The listing must
+start after the latest legacy activity, and every retained dispute must carry a
+verification at least as recent as that listing. Explicit chargeback evidence
+requires a real non-inquiry dispute identity. A verified empty listing can resolve
+mixed totals as refund-only history; it cannot erase explicit chargeback evidence.
+Stop source writes and reconcile both identities and balances before retrying.
+The importer never invents dispute identities or labels ambiguous totals as lost.
+A restored legacy dispute must retain its real identity with a won outcome, so a
+later matching win or re-import clears exactly that restriction.
+
 Disputes must have a known closed outcome and all recorded payment facts must
 already be reflected in balances. The node restores a won dispute only when its
 own webhook revoked that dispute (`credits.dispute_revocations`); an imported

@@ -20,19 +20,24 @@ class FinancialMigrationCases:
         db = self.fresh_db('financial_fix_guard')
         self.sql(db, '''
             CREATE TABLE usd_purchase_intents(id text, status text, expires_at bigint);
-            CREATE TABLE stripe_orders(id text, status text, created_at bigint);
+            CREATE TABLE stripe_orders(id text, status text, created_at bigint,
+                payment_intent_id text, reversal_usd_cents bigint, restored_usd_cents bigint,
+                dispute_reversed_usd_cents bigint, reversed_at bigint, restored_at bigint,
+                facts_reversed_at bigint, facts_restored_at bigint,
+                stripe_legacy_activity_at bigint, stripe_disputes_verified_at bigint);
             CREATE TABLE stripe_payment_disputes(dispute_id text, outcome text,
-                reconciled_at bigint, updated_at bigint);
+                reconciled_at bigint, updated_at bigint, payment_intent_id text,
+                inquiry boolean DEFAULT false, verified_at bigint);
             CREATE TABLE stripe_payment_refunds(payment_intent_id text,
                 reconciled_at bigint, updated_at bigint);
         ''')
         cases = [
             ("INSERT INTO usd_purchase_intents VALUES ('expired','EXPIRED',1)", 'intent:expired'),
             ("INSERT INTO usd_purchase_intents VALUES ('pending','PENDING',1)", 'intent:pending'),
-            ("INSERT INTO stripe_payment_disputes VALUES ('open',NULL,20,10)", 'dispute:open'),
-            ("INSERT INTO stripe_payment_disputes VALUES ('unknown','unexpected',20,10)", 'dispute:unknown'),
-            ("INSERT INTO stripe_payment_disputes VALUES ('won','won',NULL,10)", 'dispute:won'),
-            ("INSERT INTO stripe_payment_disputes VALUES ('stale','lost',9,10)", 'dispute:stale'),
+            ("INSERT INTO stripe_payment_disputes(dispute_id,outcome,reconciled_at,updated_at) VALUES ('open',NULL,20,10)", 'dispute:open'),
+            ("INSERT INTO stripe_payment_disputes(dispute_id,outcome,reconciled_at,updated_at) VALUES ('unknown','unexpected',20,10)", 'dispute:unknown'),
+            ("INSERT INTO stripe_payment_disputes(dispute_id,outcome,reconciled_at,updated_at) VALUES ('won','won',NULL,10)", 'dispute:won'),
+            ("INSERT INTO stripe_payment_disputes(dispute_id,outcome,reconciled_at,updated_at) VALUES ('stale','lost',9,10)", 'dispute:stale'),
             ("INSERT INTO stripe_payment_refunds VALUES ('refund',9,10)", 'refund:refund'),
         ]
         extract = (folder / 'cutover_guard.extract.sql').read_text()
@@ -45,9 +50,93 @@ class FinancialMigrationCases:
                     self.sql(db, 'CREATE TEMP TABLE stage AS ' + extract + ';' + load)
         self.sql(db, '''TRUNCATE usd_purchase_intents, stripe_payment_disputes, stripe_payment_refunds;
             INSERT INTO usd_purchase_intents VALUES ('settled','SETTLED',1);
-            INSERT INTO stripe_payment_disputes VALUES ('closed','won',10,10);
+            INSERT INTO stripe_payment_disputes(dispute_id,outcome,reconciled_at,updated_at) VALUES ('closed','won',10,10);
             INSERT INTO stripe_payment_refunds VALUES ('refunded',10,10);''')
         self.sql(db, 'CREATE TEMP TABLE stage AS ' + extract + ';' + load)
+
+    def test_legacy_card_reversals_require_complete_verified_disputes_before_cutover(self):
+        db = self.catalyst_db('legacy_card_disputes')
+        self.sql(db, """
+            CREATE TABLE usd_purchase_intents(id text, status text);
+            CREATE TABLE stripe_orders(id text, status text, created_at bigint,
+                payment_intent_id text, reversal_usd_cents bigint, restored_usd_cents bigint,
+                dispute_reversed_usd_cents bigint, reversed_at bigint, restored_at bigint,
+                facts_reversed_at bigint, facts_restored_at bigint,
+                stripe_legacy_activity_at bigint, stripe_disputes_verified_at bigint);
+            CREATE TABLE stripe_payment_disputes(dispute_id text, outcome text,
+                reconciled_at bigint, updated_at bigint, payment_intent_id text,
+                inquiry boolean DEFAULT false, verified_at bigint);
+            CREATE TABLE stripe_payment_refunds(payment_intent_id text,
+                reconciled_at bigint, updated_at bigint);
+        """)
+        guard = self.financial_step('credits-server', 'cutover_guard')
+        facts = self.financial_step('credits-server', 'card_dispute')
+
+        def check(blocked):
+            rows = self.sql(db, guard.extract.read_text())
+            self.assertEqual('legacy-order:legacy' in rows, blocked, rows)
+            command = 'CREATE TEMP TABLE stage AS ' + guard.extract.read_text() + ';' + guard.load.read_text()
+            if blocked:
+                with self.assertRaisesRegex(migrate.MigrationError, 'upstream liabilities'):
+                    self.sql(db, command)
+            else:
+                self.sql(db, command)
+
+        for kind in ('dispute', 'mixed', 'unstamped', 'restored'):
+            with self.subTest(kind=kind):
+                self.sql(db, """TRUNCATE stripe_orders, stripe_payment_disputes;
+                    INSERT INTO stripe_orders(id,status,created_at,payment_intent_id,
+                        reversal_usd_cents,reversed_at)
+                    VALUES ('legacy','credited',1,'pi_legacy',500,100);""")
+                if kind not in ('mixed', 'unstamped'):
+                    self.sql(db, "UPDATE stripe_orders SET dispute_reversed_usd_cents=500")
+                if kind == 'unstamped':
+                    self.sql(db, 'UPDATE stripe_orders SET reversed_at=NULL')
+                if kind == 'restored':
+                    self.sql(db, "UPDATE stripe_orders SET restored_usd_cents=500,restored_at=150")
+                check(True)
+                # A verified listing predating the legacy activity proves nothing.
+                self.sql(db, "UPDATE stripe_orders SET stripe_disputes_verified_at=99,stripe_legacy_activity_at=100")
+                check(True)
+                self.sql(db, "UPDATE stripe_orders SET stripe_disputes_verified_at=200")
+                if kind in ('mixed', 'unstamped'):
+                    # A complete empty listing resolves an old refund-only reversal.
+                    check(False)
+                else:
+                    # An empty listing cannot explain explicit chargeback evidence.
+                    check(True)
+                outcome = 'won' if kind == 'restored' else 'lost'
+                self.sql(db, f"""INSERT INTO stripe_payment_disputes VALUES
+                    ('dp_real','{outcome}',200,200,'pi_legacy',false,NULL)""")
+                check(True)  # Event-only or partial observations are insufficient.
+                self.sql(db, "UPDATE stripe_payment_disputes SET verified_at=199")
+                check(True)
+                self.sql(db, "UPDATE stripe_payment_disputes SET verified_at=200")
+                check(False)
+                for _ in range(2):
+                    self.sql(db, 'CREATE TEMP TABLE stage AS ' + facts.extract.read_text() + ';' + facts.load.read_text())
+                self.assertEqual(self.sql(db, "SELECT dispute_id,outcome FROM credits.imported_card_disputes").strip(),
+                    'dp_real\t' + outcome)
+                # Re-extract the same real identity after restoration: no stale restriction.
+                self.sql(db, "UPDATE stripe_payment_disputes SET outcome='won',updated_at=300,reconciled_at=300,verified_at=300")
+                self.sql(db, 'CREATE TEMP TABLE stage AS ' + facts.extract.read_text() + ';' + facts.load.read_text())
+                self.assertEqual(self.sql(db, "SELECT count(*) FROM credits.imported_card_disputes WHERE outcome IS DISTINCT FROM 'won'").strip(), '0')
+                self.assertEqual(self.sql(db, 'SELECT count(*) FROM credits.ledger').strip(), '0')
+                self.assertEqual(self.sql(db, 'SELECT count(*) FROM credits.revocations').strip(), '0')
+                self.assertEqual(self.sql(db, 'SELECT count(*) FROM credits.dispute_revocations').strip(), '0')
+                self.sql(db, 'TRUNCATE credits.imported_card_disputes, credits.dispute_wins')
+
+        # Reconciliation's own later monetary writes do not invalidate verification.
+        self.sql(db, "UPDATE stripe_orders SET reversed_at=400,facts_reversed_at=400,restored_at=400,facts_restored_at=400,stripe_legacy_activity_at=150")
+        check(False)
+        self.sql(db, "UPDATE stripe_orders SET stripe_legacy_activity_at=301")
+        check(True)
+
+        # Modern facts with attributed writes need no legacy reconciliation.
+        self.sql(db, """UPDATE stripe_orders SET stripe_legacy_activity_at=NULL,
+            stripe_disputes_verified_at=NULL;
+            UPDATE stripe_payment_disputes SET verified_at=NULL;""")
+        check(False)
 
     def test_rental_asset_import_resets_source_blocks_only_when_upstream_wins(self):
         db = self.fresh_db('rental_asset_membership')
@@ -394,9 +483,14 @@ class FinancialMigrationCases:
                 granter_address text NOT NULL, reason text NOT NULL, annotation text);
             CREATE TABLE usd_purchase_intents (id text, status text, user_address text,
                 usd_cents bigint, created_at bigint);
-            CREATE TABLE stripe_orders (id text, status text, created_at bigint);
+            CREATE TABLE stripe_orders (id text, status text, created_at bigint,
+                payment_intent_id text, reversal_usd_cents bigint, restored_usd_cents bigint,
+                dispute_reversed_usd_cents bigint, reversed_at bigint, restored_at bigint,
+                facts_reversed_at bigint, facts_restored_at bigint,
+                stripe_legacy_activity_at bigint, stripe_disputes_verified_at bigint);
             CREATE TABLE stripe_payment_disputes (dispute_id text, outcome text,
-                reconciled_at bigint, updated_at bigint);
+                reconciled_at bigint, updated_at bigint, payment_intent_id text,
+                inquiry boolean DEFAULT false, verified_at bigint);
             CREATE TABLE stripe_payment_refunds (payment_intent_id text,
                 reconciled_at bigint, updated_at bigint);
 

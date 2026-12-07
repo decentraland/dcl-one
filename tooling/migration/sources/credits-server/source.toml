@@ -9,7 +9,8 @@ Imports the USD Credits balance as a ledger (credits.ledger, all in the
 live multi-account flags (credits.wallet_flags, claim-only) and the Stripe
 orders and admission-only dispute facts. See MAPPING.md. Run at cutover, with upstream writes stopped:
 cutover_guard refuses PENDING/EXPIRED USD intents, in-flight Stripe orders,
-unresolved disputes and unreconciled dispute/refund facts.
+unresolved disputes, unreconciled dispute/refund facts and legacy reversals
+without a complete verified Stripe dispute listing.
 
 Not migrated, by reason:
 - MANA-denominated user_credits (goal, on_demand, legacy iap): each is a

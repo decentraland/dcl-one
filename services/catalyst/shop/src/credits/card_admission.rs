@@ -167,12 +167,10 @@ impl Credits {
                 let (daily_spent, weekly_spent): (i64, i64) = sqlx::query_as(
                     "SELECT COALESCE(sum(amount_cents) FILTER (WHERE
                         (status IN ('paid','refunded','disputed') AND updated_at > $2 - interval '24 hours')
-                        OR (status = 'pending' AND (COALESCE(card_checkout, stripe_checkout_session IS NOT NULL) = false
-                            OR created_at > $2 - interval '24 hours'))),0)::bigint,
+                        OR status = 'pending'),0)::bigint,
                      COALESCE(sum(amount_cents) FILTER (WHERE
                         (status IN ('paid','refunded','disputed') AND updated_at > $2 - interval '7 days')
-                        OR (status = 'pending' AND (COALESCE(card_checkout, stripe_checkout_session IS NOT NULL) = false
-                            OR created_at > $2 - interval '24 hours'))),0)::bigint
+                        OR status = 'pending'),0)::bigint
                      FROM credits.purchases WHERE address = $1 AND method = 'card'")
                     .bind(address).bind(now).fetch_one(&mut *tx).await?;
                 let daily = i64::from(settings.new_account_card_daily_limit_usd_cents);

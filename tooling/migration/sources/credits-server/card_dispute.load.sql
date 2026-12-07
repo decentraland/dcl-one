@@ -1,3 +1,4 @@
+-- Only exact provider dispute identities are accepted from the guarded source.
 -- These facts affect admission only; purchase and ledger loads carry money effects.
 INSERT INTO credits.imported_card_disputes AS d
     (payment_intent, dispute_id, outcome, inquiry, updated_at)

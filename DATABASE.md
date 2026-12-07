@@ -4751,6 +4751,14 @@ matching win. An unidentified reversal can be cleared for admission by a win
 without restoring unidentified credits. Claims retain their operator-controlled
 restriction. An inquiry never records a disputed reversal.
 
+The cutover guard requires legacy order-only reversals to be resolved by a
+complete authoritative Stripe dispute listing retained upstream, verified after
+legacy activity. Exact identities and outcomes supply admission facts; ambiguous
+money totals never supply synthetic dispute restrictions. An empty verified
+listing may resolve mixed refund/dispute totals, but explicit dispute amounts
+require a real non-inquiry dispute. Importing or winning these facts writes no
+ledger entries or local dispute revocations. A win clears only its exact identity.
+
 The earliest known date among the canonical peer's first profile deployment
 `localTimestamp`, credits enrollment and the first settled card purchase's
 payment time (`purchases.paid_at`) decides account age. The profile read targets
@@ -4765,11 +4773,13 @@ timestamps supply their respective evidence.
 
 For accounts younger than `NEW_ACCOUNT_CARD_AGE_DAYS` (7 by default), admission
 counts paid, refunded and disputed card purchases by `updated_at` over rolling
-24-hour and seven-day windows, plus pending Checkout Sessions created in the
-last 24 hours and all pending direct PaymentIntents. A Checkout reservation is
-identifiable before its session exists. Existing rows with no discriminator
-infer it from their session id. Pending payments count in both windows, and a
-settled row replaces its own pending reservation. The defaults are 3000 and
+24-hour and seven-day windows, plus all pending card purchases, including hosted
+checkouts with delayed or unobserved completion and direct PaymentIntents. A
+Checkout reservation is identifiable before its session exists. Existing rows
+with no discriminator infer it from their session id. Pending payments count in
+both windows until a provider-confirmed terminal outcome; age alone never
+abandons an order or releases spending. A settled row replaces its own pending
+reservation. The defaults are 3000 and
 10000 cents (`NEW_ACCOUNT_CARD_DAILY_LIMIT_USD_CENTS` and
 `NEW_ACCOUNT_CARD_WEEKLY_LIMIT_USD_CENTS`); zero age days disables the cap.
 New-account non-USD purchases refuse because no USD conversion is authoritative.

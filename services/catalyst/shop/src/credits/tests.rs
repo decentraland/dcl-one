@@ -4542,8 +4542,8 @@ fn async_payment_failed(event_id: &str, session: &str) -> String {
 }
 
 #[tokio::test]
-async fn a_processing_payment_outlives_the_sweep_and_a_late_settlement_still_credits() {
-    // The sweep walks every order, so this runs on a database of its own.
+async fn an_old_checkout_stays_pending_and_a_late_settlement_still_credits() {
+    // Settlement reads every order, so this runs on a database of its own.
     let Some(own) = OwnDatabase::create("processing").await else {
         return;
     };
@@ -4552,11 +4552,11 @@ async fn a_processing_payment_outlives_the_sweep_and_a_late_settlement_still_cre
     let app = app(state.clone());
     let wallet = scratch_wallet();
     let addr = wallet.address.clone();
-    // Its bank debit is in flight when the sweep runs.
+    // Its bank debit is in flight when settlement runs.
     let (processing_order, processing) = session_order_fixture(&state, &addr).await;
-    // Nothing heard from Stripe before the sweep; then its payment settles.
+    // Nothing heard from Stripe before settlement; then its payment settles.
     let (_, unseen) = session_order_fixture(&state, &addr).await;
-    // Its completion arrives after the sweep; then its debit fails.
+    // Its completion arrives after settlement; then its debit fails.
     let (_, late) = session_order_fixture(&state, &addr).await;
     let event = |kind: &str, session: &str, payment_status: &str| {
         session_event(
@@ -4581,14 +4581,13 @@ async fn a_processing_payment_outlives_the_sweep_and_a_late_settlement_still_cre
     .execute(&pool)
     .await
     .unwrap();
-    let retired = state
-        .credits
-        .abandon_stale_pack_orders(super::orders::ABANDON_AFTER)
+    let gate = crate::shared::writes::PassGate::new("credits-settlement");
+    super::settlement::settlement_pass(&state.credits, None, &gate, true, None)
         .await
         .unwrap();
-    assert_eq!(retired, 2, "only the orders with no payment in flight");
-    assert_eq!(session_order_row(&pool, &processing).await.0, "pending");
-    assert_eq!(session_order_row(&pool, &unseen).await.0, "abandoned");
+    for session in [&processing, &unseen, &late] {
+        assert_eq!(session_order_row(&pool, session).await.0, "pending");
+    }
 
     // The buyer's cancel cannot retire it either: the money is on its way.
     let (status, v) = call(
@@ -4616,17 +4615,17 @@ async fn a_processing_payment_outlives_the_sweep_and_a_late_settlement_still_cre
     assert_eq!(available(&pool, &addr).await, "50");
 
     // A verified settlement (signed, paid, the order's currency and
-    // amount) recovers an order the sweep had retired.
+    // amount) recovers an order whose completion had not arrived.
     deliver(&app, &event("checkout.session.completed", &unseen, "paid")).await;
     let (status, failure_reason, _) = session_order_row(&pool, &unseen).await;
     assert_eq!(
         (status.as_str(), failure_reason),
         ("paid", None),
-        "the money arrived, so the retired order is credited"
+        "the money arrived, so the pending order is credited"
     );
     assert_eq!(available(&pool, &addr).await, "100");
 
-    // A completion after the sweep shows the payment is in flight after
+    // A completion after settlement shows the payment is in flight after
     // all; when it fails, the order fails and grants nothing.
     deliver(&app, &event("checkout.session.completed", &late, "unpaid")).await;
     assert_eq!(
@@ -4637,7 +4636,7 @@ async fn a_processing_payment_outlives_the_sweep_and_a_late_settlement_still_cre
     assert_eq!(session_order_row(&pool, &late).await.0, "failed");
     assert_eq!(available(&pool, &addr).await, "100");
     assert_eq!(purchase_grants(&pool, &addr).await, 2);
-    assert_reconciles(&pool, &addr, "after the sweep and late settlements").await;
+    assert_reconciles(&pool, &addr, "after settlement and late settlements").await;
     assert_purchases_match_grants(&pool, &addr).await;
 
     own.drop().await;
@@ -7843,7 +7842,7 @@ async fn assert_stripe_ledger(pool: &PgPool, addr: &str, granted: &str, reversed
     );
 }
 
-/// Retires a session order as the stale-order sweep or the buyer's cancel
+/// Retires a session order as an older node or the buyer's cancel
 /// does, before Stripe has said anything about its payment.
 async fn abandon_order(pool: &PgPool, session: &str) {
     assert!(
@@ -7859,7 +7858,7 @@ async fn abandon_order(pool: &PgPool, session: &str) {
 enum Uncredited {
     /// Still pending, its payment intent not recorded yet.
     Pending,
-    /// Retired by the sweep or a cancel, its payment intent not recorded.
+    /// Retired by an older node or a cancel, its payment intent not recorded.
     Abandoned,
     /// Completed unpaid: pending, with its payment intent recorded.
     Processing,
@@ -7982,7 +7981,7 @@ async fn a_delayed_payment_failure_closes_an_abandoned_order_for_good() {
     let app = app(state.clone());
     let addr = scratch_wallet().address;
 
-    // The sweep retired the order; the unpaid completion's first delivery
+    // An older node retired the order; the unpaid completion's first delivery
     // failed (Stripe retries it), so the payment's failure lands first.
     let (_, session) = session_order_fixture(&state, &addr).await;
     abandon_order(&pool, &session).await;
@@ -8407,25 +8406,21 @@ async fn a_processing_order_nothing_moves_is_reported_daily_and_left_as_it_is() 
         Some(stale)
     );
 
-    // Reporting moves nothing, and the sweep still leaves them processing.
-    let retired = state
-        .credits
-        .abandon_stale_pack_orders(super::orders::ABANDON_AFTER)
+    // Reporting and settlement leave every uncertain checkout reserved.
+    let gate = crate::shared::writes::PassGate::new("credits-settlement");
+    super::settlement::settlement_pass(&state.credits, None, &gate, true, None)
         .await
         .unwrap();
-    assert_eq!(retired, 1, "only the order with no payment in flight");
-    for session in [&mismatched, &lost, &recent] {
+    for session in [&mismatched, &lost, &recent, &unseen] {
         assert_eq!(session_order_row(&pool, session).await.0, "pending");
     }
-    assert_eq!(session_order_row(&pool, &unseen).await.0, "abandoned");
 
     own.drop().await;
 }
 
-/// The daily report only reads: a settlement pass that fails still runs it,
-/// and one with the switch off skips it, as it skips every write.
+/// The daily report runs after settlement and respects the write switch.
 #[tokio::test]
-async fn the_stale_processing_report_survives_a_failed_pass_and_waits_for_the_switch() {
+async fn the_stale_processing_report_runs_once_and_waits_for_the_switch() {
     use super::settlement::{
         REPORT_STALE_PROCESSING_EVERY, StaleProcessingReport, settlement_job_pass,
     };
@@ -8457,21 +8452,16 @@ async fn the_stale_processing_report_survives_a_failed_pass_and_waits_for_the_sw
         "the skipped pass did not report"
     );
 
-    // A pass whose sweep fails has still reported.
-    sqlx::raw_sql(
-        "CREATE FUNCTION credits.refuse_update() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'refused'; END $$; \
-         CREATE TRIGGER refuse_update BEFORE UPDATE ON credits.purchases FOR EACH STATEMENT EXECUTE FUNCTION credits.refuse_update();",
-    )
-    .execute(&own.pool)
-    .await
-    .unwrap();
     let report = StaleProcessingReport::default();
-    let failed = settlement_job_pass(&credits, None, &gate, true, None, &report).await;
-    assert!(failed.is_err(), "{failed:?}");
+    assert!(
+        settlement_job_pass(&credits, None, &gate, true, None, &report)
+            .await
+            .unwrap()
+    );
     assert_eq!(
         report.run(&credits, every).await,
         None,
-        "the failed pass already reported today"
+        "the enabled pass already reported today"
     );
     own.drop().await;
 }
@@ -13096,7 +13086,7 @@ mod card_admission_tests {
             ("paid", true, "25 hours", 3000),
             ("paid", true, "8 days", 3000),
             ("pending", true, "23 hours", 1000),
-            ("pending", true, "25 hours", 3000),
+            ("pending", true, "25 hours", 1000),
             ("pending", false, "25 hours", 1000),
             ("pending", false, "8 days", 1000),
             ("failed", false, "1 hour", 3000),
@@ -13128,6 +13118,216 @@ mod card_admission_tests {
                 .await
                 .is_ok()
         );
+        db.drop().await;
+    }
+
+    #[tokio::test]
+    async fn card_delayed_hosted_payments_keep_both_limits_until_terminal_outcome() {
+        let Some(db) = crate::db::scratch::OwnedDatabase::new(
+            "card_delayed",
+            crate::db::scratch::Schema::Full,
+            5,
+        )
+        .await
+        else {
+            return;
+        };
+        let state = webhook_state(&db.pool);
+        let api = card_app(state.clone());
+        for weekly in [false, true] {
+            let address = scratch_wallet().address;
+            let cents = if weekly { 2000 } else { 3000 };
+            if weekly {
+                sqlx::query("INSERT INTO credits.purchases(address,sku,credits,amount_cents,currency,status,updated_at) VALUES($1,'earlier',100,8000,'usd','paid',timezone('UTC',now())-interval '2 days')")
+                    .bind(&address).execute(&db.pool).await.unwrap();
+            }
+            let r = reserve(
+                &state.credits,
+                &address,
+                cents,
+                &unique("delayed"),
+                true,
+                None,
+                &settings(),
+            )
+            .await
+            .unwrap();
+            let session = unique("cs_delayed");
+            state
+                .credits
+                .attach_card_provider(r.id, &session, true)
+                .await
+                .unwrap();
+            sqlx::query("UPDATE credits.purchases SET created_at=timezone('UTC',now())-interval '27 hours' WHERE id=$1")
+                .bind(r.id).execute(&db.pool).await.unwrap();
+            let gate = crate::shared::writes::PassGate::new("credits-settlement");
+            super::super::settlement::settlement_pass(&state.credits, None, &gate, true, None)
+                .await
+                .unwrap();
+            // Completion can be delayed too: age alone never releases the hold.
+            for observed in [false, true] {
+                if observed {
+                    let event = session_event(
+                        &unique("evt_unpaid"),
+                        "checkout.session.completed",
+                        &session,
+                        Some("unpaid"),
+                        cents,
+                        "usd",
+                    );
+                    assert_eq!(deliver(&api, &event).await.0, StatusCode::OK);
+                }
+                assert_eq!(session_order_row(&db.pool, &session).await.0, "pending");
+                assert!(
+                    matches!(
+                        reserve(
+                            &state.credits,
+                            &address,
+                            1,
+                            &unique("excess"),
+                            true,
+                            None,
+                            &settings()
+                        )
+                        .await,
+                        Err(ApiError::NewAccountCardLimit { remaining: 0, .. })
+                    ),
+                    "weekly={weekly} observed={observed}"
+                );
+            }
+            let event = session_event(
+                &unique("evt_delayed_paid"),
+                "checkout.session.async_payment_succeeded",
+                &session,
+                Some("paid"),
+                cents,
+                "usd",
+            );
+            for _ in 0..2 {
+                assert_eq!(deliver(&api, &event).await.0, StatusCode::OK);
+            }
+            let duplicate = session_event(
+                &unique("evt_delayed_duplicate"),
+                "checkout.session.async_payment_succeeded",
+                &session,
+                Some("paid"),
+                cents,
+                "usd",
+            );
+            assert_eq!(deliver(&api, &duplicate).await.0, StatusCode::OK);
+            assert_eq!(available(&db.pool, &address).await, "100");
+            assert_eq!(purchase_grants(&db.pool, &address).await, 1);
+            assert!(matches!(
+                reserve(
+                    &state.credits,
+                    &address,
+                    1,
+                    &unique("still_spent"),
+                    true,
+                    None,
+                    &settings()
+                )
+                .await,
+                Err(ApiError::NewAccountCardLimit { remaining: 0, .. })
+            ));
+        }
+        let address = scratch_wallet().address;
+        let r = reserve(
+            &state.credits,
+            &address,
+            3000,
+            "confirmed_expiry",
+            true,
+            None,
+            &settings(),
+        )
+        .await
+        .unwrap();
+        state
+            .credits
+            .attach_card_provider(r.id, "cs_confirmed_expiry", true)
+            .await
+            .unwrap();
+        for _ in 0..2 {
+            let event = session_event(
+                &unique("evt_expiry"),
+                "checkout.session.expired",
+                "cs_confirmed_expiry",
+                Some("unpaid"),
+                3000,
+                "usd",
+            );
+            assert_eq!(deliver(&api, &event).await.0, StatusCode::OK);
+        }
+        assert!(
+            reserve(
+                &state.credits,
+                &address,
+                3000,
+                "after_expiry",
+                true,
+                None,
+                &settings()
+            )
+            .await
+            .is_ok()
+        );
+        assert_eq!(purchase_grants(&db.pool, &address).await, 0);
+        db.drop().await;
+    }
+
+    #[tokio::test]
+    async fn card_verified_legacy_wins_clear_only_the_matching_imported_identity() {
+        let Some(db) = crate::db::scratch::OwnedDatabase::new(
+            "card_legacy_win",
+            crate::db::scratch::Schema::Full,
+            5,
+        )
+        .await
+        else {
+            return;
+        };
+        let state = webhook_state(&db.pool);
+        let api = card_app(state.clone());
+        let address = scratch_wallet().address;
+        sqlx::query("INSERT INTO credits.purchases(address,sku,credits,amount_cents,currency,status,stripe_payment_intent,refunded_cents,revoked_credits,paid_at) VALUES($1,'legacy',100,1000,'usd','refunded','pi_legacy_win',1000,100,timezone('UTC',now())-interval '8 days')")
+            .bind(&address).execute(&db.pool).await.unwrap();
+        let mut tx = db.pool.begin().await.unwrap();
+        sqlx::raw_sql("CREATE TEMP TABLE stage(payment_intent_id text,dispute_id text,outcome text,inquiry boolean,updated_at timestamptz) ON COMMIT DROP; INSERT INTO stage VALUES('pi_legacy_win','dp_real_first','lost',false,now()),('pi_legacy_win','dp_real_second','lost',false,now())")
+            .execute(&mut *tx).await.unwrap();
+        sqlx::raw_sql(include_str!(concat!(
+            env!("DCL_ONE_ROOT"),
+            "/tooling/migration/sources/credits-server/card_dispute.load.sql"
+        )))
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+        tx.commit().await.unwrap();
+        for (identity, allowed) in [
+            ("dp_unrelated", false),
+            ("dp_real_first", false),
+            ("dp_real_second", true),
+        ] {
+            let event = json!({"id":unique("evt_legacy_win"),"type":"charge.dispute.closed","data":{"object":{"id":identity,"payment_intent":"pi_legacy_win","status":"won","amount":500,"currency":"usd"}}}).to_string();
+            assert_eq!(deliver(&api, &event).await.0, StatusCode::OK);
+            assert_eq!(
+                reserve(
+                    &state.credits,
+                    &address,
+                    500,
+                    &unique("after_legacy_win"),
+                    false,
+                    None,
+                    &settings()
+                )
+                .await
+                .is_ok(),
+                allowed
+            );
+        }
+        let effects:(i64,i64) = sqlx::query_as("SELECT (SELECT count(*) FROM credits.ledger),(SELECT count(*) FROM credits.dispute_revocations)")
+            .fetch_one(&db.pool).await.unwrap();
+        assert_eq!(effects, (0, 0));
         db.drop().await;
     }
 

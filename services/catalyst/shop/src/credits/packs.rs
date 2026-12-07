@@ -1126,7 +1126,7 @@ impl Credits {
 
 /// The statuses a payment may still move: a settled one flips them to
 /// `paid`, a processing one back to `pending`. `abandoned` is one because
-/// the stale-order sweep (`orders::ABANDON_AFTER`) or a cancel can retire
+/// older nodes or a confirmed cancellation can retire
 /// an order before Stripe's events for it arrive; a verified settled
 /// payment means the money arrived, so the order is credited. `failed`,
 /// `refunded` and `disputed` never come back.
