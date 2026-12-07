@@ -1,7 +1,7 @@
 // The card's place lacks the player's own votes and favourite: a signed read on opening adds them
 // (`usePlaceActions`, which also holds the votes, favourite, home, share and JUMP IN).
 
-import { useMemo, useState, useSyncExternalStore, type CSSProperties } from 'react'
+import { useMemo, useRef, useState, useSyncExternalStore, type CSSProperties } from 'react'
 import { Avatar, openPopup } from '../../design'
 import closeIcon from '../../assets/events/close-icn-thin.png'
 import defaultPlace from '../../assets/map/panel/default-place.png'
@@ -26,7 +26,7 @@ import { useProfile } from '../session/profileStore'
 import { compactNumber, creatorFallback, isWorldPlace, likeRateText, updatedText } from './placeDetailFormat'
 import { canJumpToPlace, PlaceActionButtons, PlaceJumpIn, usePlaceActions, type DetailPlace } from './PlaceActions'
 import styles from './PlaceDetail.module.css'
-import { Button, JumpInCTA, MaskIcon } from '@dcl/one-ui'
+import { Button, JumpInCTA, MaskIcon, ScrollThumb, Tooltip } from '@dcl/one-ui'
 
 export type { DetailPlace }
 
@@ -72,6 +72,7 @@ const ACCESS_TEXT: Partial<Record<WorldAccess, string>> = { denied: 'INVITE ONLY
 function PlaceDetail({ place, onJumpIn, onClose }: PlaceDetailOptions & { onClose: () => void }): React.JSX.Element {
   const session = useSession()
   const actions = usePlaceActions(place)
+  const scroller = useRef<HTMLDivElement>(null)
   const { signed, counts, access } = actions
   const world = isWorldPlace(place)
   const [thumbFailed, setThumbFailed] = useState(false)
@@ -109,14 +110,11 @@ function PlaceDetail({ place, onJumpIn, onClose }: PlaceDetailOptions & { onClos
         <img src={thumbFailed || place.image === '' ? defaultPlace : place.image} alt="" draggable={false} onError={() => setThumbFailed(true)} />
         <span className={styles.badges}>
           {place.live === true && (
-            <span className={styles.live} tabIndex={liveEvent != null ? 0 : undefined} aria-label={liveEvent != null ? `Live: ${liveEvent.name}` : 'Live'}>
-              LIVE
-              {liveEvent != null && (
-                <span className={styles.tooltip} role="tooltip">
-                  {liveEvent.name}
-                </span>
-              )}
-            </span>
+            <Tooltip surface="dark-bold" side="bottom" label={liveEvent?.name} keepInViewport maxWidth={256} tipClassName={styles.liveTip}>
+              <span className={styles.live} tabIndex={liveEvent != null ? 0 : undefined} aria-label={liveEvent != null ? `Live: ${liveEvent.name}` : 'Live'}>
+                LIVE
+              </span>
+            </Tooltip>
           )}
           {online > 0 && (
             <span className={styles.online} aria-label={`${online} online`}>
@@ -173,7 +171,7 @@ function PlaceDetail({ place, onJumpIn, onClose }: PlaceDetailOptions & { onClos
         </div>
       </div>
 
-      <div className={styles.body}>
+      <div ref={scroller} className={styles.body} tabIndex={0}>
         <section className={styles.section}>
           <h3 className={styles.label}>DESCRIPTION</h3>
           <p className={styles.description}>{description}</p>
@@ -220,6 +218,7 @@ function PlaceDetail({ place, onJumpIn, onClose }: PlaceDetailOptions & { onClos
         </div>
       </div>
 
+      <ScrollThumb target={scroller} tone="dark" className={styles.detailThumb} />
       <Button appearance="hud" size="bare" radius="md" variant="shade" className={styles.close} aria-label="Close place detail" onClick={onClose}>
         <MaskIcon src={closeIcon} size={14} />
       </Button>
