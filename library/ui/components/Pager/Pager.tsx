@@ -119,7 +119,7 @@ export function Pager(props: PagerProps) {
         ))}
         {more && (
           <span className={styles.more} aria-hidden="true">
-            ...
+            …
           </span>
         )}
       </span>

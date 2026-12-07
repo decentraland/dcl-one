@@ -1,7 +1,7 @@
 @layer dcl.reset, dcl.foundations, dcl.components;
 
-/* The HUD variants are not from Figma's pagination and page-number (Navigation): they keep the Explorer HUD's pager. Its violet washes, the white hover of the `shop` arrows and the 10px
-   corners of the `shop` current page have no token. */
+/* The HUD variants are not from Figma's pagination and page-number (Navigation): they keep the Explorer HUD's pager. Its violet washes and the
+   white hover of the `shop` arrows have no token. */
 @layer dcl.components {
   .root {
     display: flex;
@@ -56,6 +56,11 @@
   .current:hover {
     background: var(--dcl-brand-orange);
   }
+  .root .arrow:focus-visible,
+  .root .page:focus-visible {
+    outline: 2px solid var(--dcl-neutrals-snow);
+    outline-offset: 2px;
+  }
 
   /* The `shop` variant: 38px round pages, white-washed arrows, an ellipsis after the window. */
   .shop {
@@ -80,7 +85,7 @@
   }
   .shop .current,
   .shop .current:hover {
-    border-radius: 10px; /* = HUD --r-control */
+    border-radius: var(--dcl-radius-sm);
   }
   .more {
     display: flex;

@@ -1,7 +1,41 @@
 import '@testing-library/jest-dom/vitest'
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { fireEvent, render, screen, within } from '@testing-library/react'
+import postcss, { type AtRule, type Rule } from 'postcss'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { Pager, pageWindow } from './Pager'
+
+const sheet = postcss.parse(readFileSync(join(__dirname, 'Pager.module.css'), 'utf8'))
+const foundations = (file: string) => readFileSync(join(__dirname, '../../foundations', file), 'utf8')
+
+/** Classes, attributes and pseudo-classes count alike; `:not()` counts its argument only. No ids or types here. */
+const specificity = (selector: string) =>
+  (selector.match(/\.[\w-]+|\[|:(?!not\()[\w-]+/g) ?? []).length
+
+/**
+ * The value of `property` the sheet gives `element` outside any media query, by specificity and then source order,
+ * with `:focus-visible` read as `:focus` (jsdom has no keyboard modality). The test environment keeps the class names
+ * unscoped, so the sheet's selectors match the rendered elements.
+ */
+function cascaded(element: Element, property: string): string | undefined {
+  let winner: { weight: number; value: string } | undefined
+  sheet.walkRules((rule: Rule) => {
+    if (rule.parent?.type === 'atrule' && (rule.parent as AtRule).name === 'media') return
+    let value: string | undefined
+    rule.each((node) => {
+      if (node.type === 'decl' && node.prop === property) value = node.value
+    })
+    if (value === undefined) return
+    for (const selector of rule.selectors) {
+      if (!element.matches(selector.replaceAll(':focus-visible', ':focus'))) continue
+      const weight = specificity(selector)
+      // Walked in source order, so a later rule of equal weight wins.
+      if (!winner || weight >= winner.weight) winner = { weight, value }
+    }
+  })
+  return winner?.value
+}
 
 describe('pageWindow', () => {
   it('shows every page when there are five or fewer', () => {
@@ -49,7 +83,7 @@ describe('Pager', () => {
       expect(nav).toHaveAttribute('data-variant', 'backpack')
       expect(screen.getByRole('button', { name: '3' })).toHaveAttribute('aria-current', 'page')
       expect(screen.getByRole('button', { name: '1' })).not.toHaveAttribute('aria-current')
-      expect(screen.queryByText('...')).toBeNull()
+      expect(screen.queryByText('…')).toBeNull()
     })
 
     it('goes to the page that is clicked', () => {
@@ -117,15 +151,48 @@ describe('Pager', () => {
   })
 
   describe('when it is the shop variant', () => {
-    it('shows an ellipsis while pages follow the window', () => {
+    it('shows the ellipsis glyph, not three periods, while pages follow the window', () => {
       render(<Pager variant="shop" page={0} count={9} onChange={() => {}} />)
       expect(screen.getByRole('navigation')).toHaveAttribute('data-variant', 'shop')
-      expect(screen.getByText('...')).toHaveAttribute('aria-hidden', 'true')
+      const ellipsis = screen.getByText('…')
+      expect(ellipsis).toHaveAttribute('aria-hidden', 'true')
+      expect(ellipsis.textContent).toBe('\u2026')
     })
 
     it('shows none once the window reaches the last page', () => {
       render(<Pager variant="shop" page={8} count={9} onChange={() => {}} />)
-      expect(screen.queryByText('...')).toBeNull()
+      expect(screen.queryByText('…')).toBeNull()
+    })
+
+    it('rounds the current page by the 8px radius token, and the other pages fully', () => {
+      expect(foundations('spacing/spacing.css')).toMatch(/--dcl-radius-sm: 8px;/)
+      render(<Pager variant="shop" page={0} count={9} onChange={() => {}} />)
+      expect(cascaded(screen.getByRole('button', { name: '1' }), 'border-radius')).toBe(
+        'var(--dcl-radius-sm)'
+      )
+      expect(cascaded(screen.getByRole('button', { name: '2' }), 'border-radius')).toBe(
+        'var(--dcl-radius-full)'
+      )
+    })
+  })
+
+  describe.each(['backpack', 'shop'] as const)('when the %s variant has the keyboard focus', (variant) => {
+    it.each(['Previous page', 'Next page', '2', '1'])(
+      'outlines %s in snow instead of the browser default',
+      (name) => {
+        expect(foundations('colors/colors.css')).toMatch(/--dcl-neutrals-snow: #fcfcfc;/)
+        render(<Pager variant={variant} page={0} count={9} onChange={() => {}} />)
+        const control = screen.getByRole('button', { name })
+        control.focus()
+        expect(control).toHaveFocus()
+        expect(cascaded(control, 'outline')).toBe('2px solid var(--dcl-neutrals-snow)')
+        expect(cascaded(control, 'outline-offset')).toBe('2px')
+      }
+    )
+
+    it('draws no outline without the focus', () => {
+      render(<Pager variant={variant} page={0} count={9} onChange={() => {}} />)
+      expect(cascaded(screen.getByRole('button', { name: '2' }), 'outline')).toBeUndefined()
     })
   })
 })
