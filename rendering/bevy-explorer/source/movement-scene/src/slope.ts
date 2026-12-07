@@ -21,6 +21,10 @@ export function noSlope(): Slope {
   return { angle: 0, normal: Vector3.Zero(), entered: false, stuck: false, slidePose: false };
 }
 
+// No steep face, for the models' steps that are given none. Nothing writes it: only nextSlope writes a slope, and only
+// this tick's (updateSlope).
+export const NO_SLOPE: Slope = Object.freeze({ ...noSlope(), normal: Object.freeze(Vector3.Zero()) });
+
 // The slope after a tick that finds the avatar on a face of `angle` (0: none) with the unit normal `normal`, the last
 // frame having moved it at `speed` (m/s) where it asked it along the face at `asked` (m/s, alongFace).
 export function nextSlope(s: Slope, angle: number, speed: number, normal: Vector3, asked: number) {

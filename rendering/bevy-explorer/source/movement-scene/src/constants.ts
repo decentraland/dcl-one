@@ -82,7 +82,7 @@ export const SLIDE_ANGLE = 80;
 // On a steep face, an avatar that the faces hold is stuck there, which counts as ground: over the last frame it moved
 // at most STUCK_SPEED (m/s), and at most STUCK_HELD of the speed that frame asked of it along the face, if that was at
 // least STUCK_ASK_SPEED (m/s). The top of a jump against a face, or the start of a slide, asks for little, and the
-// avatar moves at what it asks, so it is no stuck. A slide the faces hold asks a frame's gravity, g times the frame,
+// avatar moves at what it asks, so it is not stuck. A slide the faces hold asks a frame's gravity, g times the frame,
 // each frame (src/vertical.ts, slideResync): 0.033 m/s at 300 fps, over STUCK_ASK_SPEED. A stuck avatar presses down
 // the face at STUCK_PRESS_SPEED, so it stays stuck while the faces hold it and slides again once they no longer do.
 export const STUCK_SPEED = 0.19;

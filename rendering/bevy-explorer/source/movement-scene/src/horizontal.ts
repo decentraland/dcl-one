@@ -11,7 +11,7 @@ import { grounded, GROUNDED_ANGLE_Y_LEN, groundNormal, groundRayNormal } from '.
 import { disableOrientation, GaitKey, glidingSpeed, jogSpeed, keyGait, sprintSpeed, walkSpeed } from './parameters';
 import type { Gait } from './animation-parameters';
 import { airLaunchTime, isGliding, leftEdge, slideVelocity, steepAhead, stunEndTime, stunned, wallContact } from './vertical';
-import { noSlope, Slope, slope } from './slope';
+import { NO_SLOPE, Slope, slope } from './slope';
 import { getWalkAxis } from './walk';
 import { oneStep, stepsFor, tickAdvance } from './clock';
 import { settings } from './settings';
@@ -262,7 +262,6 @@ export type HorizontalVelocity = { x: number, z: number };
 const reply = { x: 0, z: 0, moveSpeed: 0 };
 const cut = { x: 0, z: 0 };
 const resynced = { x: 0, z: 0 };
-const NO_SLOPE = noSlope();
 const NO_SLIDE: HorizontalVelocity = { x: 0, z: 0 };
 
 // The reply's horizontal velocity from the move velocity (vx, vz) and the scene's pushes (ex, ez), and the speed of the
@@ -342,15 +341,13 @@ export function resyncMove(actual: Vector3, sent: HorizontalVelocity): Horizonta
 }
 
 // The takeover's step (horizontalResync): the move goes on from what the avatar moved at, `actual`, less the slide the
-// last published reply sent (resyncMove, recordSentSlide), its axes from that move, and with no pushes. Returns a copy of
-// the move the model goes on from, for the tests; the scene does not read it.
-export function horizontalResyncMove(actual: Vector3): { vx: number, vz: number } {
+// last published reply sent (resyncMove, recordSentSlide), its axes from that move, and with no pushes.
+export function horizontalResyncMove(actual: Vector3) {
   const move = resyncMove(actual, sentSlide);
   state.vx = move.x; state.vz = move.z;
   state.ax = state.vx * right.x + state.vz * right.z;
   state.az = state.vx * fwd.x + state.vz * fwd.z;
   state.adx = 0; state.adz = 0; state.ex = 0; state.ez = 0;
-  return { vx: state.vx, vz: state.vz };
 }
 
 function cutMove(x: number, z: number, steep: SteepAhead | null, wall: WallContact | null, face: Vector3 | null) {

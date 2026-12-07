@@ -1,14 +1,19 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
+import { engine, Transform } from '@dcl/sdk/ecs'
 import { Vector3 } from '@dcl/sdk/math'
 import { beginTick } from '../src/clock'
 import { GRAVITY, JUMP_COYOTE_TIME, MAX_SPEED, STUCK_ASK_SPEED, STUCK_PRESS_SPEED } from '../src/constants'
 import { GroundHit, nextSteepContact, rayGroundHeight, steepContactAngle } from '../src/ground'
 import { initParameters } from '../src/parameters'
-import { composeHorizontalReply, horizontalResyncMove, recordSentSlide, replyVelocity, resyncMove, sentSlideOf } from '../src/horizontal'
+import {
+  composeHorizontalReply, horizontalResyncMove, recordSentSlide, replyVelocity, resyncMove, sentSlideOf,
+  updateHorizontalVelocity,
+} from '../src/horizontal'
 import { capSpeed, velocity } from '../src/index'
 import { alongFace, intoFace, nextSlope, noSlope, Slope } from '../src/slope'
 import { expectSlide, GlideProp, initialVState, resyncVertical, slideResync, verticalTick, VState } from '../src/vertical'
+import { initWalkSystem } from '../src/walk'
 import { DT, face, near, nextSlopeFacingX, on, Player, rad } from './player'
 
 const G = -GRAVITY.y
@@ -600,16 +605,23 @@ test('a published reply sends its slide scaled as its horizontal velocity was on
   is(Vector3.create(0, 0, 0), 0, 0, 'a composed velocity that is not a number: no slide', { x: NaN, z: 0 })
 })
 
-test('the takeover step takes out the slide the scene last published, as the speed cap scaled it', () => {
+test('the takeover step takes out the slide the scene last published, as the speed cap scaled it', async () => {
+  // The scene's horizontal step reads the camera and the walk's drop cast, which the engine's first update registers.
+  initWalkSystem()
+  await engine.update(0)
+  Transform.createOrReplace(engine.CameraEntity, {})
   // On a 60 degree face that faces +x, a tick composes the reply from a move across the face, (0, `across`), and the
-  // slide down it, (`down`, 0), then caps and publishes it. The engine then takes the move over at `actual`.
+  // slide down it, (`down`, 0), then caps and publishes it. The engine then takes the move over at `actual`, and the
+  // next tick, which advances no time, off the face and with no slide, replies with the move the model goes on from.
   const is = (down: number, across: number, actual: Vector3, x: number, z: number, name: string) => {
     composeHorizontalReply(0, across, 0, 0, null, null, on(60), -2, { x: down, z: 0 })
     velocity.y = -2
     capSpeed(velocity)
     recordSentSlide(velocity)
-    const move = horizontalResyncMove(actual)
-    assert.ok(nearXZ({ x: move.vx, z: move.vz }, x, z), `${name}: move (${move.vx}, ${move.vz}), not (${x}, ${z})`)
+    horizontalResyncMove(actual)
+    beginTick(0, 0)
+    updateHorizontalVelocity()
+    assert.ok(nearXZ(velocity, x, z), `${name}: move (${velocity.x}, ${velocity.z}), not (${x}, ${z})`)
   }
   is(3, 4, Vector3.create(3, -2, 4), 0, 4, 'no cap: the whole slide goes')
   // composed at (36, 48), 60 m/s, the reply goes out at (30, 40): the slide it sent is (30, 0)

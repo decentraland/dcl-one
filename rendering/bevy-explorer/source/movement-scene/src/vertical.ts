@@ -15,7 +15,7 @@ import { movementAxis } from './horizontal';
 import { doubleJumpHeight, glideEnabled, glidingFallingSpeed, jumpHeight, landingStunTime, maxAirJumps, maxGroundJumps, sprintJumpHeight, sprintSpeed } from './parameters';
 import { frameTime, oneStep, stepsFor, tickAdvance } from './clock';
 import { GlideProp } from './glide-prop';
-import { intoFace, noSlope, Slope, slope, updateSlope } from './slope';
+import { intoFace, NO_SLOPE, Slope, slope, updateSlope } from './slope';
 
 const G = -GRAVITY.y;
 
@@ -215,7 +215,7 @@ function vstep(
   // ground), so on a face it is the walkable ground under the centre, the floor at its foot
   const floor = slope.angle > 0 ? s.rayGround : s.ground;
   // an air jump holds the height until its launch step; no other jump starts meanwhile
-  const hover = s.airLaunchT !== NEVER && t0 < s.airLaunchT - EPS;
+  const hover = airJumpHolds(s);
   let airLaunch = false;
   if (hover) {
     s.vy = AIR_JUMP_HOVER_SPEED;
@@ -568,7 +568,6 @@ export function verticalTick(
 }
 
 // ---------------------------------------------------------------- a steep face (src/slope.ts)
-const NO_SLOPE = noSlope();
 const sinOf = (slope: Slope) => Math.sin(slope.angle * Math.PI / 180);
 const cosOf = (slope: Slope) => Math.cos(slope.angle * Math.PI / 180);
 
