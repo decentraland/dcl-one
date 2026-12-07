@@ -225,10 +225,15 @@ export async function fetchTradeDisplay(tradeId: string, client: ShopClient): Pr
   return id ? fetchAssetDisplay(contractAddress, { tokenId: id }, client) : { name: "Item", thumbnail: "", contractAddress };
 }
 
-/** POST /shop-api/v1/transak/widget-url: the widget URL for buying MANA (or an asset) by card. */
+/**
+ * POST /shop-api/v1/transak/widget-url: the widget URL for buying MANA (or an asset) by card. The node answers
+ * `{ ok, data: <url> }` (`widget_url` in services/catalyst/shop/src/market/transak.rs); the other shapes are older
+ * servers'.
+ */
 export async function fetchTransakWidgetUrl(params: Record<string, unknown>, client: ShopClient): Promise<string> {
-  const body = await client.onramp.transakWidgetUrl<{ data?: { widgetUrl?: string }; widgetUrl?: string; url?: string }>(params);
-  const url = body?.data?.widgetUrl ?? body?.widgetUrl ?? body?.url;
+  const body = await client.onramp.transakWidgetUrl<{ data?: string | { widgetUrl?: string }; widgetUrl?: string; url?: string }>(params);
+  const data = body?.data;
+  const url = (typeof data === "string" ? data : data?.widgetUrl) ?? body?.widgetUrl ?? body?.url;
   if (!url || !/^https:\/\//.test(url)) throw new Error("The card provider did not return a page to open");
   return url;
 }

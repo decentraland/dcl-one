@@ -1,0 +1,252 @@
+/* Buy MANA (ShopBuyManaDialog): the design system's Modal with the Shop's option rows (ShopNameBuyModal's), amount
+   presets as pill toggles, and Transak's widget at its own 450 by 650px under the modal's 560px. */
+@layer dcl.components {
+  .dialog:is(dialog, [role='dialog']) {
+    box-sizing: border-box;
+    min-width: 0;
+    background: var(--dcl-brand-purple);
+  }
+
+  .form,
+  .status {
+    display: flex;
+    flex-direction: column;
+    gap: var(--dcl-space-16);
+    width: 100%;
+    text-align: start;
+  }
+
+  .fieldset {
+    display: flex;
+    flex-direction: column;
+    gap: var(--dcl-space-8);
+    margin: 0;
+    padding: 0;
+    border: 0;
+    min-width: 0;
+  }
+
+  .legend {
+    margin-bottom: var(--dcl-space-8);
+    padding: 0;
+    color: var(--dcl-text-primary);
+    font-size: var(--dcl-font-size-body-sm-strong);
+    font-weight: 600;
+  }
+
+  .networks {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: var(--dcl-space-8);
+  }
+
+  .option {
+    display: grid;
+    grid-template-columns: auto auto minmax(0, 1fr);
+    gap: var(--dcl-space-4) var(--dcl-space-8);
+    align-content: start;
+    align-items: center;
+    padding: var(--dcl-space-12);
+    border: 1px solid var(--dcl-transparencies-white-40);
+    border-radius: var(--dcl-radius-md);
+    background: var(--dcl-bg-surface-brand);
+    color: var(--dcl-text-primary);
+    cursor: pointer;
+  }
+
+  .option:has(:checked) {
+    border-color: var(--dcl-text-on-action);
+  }
+
+  .option input {
+    appearance: none;
+    box-sizing: border-box;
+    width: var(--dcl-space-16);
+    height: var(--dcl-space-16);
+    margin: 0;
+    border: 2px solid var(--dcl-text-secondary-on-brand);
+    border-radius: 50%;
+    cursor: pointer;
+  }
+
+  .option input:checked {
+    border-color: var(--dcl-text-on-action);
+    background: radial-gradient(circle, var(--dcl-text-on-action) 0 45%, transparent 50%);
+  }
+
+  .option input:focus-visible {
+    outline: none;
+  }
+
+  .option:has(:focus-visible) {
+    outline: 2px solid var(--dcl-text-on-action);
+    outline-offset: 2px;
+  }
+
+  .mark {
+    flex: none;
+  }
+
+  .optionLabel {
+    font-size: var(--dcl-font-size-body-sm-strong);
+    font-weight: 600;
+  }
+
+  .optionNote {
+    grid-column: 1 / -1;
+    color: var(--dcl-text-secondary-on-brand);
+    font-size: var(--dcl-font-size-body-xs);
+  }
+
+  .amounts {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--dcl-space-8);
+  }
+
+  .preset,
+  .other {
+    box-sizing: border-box;
+    height: 40px;
+    border: 1px solid var(--dcl-transparencies-white-40);
+    border-radius: var(--dcl-radius-full);
+    background: var(--dcl-bg-surface-brand);
+    color: var(--dcl-text-primary);
+    font: inherit;
+    font-size: var(--dcl-font-size-body-sm-strong);
+    font-weight: 600;
+  }
+
+  .preset {
+    padding: 0 var(--dcl-space-16);
+    cursor: pointer;
+  }
+
+  .preset[aria-pressed='true'] {
+    border-color: var(--dcl-text-on-action);
+    background: var(--dcl-transparencies-white-20);
+  }
+
+  .preset:focus-visible,
+  .other:focus-within {
+    outline: 2px solid var(--dcl-text-on-action);
+    outline-offset: 2px;
+  }
+
+  .other {
+    display: inline-flex;
+    flex: 1 1 96px;
+    align-items: center;
+    gap: var(--dcl-space-4);
+    min-width: 96px;
+    padding: 0 var(--dcl-space-16);
+  }
+
+  .other input {
+    flex: 1;
+    min-width: 0;
+    border: 0;
+    background: none;
+    color: inherit;
+    font: inherit;
+    outline: none;
+  }
+
+  .other input::placeholder {
+    color: var(--dcl-text-secondary-on-brand);
+  }
+
+  .estimate,
+  .footnote,
+  .reason {
+    margin: 0;
+    color: var(--dcl-text-secondary-on-brand);
+    font-size: var(--dcl-font-size-body-xs);
+  }
+
+  .error {
+    margin: 0;
+    color: var(--dcl-feedback-warning);
+    font-size: var(--dcl-font-size-body-sm);
+  }
+
+  .continue {
+    align-self: stretch;
+  }
+
+  .footnote {
+    text-align: center;
+  }
+
+  .srOnly {
+    position: absolute;
+    overflow: hidden;
+    width: 1px;
+    height: 1px;
+    margin: -1px;
+    padding: 0;
+    clip: rect(0 0 0 0);
+    white-space: nowrap;
+    border: 0;
+  }
+
+  .widget {
+    position: relative;
+    width: 100%;
+    height: min(650px, calc(100vh - 200px));
+    min-height: 480px;
+    border-radius: var(--dcl-radius-md);
+    overflow: hidden;
+    background: var(--dcl-bg-surface-brand);
+  }
+
+  .widgetSpinner {
+    position: absolute;
+    inset: 0;
+    margin: auto;
+  }
+
+  .frame {
+    position: relative;
+    display: block;
+    width: 100%;
+    height: 100%;
+    border: 0;
+  }
+
+  .status {
+    align-items: center;
+    text-align: center;
+  }
+
+  .statusText {
+    margin: 0;
+    color: var(--dcl-text-primary);
+    font-size: var(--dcl-font-size-body-md);
+  }
+
+  .tx {
+    color: var(--dcl-text-primary);
+    font-weight: 600;
+    text-decoration: underline;
+  }
+
+  .actions {
+    display: flex;
+    flex-direction: column;
+    gap: var(--dcl-space-8);
+    align-self: stretch;
+  }
+
+  @media (max-width: 599.95px) {
+    .networks {
+      grid-template-columns: 1fr;
+    }
+  }
+
+  @media (forced-colors: active) {
+    .option input {
+      appearance: auto;
+    }
+  }
+}

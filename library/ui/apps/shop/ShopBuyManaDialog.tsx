@@ -1,0 +1,234 @@
+// Buy MANA by card: the network and the amount, Transak's widget, then how the order ended. Built from the design
+// system's Modal and the Shop's option rows (no Figma frame yet); the caller owns the widget URL, the order and the
+// polling. The old Marketplace's buy-MANA-with-fiat modal (decentraland-dapps BuyManaWithFiatModal) is its model.
+
+import { useId, type ReactNode, type Ref } from 'react'
+
+import { Button } from '../../components/Button/Button'
+import { Modal } from '../../components/Modal/Modal'
+import { Spinner } from '../../components/Spinner/Spinner'
+import { ShopManaMark } from './ShopManaMark'
+import styles from './ShopBuyManaDialog.module.css'
+
+export type ShopBuyManaNetwork = 'ethereum' | 'polygon'
+export type ShopBuyManaOutcome = 'pending' | 'completed' | 'failed' | 'cancelled' | 'refunded'
+
+export type ShopBuyManaStep =
+  | {
+      kind: 'choose'
+      network: ShopBuyManaNetwork
+      /** The amount in USD as typed or picked. */
+      amount: string
+      onNetwork: (network: ShopBuyManaNetwork) => void
+      onAmount: (amount: string) => void
+      onContinue: () => void
+      /** The widget is being prepared: Continue waits. */
+      busy?: boolean
+      /** Why the widget could not open. */
+      error?: string | null
+      /** What the amount buys, under it ("≈ 500 MANA"). */
+      estimate?: ReactNode
+    }
+  | {
+      kind: 'widget'
+      url: string
+      /** The widget's frame, whose window the caller hears from. */
+      frameRef?: Ref<HTMLIFrameElement>
+    }
+  | {
+      kind: 'status'
+      outcome: ShopBuyManaOutcome
+      network: ShopBuyManaNetwork
+      /** The MANA the order buys, when the widget said. */
+      manaAmount?: number
+      /** The delivery's transaction on the network's explorer. */
+      txHref?: string | null
+      /** Transak's own words on a failed order. */
+      reason?: string | null
+      /** Back to the network and the amount, after an order that ended without MANA. */
+      onRetry?: () => void
+    }
+
+export type ShopBuyManaDialogProps = {
+  step: ShopBuyManaStep
+  /** The amounts offered in one tap, in USD. */
+  presets?: readonly number[]
+  onClose: () => void
+}
+
+const NETWORKS: readonly { network: ShopBuyManaNetwork; label: string; note: string }[] = [
+  { network: 'ethereum', label: 'Ethereum MANA', note: 'What LAND and NAMEs are priced in.' },
+  { network: 'polygon', label: 'Polygon MANA', note: 'What wearables and emotes are priced in.' }
+]
+
+const NETWORK_NAME: Record<ShopBuyManaNetwork, string> = { ethereum: 'Ethereum', polygon: 'Polygon' }
+
+/** A typed amount in USD, or null while it isn't one (empty, zero, negative, not a number). */
+export function buyManaAmount(text: string): number | null {
+  const value = Number(text.trim())
+  return text.trim() !== '' && Number.isFinite(value) && value > 0 ? value : null
+}
+
+function manaFigure(amount: number | undefined): string {
+  return amount === undefined ? 'Your MANA' : `${amount.toLocaleString('en-US', { maximumFractionDigits: 2 })} MANA`
+}
+
+const ENDED: Record<Exclude<ShopBuyManaOutcome, 'pending' | 'completed'>, { title: string; text: string }> = {
+  failed: { title: "The payment didn't go through", text: "Transak couldn't complete this purchase. No MANA was sent." },
+  cancelled: { title: 'The purchase was cancelled', text: 'No MANA was sent.' },
+  refunded: { title: 'The payment was refunded', text: 'Transak refunded this purchase. No MANA was sent.' }
+}
+
+function Choose({ step, presets }: { step: Extract<ShopBuyManaStep, { kind: 'choose' }>; presets: readonly number[] }) {
+  const name = useId()
+  const amountId = useId()
+  const amount = buyManaAmount(step.amount)
+  return (
+    <form
+      className={styles.form}
+      onSubmit={(event) => {
+        event.preventDefault()
+        if (amount !== null && !step.busy) step.onContinue()
+      }}
+    >
+      <fieldset className={styles.fieldset}>
+        <legend className={styles.legend}>Network</legend>
+        <div className={styles.networks}>
+          {NETWORKS.map(({ network, label, note }) => (
+            <label key={network} className={styles.option}>
+              <input
+                type="radio"
+                name={name}
+                value={network}
+                checked={step.network === network}
+                onChange={() => step.onNetwork(network)}
+              />
+              <ShopManaMark network={network} size={24} className={styles.mark} />
+              <span className={styles.optionLabel}>{label}</span>
+              <small className={styles.optionNote}>{note}</small>
+            </label>
+          ))}
+        </div>
+      </fieldset>
+      <fieldset className={styles.fieldset}>
+        <legend className={styles.legend}>Amount (USD)</legend>
+        <div className={styles.amounts}>
+          {presets.map((preset) => (
+            <button
+              key={preset}
+              type="button"
+              className={styles.preset}
+              aria-pressed={amount === preset}
+              onClick={() => step.onAmount(String(preset))}
+            >
+              ${preset}
+            </button>
+          ))}
+          <label className={styles.other} htmlFor={amountId}>
+            <span className={styles.srOnly}>Other amount in USD</span>
+            <span aria-hidden="true">$</span>
+            <input
+              id={amountId}
+              type="text"
+              inputMode="decimal"
+              placeholder="Other"
+              value={presets.includes(amount ?? NaN) ? '' : step.amount}
+              onChange={(event) => step.onAmount(event.target.value)}
+            />
+          </label>
+        </div>
+        {step.estimate ? <p className={styles.estimate}>{step.estimate}</p> : null}
+      </fieldset>
+      {step.error ? (
+        <p className={styles.error} role="alert">
+          {step.error}
+        </p>
+      ) : null}
+      <Button type="submit" size="lg" className={styles.continue} disabled={amount === null} loading={step.busy}>
+        Continue
+      </Button>
+      <p className={styles.footnote}>Transak processes the card payment; its fees and limits apply.</p>
+    </form>
+  )
+}
+
+function Status({ step, onClose }: { step: Extract<ShopBuyManaStep, { kind: 'status' }>; onClose: () => void }) {
+  const network = NETWORK_NAME[step.network]
+  if (step.outcome === 'pending' || step.outcome === 'completed') {
+    const done = step.outcome === 'completed'
+    return (
+      <div className={styles.status} role="status">
+        {done ? null : <Spinner variant="light" size={40} label="Waiting for the MANA" className={styles.spinner} />}
+        <p className={styles.statusText}>
+          {done
+            ? `${manaFigure(step.manaAmount)} is in your wallet on ${network}.`
+            : `Transak is sending ${manaFigure(step.manaAmount).replace('Your MANA', 'your MANA')} to your wallet on ${network}. It can take a few minutes, and you can close this window.`}
+        </p>
+        {done && step.txHref ? (
+          <a className={styles.tx} href={step.txHref} target="_blank" rel="noreferrer">
+            View transaction
+          </a>
+        ) : null}
+        <Button size="lg" className={styles.continue} onClick={onClose}>
+          {done ? 'Done' : 'Close'}
+        </Button>
+      </div>
+    )
+  }
+  const ended = ENDED[step.outcome]
+  return (
+    <div className={styles.status} role="status">
+      <p className={styles.statusText}>{ended.text}</p>
+      {step.reason ? <p className={styles.reason}>{step.reason}</p> : null}
+      <div className={styles.actions}>
+        {step.onRetry ? (
+          <Button size="lg" onClick={step.onRetry}>
+            Try again
+          </Button>
+        ) : null}
+        <Button size="lg" variant="secondary" onClick={onClose}>
+          Close
+        </Button>
+      </div>
+    </div>
+  )
+}
+
+function titleOf(step: ShopBuyManaStep): string {
+  if (step.kind !== 'status') return 'Buy MANA'
+  if (step.outcome === 'pending') return 'Your MANA is on its way'
+  if (step.outcome === 'completed') return 'Your MANA arrived'
+  return ENDED[step.outcome].title
+}
+
+/**
+ * The Buy MANA dialog. `choose` picks the network (Ethereum or Polygon MANA) and the amount in USD; `widget` shows
+ * Transak's checkout in a frame; `status` says how the order is going or how it ended.
+ */
+export function ShopBuyManaDialog({ step, presets = [50, 100, 250], onClose }: ShopBuyManaDialogProps) {
+  return (
+    <Modal
+      className={styles.dialog}
+      title={titleOf(step)}
+      description={step.kind === 'choose' ? 'Pay by card. Transak sends the MANA straight to your wallet.' : undefined}
+      onClose={onClose}
+    >
+      {step.kind === 'choose' ? (
+        <Choose step={step} presets={presets} />
+      ) : step.kind === 'widget' ? (
+        <div className={styles.widget}>
+          <Spinner variant="light" size={40} label="Loading Transak" className={styles.widgetSpinner} />
+          <iframe
+            ref={step.frameRef}
+            className={styles.frame}
+            src={step.url}
+            title="Transak checkout"
+            allow="camera;microphone;payment"
+          />
+        </div>
+      ) : (
+        <Status step={step} onClose={onClose} />
+      )}
+    </Modal>
+  )
+}

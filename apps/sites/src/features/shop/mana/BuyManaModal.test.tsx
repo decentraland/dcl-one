@@ -1,0 +1,164 @@
+// @vitest-environment jsdom
+import "../test-setup";
+
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { describe, expect, it, vi } from "vitest";
+
+import { createShopClient, type ShopClient } from "@shop/api/shop";
+
+const clients = vi.hoisted(() => ({ signed: null as ShopClient | null, unsigned: null as ShopClient | null }));
+vi.mock("@/data/lib/auth/shop-client", () => ({
+  sitesShopClient: () => clients.signed,
+  sitesUnsignedShopClient: () => clients.unsigned,
+}));
+
+import BuyManaModal from "./BuyManaModal";
+import { probeBuyManaByCard } from "./useBuyManaByCard";
+
+const ACCOUNT = "0x4e9c4a2502fdf71e93ed8ed6ca9ddbd891d6f295";
+const WIDGET = "https://global-stg.transak.com/?sessionId=s-1";
+const HASH = `0x${"ab".repeat(32)}`;
+
+type Answer = { status: number; body: unknown };
+
+/** A Shop client answering the Transak routes from `answers`, recording what it was sent. */
+function stub(answers: { widget?: Answer; orders?: Answer[]; probe?: Answer }) {
+  const sent: { path: string; body: unknown }[] = [];
+  const orders = [...(answers.orders ?? [])];
+  const client = createShopClient({
+    base: "http://shop.test",
+    mode: "canonical",
+    signer: null,
+    transport: async (request) => {
+      const path = new URL(request.url).pathname;
+      sent.push({ path, body: request.body ? JSON.parse(request.body) : null });
+      const answer =
+        path === "/shop-api/v1/transak/widget-url"
+          ? answers.widget
+          : path === "/shop-api/v1/transak/orders/availability"
+            ? answers.probe
+            : path.startsWith("/shop-api/v1/transak/orders/")
+              ? (orders.length > 1 ? orders.shift() : orders[0])
+              : undefined;
+      if (!answer) throw new Error(`Unexpected request: ${path}`);
+      return { status: answer.status, body: JSON.stringify(answer.body) };
+    },
+  });
+  return { client, sent };
+}
+
+function show(props: { network?: "ethereum" | "polygon"; onClose?: () => void } = {}) {
+  const queryClient = new QueryClient();
+  const invalidate = vi.spyOn(queryClient, "invalidateQueries");
+  render(
+    <QueryClientProvider client={queryClient}>
+      <BuyManaModal account={ACCOUNT} pollMs={10} onClose={props.onClose ?? (() => undefined)} network={props.network} />
+    </QueryClientProvider>,
+  );
+  return { invalidate };
+}
+
+/** A message from the widget's frame, as the Transak SDK reads it. */
+function widgetSays(event_id: string, data?: unknown, over: { origin?: string; source?: Window | null } = {}) {
+  const frame = screen.getByTitle("Transak checkout") as HTMLIFrameElement;
+  act(() => {
+    window.dispatchEvent(new MessageEvent("message", { data: { event_id, data }, origin: over.origin ?? new URL(WIDGET).origin, source: over.source === undefined ? frame.contentWindow : over.source }));
+  });
+}
+
+async function openWidget(amount = "$100") {
+  fireEvent.click(screen.getByRole("button", { name: amount }));
+  fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+  await screen.findByTitle("Transak checkout");
+}
+
+describe("BuyManaModal", () => {
+  it("opens Transak's widget for the account, network and amount picked", async () => {
+    const { client, sent } = stub({ widget: { status: 200, body: { ok: true, data: WIDGET } } });
+    clients.signed = client;
+    show({ network: "ethereum" });
+    expect(screen.getByRole("radio", { name: /Ethereum MANA/ })).toBeChecked();
+    fireEvent.click(screen.getByRole("radio", { name: /Polygon MANA/ }));
+    await openWidget("$250");
+    expect(screen.getByTitle("Transak checkout")).toHaveAttribute("src", WIDGET);
+    expect(sent).toEqual([
+      { path: "/shop-api/v1/transak/widget-url", body: { walletAddress: ACCOUNT, defaultNetwork: "polygon", fiatAmount: 250, fiatCurrency: "USD", productsAvailed: "BUY" } },
+    ]);
+  });
+
+  it("follows a paid order to its delivery, then refreshes the balances that show it", async () => {
+    const { client, sent } = stub({
+      widget: { status: 200, body: { ok: true, data: WIDGET } },
+      orders: [
+        { status: 200, body: { ok: true, data: { id: "o-1", status: "PROCESSING" } } },
+        { status: 200, body: { ok: true, data: { id: "o-1", status: "COMPLETED", transactionHash: HASH } } },
+      ],
+    });
+    clients.signed = client;
+    const { invalidate } = show();
+    await openWidget();
+    widgetSays("TRANSAK_ORDER_CREATED", { id: "o-1", status: "AWAITING_PAYMENT_FROM_USER", cryptoAmount: 512.5, network: "polygon" });
+    expect(screen.getByTitle("Transak checkout")).toBeInTheDocument();
+    widgetSays("TRANSAK_ORDER_SUCCESSFUL", { id: "o-1", status: "PROCESSING" });
+    expect(await screen.findByRole("heading", { name: "Your MANA is on its way" })).toBeInTheDocument();
+    expect(screen.getByRole("status")).toHaveTextContent("Transak is sending 512.5 MANA to your wallet on Polygon.");
+    expect(await screen.findByRole("heading", { name: "Your MANA arrived" })).toBeInTheDocument();
+    expect(screen.getByRole("status")).toHaveTextContent("512.5 MANA is in your wallet on Polygon.");
+    expect(screen.getByRole("link", { name: "View transaction" }).getAttribute("href")).toMatch(new RegExp(`polygonscan\\.com/tx/${HASH}$`));
+    expect(sent.filter((r) => r.path === "/shop-api/v1/transak/orders/o-1")).toHaveLength(2);
+    expect(invalidate).toHaveBeenCalledWith({ queryKey: ["shop-mana-balance"] });
+    expect(invalidate).toHaveBeenCalledWith({ queryKey: ["private", ACCOUNT, "account", "mana-balance", "polygon"] });
+  });
+
+  it("hears only the widget's own frame and origin", async () => {
+    const { client } = stub({ widget: { status: 200, body: { ok: true, data: WIDGET } } });
+    clients.signed = client;
+    show();
+    await openWidget();
+    widgetSays("TRANSAK_ORDER_FAILED", { id: "o-1" }, { origin: "https://evil.test" });
+    widgetSays("TRANSAK_ORDER_FAILED", { id: "o-1" }, { source: window });
+    expect(screen.getByTitle("Transak checkout")).toBeInTheDocument();
+  });
+
+  it("offers to try again after a failed payment, and goes back to the amount", async () => {
+    const { client } = stub({ widget: { status: 200, body: { ok: true, data: WIDGET } } });
+    clients.signed = client;
+    show();
+    await openWidget();
+    widgetSays("TRANSAK_ORDER_FAILED", { id: "o-2", status: "FAILED" });
+    expect(await screen.findByRole("heading", { name: "The payment didn't go through" })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    expect(screen.getByRole("button", { name: "Continue" })).toBeInTheDocument();
+  });
+
+  it("goes back to the amount when the widget is closed before any order", async () => {
+    const { client } = stub({ widget: { status: 200, body: { ok: true, data: WIDGET } } });
+    clients.signed = client;
+    show();
+    await openWidget();
+    widgetSays("TRANSAK_WIDGET_CLOSE");
+    expect(screen.getByRole("button", { name: "Continue" })).toBeInTheDocument();
+  });
+
+  it("says card purchases are off when the node answers 503, and keeps the dialog usable", async () => {
+    const { client } = stub({ widget: { status: 503, body: { error: "Service Unavailable", source: "transak" } } });
+    clients.signed = client;
+    show();
+    fireEvent.click(screen.getByRole("button", { name: "$50" }));
+    fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Card purchases aren't available right now.");
+    expect(screen.getByRole("button", { name: "Continue" })).toBeEnabled();
+  });
+});
+
+describe("probeBuyManaByCard", () => {
+  it("is on only when the node refuses an unsigned order read (set up), and off on 503 or any failure", async () => {
+    clients.unsigned = stub({ probe: { status: 401, body: { error: "Unauthorized" } } }).client;
+    await expect(probeBuyManaByCard()).resolves.toBe(true);
+    clients.unsigned = stub({ probe: { status: 503, body: { error: "Service Unavailable" } } }).client;
+    await expect(probeBuyManaByCard()).resolves.toBe(false);
+    clients.unsigned = stub({ probe: { status: 404, body: { error: "Not Found" } } }).client;
+    await expect(probeBuyManaByCard()).resolves.toBe(false);
+  });
+});

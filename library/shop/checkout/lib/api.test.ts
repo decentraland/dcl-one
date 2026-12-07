@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import { createShopClient } from "../../api/shop";
 import { BOOK } from "../../payment/fixtures";
-import { fetchStoreMintState, fetchTradeForItem, resolveLiveCoupon } from "./api";
+import { fetchStoreMintState, fetchTradeForItem, fetchTransakWidgetUrl, resolveLiveCoupon } from "./api";
 
 const COLLECTION = BOOK.collection;
 const ITEM_ID = "7";
@@ -149,5 +149,34 @@ describe("a store mint's live state", () => {
   it("is null when the item has no store mint any more", async () => {
     const { client } = catalog(() => ({ data: [LEGACY_TRADE], total: 1 }));
     expect(await fetchStoreMintState(COLLECTION, STORE_EMOTE.itemId, STORE_EMOTE.chainId, client)).toBeNull();
+  });
+});
+
+describe("the Transak widget URL", () => {
+  const widget = (body: unknown) => {
+    const sent: unknown[] = [];
+    const client = createShopClient({
+      base: "http://shop.test",
+      mode: "canonical",
+      signer: null,
+      transport: async (request) => {
+        if (new URL(request.url).pathname !== "/shop-api/v1/transak/widget-url") throw new Error("Unexpected request: " + request.url);
+        sent.push(JSON.parse(request.body ?? "null"));
+        return { status: 200, body: JSON.stringify(body) };
+      },
+    });
+    return { client, sent };
+  };
+
+  it("reads the node's answer, whose data is the URL itself, and sends the options as given", async () => {
+    const { client, sent } = widget({ ok: true, data: "https://global.transak.com/?sessionId=s-1" });
+    expect(await fetchTransakWidgetUrl({ defaultNetwork: "polygon", fiatAmount: 50 }, client)).toBe("https://global.transak.com/?sessionId=s-1");
+    expect(sent).toEqual([{ defaultNetwork: "polygon", fiatAmount: 50 }]);
+  });
+
+  it("still reads the older shapes, and refuses a page that is not https", async () => {
+    expect(await fetchTransakWidgetUrl({}, widget({ data: { widgetUrl: "https://a.test/w" } }).client)).toBe("https://a.test/w");
+    expect(await fetchTransakWidgetUrl({}, widget({ widgetUrl: "https://b.test/w" }).client)).toBe("https://b.test/w");
+    await expect(fetchTransakWidgetUrl({}, widget({ ok: true, data: "http://c.test/w" }).client)).rejects.toThrow("did not return a page");
   });
 });
