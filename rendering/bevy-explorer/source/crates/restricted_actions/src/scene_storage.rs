@@ -397,8 +397,8 @@ pub(crate) struct PendingSceneStorage {
 }
 
 /// A scene's storage request in `call`, if any, and who waits for its answer. A signed fetch is
-/// one only on a server (`server`: the engine holds storage delegations) and only to a hardcoded
-/// storage host; any other is signed by `handle_sign_request`.
+/// one only on a server (`server`: server mode, holding storage delegations) and only to a
+/// hardcoded storage host; any other is signed by `handle_sign_request`.
 pub(crate) fn storage_request(
     call: &RpcCall,
     server: bool,
@@ -437,7 +437,8 @@ pub(crate) fn handle_scene_storage(
     let storage = common::base_domain::service(common::base_domain::Service::Storage);
 
     for ev in events.read() {
-        let Some((reply, call)) = storage_request(&ev.call, delegations.is_some()) else {
+        let Some((reply, call)) = storage_request(&ev.call, delegations.is_some() && server_mode())
+        else {
             continue;
         };
         if reply.is_cancelled() {

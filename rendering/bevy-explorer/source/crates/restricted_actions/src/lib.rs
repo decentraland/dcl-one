@@ -2588,7 +2588,7 @@ fn handle_sign_request(
         // selects a per-scene storage delegation in server mode
         if let (RpcOrigin::Scene { hash: scene, .. }, Some((method, uri, body_hash, response))) = (
             &ev.origin,
-            signature_request(&ev.call, delegations.is_some()),
+            signature_request(&ev.call, delegations.is_some() && server_mode()),
         ) {
             let (uri, hash_payload) =
                 match validate_signed_fetch(uri, body_hash.as_deref(), preview_mode.is_preview) {
