@@ -1021,10 +1021,10 @@ pub const DEFAULT_SCENE_LISTENER_MAX_PARCELS: usize = 4096;
 
 pub const SCENE_LISTENER_REALM_BUDGET_COST: usize = 4;
 
-/// Largest encoded AoI a trusted source IP or authoritative host announces unpriced: the 4096-byte
-/// `Transport:BufferSize`, the one ceiling left once the budget is waived (an 8-byte rect names
-/// the whole world). ENet here admits far larger frames, so the ceiling is applied to the AoI
-/// itself, and a larger announcement is priced like anyone else's.
+/// Largest encoded AoI a trusted source IP, authoritative host or granted listener announces
+/// unpriced: the 4096-byte `Transport:BufferSize`, the one ceiling left once the budget is waived
+/// (an 8-byte rect names the whole world). ENet here admits far larger frames, so the ceiling is
+/// applied to the AoI itself, and a larger announcement is priced like anyone else's.
 pub const SCENE_LISTENER_EXEMPT_MAX_AOI_BYTES: usize = 4096;
 
 pub const DEFAULT_CORRUPT_MAX_PER_MINUTE: u32 = 5;

@@ -16,6 +16,8 @@ const OK: &[u8] = b"HTTP/1.1 200 OK\r\nContent-Length: 1\r\nConnection: close\r\
 const BUSY: &[u8] = b"HTTP/1.1 429 Too Many Requests\r\nRetry-After: 60\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
 const UNAVAILABLE: &[u8] =
     b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+/// A body that stops before the length its headers promise.
+const CUT: &[u8] = b"HTTP/1.1 200 OK\r\nContent-Length: 10\r\nConnection: close\r\n\r\nxx";
 
 struct Server(TcpListener);
 
@@ -258,6 +260,81 @@ async fn a_503_without_retry_after_is_retried_after_a_growing_wait() {
     })
     .await
     .expect("the 503 retries did not finish");
+}
+
+/// A connection that breaks mid-request fails every download on it at once, as a CDN that
+/// lost its origin does: each is asked for again after a growing wait.
+#[tokio::test]
+async fn a_broken_body_or_connection_is_asked_for_again_after_a_growing_wait() {
+    timeout(LIMIT, async {
+        let io = ipfs();
+        let server = Server::start().await;
+        let (_reader, attempts) = DownloadReaders::first(&io.request_slots, None, None, None);
+        let waits = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let fetched = {
+            let io = io.clone();
+            let waits = waits.clone();
+            let request = io.client.get(server.url("flaky")).build().unwrap();
+            tokio::spawn(async move {
+                io.fetch_request_inner(
+                    attempts,
+                    request,
+                    &io.client,
+                    FetchPolicy {
+                        headers_timeout: LIMIT,
+                        idle_timeout: LIMIT,
+                        max_attempts: 4,
+                    },
+                    None,
+                    move |delay| {
+                        waits.lock_ignore_poison().push(delay);
+                        async {}
+                    },
+                )
+                .await
+            })
+        };
+
+        // a body cut short, a connection closed before any answer, a CDN without its origin
+        server.reply("flaky", CUT).await;
+        drop(server.next("flaky").await);
+        server
+            .reply("flaky", &status_only("520 Unknown Error"))
+            .await;
+        server.reply("flaky", OK).await;
+        assert!(matches!(fetched.await.unwrap(), Ok(response) if response.body == b"x"));
+        assert_eq!(
+            *waits.lock_ignore_poison(),
+            [500, 1000, 1500].map(Duration::from_millis)
+        );
+    })
+    .await
+    .expect("the broken attempts were not retried");
+}
+
+/// A failed body says what failed under reqwest's "error decoding response body".
+#[tokio::test]
+async fn a_body_error_names_its_sources() {
+    timeout(Duration::from_secs(30), async {
+        let io = ipfs();
+        let server = Server::start().await;
+        let download = asset(&io, &server, "cut", None);
+        for _ in 0..MAX_ATTEMPTS {
+            server.reply("cut", CUT).await;
+        }
+        let error = download
+            .await
+            .unwrap()
+            .err()
+            .expect("the body is cut short");
+        let error = error.to_string();
+        let (_, detail) = error
+            .split_once("body stream error: ")
+            .expect("a body stream error");
+        assert!(detail.contains(": "), "{detail}");
+    })
+    .await
+    .expect("the cut download did not fail");
 }
 
 #[tokio::test]
@@ -511,6 +588,93 @@ fn only_a_url_download_leaves_the_browser_cache_out() {
     assert!(!skips_browser_cache(Some(&CacheKey::Content(
         "bafybeigdyrzt5sfp7udm7hu76uh7y26nf3efuylqabf3oclgtqy55fbzdi".to_owned()
     ))));
+}
+
+/// Whether the load that failed with `error` may pass when asked again.
+fn may_pass(error: AssetReaderError) -> bool {
+    may_pass_on_retry(&bevy::asset::AssetLoadError::from(error))
+}
+
+/// A download that fails for a reason that may pass says so; one the server answered with a
+/// definitive status does not. A content server in an outage answers 5xx, or cuts a body short,
+/// and serves the same file a moment later.
+#[tokio::test]
+async fn a_failed_download_says_whether_asking_again_may_pass() {
+    // the 520 and the cut body are each asked for four times, after waits of 3 seconds in all
+    timeout(Duration::from_secs(30), async {
+        let io = ipfs();
+        let server = Server::start().await;
+        for (path, response, expected, attempts) in [
+            (
+                "unknown",
+                status_only("520 Unknown Error"),
+                true,
+                MAX_ATTEMPTS,
+            ),
+            (
+                "internal",
+                status_only("500 Internal Server Error"),
+                true,
+                1,
+            ),
+            ("busy", status_only("429 Too Many Requests"), true, 1),
+            ("forbidden", status_only("403 Forbidden"), true, 1),
+            ("cut", CUT.to_vec(), true, MAX_ATTEMPTS),
+            ("missing", status_only("404 Not Found"), false, 1),
+            ("gone", status_only("410 Gone"), false, 1),
+        ] {
+            let download = asset(&io, &server, path, None);
+            for _ in 0..attempts {
+                server.reply(path, &response).await;
+            }
+            let error = download.await.unwrap().err().expect(path);
+            assert_eq!(may_pass(error), expected, "{path}");
+        }
+        // nothing listens where the file is asked for
+        let closed = Server::start().await;
+        let url = closed.url("refused");
+        drop(closed);
+        let error = io
+            .clone()
+            .download(1, "refused".into(), url, None, None)
+            .await
+            .err()
+            .expect("nothing answers");
+        assert!(may_pass(error));
+        // a failure that is not a download's does not say it may pass
+        assert!(!may_pass(AssetReaderError::NotFound("absent".into())));
+        assert!(!may_pass(AssetReaderError::Io(Arc::new(
+            std::io::Error::other("another reader's error")
+        ))));
+    })
+    .await
+    .expect("the downloads did not fail");
+}
+
+/// A repeat request answered from memory may pass when the failure it repeats may.
+#[tokio::test]
+async fn a_repeat_of_a_failure_that_may_pass_may_pass() {
+    timeout(LIMIT, async {
+        let io = ipfs();
+        let server = Server::start().await;
+        let path = loopback_realm(&io, &server).await;
+        let request = format!("contents/{MISSING}");
+        let internal = status_only("500 Internal Server Error");
+        let (first, ()) = tokio::join!(
+            async { io.read(&path).await.map(|_| ()) },
+            server.reply(&request, &internal)
+        );
+        assert!(may_pass(first.unwrap_err()));
+        let second = io.read(&path).await.map(|_| ()).unwrap_err();
+        assert!(
+            second.to_string().contains("repeat request for failed"),
+            "{second}"
+        );
+        assert!(may_pass(second));
+        assert_eq!(io.request_metrics.attempts.load(Ordering::Relaxed), 1);
+    })
+    .await
+    .expect("the repeat was not answered from memory");
 }
 
 fn status_only(status: &str) -> Vec<u8> {
@@ -815,12 +979,15 @@ async fn a_loopback_404_is_answered_from_memory_only_within_the_retry_window() {
         let io = ipfs();
         let server = Server::start().await;
         let path = loopback_realm(&io, &server).await;
-        assert!(read_missing(&io, &server, &path).await.is_err());
+        let first = read_missing(&io, &server, &path).await.unwrap_err();
         let second = io.read(&path).await.map(|_| ()).unwrap_err();
         assert!(
             second.to_string().contains("repeat request for failed"),
             "{second}"
         );
+        // the repeat of a definitive status is one too
+        assert!(!may_pass(first));
+        assert!(!may_pass(second));
         assert!(timeout(Duration::from_millis(200), server.0.accept())
             .await
             .is_err());
@@ -896,6 +1063,9 @@ async fn a_download_that_does_not_match_its_hash_fails_and_is_not_cached() {
             .err()
             .expect("bytes that are not the hash's fail the read");
         assert!(error.to_string().contains("does not hash to"), "{error}");
+        // a whole body with other bytes: a stored file that is broken or chunked another way,
+        // which asking again does not change
+        assert!(!may_pass(error));
         assert!(!dir.join(&hash).exists());
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
         std::fs::remove_dir(dir).unwrap();
@@ -923,6 +1093,7 @@ async fn a_hash_mismatch_is_asked_for_again_after_the_retry_window() {
                 None
             );
             assert_eq!(failed.session_len(), 0);
+            assert!(!failed.may_pass(&url));
         }
         // the next download of the url, answered with the right bytes, is read
         let right = CacheKey::Content(crate::content_hash::raw_cid(b"x"));

@@ -198,6 +198,7 @@ export function ShopFilterSection({
   summary,
   desktopStatic,
   testId,
+  variant = 'default',
   children
 }: {
   title: string
@@ -206,11 +207,21 @@ export function ShopFilterSection({
   summary?: string
   desktopStatic?: boolean
   testId?: string
+  /**
+   * `filterSection` is the design system's filter-section (the 291px filters column): a body/sm-strong header with
+   * space/8 by space/12 insets at radius/sm and a 16px chevron that points down open or closed, space/8 over its
+   * content, space/8 above and below. `default` is the catalogue's.
+   */
+  variant?: 'default' | 'filterSection'
   children: ReactNode
 }) {
   const id = useId()
   return (
-    <section className={styles.filter_section} data-static={desktopStatic || undefined}>
+    <section
+      className={styles.filter_section}
+      data-static={desktopStatic || undefined}
+      data-variant={variant === 'filterSection' ? variant : undefined}
+    >
       <button
         type="button"
         className={styles.filter_head}
@@ -222,7 +233,7 @@ export function ShopFilterSection({
         <span className={styles.filter_title}>{title}</span>
         <Icon
           name="chevron-down"
-          size={24}
+          size={variant === 'filterSection' ? 16 : 24}
           className={
             open
               ? [styles.category_chev, styles.category_chev__open].join(' ')

@@ -1,0 +1,1059 @@
+//! The grouped read on the stored item offers: its gate (`item_offer::gate`)
+//! and the statement the gate lets it take
+//! (`build_unified_items_offers_sql`). Every request's page and total equal
+//! today's statement's, legs on, and the legs-free oracle's, on one
+//! snapshot, whatever the gate decided.
+
+use super::*;
+use crate::market::item_offer::Gate;
+
+/// One request of the grouped read per sort, filter and page.
+fn requests() -> Vec<String> {
+    let mut requests: Vec<String> = [
+        "",
+        "sortBy=newest",
+        "sortBy=cheapest",
+        "sortBy=most_expensive",
+        "sortBy=name",
+        "sortBy=discount",
+        "sortBy=relevance&search=item",
+        "search=Item 3",
+        "first=2",
+        "first=2&skip=2",
+        "sortBy=cheapest&first=3&skip=3",
+        "first=1&skip=40",
+        "source=native",
+        "source=legacy",
+        "listingType=primary",
+        "listingType=secondary",
+        "rarity=common",
+        "rarity=epic",
+        "category=wearable",
+        "category=emote",
+        "wearableCategory=hat",
+        "wearableGender=male",
+        "wearableGender=female",
+        "isSmart=true",
+        "includeSocialEmotes=false",
+        "emotePlayMode=loop",
+        "emoteHasSound=true",
+        "minPriceCredits=30",
+        "maxPriceCredits=45",
+        "minPriceCredits=10&maxPriceCredits=90&sortBy=most_expensive",
+        "discounted=true",
+        "discounted=false",
+    ]
+    .into_iter()
+    .map(str::to_string)
+    .collect();
+    requests.extend([
+        format!("contractAddress={POLY}"),
+        format!("contractAddress={BOTH}"),
+        format!("items={POLY}-0,{ETH}-0"),
+        format!("items={BOTH}-0"),
+        format!("creator={CREATOR}"),
+        format!("creator={OTHER}"),
+    ]);
+    requests
+}
+
+fn pairs(query: &str) -> Vec<(String, String)> {
+    query
+        .split('&')
+        .filter(|kv| !kv.is_empty())
+        .map(|kv| {
+            let (k, v) = kv.split_once('=').unwrap();
+            (k.to_string(), v.to_string())
+        })
+        .collect()
+}
+
+/// A grouped read's page, as wire JSON, and its total.
+async fn page(conn: &mut sqlx::PgConnection, b: Builder) -> (Vec<Value>, i64) {
+    let (rows, total) = counted_page(fetch(conn, b).await.unwrap());
+    (
+        rows.iter()
+            .map(|r| serde_json::to_value(map_unified_item(r)).unwrap())
+            .collect(),
+        total,
+    )
+}
+
+/// The key a gate takes live.
+fn live_key(network: &str, contract: &str, item: i64) -> (String, String, String) {
+    (network.to_string(), contract.to_string(), item.to_string())
+}
+
+impl Fx {
+    /// The feed clock at `at`, mirrored trades counted from two hours
+    /// before the fixture's clock.
+    fn feed(&self, at: i64) -> FeedClock {
+        FeedClock {
+            now: clock(at),
+            since: Some(clock(self.now - 120 * MINUTE)),
+        }
+    }
+
+    /// On one snapshot read at `at`: the gate, then every request through
+    /// the gated read when the gate serves it, today's statement and the
+    /// legs-free oracle, which agree on the page and the total. Answers the
+    /// gate and the default request's page.
+    async fn read_parity_at(&self, label: &str, at: i64) -> (Gate, Vec<Value>) {
+        let mut tx = self.snapshot().await;
+        let feed = self.feed(at);
+        let gate = item_offer::gate(&mut tx, feed.now).await.unwrap();
+        let first = self.requests_agree(&mut tx, label, &gate, feed).await;
+        (gate, first)
+    }
+
+    async fn read_parity(&self, label: &str) -> (Gate, Vec<Value>) {
+        self.read_parity_at(label, self.now).await
+    }
+
+    /// Every request on `tx` at `feed`: the gated read under `gate` (when
+    /// it serves), today's statement and the legs-free oracle agree.
+    async fn requests_agree(
+        &self,
+        tx: &mut sqlx::PgConnection,
+        label: &str,
+        gate: &Gate,
+        feed: FeedClock,
+    ) -> Vec<Value> {
+        let mut first = Vec::new();
+        for query in requests() {
+            let f = parse_unified_filters(&pairs(&query));
+            let today = page(tx, build_unified_items_sql(&f, rate(), feed)).await;
+            let oracle = page(
+                tx,
+                super::super::queries::build_unified_items_live_sql(&f, rate(), feed),
+            )
+            .await;
+            assert_eq!(
+                today, oracle,
+                "{label}: today's read and the oracle on `{query}`"
+            );
+            if let Gate::Serve { live } = gate {
+                let b = build_unified_items_offers_sql(&f, rate(), feed, live)
+                    .expect("a read of no legacy resales");
+                let got = page(tx, b).await;
+                assert_eq!(
+                    got, today,
+                    "{label}: the gated read on `{query}`, live {live:?}"
+                );
+            }
+            if query.is_empty() {
+                first = today.0;
+            }
+        }
+        first
+    }
+
+    async fn served(&self, label: &str, live: Vec<(String, String, String)>) -> Vec<Value> {
+        let (gate, first) = self.read_parity(label).await;
+        assert_eq!(gate, Gate::Serve { live }, "{label}");
+        first
+    }
+
+    async fn sent_live(&self, label: &str, reason: &str) {
+        let (gate, _) = self.read_parity(label).await;
+        assert_eq!(gate, Gate::Live(reason.to_string()), "{label}");
+    }
+
+    async fn rename(&self, network: &str, contract: &str, item: i64, name: &str) {
+        self.sql(&format!(
+            "UPDATE shop.items SET name = '{name}' \
+             WHERE network = '{network}' AND contract_address = '{contract}' AND item_id = {item}"
+        ))
+        .await;
+    }
+}
+
+/// The catalogue of the item offers' oracle test, with an epic, a smart
+/// wearable, a female wearable, a looping emote with sound, two mirrored
+/// trades on either side of the trades floor, an open verdict folded at
+/// block 8, and the creator's coupon on POLY. Answers the MANA item order, the backed Polygon NFT order's
+/// token and the Ethereum NFT order.
+async fn seed(fx: &Fx) -> (Trade, String, Trade) {
+    for i in 0..8 {
+        fx.item("matic", POLY, i, CREATOR, true).await;
+    }
+    fx.item("matic", UNAPPROVED, 0, CREATOR, false).await;
+    fx.item("matic", BOTH, 0, CREATOR, true).await;
+    fx.item("ethereum", BOTH, 0, CREATOR, true).await;
+    fx.item("ethereum", ETH, 0, CREATOR, true).await;
+    fx.item("ethereum", ETH, 1, CREATOR, true).await;
+    let poly =
+        |i: i64| format!("network = 'matic' AND contract_address = '{POLY}' AND item_id = {i}");
+    fx.sql(&format!(
+        "UPDATE shop.items SET rarity = 'epic' WHERE {}",
+        poly(4)
+    ))
+    .await;
+    fx.sql(&format!(
+        "UPDATE shop.items SET item_type = 'smart_wearable_v1' WHERE {}",
+        poly(3)
+    ))
+    .await;
+    fx.sql(&format!(
+        "UPDATE shop.items SET body_shapes = ARRAY['BaseFemale'] WHERE {}",
+        poly(2)
+    ))
+    .await;
+    fx.sql(&format!(
+        "UPDATE shop.items SET item_type = 'emote_v1', category = 'dance', body_shapes = '{{}}', \
+                emote_loop = true, emote_has_sound = true WHERE {}",
+        poly(6)
+    ))
+    .await;
+
+    fx.item_order("matic", POLY, 0, CREATOR, 2, USD).await;
+    fx.item_order("matic", POLY, 0, CREATOR, 2, "3000000000000000000")
+        .await;
+    let mana = fx
+        .item_order("matic", POLY, 1, CREATOR, 1, "8000000000000000000")
+        .await;
+    fx.sql(&format!(
+        "UPDATE shop.items SET available = 0 WHERE {}",
+        poly(5)
+    ))
+    .await;
+    fx.item_order("matic", POLY, 5, CREATOR, 2, USD).await;
+    fx.item_order("matic", POLY, 6, OTHER, 2, USD).await;
+    let late = fx
+        .item_order("matic", POLY, 6, CREATOR, 2, "6000000000000000000")
+        .await;
+    // Its open verdict folded at block 8, within the cursor's 10.
+    fx.sql(&format!(
+        "UPDATE shop.trade_chain_state SET folded_block = 8 WHERE trade_id = '{}'",
+        late.id
+    ))
+    .await;
+    fx.item_order_at(
+        "matic",
+        POLY,
+        0,
+        CREATOR,
+        2,
+        "4000000000000000000",
+        -5 * MINUTE,
+        -24 * 60 * MINUTE,
+    )
+    .await;
+    fx.item_order_at(
+        "matic",
+        POLY,
+        1,
+        CREATOR,
+        2,
+        "4000000000000000000",
+        30_000,
+        -24 * 60 * MINUTE,
+    )
+    .await;
+    fx.item_order_at(
+        "matic",
+        POLY,
+        7,
+        CREATOR,
+        2,
+        "4000000000000000000",
+        30 * 24 * 60 * MINUTE,
+        30_000,
+    )
+    .await;
+    fx.item_order("matic", UNAPPROVED, 0, CREATOR, 2, USD).await;
+    fx.item_order("matic", BOTH, 0, CREATOR, 2, USD).await;
+    fx.item_order("ethereum", BOTH, 0, CREATOR, 2, "7000000000000000000")
+        .await;
+    fx.item_order("ethereum", ETH, 0, CREATOR, 2, USD).await;
+    let fresh = fx
+        .item_order("matic", POLY, 4, CREATOR, 2, "2500000000000000000")
+        .await;
+    let stale = fx
+        .item_order("ethereum", ETH, 1, CREATOR, 2, "1500000000000000000")
+        .await;
+    for (t, ago) in [(&fresh, 60), (&stale, 180)] {
+        fx.sql(&format!(
+            "UPDATE shop.trades SET mirrored_from = 'https://trades.example', mirrored_at = '{}' WHERE id = '{}'",
+            clock(fx.now - ago * MINUTE),
+            t.id
+        ))
+        .await;
+    }
+
+    let held = fx.token(3, 1).await;
+    fx.own_nft("matic", POLY, &held, HOLDER).await;
+    fx.nft_order("matic", POLY, &held, HOLDER, 2, "2000000000000000000")
+        .await;
+    let unbacked = fx.token(3, 2).await;
+    fx.own_nft("matic", POLY, &unbacked, OTHER).await;
+    fx.nft_order("matic", POLY, &unbacked, HOLDER, 2, "2000000000000000000")
+        .await;
+    let resold = fx.token(4, 1).await;
+    fx.own_nft("matic", POLY, &resold, HOLDER).await;
+    fx.nft_order("matic", POLY, &resold, HOLDER, 1, "2000000000000000000")
+        .await;
+    let eth_token = fx.token(1, 1).await;
+    fx.own_nft("ethereum", ETH, &eth_token, HOLDER).await;
+    let eth_nft = fx
+        .nft_order(
+            "ethereum",
+            ETH,
+            &eth_token,
+            HOLDER,
+            2,
+            "9000000000000000000",
+        )
+        .await;
+
+    fx.in_store(POLY, 2, "1000000000000000000").await;
+    fx.in_store(POLY, 0, "6000000000000000000").await;
+
+    // The creator's coupon on POLY: half off, ten uses, three spent.
+    let marketplace = listings::offchain_marketplace_v3(137)
+        .unwrap()
+        .address
+        .to_lowercase();
+    let (_, _, manager) = coupon_pairings()
+        .into_iter()
+        .find(|(chain, m, _)| *chain == 137 && *m == marketplace)
+        .unwrap();
+    fx.sql(&format!(
+        "WITH c AS (INSERT INTO shop.coupons (network, chain_id, signer, signature, hashed_signature, state_key, coupon_manager, \
+             coupon_address, checks, discount_type, discount_ppm, root, collections, effective_since, expires_at) \
+           VALUES ('MATIC', 137, lower('{CREATOR}'), '0x01', '0x01', '0x01', '{manager}', '0xc914507fe297b2dddd1232ac3a8903f1c125e794', \
+             '{{\"uses\": 10}}'::jsonb, 1, 500000, '0x00', ARRAY['{POLY}'], '{}', '{}') RETURNING id) \
+         INSERT INTO shop.coupon_state (coupon_id, uses, revoked) SELECT id, 3, false FROM c",
+        clock(fx.now - 24 * 60 * MINUTE),
+        clock(fx.now + 24 * 60 * MINUTE),
+    ))
+    .await;
+    (mana, held, eth_nft)
+}
+
+/// The gated read is today's on both networks, for every sort, filter and
+/// page: on the offers alone after a refresh; with the keys that changed
+/// since read live, through the item journal and through the legs journal,
+/// drained or not; and today's statement itself whenever a clause fails,
+/// each clause by its own cause.
+#[tokio::test]
+async fn the_gated_read_is_todays_read() {
+    let Some(fx) = Fx::new("itemofferreader").await else {
+        return;
+    };
+    let (mana, held, eth_nft) = seed(&fx).await;
+    fx.sent_live("before any refresh", "state").await;
+
+    fx.settle().await;
+    let rows = fx.served("settled", vec![]).await;
+    assert!(rows.len() >= 8, "{rows:#?}");
+    for network in ["ETHEREUM", "MATIC"] {
+        assert!(
+            rows.iter().any(|r| r["network"] == network),
+            "{network}: {rows:#?}"
+        );
+    }
+
+    // Later clocks: trades expiring and taking effect within the minute, and
+    // a trade-events cursor no longer published after thirty.
+    for (label, later) in [("a minute later", MINUTE), ("unpublished", 31 * MINUTE)] {
+        let (gate, _) = fx.read_parity_at(label, fx.now + later).await;
+        assert_eq!(gate, Gate::Serve { live: vec![] }, "{label}");
+    }
+    // A cursor folded back below a stored verdict.
+    let fold = |block: i64| {
+        format!(
+            "UPDATE shop.chain_cursor SET folded_block = {block} WHERE indexer = 'trade_events' AND network = 'matic'"
+        )
+    };
+    fx.sql(&fold(7)).await;
+    fx.served("a verdict past the cursor", vec![]).await;
+    fx.sql(&fold(10)).await;
+
+    // An item's change, journaled and not refreshed: its key reads live.
+    fx.rename("matic", POLY, 0, "Renamed").await;
+    fx.served("renamed", vec![live_key("matic", POLY, 0)]).await;
+
+    // A new listing, on the legs journal before the drain and on the item
+    // journal after it.
+    fx.item_order("matic", POLY, 2, CREATOR, 2, USD).await;
+    let both = vec![live_key("matic", POLY, 0), live_key("matic", POLY, 2)];
+    fx.served("listed, not drained", both.clone()).await;
+    for net in ChainNet::ALL {
+        trade_listing::drain(&fx.pool, net).await.unwrap();
+    }
+    fx.served("listed, drained", both).await;
+    fx.refresh().await;
+    fx.served("refreshed", vec![]).await;
+
+    // A verdict, a token changing hands, an Ethereum listing.
+    fx.sql(&format!(
+        "UPDATE shop.trade_chain_state SET status = 'sold', folded_block = 5 WHERE trade_id = '{}'",
+        eth_nft.id
+    ))
+    .await;
+    fx.served("sold verdict", vec![live_key("ethereum", ETH, 1)])
+        .await;
+    fx.own_nft("matic", POLY, &held, OTHER).await;
+    fx.item_order("ethereum", ETH, 0, CREATOR, 1, USD).await;
+    fx.served(
+        "token changed hands, Ethereum listing",
+        vec![
+            live_key("ethereum", ETH, 0),
+            live_key("ethereum", ETH, 1),
+            live_key("matic", POLY, 3),
+        ],
+    )
+    .await;
+    fx.settle().await;
+    fx.served("settled again", vec![]).await;
+
+    // A stored offer's trade deleted: only the stored offer names its key.
+    fx.sql(&format!(
+        "DELETE FROM shop.trades WHERE id = (SELECT o.trade_id FROM shop.item_offer o \
+         WHERE o.network_key = 'ethereum' AND o.contract_address = '{ETH}' AND o.item_id = 0 \
+           AND o.acquisition = 'trade' ORDER BY o.trade_id LIMIT 1)"
+    ))
+    .await;
+    fx.served("a trade deleted", vec![live_key("ethereum", ETH, 0)])
+        .await;
+    fx.settle().await;
+
+    // A token of an item with more open accepted legs than a mapping reads:
+    // the item is owed (E3).
+    for _ in 0..8 {
+        fx.item_order("matic", BOTH, 0, CREATOR, 2, USD).await;
+    }
+    fx.settle().await;
+    let token = fx.token(0, 1).await;
+    fx.own_nft("matic", BOTH, &token, HOLDER).await;
+    fx.served(
+        "a token of a crowded item",
+        vec![live_key("matic", BOTH, 0)],
+    )
+    .await;
+    fx.settle().await;
+
+    // More keys than a read takes live.
+    for i in 0..5 {
+        fx.rename("matic", POLY, i, "Five").await;
+    }
+    fx.sent_live("five keys", "over_keys").await;
+    fx.settle().await;
+
+    // More entries than a read resolves.
+    for i in 0..8 {
+        fx.rename("matic", POLY, i, "Nine").await;
+    }
+    fx.rename("ethereum", ETH, 0, "Nine").await;
+    fx.sent_live("nine entries", "over_journal").await;
+    fx.settle().await;
+
+    // One key with more open accepted legs than a read takes live.
+    for _ in 0..17 {
+        fx.item_order("matic", POLY, 7, CREATOR, 2, USD).await;
+    }
+    fx.settle().await;
+    fx.served("seventeen legs, settled", vec![]).await;
+    fx.rename("matic", POLY, 7, "Crowded").await;
+    fx.sent_live("seventeen legs of a live key", "over_rows")
+        .await;
+    fx.settle().await;
+
+    // A read clocked before the cutoff.
+    let (gate, _) = fx
+        .read_parity_at("before the cutoff", fx.now - 11 * MINUTE)
+        .await;
+    assert_eq!(gate, Gate::Live("clock".to_string()));
+
+    // A cancellation owes the refresh a rebuild.
+    fx.sql(&format!(
+        "INSERT INTO shop.trade_cancellations (target_hashed_signature, kind, signer, signature) \
+         VALUES ('{}', 'signer', '{CREATOR}', 'sig')",
+        mana.hashed
+    ))
+    .await;
+    fx.sent_live("cancelled", "owed_rebuild").await;
+    fx.settle().await;
+    fx.served("rebuilt", vec![]).await;
+
+    // The offers' state, the legs' state and the trade-event log.
+    fx.sql("UPDATE shop.item_offer_state SET version = version - 1")
+        .await;
+    fx.sent_live("an older version", "state").await;
+    fx.sql("UPDATE shop.item_offer_state SET version = version + 1")
+        .await;
+    fx.sql("UPDATE shop.trade_listing_state SET predicate_version = predicate_version + 1 WHERE network = 'ethereum'")
+        .await;
+    fx.sent_live("Ethereum's legs not current", "legs_state")
+        .await;
+    fx.sql("UPDATE shop.trade_listing_state SET predicate_version = predicate_version - 1 WHERE network = 'ethereum'")
+        .await;
+    fx.served("legs current again", vec![]).await;
+    fx.sql(
+        "INSERT INTO shop.trade_event (network, block_number, log_index, block_time, marketplace_address, kind, caller, hashed_signature, tx_hash) \
+         VALUES ('matic', 1000000000, 0, 1, '0x540fb08edb56aae562864b390542c97f562825ba', 'signature_cancelled', \
+                 '0x00000000000000000000000000000000000000a1', '0xunfolded', '0xtx')",
+    )
+    .await;
+    fx.sent_live("an event past the fold", "trade_events").await;
+    fx.drop().await;
+}
+
+/// A collection's change owes the refresh: the gate sends the read live
+/// until a refresh maps it whole, and a change committed between a gate and
+/// its read is seen by neither, the two sharing one snapshot (E2).
+#[tokio::test]
+async fn a_collection_change_is_owed_to_the_refresh() {
+    let Some(fx) = Fx::new("itemofferowed").await else {
+        return;
+    };
+    seed(&fx).await;
+    fx.settle().await;
+    fx.served("settled", vec![]).await;
+
+    let revoke = format!(
+        "UPDATE shop.collections SET minters = '{{}}' WHERE network = 'matic' AND contract_address = '{BOTH}'"
+    );
+    fx.sql(&revoke).await;
+    fx.sent_live("minters revoked", "owed_collection").await;
+    fx.settle().await;
+    let rows = fx.served("refreshed", vec![]).await;
+    assert!(
+        !rows
+            .iter()
+            .any(|r| r["contractAddress"] == BOTH && r["network"] == "MATIC"),
+        "the revoked collection's item order is gone: {rows:#?}"
+    );
+
+    // The gate passes on a snapshot; a collection change and an item change
+    // commit; the read on that snapshot is still today's.
+    let mut tx = fx.snapshot().await;
+    let feed = fx.feed(fx.now);
+    let gate = item_offer::gate(&mut tx, feed.now).await.unwrap();
+    assert_eq!(gate, Gate::Serve { live: vec![] });
+    fx.sql(&format!(
+        "UPDATE shop.collections SET minters = ARRAY['{}'] WHERE network = 'matic' AND contract_address = '{BOTH}'",
+        listings::offchain_marketplace_v3(137).unwrap().address
+    ))
+    .await;
+    fx.rename("matic", POLY, 0, "Between").await;
+    fx.requests_agree(
+        &mut tx,
+        "a writer between the gate and the read",
+        &gate,
+        feed,
+    )
+    .await;
+    drop(tx);
+    fx.sent_live("after the writer", "owed_collection").await;
+    fx.settle().await;
+    fx.served("refreshed again", vec![]).await;
+    fx.drop().await;
+}
+
+/// A row of the journals' columns, for a journal written by hand.
+fn journal_row(
+    kind: &str,
+    network: &str,
+    trade: Option<Uuid>,
+    asset: Option<Uuid>,
+    contract: Option<&str>,
+    token: Option<&str>,
+) -> String {
+    let text = |v: Option<String>, cast: &str| {
+        v.map_or(format!("NULL::{cast}"), |v| format!("'{v}'::{cast}"))
+    };
+    format!(
+        "SELECT '{kind}'::text AS kind, '{network}'::text AS network, {} AS trade_id, {} AS asset_id, \
+         {} AS contract_address, {} AS token_id, NULL::numeric(78,0) AS item_id",
+        text(trade.map(|t| t.to_string()), "uuid"),
+        text(asset.map(|a| a.to_string()), "uuid"),
+        text(contract.map(str::to_string), "varchar(42)"),
+        text(token.map(str::to_string), "numeric(78,0)"),
+    )
+}
+
+impl Fx {
+    /// The gate over `entry` alone, the journals emptied first.
+    async fn gate_over(&self, entry: &str) -> Gate {
+        self.sql("DELETE FROM shop.item_offer_dirty; DELETE FROM shop.trade_listing_dirty")
+            .await;
+        let mut tx = self.snapshot().await;
+        item_offer::gate_over_for_tests(&mut tx, entry, clock(self.now))
+            .await
+            .unwrap()
+    }
+
+    async fn uuid(&self, sql: &str) -> Uuid {
+        sqlx::query_scalar(sqlx::AssertSqlSafe(sql.to_string()))
+            .fetch_one(&self.pool)
+            .await
+            .unwrap()
+    }
+}
+
+/// Each arm of the gate's mapping names the keys only it can name: over a
+/// journal written by hand, after a change the triggers would also have
+/// journaled under other arms.
+#[tokio::test]
+async fn each_mapping_arm_names_the_keys_only_it_can() {
+    let Some(fx) = Fx::new("itemofferarms").await else {
+        return;
+    };
+    let (_, held, _) = seed(&fx).await;
+    fx.settle().await;
+    let item_entry = format!(
+        "SELECT 'item'::text AS kind, 'matic'::text AS network, NULL::uuid AS trade_id, NULL::uuid AS asset_id, \
+         '{POLY}'::varchar(42) AS contract_address, NULL::numeric(78,0) AS token_id, 5::numeric(78,0) AS item_id"
+    );
+    assert_eq!(
+        fx.gate_over(&item_entry).await,
+        Gate::Serve {
+            live: vec![live_key("matic", POLY, 5)]
+        },
+        "an item entry"
+    );
+
+    // A stored item order's trade now sells another item: the stored offer
+    // names the old key, the trade the new one.
+    let moved = fx
+        .uuid(&format!(
+            "SELECT trade_id FROM shop.item_offer WHERE network_key = 'matic' AND contract_address = '{POLY}' \
+             AND item_id = 0 AND acquisition = 'trade' AND type = 'public_item_order' ORDER BY trade_id LIMIT 1"
+        ))
+        .await;
+    fx.sql(&format!(
+        "UPDATE shop.trade_assets_item SET item_id = '7' WHERE asset_id = \
+         (SELECT id FROM shop.trade_assets WHERE trade_id = '{moved}' AND direction = 'sent')"
+    ))
+    .await;
+    assert_eq!(
+        fx.gate_over(&journal_row(
+            "trade",
+            "matic",
+            Some(moved),
+            None,
+            None,
+            None
+        ))
+        .await,
+        Gate::Serve {
+            live: vec![live_key("matic", POLY, 0), live_key("matic", POLY, 7)]
+        },
+        "a trade entry"
+    );
+
+    // An asset no trade and no leg names any more: only the stored offer.
+    let (trade, asset): (Uuid, Uuid) = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        "SELECT trade_id, received_asset_id FROM shop.item_offer WHERE network_key = 'matic' \
+         AND contract_address = '{BOTH}' AND item_id = 0 AND acquisition = 'trade'"
+    )))
+    .fetch_one(&fx.pool)
+    .await
+    .unwrap();
+    fx.sql(&format!(
+        "DELETE FROM shop.trade_listing_legs WHERE trade_id = '{trade}'; \
+         DELETE FROM shop.trade_assets_erc20 WHERE asset_id = '{asset}'; \
+         DELETE FROM shop.trade_assets WHERE id = '{asset}'"
+    ))
+    .await;
+    assert_eq!(
+        fx.gate_over(&journal_row(
+            "asset",
+            "matic",
+            None,
+            Some(asset),
+            None,
+            None
+        ))
+        .await,
+        Gate::Serve {
+            live: vec![live_key("matic", BOTH, 0)]
+        },
+        "an asset entry"
+    );
+
+    // A stored NFT offer whose leg is gone: only the stored offer.
+    let backed = fx
+        .uuid(&format!(
+            "SELECT trade_id FROM shop.item_offer WHERE network_key = 'matic' AND contract_address = '{POLY}' \
+             AND token_num = {held}"
+        ))
+        .await;
+    fx.sql(&format!(
+        "DELETE FROM shop.trade_listing_legs WHERE trade_id = '{backed}'"
+    ))
+    .await;
+    assert_eq!(
+        fx.gate_over(&journal_row(
+            "nft",
+            "matic",
+            None,
+            None,
+            Some(POLY),
+            Some(&held)
+        ))
+        .await,
+        Gate::Serve {
+            live: vec![live_key("matic", POLY, 3)]
+        },
+        "an nft entry of a stored offer"
+    );
+
+    // A new NFT order the legs hold and the offers don't: only its leg.
+    let fresh = fx.token(2, 1).await;
+    fx.own_nft("matic", POLY, &fresh, HOLDER).await;
+    fx.nft_order("matic", POLY, &fresh, HOLDER, 2, USD).await;
+    for net in ChainNet::ALL {
+        trade_listing::drain(&fx.pool, net).await.unwrap();
+    }
+    assert_eq!(
+        fx.gate_over(&journal_row(
+            "nft",
+            "matic",
+            None,
+            None,
+            Some(POLY),
+            Some(&fresh)
+        ))
+        .await,
+        Gate::Serve {
+            live: vec![live_key("matic", POLY, 2)]
+        },
+        "an nft entry of a leg"
+    );
+    fx.drop().await;
+}
+
+/// Every reason the gate's statement can name is a label of the reads'
+/// metric.
+#[test]
+fn every_gate_reason_is_a_metric_label() {
+    let sql = item_offer::gate_sql_for_tests();
+    let reasons: Vec<&str> = sql
+        .split("THEN '")
+        .skip(1)
+        .map(|rest| rest.split('\'').next().unwrap())
+        .collect();
+    assert_eq!(
+        reasons,
+        [
+            "state",
+            "trade_events",
+            "legs_state",
+            "over_journal",
+            "owed_rebuild",
+            "owed_collection",
+            "over_keys",
+            "over_rows",
+            "clock"
+        ]
+    );
+    for reason in reasons {
+        assert!(item_offer::gate_clauses().contains(&reason), "{reason}");
+    }
+}
+
+/// A legs index read of a plan: its node, index, condition and filter, and
+/// per loop the rows it returned and the rows its filter removed.
+#[derive(Debug)]
+struct LegsRead {
+    kind: String,
+    index: String,
+    cond: String,
+    rows: f64,
+    removed: f64,
+    loops: f64,
+}
+
+/// Every read of `shop.trade_listing_legs` under `node`.
+fn legs_reads(node: &Value, out: &mut Vec<LegsRead>) {
+    let text = |k: &str| node[k].as_str().unwrap_or_default().to_string();
+    let index = text("Index Name");
+    if text("Relation Name") == "trade_listing_legs" || index.starts_with("trade_listing_legs") {
+        out.push(LegsRead {
+            kind: text("Node Type"),
+            index,
+            cond: text("Index Cond"),
+            rows: node["Actual Rows"].as_f64().unwrap_or_default(),
+            removed: node["Rows Removed by Filter"].as_f64().unwrap_or_default(),
+            loops: node["Actual Loops"].as_f64().unwrap_or_default(),
+        });
+    }
+    for child in node["Plans"].as_array().into_iter().flatten() {
+        legs_reads(child, out);
+    }
+}
+
+/// `EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)` of the statement `sql` under a
+/// generic plan: run once as sqlx prepares it, so that its binds' types can
+/// be read back, then prepared with those types and executed with `args`.
+async fn explain_generic(
+    conn: &mut sqlx::PgConnection,
+    sql: &str,
+    first: sqlx::postgres::PgArguments,
+    args: sqlx::postgres::PgArguments,
+) -> Value {
+    sqlx::query_with(sqlx::AssertSqlSafe(sql.to_string()), first)
+        .fetch_all(&mut *conn)
+        .await
+        .unwrap();
+    let types: Vec<String> = sqlx::query_scalar(
+        "SELECT t::text FROM pg_prepared_statements p CROSS JOIN LATERAL unnest(p.parameter_types) WITH ORDINALITY AS u(t, n) \
+         WHERE p.statement = $1 ORDER BY u.n",
+    )
+    .bind(sql)
+    .fetch_all(&mut *conn)
+    .await
+    .unwrap();
+    assert!(!types.is_empty(), "the statement was prepared");
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        "SET plan_cache_mode = force_generic_plan; PREPARE item_offer_read({}) AS {sql}",
+        types.join(", ")
+    )))
+    .execute(&mut *conn)
+    .await
+    .unwrap();
+    // A utility statement takes no parameters: the binds, as literals.
+    let quoted: Vec<String> = (1..=types.len())
+        .map(|i| format!("quote_nullable(${i}::text)"))
+        .collect();
+    let literals: Vec<String> = sqlx::query_scalar_with(
+        sqlx::AssertSqlSafe(format!("SELECT ARRAY[{}]", quoted.join(", "))),
+        args,
+    )
+    .fetch_one(&mut *conn)
+    .await
+    .unwrap();
+    let params: Vec<String> = literals
+        .iter()
+        .zip(&types)
+        .map(|(v, t)| format!("{v}::{t}"))
+        .collect();
+    let plan = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) EXECUTE item_offer_read({})",
+        params.join(", ")
+    )))
+    .fetch_one(&mut *conn)
+    .await
+    .unwrap();
+    sqlx::raw_sql("DEALLOCATE item_offer_read; RESET plan_cache_mode")
+        .execute(&mut *conn)
+        .await
+        .unwrap();
+    plan
+}
+
+/// A cap's reads at most: the cap plus the one row that proves it reached.
+fn limit(cap: i64) -> f64 {
+    f64::from(u16::try_from(cap + 1).unwrap())
+}
+
+/// What 2a's verdict carried here (P3): no Seq Scan on the legs, and no
+/// read of `_read_item` or `_read_token` on the network alone.
+fn whole_network_reads(label: &str, reads: &[LegsRead]) -> Vec<String> {
+    reads
+        .iter()
+        .filter(|r| {
+            r.kind == "Seq Scan"
+                || ([
+                    "trade_listing_legs_read_item",
+                    "trade_listing_legs_read_token",
+                ]
+                .contains(&r.index.as_str())
+                    && !r.cond.contains("contract_address_sent"))
+        })
+        .map(|r| format!("{label}: a whole-network read: {r:?}"))
+        .collect()
+}
+
+/// The gate maps an `nft` entry through the accepted legs' index, on the
+/// network, contract, item and expiry, reading at most `MAP_ROWS + 1` legs
+/// of an item with 3,000 MANA resales (E3), and counts a live key's rows on
+/// the same index. The live key's legs are read on that index too, through
+/// its predicate verbatim. Under both plan modes, and no plan reads a whole
+/// network's legs (2a's P3).
+#[tokio::test]
+async fn the_gate_and_the_live_keys_read_the_accepted_legs_through_their_index() {
+    const ACCEPTED: i64 = 100;
+    const RESALES: i64 = 3_000;
+    const RESOLD: i64 = 100;
+    let Some(fx) = Fx::new("itemofferreaderplan").await else {
+        return;
+    };
+    for (network, contract) in [("ethereum", ETH), ("matic", POLY)] {
+        for i in 1..=ACCEPTED {
+            fx.item(network, contract, i, CREATOR, true).await;
+            fx.item_order(network, contract, i, CREATOR, 2, USD).await;
+        }
+        fx.resales_on(network, UNAPPROVED, RESALES).await;
+    }
+    // The resold item, with one open accepted NFT order among its resales.
+    fx.item("matic", UNAPPROVED, RESOLD, CREATOR, true).await;
+    let accepted = fx.token(RESOLD, RESALES + 1).await;
+    fx.own_nft("matic", UNAPPROVED, &accepted, HOLDER).await;
+    fx.nft_order("matic", UNAPPROVED, &accepted, HOLDER, 2, USD)
+        .await;
+    fx.settle().await;
+    fx.sql("ANALYZE").await;
+    // An `nft` entry on another of its tokens, and its key changed.
+    let moved = fx.token(RESOLD, 1).await;
+    fx.own_nft("matic", UNAPPROVED, &moved, OTHER).await;
+    fx.rename("matic", UNAPPROVED, RESOLD, "Resold").await;
+    let live = vec![live_key("matic", UNAPPROVED, RESOLD)];
+    let feed = fx.feed(fx.now);
+    {
+        let mut tx = fx.snapshot().await;
+        let gate = item_offer::gate(&mut tx, feed.now).await.unwrap();
+        assert_eq!(gate, Gate::Serve { live: live.clone() });
+    }
+
+    let mut wrong = Vec::new();
+    for mode in ["force_custom_plan", "force_generic_plan"] {
+        let mut conn = fx.pool.acquire().await.unwrap();
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+            "SET plan_cache_mode = {mode}; PREPARE item_offer_gate(timestamp) AS {}",
+            item_offer::gate_sql_for_tests()
+        )))
+        .execute(&mut *conn)
+        .await
+        .unwrap();
+        let plan: Value = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            "EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) EXECUTE item_offer_gate('{}')",
+            feed.now
+        )))
+        .fetch_one(&mut *conn)
+        .await
+        .unwrap();
+        sqlx::raw_sql("DEALLOCATE item_offer_gate; RESET plan_cache_mode")
+            .execute(&mut *conn)
+            .await
+            .unwrap();
+        let mut reads = Vec::new();
+        legs_reads(&plan[0]["Plan"], &mut reads);
+        let label = format!("gate, {mode}");
+        wrong.extend(whole_network_reads(&label, &reads));
+        let accepted_reads: Vec<&LegsRead> = reads
+            .iter()
+            .filter(|r| r.index == "trade_listing_legs_offer_item")
+            .collect();
+        // The `nft` mapping and the `rows` count, each on the accepted legs'
+        // index with the network, contract, item and expiry as its keys.
+        if accepted_reads.len() < 2 {
+            wrong.push(format!(
+                "{label}: the accepted legs' index read {} times: {reads:#?}",
+                accepted_reads.len()
+            ));
+        }
+        for r in &accepted_reads {
+            if ![
+                "lower(network)",
+                "contract_address_sent",
+                "item_id",
+                "expires_at",
+            ]
+            .iter()
+            .all(|k| r.cond.contains(k))
+            {
+                wrong.push(format!(
+                    "{label}: not keyed on the network, contract, item and expiry: {r:?}"
+                ));
+            }
+            if r.rows + r.removed > limit(item_offer::MAP_ROWS) {
+                wrong.push(format!("{label}: read past MAP_ROWS + 1 legs: {r:?}"));
+            }
+        }
+        // The other legs reads are the named trades' probes, by asset or by
+        // token.
+        for r in reads
+            .iter()
+            .filter(|r| r.index != "trade_listing_legs_offer_item")
+        {
+            if !["asset_id", "token_num"]
+                .iter()
+                .any(|probe| r.cond.contains(probe))
+            {
+                wrong.push(format!("{label}: another legs read: {r:?}"));
+            }
+        }
+    }
+
+    // A gate sent live by its first clause reads no legs: the mapping and the
+    // row count run only when the clauses before them hold.
+    fx.sql("UPDATE shop.item_offer_state SET version = version - 1")
+        .await;
+    {
+        let mut conn = fx.pool.acquire().await.unwrap();
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+            "PREPARE item_offer_gate(timestamp) AS {}",
+            item_offer::gate_sql_for_tests()
+        )))
+        .execute(&mut *conn)
+        .await
+        .unwrap();
+        let plan: Value = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            "EXPLAIN (ANALYZE, FORMAT JSON) EXECUTE item_offer_gate('{}')",
+            feed.now
+        )))
+        .fetch_one(&mut *conn)
+        .await
+        .unwrap();
+        sqlx::raw_sql("DEALLOCATE item_offer_gate")
+            .execute(&mut *conn)
+            .await
+            .unwrap();
+        let mut reads = Vec::new();
+        legs_reads(&plan[0]["Plan"], &mut reads);
+        for r in reads.iter().filter(|r| r.loops > 0.0) {
+            wrong.push(format!("a gate sent live by `state` read legs: {r:?}"));
+        }
+    }
+    fx.sql("UPDATE shop.item_offer_state SET version = version + 1")
+        .await;
+
+    // The gated read, its live key's legs on the accepted legs' index.
+    let f = parse_unified_filters(&[]);
+    for generic in [false, true] {
+        let b = build_unified_items_offers_sql(&f, rate(), feed, &live).unwrap();
+        let mut conn = fx.pool.acquire().await.unwrap();
+        let plan: Value = if generic {
+            let again = build_unified_items_offers_sql(&f, rate(), feed, &live).unwrap();
+            explain_generic(&mut conn, &b.sql, b.args, again.args).await
+        } else {
+            sqlx::query_scalar_with(
+                sqlx::AssertSqlSafe(format!("EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) {}", b.sql)),
+                b.args,
+            )
+            .fetch_one(&mut *conn)
+            .await
+            .unwrap()
+        };
+        let mut reads = Vec::new();
+        legs_reads(&plan[0]["Plan"], &mut reads);
+        let label = format!("read, generic {generic}");
+        wrong.extend(whole_network_reads(&label, &reads));
+        if !reads.iter().any(|r| {
+            r.index == "trade_listing_legs_offer_item"
+                && ["lower(network)", "contract_address_sent", "item_id"]
+                    .iter()
+                    .all(|k| r.cond.contains(k))
+        }) {
+            wrong.push(format!(
+                "{label}: the live key's legs aren't read on the accepted legs' index: {reads:#?}"
+            ));
+        }
+        for r in reads
+            .iter()
+            .filter(|r| r.index == "trade_listing_legs_offer_item")
+        {
+            if r.rows + r.removed > limit(item_offer::DIRTY_ROWS) {
+                wrong.push(format!(
+                    "{label}: the live key read past its accepted legs: {r:?}"
+                ));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    fx.drop().await;
+}

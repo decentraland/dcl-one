@@ -401,7 +401,7 @@ fn an_avatar_keeps_its_body_until_the_body_fails() {
     );
     // another body failing does not move this one
     let default_failed = AvatarLoadFailures {
-        bodies: HashSet::from([base_wearables::default_bodyshape_urn()]),
+        bodies: HashMap::from([(base_wearables::default_bodyshape_urn(), false)]),
         ..Default::default()
     };
     assert_eq!(
@@ -414,7 +414,7 @@ fn an_avatar_keeps_its_body_until_the_body_fails() {
 fn a_failed_body_falls_back_to_the_default_body() {
     let body = other_body();
     let failures = AvatarLoadFailures {
-        bodies: HashSet::from([body.clone()]),
+        bodies: HashMap::from([(body.clone(), false)]),
         ..Default::default()
     };
     assert_eq!(
@@ -428,13 +428,13 @@ fn an_avatar_whose_body_and_default_body_failed_has_no_body_to_build() {
     let default = base_wearables::default_bodyshape_urn();
     let body = other_body();
     let failures = AvatarLoadFailures {
-        bodies: HashSet::from([body.clone(), default.clone()]),
+        bodies: HashMap::from([(body.clone(), false), (default.clone(), false)]),
         ..Default::default()
     };
     assert_eq!(AvatarLoadFailures::body(Some(&failures), body), None);
     // the default body failing alone ends the fallback too
     let failures = AvatarLoadFailures {
-        bodies: HashSet::from([default.clone()]),
+        bodies: HashMap::from([(default.clone(), false)]),
         ..Default::default()
     };
     assert_eq!(AvatarLoadFailures::body(Some(&failures), default), None);
@@ -445,7 +445,7 @@ fn only_the_wearables_that_failed_are_left_out() {
     let hat = urn("urn:decentraland:off-chain:base-avatars:cap");
     let shirt = urn("urn:decentraland:off-chain:base-avatars:f_sweater");
     let failures = AvatarLoadFailures {
-        wearables: HashSet::from([hat.clone()]),
+        wearables: HashMap::from([(hat.clone(), false)]),
         ..Default::default()
     };
     assert!(AvatarLoadFailures::wearable_failed(Some(&failures), &hat));
@@ -697,7 +697,10 @@ fn a_body_that_exhausted_its_fallback_reports_failure_to_the_renderer_host() {
                 disable_dither: false,
             },
             AvatarLoadFailures {
-                bodies: HashSet::from_iter([body.clone(), base_wearables::default_bodyshape_urn()]),
+                bodies: HashMap::from([
+                    (body.clone(), false),
+                    (base_wearables::default_bodyshape_urn(), false),
+                ]),
                 ..Default::default()
             },
         ))
@@ -770,10 +773,13 @@ fn a_build_waits_for_the_face_textures_and_masks() {
         face_images(&worn, failed(&[2, 3])),
         FaceImages {
             loading: false,
-            failed: vec![
-                format!("{:?}", image(2).id()),
-                format!("{:?}", image(3).id())
-            ],
+            failed: AvatarFailedImages {
+                paths: vec![
+                    format!("{:?}", image(2).id()),
+                    format!("{:?}", image(3).id())
+                ],
+                definitive: true,
+            },
         }
     );
 }
@@ -825,6 +831,8 @@ fn a_wearable_whose_fetch_failed_is_noted_until_the_next_pass() {
         failures.sorted(),
         [Vec::new(), Vec::new(), vec![hat.to_string()]]
     );
+    // the file is not there: a retry cannot fix it
+    assert!(failures.definitive());
     // the hat is passed over, not held against the avatar: the build is there without it
     assert!(!AvatarLoadFailures::wearable_failed(Some(failures), &hat));
     let build = avatar_build(app.world_mut(), owner);
@@ -2194,19 +2202,99 @@ fn only_the_textures_that_failed_are_named_and_each_once() {
             uuid: bevy::asset::uuid::Uuid::from_u128(id),
         })
     };
-    assert!(failed_textures([], texture_states).is_empty());
+    assert_eq!(
+        failed_textures([], texture_states),
+        AvatarFailedImages::default()
+    );
     // loaded, loading and unknown ones are not failures
     let handles = [image(1), image(4), image(9)];
-    assert!(failed_textures(&handles, texture_states).is_empty());
+    assert_eq!(
+        failed_textures(&handles, texture_states),
+        AvatarFailedImages::default()
+    );
     // two failed ones, one shared by two materials
     let handles = [image(2), image(4), image(3), image(2)];
     assert_eq!(
         failed_textures(&handles, texture_states),
-        [
-            format!("{:?}", image(2).id()),
-            format!("{:?}", image(3).id())
-        ]
+        AvatarFailedImages {
+            paths: vec![
+                format!("{:?}", image(2).id()),
+                format!("{:?}", image(3).id())
+            ],
+            definitive: true,
+        }
     );
+}
+
+/// An image failure a retry cannot fix makes the images' failure one; downloads that may pass
+/// alone do not.
+#[test]
+fn failed_images_are_definitive_unless_every_one_may_pass() {
+    use bevy::asset::{io::AssetReaderError, AssetLoadError, LoadState};
+    let image = |id: u128| {
+        Handle::<Image>::Weak(AssetId::Uuid {
+            uuid: bevy::asset::uuid::Uuid::from_u128(id),
+        })
+    };
+    let download = |may_pass: bool| {
+        LoadState::Failed(Arc::new(AssetLoadError::AssetReaderError(
+            ipfs::DownloadFailed::reader_error("failed to retrieve".into(), may_pass),
+        )))
+    };
+    let not_found = || {
+        LoadState::Failed(Arc::new(AssetLoadError::AssetReaderError(
+            AssetReaderError::NotFound("absent.png".into()),
+        )))
+    };
+    // 1 and 2 could not be downloaded for a reason that may pass, 3 not for one that may, 4 is
+    // not there
+    let states = |handle: &Handle<Image>| {
+        Some(match handle.id() {
+            id if id == image(1).id() || id == image(2).id() => download(true),
+            id if id == image(3).id() => download(false),
+            id if id == image(4).id() => not_found(),
+            _ => LoadState::Loaded,
+        })
+    };
+    let failed = failed_textures(&[image(1), image(2), image(5)], states);
+    assert_eq!(failed.paths.len(), 2);
+    assert!(!failed.definitive);
+    for other in [3, 4] {
+        let mut images = failed.clone();
+        images.extend(failed_textures(&[image(other)], states));
+        assert_eq!(images.paths.len(), 3);
+        assert!(images.definitive, "{other}");
+    }
+}
+
+#[test]
+fn failed_bodies_wearables_and_fetches_are_definitive_unless_each_may_pass() {
+    let body = other_body();
+    let hat = urn("urn:decentraland:off-chain:base-avatars:cap");
+    let shirt = urn("urn:decentraland:off-chain:base-avatars:f_sweater");
+    let mut failures = AvatarLoadFailures::default();
+    assert!(!failures.definitive());
+
+    note_failure(&mut failures.bodies, body.clone(), true);
+    note_failure(&mut failures.wearables, hat.clone(), true);
+    failures.fetches = HashMap::from([(shirt.clone(), true)]);
+    assert!(!failures.definitive());
+
+    // a fetch that may not pass
+    failures.fetches.insert(shirt.clone(), false);
+    assert!(failures.definitive());
+    failures.fetches.insert(shirt, true);
+    assert!(!failures.definitive());
+
+    // a later failure a retry cannot fix stays one, whatever comes after it
+    note_failure(&mut failures.wearables, hat.clone(), false);
+    assert!(failures.definitive());
+    note_failure(&mut failures.wearables, hat, true);
+    assert!(failures.definitive());
+    // as does a body
+    let mut failures = AvatarLoadFailures::default();
+    note_failure(&mut failures.bodies, body, false);
+    assert!(failures.definitive());
 }
 
 /// A body whose one mesh, `Head`, has a material with `texture`.
@@ -2310,7 +2398,7 @@ fn a_build_records_the_failed_textures_of_the_meshes_it_shows() {
         assert!(app.world().get::<AvatarProcessed>(build).is_some());
         app.world()
             .get::<AvatarFailedImages>(build)
-            .map(|images| images.0.clone())
+            .map(|images| images.paths.clone())
     };
 
     let shown = build_with(None).expect("the head shows with a texture that failed");

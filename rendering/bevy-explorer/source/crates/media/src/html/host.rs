@@ -532,6 +532,8 @@ impl HostMedia {
     }
 }
 
+// R14 exception: nothing else owns the element. This is dropped by `HostCommand::Drop`, outside
+// the map's borrow, on the page's thread.
 impl Drop for HostMedia {
     fn drop(&mut self) {
         debug!("shutdown");

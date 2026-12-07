@@ -9,6 +9,7 @@
 # tooling/catalyst-test-durations.tsv; without it every binary runs. Each shard starts its longest
 # binaries first.
 # CATALYST_TEST_DOC_SHARD=j runs the doc-tests in shard j only; without it every shard runs them.
+# CATALYST_TEST_BINARY_TIMEOUT caps each binary's wall clock (tooling/catalyst-test-binary.sh).
 set -euo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
 durations="$root/tooling/catalyst-test-durations.tsv"
@@ -146,25 +147,7 @@ socket_threads=$(( cores / socket_jobs ))
 [ "$socket_threads" -ge 1 ] || socket_threads=1
 [ -z "$cap" ] || [ "$socket_threads" -le "$cap" ] || socket_threads="$cap"
 run() {
-  xargs -P "$1" -I{} sh -c '
-name=$(basename "$1")
-log="$2/$name.log"
-case "$name" in
-  node_*) RUST_TEST_THREADS="$3"; export RUST_TEST_THREADS ;;
-  sockets_*) RUST_TEST_THREADS="$4"; export RUST_TEST_THREADS ;;
-esac
-status=0
-"$1" > "$log" 2>&1 || status=$?
-if [ "$status" -ne 0 ]; then
-  cat "$log"
-  if [ "$status" -gt 128 ]; then why="was killed by signal $((status - 128))"; else why="exited with status $status"; fi
-  failed=$(sed -n "s/^test \(.*\) \.\.\. FAILED\$/\1/p" "$log" | tr "\n" " " | sed "s/ \$//")
-  line="catalyst-test: $name $why; failed tests: ${failed:-none reported, see the end of its log above}"
-  echo "$line"
-  echo "$line" >> "$2/failures"; exit 1
-fi
-sed -n "s|^test result|$name|p" "$log"
-' _ {} "$logs" "$group_threads" "$socket_threads"
+  xargs -P "$1" -I{} "$root/tooling/catalyst-test-binary.sh" {} "$logs" "$group_threads" "$socket_threads"
 }
 phase="running the test binaries"
 run "$jobs" < "$logs/others"

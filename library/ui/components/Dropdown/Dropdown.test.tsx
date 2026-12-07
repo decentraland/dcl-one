@@ -438,6 +438,28 @@ describe('Dropdown', () => {
     })
   })
 
+  describe('when semi-transparent', () => {
+    it('marks the variant and shows the chosen value beside its chevron', () => {
+      const { container } = render(
+        <Dropdown variant="semiTransparent" label="Sort by" labelHidden options={SORTS} value="cheapest" onChange={() => {}} />
+      )
+      expect(container.firstElementChild).toHaveAttribute('data-variant', 'semiTransparent')
+      expect(combobox()).toHaveTextContent('Cheapest')
+      expect(combobox().querySelector('svg')).not.toBeNull()
+    })
+
+    it('keeps the listbox and the keyboard of the other variants', async () => {
+      const user = userEvent.setup()
+      const onChange = vi.fn()
+      render(<Dropdown variant="semiTransparent" label="Sort by" labelHidden options={SORTS} value="newest" onChange={onChange} />)
+      await user.click(combobox())
+      expect(screen.getByRole('option', { name: 'Newest' })).toHaveAttribute('aria-selected', 'true')
+      await user.keyboard('{ArrowDown}{Enter}')
+      expect(onChange).toHaveBeenCalledWith('cheapest')
+      expect(screen.queryByRole('listbox')).toBeNull()
+    })
+  })
+
   describe('when disabled', () => {
     it('closes the list and omits its value from the form', async () => {
       const user = userEvent.setup()

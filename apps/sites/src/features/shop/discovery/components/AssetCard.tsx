@@ -22,13 +22,12 @@ import { cardPrice, type CardPrice } from "@shop/discovery/cardPrice";
 import { useAfterHydration, useCreatorProfile, useSaleActive } from "@dcl/one-ui/apps/shop/useShopProfiles";
 import { t } from "@shop/discovery/intl";
 import type { CatalogItem } from "@shop/discovery/lib/catalogItem";
-import { genderIcon } from "../lib/itemIcons";
+import { categoryIcon, genderIcon } from "../lib/itemIcons";
 import { isListingForSale } from "@shop/discovery/lib/pricing";
 import { addressAvatarColor, avatarInitial } from "@web-core/profile/avatarColor";
 import { detailRouteFor } from "@shop/discovery/lib/routes";
 import { saleDiscountPct } from "@shop/discovery/lib/sale";
 import Icon from "./Icon";
-import CategoryFlap from "./CategoryFlap";
 import PriceTag, { formatCredits, formatCreditsFull } from "./PriceTag";
 import SaleTag from "./SaleTag";
 
@@ -179,6 +178,7 @@ export default function AssetCard({ item, mode = "shop", source = "grid", positi
   // assistive tech and out of the tab order: the overlay link is the one announced navigation.
   const viewPath = buyable ? null : detailPath;
   const genderIco = genderIcon(item.gender);
+  const flapIco = categoryIcon(item);
 
   const network = item.chainId === 1 || item.chainId === 11155111 ? "ethereum" : "polygon";
 
@@ -232,9 +232,10 @@ export default function AssetCard({ item, mode = "shop", source = "grid", positi
         href={detailPath ?? undefined}
         linkComponent={CardLink}
         favorite={<CardFav item={item} />}
+        // The design system's item-card flap (size=large), in the rarity's colour, with the category's glyph.
+        categoryIcon={flapIco ? <Icon name={flapIco} data-testid="card-flap-icon" /> : <span />}
         mediaBadges={
           <>
-            <CategoryFlap item={item} testId="card-flap" />
             {showSale && price.kind === "credits" && price.compareAt ? (
               <SaleTag pct={saleDiscountPct(price.compareAt, price.credits)} testId="card-sale-badge" />
             ) : null}

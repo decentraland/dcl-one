@@ -155,7 +155,11 @@ such as a backend-only change, leaves the pull request without a comment. When t
 requested, both sections go to pending; when its test jobs, or its build jobs, end while the run
 goes on (`explorer-section-ended.sh`, a wait with a limit in a job without write permission),
 that section is written from the jobs. The build section does not wait for the preview
-publication: its row says publishing until the completed run links the preview. When the run
+publication: its row says publishing until the completed run links the preview. The preview is
+served from `cdn.decentraland.org`, which has no sign-in page: there MetaMask and Coinbase sign in
+with the browser wallet on the Explorer's own page, for a day and for that tab only, since every
+package on that origin reads its `localStorage`; the social methods and WalletConnect are refused
+with a message (`library/explorer-core/shell/walletLogin.ts`). When the run
 completes, both sections are
 composed from its jobs and artifacts (`explorer-ci-sections.sh`). A completed run that ran no test
 job reads the newer runs of this workflow for the head commit of an open pull request: while one

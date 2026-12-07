@@ -136,9 +136,18 @@
     content: '';
     position: absolute;
     z-index: 2;
-    inset: 0;
-    padding: 2.5px;
-    border-radius: inherit;
+    /* Drawn at twice its size and scaled by half: Chrome snaps a box's edges to whole CSS pixels, so a 2.5px
+       ring at a fractional width came out 3px on the top and left and 2px on the right and bottom. At 5px every
+       edge is whole, and the scale gives the design's even 2.5px. */
+    top: 0;
+    left: 0;
+    box-sizing: border-box;
+    width: 200%;
+    height: 200%;
+    border: 5px solid transparent;
+    border-radius: calc(var(--dcl-radius-lg) * 2);
+    transform: scale(0.5);
+    transform-origin: 0 0;
     background: conic-gradient(
       from 220.7deg at 52.74% 52.49%,
       var(--shop-card-rarity-light) 0deg,
@@ -148,9 +157,10 @@
       color-mix(in srgb, var(--shop-card-rarity-light) 50%, transparent) 218.62deg,
       color-mix(in srgb, var(--shop-card-rarity-light) 50%, transparent) 308.73deg,
       var(--shop-card-rarity-light) 360deg
-    );
+    )
+      border-box;
     mask:
-      linear-gradient(var(--dcl-neutrals-black) 0 0) content-box,
+      linear-gradient(var(--dcl-neutrals-black) 0 0) padding-box,
       linear-gradient(var(--dcl-neutrals-black) 0 0);
     mask-composite: exclude;
     pointer-events: none;
@@ -345,6 +355,16 @@
     margin-left: auto;
   }
 
+  /* The price leads the row (the NAMEs card has no tags before it). */
+  .meta[data-price-align='start'] {
+    justify-content: flex-start;
+  }
+
+  .meta[data-price-align='start'] > .price {
+    order: -1;
+    margin-left: 0;
+  }
+
   .tags {
     display: flex;
     align-items: center;
@@ -386,6 +406,12 @@
   .unavailablePrice {
     color: var(--dcl-neutrals-gray);
     font-weight: 400;
+  }
+
+  /* Ethereum MANA's mark in Decentraland's red, as the Marketplace and the in-world Shop draw it; Polygon MANA's
+     stays in the text's colour. */
+  .ethereumMana {
+    color: var(--dcl-brand-ruby);
   }
 
   .price > span {
@@ -437,33 +463,55 @@
   /* The web shop-card is responsive from the design's 220px to 420px wide: the grids keep their columns at 220px at
      least, and the card stops at 420px in a wider one. */
   .catalogue {
+    --shop-card-thumb-height: 188px;
+
     max-width: 420px;
   }
 
   /* The web shop-card: the thumbnail fills the card's width at the design's fixed 188px height, the item image
      centred in it, so a card is the same height in every grid and a wide column does not make it taller. */
   .catalogue > .thumb {
-    height: 188px;
+    height: var(--shop-card-thumb-height);
     aspect-ratio: auto;
   }
 
-  /* The web shop-card's category flap is the design's size=large one: about 74px, its glyph 26px at 6.7px from
-     the corner (the in-world card keeps the 45px flap). */
-  .catalogue .flap {
-    width: 74.47px;
-    height: 74.2px;
-    padding: 6.7px 0 0 6.7px;
+  /* The web shop-card's item-card draws its shadow: a 7px bar of Pale Black, 12px in from each side at the thumbnail's
+     bottom, blurred, so a haze shows under the thumbnail. The design's export is its background, stretched to the box
+     it gives the blurred bar (7px around it, 7.29% past each side); the thumbnail is drawn over its top half. */
+  .thumbShadow {
+    position: absolute;
+    top: calc(var(--shop-card-thumb-height) - 14px);
+    left: calc(var(--dcl-space-12) - (100% - 24px) * 0.0729);
+    width: calc((100% - 24px) * 1.1458);
+    height: 21px;
+    background-size: 100% 100%;
+    /* The card clips it at its sides, as the design's card does (6.36% of this box less 12px is what passes them). */
+    clip-path: inset(0 calc(6.36% - 12px));
+    pointer-events: none;
   }
 
-  .catalogue .flapIcon {
-    width: 26px;
-    height: 26px;
-  }
-
-  .catalogue .flapIcon > svg {
+  /* The web card's flap glyph fills its box, whichever size the flap is (the in-world card sizes its own glyphs). */
+  .catalogue .flapIcon > * {
     width: 100%;
     height: 100%;
   }
+
+  /* The web shop-card's category flap is the design's size=large one on desktop: about 74px, its glyph 26px at
+     6.7px from the corner. Up to 720px wide it keeps the regular 45px flap with a 16px glyph, as the thumbnails
+     shrink (the in-world card always does). */
+  @media (min-width: 721px) {
+    .catalogue .flap {
+      width: 74.47px;
+      height: 74.2px;
+      padding: 6.7px 0 0 6.7px;
+    }
+
+    .catalogue .flapIcon {
+      width: 26px;
+      height: 26px;
+    }
+  }
+
 
   /* The web shop-card's info (type=item): 16px by 12px insets; the creator in body/xs at its 1.5 line; the tags
      4px apart, the rarity tag (rarity-tag, semi-transparent) 26px high in label/sm-caps, its rarity at 40%
@@ -489,7 +537,7 @@
     border-radius: var(--dcl-radius-sm);
     background: color-mix(in srgb, var(--shop-card-rarity) 40%, transparent);
     color: var(--shop-card-rarity-light);
-    font-size: var(--dcl-font-size-label-sm-caps);
+    font-size: var(--dcl-font-size-label-xs-caps);
     font-weight: 600;
     line-height: 1.25;
   }

@@ -168,6 +168,7 @@ intl_host = { path = "crates/intl_host" }
 # as a module of its own for the web
 scene_rewrite = { path = "../scene-runtime/scene_rewrite" }
 pipeline_test = { path = "crates/pipeline_test" }
+scene_host_sandbox = { path = "crates/scene_host_sandbox" }
 test_logging = { path = "crates/test_logging" }
 
 bevy = { version = "0.16.1", default-features = false, features = [
@@ -255,6 +256,8 @@ alloy-rpc-client = { version = "2.4.2", default-features = false }
 
 itertools = "0.14"
 libc = "0.2"
+landlock = "0.4.7"
+seccompiler = "0.5.0"
 tokio = { version = "1.44", features = ["sync", "macros", "rt"] }
 tokio-util = "*"
 bytes = "1"

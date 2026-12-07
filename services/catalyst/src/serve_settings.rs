@@ -79,6 +79,8 @@ pub(super) fn credits_settings(config: &Config) -> anyhow::Result<shop::credits:
         public_url: config.node.public_url.clone(),
         daily_studio_deposit_limit_cents: config.shop.credits_daily_studio_deposit_limit_cents,
         studio_grant_max_cents: config.shop.credits_studio_grant_max_cents,
+        scene_rewards_enabled: config.shop.credits_scene_rewards_enabled,
+        scene_rewards_trusted_root: non_empty(&config.social.authoritative_server_address),
         usage_index_enabled: config.shop.credits_usage_index_enabled,
         usage_rpc_url: non_empty(&config.economy.rpc_endpoint_polygon),
         usage_chain_id: i64::try_from(config.economy.collections_chain_id)

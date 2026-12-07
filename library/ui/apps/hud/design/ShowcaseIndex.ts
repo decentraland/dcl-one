@@ -80,5 +80,6 @@ export const SHOWCASE_NOT_COMPONENTS: Readonly<Record<string, string>> = {
   showDialog: 'opens a dialog on the popup layer: the Dialogs section calls it',
   showToast: 'shows a toast: the Toast section calls it',
   subscribePopups: 'the popup layer API, which PopupHost draws',
-  topPopupOrder: 'the popup layer API, which PopupHost draws'
+  topPopupOrder: 'the popup layer API, which PopupHost draws',
+  useArmed: 'a hook: whether ArmedButton’s wait has passed, for a confirm pressed on more than its button'
 }

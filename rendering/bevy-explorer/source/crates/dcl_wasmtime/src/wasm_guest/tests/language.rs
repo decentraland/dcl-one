@@ -1008,3 +1008,176 @@ fn float_comparisons_match_v8() {
     );
     compare_with_v8(&as_a_scene(script), Engine::default, 4, true);
 }
+
+/// `split` and `replace` with a RegExp answer what V8's answer. The interpreter's are patched
+/// (`quickjs-regexp-plain.patch`): for a RegExp that is as it was made, `split` searches with
+/// the regexp's own program where it ran a sticky copy at every index, and `replace` reads the
+/// flags from that program where it read `flags`. Each case here is one where that could
+/// differ: where a match is found, what the limit does, and a RegExp that is not as it was
+/// made, which has to be asked as the specification asks it.
+#[test]
+#[ignore = "needs the guest built: see scene-runtime/README.md"]
+fn regexp_split_and_replace_answer_what_v8_answers() {
+    let script = r#"
+        const show = (label, make) => {
+            let out;
+            try { out = JSON.stringify(make()); } catch (e) { out = `throws ${e.constructor.name}`; }
+            console.log(`${label}: ${out}`);
+        };
+        const P = RegExp.prototype;
+        // with a property of the prototype redefined, and put back after
+        const withProto = (name, descriptor, make) => {
+            const was = Object.getOwnPropertyDescriptor(P, name);
+            Object.defineProperty(P, name, { configurable: true, ...descriptor });
+            try { return make(); } finally { Object.defineProperty(P, name, was); }
+        };
+        // split, split with a limit and replace, each with a regexp of its own, and where two are left
+        const both = (make, text = 'xAyaz aaa') => {
+            const split = make(), replace = make();
+            return [text.split(split), text.split(make(), 2), text.replace(replace, '[$&]'), split.lastIndex, replace.lastIndex];
+        };
+        async function run() {
+            // where a match is found
+            show('a separator', () => 'a/b\\c/d'.split(/[\\/]/));
+            show('no match', () => ['abc'.split(/x/), 'abc'.replace(/x/, '-')]);
+            show('every index', () => ['abc'.split(/(?:)/), 'abc'.split(/x*/), 'abc'.replace(/(?:)/g, '-')]);
+            show('an empty match where the last part ended', () => ['aXbXXc'.split(/X*/), 'abab'.split(/a*?/), 'aaa'.split(/a*/)]);
+            show('at the ends', () => [',a,b,'.split(/,/), 'aba'.split(/a/), 'a'.split(/a/)]);
+            show('the empty string', () => [''.split(/x/), ''.split(/(?:)/), ''.split(/x*/), ''.replace(/^/, '-')]);
+            show('captures', () => ['a1b22c'.split(/(\d)(\d)?/), 'aXbxc'.split(/(x)/i), 'ab'.split(/(a)|(b)/)]);
+            show('named captures', () => ['xay'.split(/(?<n>a)/), 'xay'.replace(/(?<n>a)/, '[$<n>]')]);
+            show('looking behind and ahead', () => ['abcabc'.split(/(?<=a)/), 'abcabc'.split(/(?=b)/), 'abcabc'.split(/(?<!a)b/)]);
+            show('line ends', () => ['a\nb\nc'.split(/^/), 'a\nb\nc'.split(/^/m), 'a\nb\nc'.split(/$/m), 'a\nb'.split(/$/)]);
+            show('word ends', () => 'one two'.split(/\b/));
+            show('ignoring case, any character', () => ['aXbxc'.split(/x/i), 'a\nb'.split(/./s), 'a\nb'.split(/./)]);
+            show('a wide string', () => ['héllo wörld ☃ snow'.split(/\s+/), 'a☃b☃c'.split(/☃/), 'a☃b'.replace(/☃/, '-')]);
+            show('a pair of code units', () => ['a😀b'.split(/(?:)/).length, 'a😀b'.split(/(?:)/u).length, 'a😀b'.split(/😀/), 'a😀b'.split(/./u)]);
+            show('many parts', () => { const parts = 'x,'.repeat(5000).split(/,/); return [parts.length, parts[0], parts[4999], parts[5000]]; });
+
+            // the limit
+            show('limits', () => [0, 1, 2, 100, -1, 2.7, NaN, Infinity, -Infinity, 2 ** 32 + 1, undefined].map((limit) => 'a,b,c'.split(/,/, limit)));
+            show('limits that are not numbers', () => ['2', null, true, [1], { valueOf: () => 2 }].map((limit) => 'a,b,c'.split(/,/, limit)));
+            show('a limit among captures', () => [1, 2, 3, 4].map((limit) => 'a1b2c'.split(/(\d)/, limit)));
+            show('a limit that changes the regexp', () => { const r = /b/; return 'abcabc'.split(r, { valueOf() { r.compile('c'); return 5; } }); });
+
+            // the flags replace goes by, and the ones split does not search with
+            show('replace', () => ['aaa'.replace(/a/, 'b'), 'aaa'.replace(/a/g, 'b'), 'aAa'.replace(/a/gi, 'b'), 'a😀a'.replace(/(?:)/gu, '-'), 'a😀a'.replace(/(?:)/g, '-').length]);
+            show('replace, what it puts', () => ['abc'.replace(/b/, '[$&]'), 'abc'.replace(/b/, '$`|$\''), 'abc'.replace(/(b)/, '$1$1$$'), 'abc'.replace(/b/g, (found, at) => found.toUpperCase() + at)]);
+            show('replace, a replacement that changes the regexp', () => { const r = /b/g; return 'abcabc'.replace(r, { toString() { r.compile('c', 'g'); return '!'; } }); });
+            show('where the regexp is left', () => {
+                const r = /a/g; r.lastIndex = 2;
+                const s = /a/y; s.lastIndex = 1;
+                return ['aaa'.split(r), r.lastIndex, 'aaa'.replace(r, 'b'), r.lastIndex, 'aaa'.split(s), s.lastIndex, 'aaa'.replace(s, 'b'), s.lastIndex];
+            });
+            show('sticky', () => ['aXbXc'.split(/X/y), 'XXa'.replace(/X/y, '-'), 'XXa'.replace(/X/gy, '-')]);
+            show('unicode', () => ['aXbXc'.split(/X/u), 'a😀b😀c'.split(/😀/u), 'aXb'.replace(/X/u, '-')]);
+            show('unicode sets', () => ['aXbXc'.split(new RegExp('[X]', 'v')), 'aXb'.replace(new RegExp('[X]', 'gv'), '-')]);
+
+            // a regexp that is not as it was made
+            show('a subclass', () => {
+                class Mine extends RegExp {
+                    exec(text) { const found = super.exec(text); if (found) found[0] = found[0].toUpperCase(); return found; }
+                }
+                return ['a-b-c'.split(new Mine('-')), 'abc'.replace(new Mine('b'), '[$&]')];
+            });
+            show('its own exec', () => both(() => Object.assign(/a/g, { exec: () => null })));
+            show('its own global', () => both(() => Object.defineProperty(/a/g, 'global', { value: false })));
+            show('its own flags', () => both(() => Object.defineProperty(/a/, 'flags', { value: 'i' })));
+            show('its own flags, sticky', () => both(() => Object.defineProperty(/a/, 'flags', { value: 'y' })));
+            show('its own ignoreCase', () => both(() => Object.defineProperty(/a/, 'ignoreCase', { value: true })));
+            show('its own sticky', () => both(() => Object.defineProperty(/a/, 'sticky', { value: true })));
+            show('its own unicode', () => both(() => Object.defineProperty(/a/g, 'unicode', { value: true })));
+            show('another property of its own', () => both(() => Object.assign(/a/g, { mine: 1 })));
+            show('frozen', () => both(() => Object.freeze(/a/)));
+            show('frozen, global', () => both(() => Object.freeze(/a/g)));
+            show('another prototype', () => both(() => Object.setPrototypeOf(/a/g, Object.create(P))));
+            show('another prototype with a global', () => both(() => Object.setPrototypeOf(/a/g, Object.create(P, { global: { value: false } }))));
+
+            // the class's prototype not as it was made
+            show('global, a getter', () => withProto('global', { get: () => false }, () => both(() => /a/g)));
+            show('global, a value', () => withProto('global', { value: false }, () => both(() => /a/g)));
+            show('ignoreCase, a getter', () => withProto('ignoreCase', { get: () => true }, () => both(() => /a/)));
+            show('sticky, a getter', () => withProto('sticky', { get: () => true }, () => both(() => /a/)));
+            show('unicodeSets, a getter that throws', () => withProto('unicodeSets', { get: () => { throw new RangeError('no'); } }, () => both(() => /a/)));
+            show('flags, a value', () => withProto('flags', { value: 'i' }, () => both(() => /a/)));
+            show('two getters, each under the other name', () => {
+                const global = Object.getOwnPropertyDescriptor(P, 'global');
+                const ignoreCase = Object.getOwnPropertyDescriptor(P, 'ignoreCase');
+                return withProto('global', ignoreCase, () => withProto('ignoreCase', global, () => both(() => /a/g)));
+            });
+            show('a getter deleted and put back', () => {
+                const was = Object.getOwnPropertyDescriptor(P, 'hasIndices');
+                delete P.hasIndices;
+                Object.defineProperty(P, 'hasIndices', was);
+                return both(() => /a/g);
+            });
+            show('exec that finds nothing', () => withProto('exec', { value: () => null }, () => both(() => /a/g)));
+            show('exec that changes what it found', () => {
+                const exec = P.exec;
+                return withProto('exec', { value(text) { const found = exec.call(this, text); if (found) found[0] = 'Q'; return found; } }, () => both(() => /a/g));
+            });
+            show('Symbol.match, a value', () => withProto(Symbol.match, { value: false }, () => both(() => /a/g)));
+            show('as it was made, after all of it', () => [both(() => /a/g), both(() => /a/), both(() => /a/i)]);
+            console.log('done');
+        }
+    "#;
+    let logs = run_script(script, Engine::default(), None, 4);
+    assert_logged(
+        &logs,
+        &[
+            r#"a separator: [\"a\",\"b\",\"c\",\"d\"]"#,
+            r#"the empty string: [[\"\"],[],[],\"-\"]"#,
+            r#"a limit that changes the regexp: [\"a\",\"ca\",\"c\"]"#,
+            r#"its own global: [[\"xAy\",\"z \",\"\",\"\",\"\"],[\"xAy\",\"z \"],\"xAy[a]z aaa\",0,4]"#,
+            r#"its own flags: [[\"x\",\"y\",\"z \",\"\",\"\",\"\"],[\"x\",\"y\"],\"xAy[a]z aaa\",0,0]"#,
+            r#"global, a getter: [[\"xAy\",\"z \",\"\",\"\",\"\"],[\"xAy\",\"z \"],\"xAy[a]z aaa\",0,4]"#,
+        ],
+    );
+    compare_with_v8(&as_a_scene(script), Engine::default, 4, true);
+
+    // How many times a script's getter is read, which V8 does not follow the specification
+    // in (it reads `flags` once where this is twice): the interpreter's own answers, which
+    // are what they were without the patch.
+    let reads = r#"
+        const P = RegExp.prototype;
+        const count = (label, make) => {
+            let reads = 0;
+            make(() => { reads++; });
+            console.log(`${label}: ${reads}`);
+        };
+        const withProto = (name, descriptor, make) => {
+            const was = Object.getOwnPropertyDescriptor(P, name);
+            Object.defineProperty(P, name, { configurable: true, ...descriptor });
+            try { return make(); } finally { Object.defineProperty(P, name, was); }
+        };
+        const splitAndReplace = (make) => { 'xay'.split(make()); 'xay'.replace(make(), 'b'); };
+        async function run() {
+            count('its own flags', (read) => splitAndReplace(() => Object.defineProperty(/a/, 'flags', { get() { read(); return ''; } })));
+            count('sticky of the prototype', (read) => {
+                const sticky = Object.getOwnPropertyDescriptor(P, 'sticky').get;
+                withProto('sticky', { get() { read(); return sticky.call(this); } }, () => splitAndReplace(() => /a/));
+            });
+            count('Symbol.match of the prototype', (read) => {
+                const match = P[Symbol.match];
+                withProto(Symbol.match, { get() { read(); return match; } }, () => splitAndReplace(() => /a/));
+            });
+            count('exec of the prototype', (read) => {
+                const exec = P.exec;
+                withProto('exec', { get() { read(); return exec; } }, () => splitAndReplace(() => /a/));
+            });
+            count('its own constructor', (read) => splitAndReplace(() => Object.defineProperty(/a/, 'constructor', { get() { read(); return RegExp; } })));
+            console.log('done');
+        }
+    "#;
+    let logs = run_script(reads, Engine::default(), None, 4);
+    assert_logged(
+        &logs,
+        &[
+            "its own flags: 2",
+            "sticky of the prototype: 2",
+            "Symbol.match of the prototype: 1",
+            "exec of the prototype: 4",
+            "its own constructor: 1",
+        ],
+    );
+}

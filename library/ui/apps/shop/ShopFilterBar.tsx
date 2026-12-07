@@ -24,7 +24,8 @@ export function ShopFilterBar({
   onOpenFilters,
   chips,
   onClearChips,
-  search
+  search,
+  controls = 'dark'
 }: {
   sort: string
   onSort: (key: string) => void
@@ -37,10 +38,16 @@ export function ShopFilterBar({
   onClearChips?: () => void
   /** A page-scoped search field beside Sort By (upstream: count on the left, search then SORT BY on the right). */
   search?: ReactNode
+  /**
+   * `semiTransparent` draws the design's shop-results-bar: the count in text/secondary, a 240px search and Sort by
+   * as the 48px semi-transparent dropdown-trigger, space/12 apart, space/16 over the grid. `dark` (the default)
+   * keeps the dark Sort by.
+   */
+  controls?: 'dark' | 'semiTransparent'
 }) {
   const selectedSort = sortOptions.find((option) => option.key === sort)?.key ?? sortOptions[0]?.key
   return (
-    <div className={styles.root} data-testid="browse-toolbar">
+    <div className={styles.root} data-testid="browse-toolbar" data-controls={controls}>
       <p
         className={styles.count}
         data-testid="browse-count"
@@ -84,7 +91,7 @@ export function ShopFilterBar({
           <Dropdown
             label={t('filterBar.sortBy')}
             labelHidden
-            variant="dark"
+            variant={controls}
             data-testid="sort-select"
             data-value={sort}
             options={sortOptions.map((option) => ({ value: option.key, label: t(option.label) }))}

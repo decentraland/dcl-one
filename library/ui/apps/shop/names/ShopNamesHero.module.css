@@ -1,0 +1,407 @@
+/* names-hero, viewport=large-desktop (from 1536px): Transparencies/Black 40 at radius/xl inside a 1px Gradients/Amethyst
+   border, space/48 between the avatar column and the content and on each side. The avatar column (427px) reserves
+   space/64 over the nametag, then space/16 and the avatar cropped at 383px; the content column centres the title
+   (heading/lg), the subtitle (heading/4 in Neutrals/Pearl) and the claim field (up to 785px), space/48 apart.
+   desktop (1024-1535px): avatar 260px, space/24 padding and gap. mobile: stacked. */
+@layer dcl.components {
+  .hero {
+    position: relative;
+    display: flex;
+    box-sizing: border-box;
+    align-items: stretch;
+    gap: var(--dcl-space-48);
+    width: 100%;
+    padding: 0 var(--dcl-space-48);
+    border: 1px solid transparent;
+    border-radius: var(--dcl-radius-xl);
+    background: var(--dcl-transparencies-black-40);
+    background-clip: padding-box;
+  }
+
+  /* The 1px Amethyst border: a gradient can't be a border colour, so it is drawn on the border's ring. */
+  .hero::before {
+    content: '';
+    position: absolute;
+    inset: -1px;
+    padding: 1px;
+    border-radius: inherit;
+    background: var(--dcl-gradient-amethyst);
+    mask:
+      linear-gradient(var(--dcl-neutrals-black) 0 0) content-box,
+      linear-gradient(var(--dcl-neutrals-black) 0 0);
+    mask-composite: exclude;
+    pointer-events: none;
+  }
+
+  .avatar {
+    position: relative;
+    display: flex;
+    flex: none;
+    flex-direction: column;
+    align-items: center;
+    justify-content: flex-end;
+    gap: var(--dcl-space-16);
+    width: 427.138px;
+    padding-top: var(--dcl-space-64);
+  }
+
+  /* Gradients/Avatar Glow behind the avatar: Mythic at the feet, Lavender behind the body; no blur. */
+  .avatar::before {
+    content: '';
+    position: absolute;
+    inset: 0;
+    background:
+      radial-gradient(
+        48% 30% at 50% 95%,
+        color-mix(in srgb, var(--dcl-rarities-mythic) 25%, transparent) 0%,
+        color-mix(in srgb, var(--dcl-rarities-mythic) 14%, transparent) 45%,
+        transparent 100%
+      ),
+      radial-gradient(
+        45% 50% at 50% 42%,
+        color-mix(in srgb, var(--dcl-brand-lavender) 35%, transparent) 0%,
+        color-mix(in srgb, var(--dcl-brand-lavender) 19%, transparent) 45%,
+        transparent 100%
+      );
+    pointer-events: none;
+  }
+
+  .crop {
+    position: relative;
+    flex: none;
+    width: 100%;
+    height: 383px;
+    overflow: hidden;
+  }
+
+  /* The profile's full-body snapshot (256x512, the avatar from about 10% to 89% of its height) scaled so the avatar
+     stands as tall as the design's 747px figure, its head at the top of the crop, which cuts it at the waist. */
+  .body {
+    position: absolute;
+    top: -100px;
+    left: 50%;
+    height: 946px;
+    max-width: none;
+    transform: translateX(-50%);
+    pointer-events: none;
+  }
+
+  .content {
+    display: flex;
+    flex: 1 1 0;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: var(--dcl-space-48);
+    min-width: 0;
+    padding: var(--dcl-space-48) var(--dcl-space-48) var(--dcl-space-48) 0;
+  }
+
+  .text {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: var(--dcl-space-12);
+    width: 100%;
+    text-align: center;
+  }
+
+  .title {
+    margin: 0;
+    color: var(--dcl-neutrals-snow);
+    font-family: 'Inter', sans-serif;
+    font-size: var(--dcl-font-size-heading-lg);
+    font-weight: 700;
+    line-height: 1.1;
+  }
+
+  .subtitle {
+    margin: 0;
+    color: var(--dcl-neutrals-pearl);
+    font-family: 'Inter', sans-serif;
+    font-size: var(--dcl-font-size-heading-4);
+    font-weight: 600;
+    line-height: 1.25;
+  }
+
+  /* name-claim-input, viewport=desktop: the field and CLAIM NAME in one row (space/12), the counter and the message
+     space/8 under it. */
+  .claim {
+    display: flex;
+    flex-direction: column;
+    gap: var(--dcl-space-8);
+    width: 100%;
+    max-width: 785px;
+  }
+
+  .row {
+    display: flex;
+    align-items: center;
+    gap: var(--dcl-space-12);
+  }
+
+  /* input-white: a 4px gap between the field and its ring. The ring is 3px of White 60 while the field is typed in,
+     1px on hover, and border/input-error for a NAME that can't be claimed. */
+  .outline {
+    display: flex;
+    flex: 1 1 0;
+    min-width: 0;
+    padding: var(--dcl-space-4);
+    border: 3px solid transparent;
+    border-radius: 14px;
+    cursor: text;
+  }
+
+  .outline:hover {
+    outline: 1px solid var(--dcl-transparencies-white-60);
+    outline-offset: -1px;
+  }
+
+  .outline:focus-within {
+    border-color: var(--dcl-transparencies-white-60);
+    outline: none;
+  }
+
+  .outline[data-invalid] {
+    border-color: var(--dcl-feedback-error);
+    outline: none;
+  }
+
+  .field {
+    display: flex;
+    box-sizing: border-box;
+    flex: 1 1 0;
+    align-items: center;
+    gap: var(--dcl-space-8);
+    min-width: 0;
+    height: 48px;
+    padding: 0 var(--dcl-space-16);
+    overflow: hidden;
+    border-radius: var(--dcl-radius-md);
+    background: var(--dcl-neutrals-snow);
+  }
+
+  .at {
+    flex: none;
+  }
+
+  .value {
+    position: relative;
+    display: flex;
+    flex: 1 1 0;
+    align-items: center;
+    gap: 2px;
+    min-width: 0;
+    overflow: hidden;
+  }
+
+  .input,
+  .sizer,
+  .suffix {
+    font-family: 'Inter', sans-serif;
+    font-size: var(--dcl-font-size-body-md-strong);
+    font-weight: 600;
+    line-height: 1.5;
+    letter-spacing: normal;
+  }
+
+  .input {
+    flex: none;
+    min-width: 2px;
+    max-width: 100%;
+    margin: 0;
+    padding: 0;
+    border: 0;
+    outline: none;
+    background: transparent;
+    color: var(--dcl-neutrals-shadow);
+    caret-color: var(--dcl-neutrals-shadow);
+  }
+
+  .input::placeholder {
+    color: var(--dcl-neutrals-silver);
+    opacity: 1;
+  }
+
+  .sizer {
+    position: absolute;
+    top: 0;
+    left: 0;
+    visibility: hidden;
+    white-space: pre;
+    pointer-events: none;
+  }
+
+  .suffix {
+    flex: none;
+    color: var(--dcl-neutrals-silver);
+    white-space: nowrap;
+  }
+
+  .price {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--dcl-space-4);
+    margin-inline-start: var(--dcl-space-8);
+    vertical-align: top;
+  }
+
+  .helper {
+    display: flex;
+    flex-direction: column;
+    gap: var(--dcl-space-4);
+    min-height: 18px;
+  }
+
+  .counter {
+    color: var(--dcl-text-secondary);
+    font-family: 'Inter', sans-serif;
+    font-size: var(--dcl-font-size-body-xs);
+    font-weight: 400;
+    line-height: 1.5;
+  }
+
+  .counter[data-invalid] {
+    color: var(--dcl-feedback-error);
+  }
+
+  .message {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--dcl-space-4) var(--dcl-space-8);
+    color: var(--dcl-text-primary);
+    font-family: 'Inter', sans-serif;
+    font-size: var(--dcl-font-size-body-sm);
+    font-weight: 400;
+    line-height: 20px;
+  }
+
+  .sr {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+
+  /* nametag-preview, size lg: Neutrals/Shadow inside a 2px border/default, radius/full; heading/2 in the nametag cyan
+     (it has no token yet), the 2px cursor in text/secondary while it is typed, then the verified badge. */
+  .nametag {
+    position: relative;
+    display: inline-flex;
+    flex: none;
+    align-items: center;
+    gap: var(--dcl-space-8);
+    padding: 6px var(--dcl-space-16);
+    border: 2px solid var(--dcl-border-default);
+    border-radius: var(--dcl-radius-full);
+    background: var(--dcl-neutrals-shadow);
+  }
+
+  .nametagText {
+    display: flex;
+    align-items: center;
+    gap: 2px;
+  }
+
+  .nametagName {
+    color: #34fee6;
+    font-family: 'Inter', sans-serif;
+    font-size: var(--dcl-font-size-heading-2);
+    font-weight: 600;
+    line-height: 1.25;
+    white-space: nowrap;
+  }
+
+  .nametagName[data-empty] {
+    color: var(--dcl-text-secondary);
+  }
+
+  .nametagCursor {
+    width: 2px;
+    height: 24px;
+    background: var(--dcl-text-secondary);
+  }
+
+  .verified {
+    flex: none;
+  }
+
+  @media (max-width: 1535px) {
+    .hero {
+      gap: var(--dcl-space-24);
+      padding: 0 var(--dcl-space-24);
+    }
+
+    .avatar {
+      width: 260px;
+    }
+
+    .body {
+      top: -61px;
+      height: 576px;
+    }
+
+    .crop {
+      height: 233px;
+    }
+
+    .content {
+      padding: var(--dcl-space-24) var(--dcl-space-24) var(--dcl-space-24) 0;
+    }
+
+    .claim {
+      min-width: min(560px, 100%);
+    }
+  }
+
+  /* mobile: stacked as the title, the subtitle, the nametag over the avatar cropped at the waist, then the field with
+     CLAIM NAME under it at full width (space/12). */
+  @media (max-width: 1023px) {
+    .hero {
+      flex-direction: column;
+      align-items: stretch;
+      gap: var(--dcl-space-24);
+      padding: var(--dcl-space-24) var(--dcl-space-16);
+    }
+
+    .content {
+      display: contents;
+    }
+
+    .text {
+      order: 1;
+    }
+
+    .avatar {
+      order: 2;
+      width: 100%;
+      padding-top: 0;
+    }
+
+    .claim {
+      order: 3;
+      min-width: 0;
+      max-width: none;
+    }
+
+    .title {
+      font-size: var(--dcl-font-size-heading-1);
+    }
+
+    .subtitle {
+      font-size: var(--dcl-font-size-body-md);
+    }
+
+    .row {
+      flex-direction: column;
+      align-items: stretch;
+    }
+
+    .row > :last-child {
+      width: 100%;
+    }
+  }
+}

@@ -10,6 +10,7 @@ import {
   type SetStateAction
 } from 'react'
 import { GeneralLeftArrow, GeneralRightArrow } from '../../foundations/icons/general'
+import { PaginationDots } from '../PaginationDots/PaginationDots'
 import styles from './PagedRail.module.css'
 
 export type PagedRailProps = {
@@ -36,6 +37,8 @@ export type PagedRailProps = {
   previousLabel?: string
   /** The next arrow's accessible name. "Next" by default. */
   nextLabel?: string
+  /** The dots' accessible name. With one, the dots are a named group. */
+  dotsLabel?: string
   /** A dot's accessible name, from its page counted from one. "Page N" by default. */
   pageLabel?: (page: number) => string
   /**
@@ -93,6 +96,7 @@ export function PagedRail({
   nextIcon,
   previousLabel = 'Previous',
   nextLabel = 'Next',
+  dotsLabel,
   pageLabel = pageName,
   children,
   className
@@ -237,8 +241,8 @@ export function PagedRail({
               {nextIcon ?? <GeneralRightArrow size={15} aria-hidden="true" />}
             </button>
           </div>
-          {dots && (
-            <div className={styles.dots}>
+          {dots && variant === 'default' && (
+            <div className={styles.dots} {...(dotsLabel ? { role: 'group', 'aria-label': dotsLabel } : null)}>
               {Array.from({ length: pages }, (_, index) => (
                 <button
                   key={index}
@@ -254,6 +258,17 @@ export function PagedRail({
             </div>
           )}
         </>
+      )}
+      {dots && variant === 'shop' && (
+        <PaginationDots
+          appearance="lobby"
+          className={styles.shopDots}
+          count={pages}
+          current={page}
+          label={dotsLabel}
+          onSelect={goTo}
+          pageLabel={pageLabel}
+        />
       )}
     </div>
   )

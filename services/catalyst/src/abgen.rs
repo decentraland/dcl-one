@@ -461,8 +461,8 @@ impl Worker {
                 }
             };
             let catch_up = last_reconcile.is_none_or(|at| at.elapsed() >= RECONCILE_EVERY);
-            let due = catch_up
-                || (woken && last_reconcile.is_none_or(|at| at.elapsed() >= MIN_GAP));
+            let due =
+                catch_up || (woken && last_reconcile.is_none_or(|at| at.elapsed() >= MIN_GAP));
             if due {
                 last_reconcile = Some(Instant::now());
                 if catch_up {
@@ -512,7 +512,12 @@ impl Worker {
     /// credentials and request timeouts, about 20 s, and the pacing wait is
     /// skipped once `cancel` fires.
     async fn send_due(&self, cancel: &CancellationToken) -> sqlx::Result<()> {
-        if self.pause.lock().until.is_some_and(|until| until > Instant::now()) {
+        if self
+            .pause
+            .lock()
+            .until
+            .is_some_and(|until| until > Instant::now())
+        {
             return Ok(());
         }
         for _ in 0..PASS_LIMIT {
@@ -538,7 +543,9 @@ impl Worker {
             let outcome = if row.attempts > MAX_ATTEMPTS {
                 // The last allowed send never recorded its outcome (its worker
                 // died): the row ends here rather than being sent past the bound.
-                Outcome::Failed("the attempts were spent and the last outcome was not recorded".into())
+                Outcome::Failed(
+                    "the attempts were spent and the last outcome was not recorded".into(),
+                )
             } else {
                 let outcome = self.send(&row).await;
                 self.pause.lock().last_send = Some(Instant::now());
@@ -598,7 +605,12 @@ impl Worker {
             pause.delay.saturating_mul(2).min(MAX_PAUSE)
         };
         pause.until = Some(Instant::now() + pause.delay);
-        tracing::warn!(job = JOB, reason, pause_secs = pause.delay.as_secs(), "sending to the asset-bundle function is paused");
+        tracing::warn!(
+            job = JOB,
+            reason,
+            pause_secs = pause.delay.as_secs(),
+            "sending to the asset-bundle function is paused"
+        );
     }
 
     async fn claim(&self) -> sqlx::Result<Option<Claimed>> {
@@ -665,7 +677,9 @@ impl Worker {
                 .iter()
                 .any(|pointer| self.denylist.denies_pointer(&pointer.to_lowercase()))
             {
-                return Ok(Some("a pointer of the entity is on the content denylist".to_string()));
+                return Ok(Some(
+                    "a pointer of the entity is on the content denylist".to_string(),
+                ));
             }
             return Ok(None);
         }
@@ -726,11 +740,7 @@ impl Worker {
     /// Records the outcome; `attempts` fences a worker whose lease ran out and
     /// whose row another claim took. Answers the state written, or `None`
     /// when the fence refused the write.
-    async fn finish(
-        &self,
-        row: &Claimed,
-        outcome: &Outcome,
-    ) -> sqlx::Result<Option<&'static str>> {
+    async fn finish(&self, row: &Claimed, outcome: &Outcome) -> sqlx::Result<Option<&'static str>> {
         let now = now();
         let (state, next, error): (&'static str, NaiveDateTime, Option<&str>) = match outcome {
             Outcome::Sent => (
@@ -1108,17 +1118,18 @@ async fn listen(pool: &PgPool, wake: &Notify) {
             }
         }
         .await;
-        tracing::warn!(job = JOB, ?ended, "conversion listener disconnected; it subscribes again");
+        tracing::warn!(
+            job = JOB,
+            ?ended,
+            "conversion listener disconnected; it subscribes again"
+        );
         tokio::time::sleep(Duration::from_secs(1)).await;
     }
 }
 
 /// Whether a notice's payload can name a new local entity.
 fn wakes(payload: &str) -> bool {
-    matches!(
-        payload.split_once(':'),
-        Some(("scene" | "world", _))
-    )
+    matches!(payload.split_once(':'), Some(("scene" | "world", _)))
 }
 
 fn capped(text: &str) -> String {

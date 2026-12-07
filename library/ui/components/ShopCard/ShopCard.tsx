@@ -17,6 +17,7 @@ import {
 } from '../../foundations/icons/general'
 import { ShopCredits } from '../../foundations/icons/shop'
 import { imageSource } from '../../link.helpers'
+import thumbShadow from '../../assets/thumb-shadow.svg'
 import styles from './ShopCard.module.css'
 
 /** The router's link, passed in so the card opens its item under any router. */
@@ -81,6 +82,8 @@ export type ShopCardProps = {
   badges?: ReactNode
   /** The price as the caller decided it: a `ShopCardPrice`, or the caller's own price line. */
   price?: ReactNode
+  /** `start` puts the price at the start of its row, as the NAMEs card (no tags beside it) draws it. `end` by default. */
+  priceAlign?: 'start' | 'end'
   /** Shown in place of the creator, the label and the price while the card is hovered or holds focus. */
   actions?: ReactNode
   /** The item's page: the whole card links to it. */
@@ -146,6 +149,7 @@ export function ShopCard({
   creator,
   badges,
   price,
+  priceAlign = 'end',
   actions,
   href,
   linkLabel,
@@ -220,6 +224,13 @@ export function ShopCard({
     >
       {hit}
       {favorite != null && <span className={styles.favoriteSlot}>{favorite}</span>}
+      {variant === 'catalogue' && (
+        <span
+          className={styles.thumbShadow}
+          style={{ backgroundImage: `url("${thumbShadow}")` }}
+          aria-hidden="true"
+        />
+      )}
       <span className={styles.thumb} data-testid={testId && `${testId}-media`}>
         {artwork ??
           (thumbnail && !failed ? (
@@ -279,7 +290,11 @@ export function ShopCard({
             </span>
           </span>
         )}
-        <span className={styles.meta} data-chips={actions != null || undefined}>
+        <span
+          className={styles.meta}
+          data-chips={actions != null || undefined}
+          data-price-align={priceAlign === 'start' ? 'start' : undefined}
+        >
           <span className={styles.tags}>
             {rarity != null && (
               <span className={styles.rarity} title={rarityDescription}>
@@ -411,7 +426,11 @@ export function ShopCardPrice(props: ShopCardPriceProps) {
         : GeneralPolygonMana
   return (
     <span title={props.title}>
-      <Mark size={16} aria-hidden="true" />
+      <Mark
+        size={16}
+        aria-hidden="true"
+        className={props.kind === 'mana' && props.network === 'ethereum' ? styles.ethereumMana : undefined}
+      />
       <span className={styles.visuallyHidden}>Price: </span>
       {props.amount}
       <span className={styles.visuallyHidden}>

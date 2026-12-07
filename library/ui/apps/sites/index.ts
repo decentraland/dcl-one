@@ -108,6 +108,7 @@ export {
   type ExperienceCardProps,
   type JumpIn,
   type LiveEventCardProps,
+  type LivePlaceCardProps,
   type MyEventCardProps,
   type RemindControl,
   type UpcomingEventCardProps

@@ -37,6 +37,11 @@ jobs:
         run: python3 tooling/package-manager-check.py
       - name: Validate backend module layers
         run: bash services/catalyst/scripts/check-module-dag.sh
+      - name: Validate the tables modules reach in other areas' schemas
+        if: success() || failure()
+        run: |
+          python3 -m unittest discover -s tooling/tests -p test_table_edge_check.py
+          python3 tooling/table-edge-check.py
       - name: Check UI standards
         if: success() || failure()
         env:

@@ -3,9 +3,7 @@ import { queryOptions, type DehydratedState, type QueryClient } from "@tanstack/
 import { CatalystError, type GetOptions } from "../client";
 import { isEnsRealm, parsePosition, type JumpPlaceRecord } from "../jump/jump";
 import { loadJumpPlace } from "../jump/place-lookup";
-import type { Place } from "../schema";
 import { fetchEvent, fetchEvents, type Event } from "./events";
-import { fetchMostActivePlaces } from "./index";
 
 /** The /events page's public reads: one key and options factory shared by its loader and its components. */
 
@@ -14,12 +12,11 @@ export const EVENTS_PAGE_STALE_MS = 30_000;
 export const LIVE_NOW_REFRESH_MS = 60_000;
 
 const LIVE_EVENTS_LIMIT = 20;
-const HOT_PLACES_LIMIT = 20;
 const UPCOMING_LIMIT = 10;
 const UPCOMING_WINDOW_MS = 24 * 60 * 60_000;
 /** The source's All Events window: every active event, bucketed by day on the client. */
 export const CALENDAR_LIMIT = 200;
-/** A place joins Live Now from this many players, as the source's hot-scene threshold. */
+/** Minimum reported players for an event to join Live Now. */
 export const DEFAULT_MIN_USERS = 5;
 
 /** A place link names a parcel (`position`) or a World (`world`). */
@@ -52,15 +49,12 @@ export function invalidateEventsAfterWrite(client: QueryClient) {
   ]).then(() => undefined);
 }
 
-export type LiveNowData = { events: Event[]; places: Place[] };
+export type LiveNowData = { events: Event[] };
 
-/** Live events with their connected players, and the busiest places. Either read failing fails the rail. */
+/** Public live events with their connected players. */
 export async function fetchLiveNow(opts: GetOptions = {}): Promise<LiveNowData> {
-  const [events, places] = await Promise.all([
-    fetchEvents({ list: "live", limit: LIVE_EVENTS_LIMIT, with_connected_users: true }, opts),
-    fetchMostActivePlaces({ limit: HOT_PLACES_LIMIT }, opts),
-  ]);
-  return { events: events.data.filter(isPublic), places };
+  const { data } = await fetchEvents({ list: "live", limit: LIVE_EVENTS_LIMIT, with_connected_users: true }, opts);
+  return { events: data.filter((event) => event.live && isPublic(event)) };
 }
 
 /** Events starting within the next day, not yet live. */

@@ -94,6 +94,8 @@ struct Sampler {
     last: Instant,
 }
 
+// R14 exception: writes the guest profile when the guest goes. It only exists in tests run with
+// `DCL_GUEST_PROFILE` set.
 impl Drop for Sampler {
     fn drop(&mut self) {
         let written = std::fs::File::create(&self.path)
@@ -2344,7 +2346,7 @@ mod tests {
             false,
             false,
         );
-        let renderer_sx = crate::spawn_scene(
+        let (renderer_sx, thread) = crate::spawn_scene(
             CrdtStore::default(),
             context,
             SceneJsFile(std::sync::Arc::new(source.to_owned())),
@@ -2377,6 +2379,7 @@ mod tests {
         // closing the engine's end is how a scene is asked to stop: wait until it has
         drop(renderer_sx);
         while response_rx.blocking_recv().is_some() {}
+        thread.join().expect("the scene thread panicked");
         assert!(
             logs.iter().any(|line| line.contains("update 2")),
             "{logs:#?}"

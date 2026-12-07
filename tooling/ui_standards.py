@@ -31,7 +31,7 @@ listed Shop adapters and AvatarStage test import the public web preview entry.
 Its internal modules and stylesheets are private, including for HUD consumers.
 A script under apps/ that imports a library/ui module by a relative path
 (`import`, `export ... from`, `import()`, `require()`, `vi.mock()`) fails the same
-way; stylesheets and the Node-only Figma review tooling listed in
+way; stylesheets and the Node-only build and Figma review tooling listed in
 SHARED_RELATIVE_TOOLING keep their paths.
 
 `--kit-ceiling` is a check: for every component kit under KIT_PATHS (app-owned
@@ -399,9 +399,10 @@ SHARED_IMPORT_KEPT = frozenset(
 }
 
 
-# library/ui files apps/ may import by relative path: Node-only Figma review tooling, not UI, which the entry does
-# not export (library/ui/package.json, "Node-only Figma tooling in figma/").
+# library/ui files apps/ may import by relative path: Node-only build and Figma review tooling, not UI, which the entry
+# does not export (library/ui/package.json, "Node-only Figma tooling in figma/").
 SHARED_RELATIVE_TOOLING = frozenset({
+    'library/ui/vite-assets.ts',  # build-time asset pruning for hosts of the shared entry
     'library/ui/figma/review/scripts/capture-browser.mjs',  # the headless browser launcher of the capture tests
 })
 STYLESHEET_SPECIFIER = re.compile(r'\.css(?:\?\S*)?$')
@@ -569,7 +570,7 @@ PRIMITIVES_CSS = ROOT / 'library' / 'ui' / 'apps' / 'sites' / 'primitives.css'
 # The parity pages, their chrome and the shared components: surfaces that have moved onto library/ui.
 FLOOR_PATHS = ('apps/sites/src/features', 'apps/sites/src/pages', 'library/ui/components', 'library/ui/apps/sites/profile',
                'library/ui/apps/sites/CopyAddress.module.css', 'library/ui/apps/sites/cast',
-               'library/ui/apps/sites/social', 'library/ui/apps/sites/invite')
+               'library/ui/apps/sites/social', 'library/ui/apps/sites/invite', 'library/ui/apps/sites/create')
 PROPERTY_DEFINITION = re.compile(r'(?<![\w-])(--[\w-]+)\s*:')
 VAR_USE = re.compile(r'var\(\s*(--[\w-]+)')
 

@@ -13,6 +13,7 @@ on:
       - library/dcl-scene-build/**
       - library/hashing/**
       - tooling/check-local-hashing.mjs
+      - tooling/dev-fmt.sh
       - .github/workflows/sdk.yml
       - .github/workflows/sdk-release.yml
   workflow_call:
@@ -80,11 +81,15 @@ jobs:
           mkdir -p .cache/nix-roots
           nix develop .#ci --profile .cache/nix-roots/env --command true
           nix-store --add-root .cache/nix-roots/input -r $(nix flake archive --json | jq -r '.inputs | .. | .path? // empty') > /dev/null
-      - name: Put the Nix Rust toolchain on PATH for the cache action
+      - name: Put the Nix Rust toolchain on PATH
         run: |
           toolchain=$(dirname "$(nix develop .#ci --command bash -c 'command -v cargo')")
           test -x "$toolchain/rustc"
           echo "$toolchain" >> "$GITHUB_PATH"
+      - name: Rustfmt over the scene CLI
+        # The development workflow checks the workspace, but it skips a pull request that changes
+        # only the scene CLI sources.
+        run: bash tooling/dev-fmt.sh --check -p dcl-scene-cli
       - name: Restore the Rust dependency cache
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         env:

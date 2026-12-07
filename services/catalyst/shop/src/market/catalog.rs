@@ -597,6 +597,16 @@ impl Builder {
         self.placeholder()
     }
     pub fn bind_strings(&mut self, v: &[String]) -> String {
+        self.bind_text_array(v)
+    }
+    /// A `text[]` whose elements may be NULL.
+    pub fn bind_opt_strings(&mut self, v: &[Option<String>]) -> String {
+        self.bind_text_array(v)
+    }
+    fn bind_text_array<T: Clone>(&mut self, v: &[T]) -> String
+    where
+        Vec<T>: for<'q> sqlx::Encode<'q, sqlx::Postgres> + sqlx::Type<sqlx::Postgres>,
+    {
         self.args.add(v.to_vec()).expect("add string[] arg");
         self.placeholder()
     }
@@ -1143,6 +1153,7 @@ pub(super) fn unified_trades_decision_cte(cutoff_p: &str, contracts_p: &str) -> 
             TradeScope {
                 contracts: Some(contracts_p),
                 items: None,
+                accepted: false,
             },
             kind,
             None
@@ -1182,6 +1193,7 @@ pub(super) fn item_offers_decision_cte(cutoff_p: &str, keys: Option<ItemKeysSql<
     let scope = TradeScope {
         contracts: keys.map(|k| k.contracts),
         items: keys,
+        accepted: false,
     };
     let usd = crate::types::ASSET_TYPE_USD_PEGGED_MANA;
     let reads = move |kind: ShopListingType| match kind {
@@ -1254,6 +1266,7 @@ pub(super) fn unified_trades_cte_for_items(
     let scope = TradeScope {
         contracts: contracts_p,
         items,
+        accepted: false,
     };
     if !super::trade_listing::reads_enabled() {
         return format!(
@@ -1268,10 +1281,27 @@ pub(super) fn unified_trades_cte_for_items(
             )
         );
     }
-    let gate = super::trade_listing::gate_ctes_sql();
-    let tail = listing_nft_tail_ctes_sql();
     format!(
-        "{gate}, {tail}, {cursors}, unified_trades AS ({legs} UNION ALL {dirty} UNION ALL {stale})",
+        "{gate}, {tail}, {cursors}, {trades}",
+        gate = super::trade_listing::gate_ctes_sql(),
+        tail = listing_nft_tail_ctes_sql(),
+        trades = legs_composition_sql(time, scope, listing_type, reads),
+    )
+}
+
+/// `unified_trades` in the listing legs' composition: the legs of the
+/// networks whose legs are current less the journaled trades, those trades
+/// read live, and every trade of a network whose legs are not current read
+/// live. After `trade_listing::gate_ctes_sql()`, [`listing_nft_tail_ctes_sql`]
+/// and the trade cursors' CTE.
+fn legs_composition_sql(
+    time: TradeTime<'_>,
+    scope: TradeScope<'_>,
+    listing_type: Option<super::shop::ShopListingType>,
+    reads: Option<TradeReads>,
+) -> String {
+    format!(
+        "unified_trades AS ({legs} UNION ALL {dirty} UNION ALL {stale})",
         legs = unified_trades_legs_sql(time, scope, listing_type, reads),
         dirty = unified_trades_live_scoped_sql(
             time,
@@ -1293,12 +1323,56 @@ pub(super) fn unified_trades_cte_for_items(
     )
 }
 
+/// The predicate of `trade_listing_legs_offer_item`, verbatim, over a legs
+/// row `l`: the legs the item offers' decision accepts (item orders, and
+/// NFT orders not received in ERC-20 MANA). Written as the index's own
+/// predicate, so the planner matches the partial index without proving an
+/// implication.
+pub(super) const OFFER_ITEM_LEGS: &str =
+    "(l.type = 'public_item_order' OR l.received_asset_type <> 1)";
+
+/// `unified_trades` for the item keys a gated item-offers read takes live
+/// (`items`, of the contracts `contracts_p`), at `now_p` with the trades
+/// floor `since_p`: the listing legs' composition whatever
+/// `TRADE_LISTING_LEGS_READS` says, since the reader's gate proved both
+/// networks' legs current on this snapshot, and the legs arm reads only the
+/// legs the partial index holds ([`OFFER_ITEM_LEGS`]). Live NFT orders keep
+/// the contracts' scope, as in [`unified_trades_cte_for_items`]. After
+/// `trade_listing::gate_ctes_sql()` and [`listing_nft_tail_ctes_sql`],
+/// which the caller writes once for the whole read.
+pub(super) fn unified_trades_cte_for_offer_keys(
+    now_p: &str,
+    since_p: &str,
+    contracts_p: &str,
+    items: ItemKeysSql<'_>,
+    listing_type: Option<super::shop::ShopListingType>,
+    reads: Option<TradeReads>,
+) -> String {
+    let time = TradeTime::Live {
+        now: now_p,
+        since: since_p,
+    };
+    let scope = TradeScope {
+        contracts: Some(contracts_p),
+        items: Some(items),
+        accepted: true,
+    };
+    format!(
+        "{cursors}, {trades}",
+        cursors = trade_cursors_cte_sql(now_p),
+        trades = legs_composition_sql(time, scope, listing_type, reads),
+    )
+}
+
 /// What `unified_trades` sells from: the contracts of a bound `text[]`, and
 /// the item keys of [`ItemKeysSql`]; each, when given, a restriction.
 #[derive(Clone, Copy, Default)]
 struct TradeScope<'a> {
     contracts: Option<&'a str>,
     items: Option<ItemKeysSql<'a>>,
+    /// The legs arm reads only the legs `trade_listing_legs_offer_item`
+    /// holds, with its predicate verbatim ([`OFFER_ITEM_LEGS`]).
+    accepted: bool,
 }
 
 /// The live rows of `unified_trades`: the trades `trades_from` names (it
@@ -1319,6 +1393,7 @@ pub(super) fn unified_trades_live_sql(
     let contracts = TradeScope {
         contracts: contracts_p,
         items: None,
+        accepted: false,
     };
     unified_trades_live_scoped_sql(time, contracts, listing_type, trades_from, scope, reads)
 }
@@ -1341,6 +1416,7 @@ pub(super) fn unified_trades_live_cte_sql(now_p: &str, since_p: &str, reads: Tra
             TradeScope {
                 contracts: None,
                 items: None,
+                accepted: false,
             },
             None,
             "shop.trades t",
@@ -1485,7 +1561,12 @@ fn unified_trades_legs_sql(
         .items
         .map(|keys| format!(" AND {}", keys.legs_predicate()))
         .unwrap_or_default();
-    let of = format!("{contracts}{items}");
+    let accepted = if sells.accepted {
+        format!(" AND {OFFER_ITEM_LEGS}")
+    } else {
+        String::new()
+    };
+    let of = format!("{contracts}{items}{accepted}");
     // The legs of the networks whose legs are current. The item offers'
     // decision names a leg's network as `lower(l.network)`, the leading
     // expression of `trade_listing_legs_offer_item`, so that index serves

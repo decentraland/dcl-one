@@ -3,10 +3,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { CatalystError } from "@/data/lib/catalyst/client";
 import { fetchEvent, fetchEvents } from "@/data/lib/catalyst/places/events";
-import { fetchMostActivePlaces } from "@/data/lib/catalyst/places/index";
 import { loadJumpPlace } from "@/data/lib/catalyst/jump/place-lookup";
 import { eventsPageKeys } from "@/data/lib/catalyst/places/events-page";
-import { eventRecord, placeRecord } from "@/features/events/fixtures";
+import { eventRecord } from "@/features/events/fixtures";
 import { requestSessionContext } from "@/core/lib/telemetry/session";
 import { headers, loader } from "./events";
 
@@ -14,10 +13,6 @@ vi.mock("@/data/lib/catalyst/places/events", async (original) => ({
   ...(await original<typeof import("@/data/lib/catalyst/places/events")>()),
   fetchEvents: vi.fn(),
   fetchEvent: vi.fn(),
-}));
-vi.mock("@/data/lib/catalyst/places/index", async (original) => ({
-  ...(await original<typeof import("@/data/lib/catalyst/places/index")>()),
-  fetchMostActivePlaces: vi.fn(),
 }));
 vi.mock("@/data/lib/catalyst/jump/place-lookup", () => ({
   loadJumpPlace: vi.fn(),
@@ -53,7 +48,6 @@ describe("the /events loader", () => {
   beforeEach(() => {
     vi.mocked(fetchEvents).mockResolvedValue({ data: [eventRecord()], total: 1 });
     vi.mocked(fetchEvent).mockResolvedValue(eventRecord({ id: "deep" }));
-    vi.mocked(fetchMostActivePlaces).mockResolvedValue([placeRecord()]);
     vi.mocked(loadJumpPlace).mockResolvedValue(null);
   });
 
@@ -116,9 +110,10 @@ describe("the /events loader", () => {
 
   describe("when only Live Now fails", () => {
     beforeEach(async () => {
-      vi.mocked(fetchMostActivePlaces).mockRejectedValue(
-        new CatalystError("down", "/places", 502),
-      );
+      vi.mocked(fetchEvents).mockImplementation(async (params) => {
+        if (params?.list === "live") throw new CatalystError("down", "/events/v1/events", 502);
+        return { data: [eventRecord()], total: 1 };
+      });
       result = await load("/events");
     });
 

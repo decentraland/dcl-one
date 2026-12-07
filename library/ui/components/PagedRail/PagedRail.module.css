@@ -2,7 +2,7 @@
    per page below. Not the Sites events rail (apps/sites/events/Rail), which pages by viewport width; the
    two are not merged. These rules sit outside the cascade layer: the arrows and dots are native buttons a
    host's reset would restyle, and callers place the row by class. The arrow's three greys, its 10px
-   corners and box, the dot sizes, the active dot's pink and the timings have no token. */
+   corners and box, the default dot sizes, the active dot's pink and the timings have no token. */
 .rail {
   position: relative;
   padding-bottom: var(--dcl-space-16);
@@ -105,19 +105,15 @@
 .shop {
   padding-bottom: 54px;
 }
-.shop .dots {
-  bottom: 10px;
-  gap: var(--dcl-space-12);
-  height: 14px;
+.shopDots {
+  position: absolute;
+  inset: auto 0 10px;
 }
-.shop .dot {
-  width: 14px;
-  height: 14px;
-  background: var(--dcl-transparencies-white-20);
-}
-.shop .dotActive {
-  width: 40px;
-  background: var(--dcl-brand-ruby);
+/* The rail's own focus colour, except where forced colours keep the shared dots' system colour. */
+@media (forced-colors: none) {
+  .shopDots > button:focus-visible {
+    outline-color: var(--dcl-primary-alt-primary-alt);
+  }
 }
 
 /* The arrows fade in over 140ms and the current dot widens over 200ms (= HUD --dur-fast, --dur-pop, on
@@ -128,5 +124,8 @@
   }
   .dot {
     transition: width 200ms cubic-bezier(0.215, 0.61, 0.355, 1);
+  }
+  .shopDots > button {
+    transition-timing-function: cubic-bezier(0.215, 0.61, 0.355, 1), ease-out;
   }
 }

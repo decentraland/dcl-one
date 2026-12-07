@@ -19,10 +19,10 @@ import { Color4, Quaternion, Vector3 } from '@dcl/sdk/math'
 import { getPlayer } from '@dcl/sdk/players'
 import type { Entity } from '@dcl/ecs'
 import type { Ctx } from '../bridge'
-import { PREVIEW_MAX_ZOOM, type EngineViewportRequest, type PreviewFocus, type PreviewNametag } from '@explorer-core/engine/protocol'
+import { PREVIEW_MAX_ZOOM, type EngineViewportRequest, type FeatureFlag, type PreviewFocus, type PreviewNametag } from '@explorer-core/engine/protocol'
 import { currentLook } from './avatarDraft'
 import type { AvatarLook } from '@explorer-core/engine/avatarEquip'
-import { LOBBY_STAGE_PRESETS } from '@explorer-core/engine/lobbyStage'
+import { LOBBY_BACKGROUNDS_FLAG, LOBBY_STAGE_PRESETS, chosenStagePreset, offeredStagePresets } from '@explorer-core/engine/lobbyStage'
 import { BevyApi } from '../bevy-api'
 import { SCROLL_FOLLOW, SHOP_FRAMING, SHOP_NAMES_FRAMING, SHOP_NAMETAG_SCALE, fovForRange, panned, rangeForFov, recentreShare, recentred, scrolledFov, shiftWithin } from './previewView'
 
@@ -136,7 +136,13 @@ const LOOK_CHANGED_EMOTE = 'fistpump'
 
 type Stage = 'backpack' | 'lobby'
 let stage: Stage = 'backpack'
+// The look on show: the page's choice while the session offers it, else the session's default.
 let stagePreset: string = LOBBY_STAGE_PRESETS[0].id
+// The page's stored choice, whether or not it is on offer.
+let wantedPreset: string | undefined
+// The looks this session offers, the default one first; null until the engine has read its
+// feature flags, and no stage is drawn before then.
+let offeredPresets: string[] | null = null
 let stageUp = false
 // The lobby avatar's idle emotes are the lobby page's alone (not its stand-ins' pages).
 let idleEmotes = false
@@ -392,7 +398,7 @@ async function announceLobbyStage(ctx: Ctx): Promise<void> {
   const current = (): boolean => generation === stageGeneration && stage === 'lobby' && avatarEntity != null
   // the avatar renders nothing until its look has arrived and loaded; a reroll meanwhile keeps
   // the stand-in until the new look is on show and facing front
-  const landed = (): boolean => shownLoaded && wanted == null && turn == null
+  const landed = (): boolean => offeredPresets != null && shownLoaded && wanted == null && turn == null
   // a stage already on show (a page taking it over) has nothing left to settle
   const settled = landed()
   for (let waited = 0; current() && !landed() && waited < 2 * LOBBY_LOOK_FRAMES; waited += 5) await waitFrames(5)
@@ -404,9 +410,45 @@ function showStage(): void {
   stageUp = true
   greeted = false
   flavourIn = nextFlavour()
+  if (offeredPresets == null) return
   BevyApi.setLobbyStage?.({ preset: stagePreset, layer: LAYER, feet: LOBBY_FEET }).catch((e) => {
     console.error('[avatarPreview] lobby stage', e)
   })
+}
+
+function settleStagePreset(): boolean {
+  if (offeredPresets == null) return false
+  const next = chosenStagePreset(wantedPreset, offeredPresets)
+  if (next == null || next === stagePreset) return false
+  stagePreset = next
+  return true
+}
+
+function tellOfferedPresets(ctx: Ctx): void {
+  if (offeredPresets != null) ctx.send({ kind: 'lobbyStagePresets', ids: offeredPresets })
+}
+
+// Asked once: the engine answers when its feature flags have settled, and a session's offer does
+// not change. An engine without the call, or one that fails it, offers every look.
+function loadOfferedPresets(ctx: Ctx): void {
+  const settle = (flag?: FeatureFlag): void => {
+    offeredPresets = offeredStagePresets(flag)
+    settleStagePreset()
+    tellOfferedPresets(ctx)
+    if (stageUp) showStage()
+  }
+  const asked = BevyApi.getFeatureFlags?.([LOBBY_BACKGROUNDS_FLAG])
+  if (asked == null) {
+    settle()
+    return
+  }
+  asked.then(
+    (flags) => settle(flags[0]),
+    (e) => {
+      console.error('[avatarPreview] lobby stage presets', e)
+      settle()
+    }
+  )
 }
 
 function hideStage(): void {
@@ -743,6 +785,9 @@ export function deliverNametag(
 }
 
 export function registerAvatarPreview(ctx: Ctx): void {
+  loadOfferedPresets(ctx)
+  // a page that starts listening late missed the answer, and may never report a lobby region
+  ctx.on('hello', () => tellOfferedPresets(ctx))
   // The lobby page under the Backpack keeps reporting its region: its latest report, for when the
   // Backpack closes and the lobby had no stage to set aside (it opened under the Backpack).
   let lobbyUnder: EngineViewportRequest | null = null
@@ -805,11 +850,10 @@ export function registerAvatarPreview(ctx: Ctx): void {
     disposeIn = 0
     if (nextStage === 'lobby') {
       idleEmotes = msg.idleEmotes === true
-      const preset = msg.stagePreset ?? stagePreset
-      if (preset !== stagePreset) {
-        stagePreset = preset
-        if (stageUp) showStage()
-      }
+      if (msg.stagePreset != null) wantedPreset = msg.stagePreset
+      if (settleStagePreset() && stageUp) showStage()
+      // again with every report: the page may have started listening after the engine answered
+      tellOfferedPresets(ctx)
     }
     // the same region again (a page re-reporting its viewport) leaves the stage as it is
     const same = rect != null && rect.x === msg.rect.x && rect.y === msg.rect.y && rect.width === msg.rect.width && rect.height === msg.rect.height && dpr === (msg.dpr ?? 1)

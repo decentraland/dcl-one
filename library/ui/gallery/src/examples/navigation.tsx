@@ -243,6 +243,28 @@ function TabsVariantDemo({ variant }: { variant: 'underline' | 'compact' | 'pill
   )
 }
 
+function PillIconTabsDemo() {
+  const [selected, setSelected] = useState('unique')
+  return (
+    <TabsBar label="NAMEs" variant="pillIcon">
+      <Tabs
+        variant="pillIcon"
+        icon={<GeneralFilters size={24} aria-hidden="true" />}
+        label="Unique NAME"
+        selected={selected === 'unique'}
+        onClick={() => setSelected('unique')}
+      />
+      <Tabs
+        variant="pillIcon"
+        icon={<GeneralGraphics size={24} aria-hidden="true" />}
+        label="Resale NAME"
+        selected={selected === 'resale'}
+        onClick={() => setSelected('resale')}
+      />
+    </TabsBar>
+  )
+}
+
 function TabsDeviceDemo({ device }: { device: 'mobile' | 'desktop' }) {
   const [selected, setSelected] = useState('button')
   return (
@@ -542,6 +564,12 @@ export const navigationEntries: GalleryEntry[] = [
       },
       { id: 'compact', title: 'Panel, compact', render: () => <PanelTabsDemo variant="compact" /> },
       { id: 'pill', title: 'Panel, pill', render: () => <PanelTabsDemo variant="pill" /> },
+      {
+        id: 'pill-icon',
+        title: 'Panel, pill with an icon',
+        note: "The design system's pill-icon-text (product=web, md), as the Shop's NAMEs pills draw it.",
+        render: () => <PillIconTabsDemo />
+      },
       {
         id: 'vertical',
         title: 'Panel, pill, vertical',

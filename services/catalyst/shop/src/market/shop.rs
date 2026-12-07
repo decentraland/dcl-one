@@ -33,8 +33,8 @@ pub(crate) use queries::coupon_pairings;
 pub(crate) use queries::trades_read_by;
 pub use queries::{
     FeedClock, build_importable_listings_sql, build_items_by_keys_sql, build_legacy_listings_sql,
-    build_related_items_sql, build_shop_listings_sql, build_unified_items_sql,
-    build_unified_listings_sql,
+    build_related_items_sql, build_shop_listings_sql, build_unified_items_offers_sql,
+    build_unified_items_sql, build_unified_listings_sql,
 };
 pub(crate) use queries::{TRADE_ITEM_AVAILABLE, TRADE_ITEM_KEY, store_items_predicate};
 #[cfg(test)]
@@ -74,6 +74,7 @@ use super::catalog::{
     Builder, ITEM_ID_SHIFT, MAX_NUMERIC_NUMBER, escape_like, unified_trades_cte_for_items,
 };
 use super::catalogue::CatalogueRead;
+use super::item_offer;
 use super::items::{
     USD_WEI_PER_CREDIT, mana_usd_rate, priced_preflight, priced_read, rate_to_numeric_string,
 };
@@ -1149,14 +1150,43 @@ pub async fn unified_items(
     f: &UnifiedCatalogFilters,
     rate: ManaUsdRate,
 ) -> Result<(Vec<UnifiedItem>, i64), ApiError> {
-    let (rows, total) = counted_page(
-        fetch(
-            &mut read.tx,
-            build_unified_items_sql(f, rate, FeedClock::of(state, read.now)),
-        )
-        .await?,
-    );
+    let clock = FeedClock::of(state, read.now);
+    let sql = match item_offers_read(read, f, rate, clock).await? {
+        Some(sql) => sql,
+        None => build_unified_items_sql(f, rate, clock),
+    };
+    let (rows, total) = counted_page(fetch(&mut read.tx, sql).await?);
     Ok((rows.iter().map(map_unified_item).collect(), total))
+}
+
+/// The grouped read on the stored item offers
+/// ([`build_unified_items_offers_sql`]) when they serve it on the read's
+/// snapshot (`item_offer::gate`), else `None`, and the read is today's
+/// statement. Counts the read's path either way.
+async fn item_offers_read(
+    read: &mut CatalogueRead,
+    f: &UnifiedCatalogFilters,
+    rate: ManaUsdRate,
+    clock: FeedClock,
+) -> Result<Option<Builder>, ApiError> {
+    if !item_offer::reads_served() {
+        item_offer::count_read(Some("off"));
+        return Ok(None);
+    }
+    if f.include_legacy_secondary {
+        item_offer::count_read(Some("legacy_secondary"));
+        return Ok(None);
+    }
+    match item_offer::gate(&mut read.tx, clock.now).await? {
+        item_offer::Gate::Live(reason) => {
+            item_offer::count_read(Some(&reason));
+            Ok(None)
+        }
+        item_offer::Gate::Serve { live } => {
+            item_offer::count_read(None);
+            Ok(build_unified_items_offers_sql(f, rate, clock, &live))
+        }
+    }
 }
 
 /// The unified rows of `keys`, each item on its own network

@@ -195,6 +195,7 @@
   --dur-capture: 500ms; /* photo mode: the flash and the fly-to-gallery of a taken photo */
   --dur-capture-pause: 100ms; /* photo mode: between the flash and the fly */
   --dur-photo-hud: 200ms; /* photo mode: its HUD fades in and out */
+  --dur-lobby-preview: 150ms; /* Settings, Lobby: the preview fades to another background */
   --ease-in-out: cubic-bezier(0.45, 0, 0.55, 1);
 
   /* ---- photo detail (the camera reel's viewer) ---- */
