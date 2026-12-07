@@ -533,6 +533,23 @@ pub(super) fn not_ready_response(not_ready: NotReady) -> Response {
 const PASS_SQL: &str =
     "SELECT completed_at FROM shop.trades_mirror WHERE id = 1 AND upstream_url = $1";
 
+/// [`PASS_SQL`] for `upstream`, run as the statement `trades.pass`: a cut
+/// is counted where the read fails, so the cached read ([`readiness`])
+/// hands it to the requests that waited on it.
+async fn read_pass<'c>(
+    conn: impl sqlx::PgExecutor<'c>,
+    upstream: String,
+) -> sqlx::Result<Option<NaiveDateTime>> {
+    crate::db::read_scope::named(
+        "trades.pass",
+        sqlx::query_scalar::<_, Option<NaiveDateTime>>(PASS_SQL)
+            .bind(upstream)
+            .fetch_optional(conn),
+    )
+    .await
+    .map(Option::flatten)
+}
+
 /// What [`ready`] decides from the settings alone, or `Err(upstream)`: the
 /// upstream whose pass marker decides.
 fn settled(state: &MarketplaceState) -> Result<Result<Readiness, NotReady>, String> {
@@ -574,11 +591,8 @@ pub async fn readiness(state: &MarketplaceState) -> Result<Readiness, NotReady> 
     let completed = state
         .trades_ready
         .get_or_fetch_shared((), || async move {
-            sqlx::query_scalar::<_, Option<NaiveDateTime>>(PASS_SQL)
-                .bind(upstream)
-                .fetch_optional(&state.pool)
+            read_pass(&state.pool, upstream)
                 .await
-                .map(Option::flatten)
                 .map_err(std::sync::Arc::new)
         })
         .await
@@ -599,11 +613,8 @@ pub async fn readiness_on(
         Ok(decided) => return decided,
         Err(upstream) => upstream,
     };
-    let completed = sqlx::query_scalar::<_, Option<NaiveDateTime>>(PASS_SQL)
-        .bind(upstream)
-        .fetch_optional(conn)
+    let completed = read_pass(conn, upstream)
         .await
-        .map(Option::flatten)
         .map_err(|e| NotReady::Database(e.into()))?;
     marker_verdict(state, completed, now)
 }
@@ -1765,6 +1776,95 @@ mod tests {
             logged.contains(&format!("marketplace query failed error={POOL}")),
             "{logged}"
         );
+    }
+
+    /// A pass marker read that a lock holds past the bound is cut once: the
+    /// request that leads the cached read counts the cut under
+    /// `statement_bound` as `trades.pass`, and the request that waited on it
+    /// takes that cut, counted under `shared` with the leader's request id,
+    /// instead of a cut of its own.
+    #[tokio::test]
+    async fn a_cut_pass_marker_read_is_counted_once_and_shared_with_its_waiter() {
+        use crate::db::read_scope::{self, ReadScope};
+        use crate::market::tests::support::Logs;
+        use std::time::{Duration, Instant};
+        let Some(db) = crate::db::scratch::OwnedDatabase::new(
+            "tradespass",
+            crate::db::scratch::Schema::Full,
+            4,
+        )
+        .await
+        else {
+            return;
+        };
+        let state = MarketplaceState::new(
+            db.pool.clone(),
+            crate::http::Outbound::for_tests(),
+            crate::market::Settings {
+                trades_sync_upstream_url: Some("https://node.example/v1/trades".into()),
+                ..crate::market::Settings::for_tests()
+            },
+        );
+        let logs = Logs::capture();
+        let mut locker = db.pool.acquire().await.unwrap().detach();
+        let mut tx = sqlx::Connection::begin(&mut locker).await.unwrap();
+        sqlx::query("SET LOCAL idle_in_transaction_session_timeout = 0")
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        sqlx::query("LOCK TABLE shop.trades_mirror IN ACCESS EXCLUSIVE MODE")
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        let request = |id: &str| ReadScope::new("/test/trades", id, Some(Duration::from_secs(1)));
+        let (one, two) = (request("one"), request("two"));
+        let started = Instant::now();
+        let (a, b) = tokio::join!(
+            read_scope::scope(one.clone(), ready(&state)),
+            read_scope::scope(two.clone(), ready(&state)),
+        );
+        let both = started.elapsed();
+        tx.rollback().await.unwrap();
+        drop(locker);
+        assert!(a.is_err() && b.is_err(), "a held marker is not ready");
+        assert!(
+            both < Duration::from_millis(1800),
+            "one bound, not two: {both:?}"
+        );
+        assert!(one.cut() && two.cut(), "both requests are cut");
+
+        let text = logs.take();
+        let cuts: Vec<_> = text
+            .lines()
+            .filter(|l| l.contains("read statement cancelled"))
+            .collect();
+        assert_eq!(cuts.len(), 2, "one cut line per request:\n{text}");
+        let led: Vec<_> = cuts
+            .iter()
+            .filter(|l| l.contains("reason=\"statement_bound\""))
+            .collect();
+        assert_eq!(led.len(), 1, "one request ran the read:\n{text}");
+        let waited: Vec<_> = cuts
+            .iter()
+            .filter(|l| l.contains("reason=\"shared\""))
+            .collect();
+        assert_eq!(waited.len(), 1, "the other took its cut:\n{text}");
+        let (leader, waiter) = if led[0].contains("request_id=one") {
+            ("one", "two")
+        } else {
+            ("two", "one")
+        };
+        assert!(led[0].contains(&format!("request_id={leader}")), "{text}");
+        assert!(led[0].contains("statement=\"trades.pass\""), "{text}");
+        for field in [
+            format!("request_id={waiter}"),
+            format!("shared_from={leader}"),
+            "statement=\"trades.pass\"".to_owned(),
+        ] {
+            assert!(waited[0].contains(&field), "{field}:\n{text}");
+        }
+        assert!(!waited[0].contains("bound_ms="), "{text}");
+        db.drop().await;
     }
 
     #[tokio::test]

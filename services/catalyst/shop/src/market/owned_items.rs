@@ -464,6 +464,9 @@ pub fn sort_copies(copies: &mut [OwnedCopy]) {
     });
 }
 
+/// The copies [`owned_copies`] memoizes, read as the statement
+/// `owned.copies`: a cut is counted where the read fails, so the memoized
+/// read hands it to the requests that waited on it.
 async fn read_copies(
     conn: &mut PgConnection,
     catalogue: Catalogue,
@@ -474,18 +477,21 @@ async fn read_copies(
         .iter()
         .map(|n| n.db_name())
         .collect();
-    let rows = sqlx::query(COPIES_SQL)
-        .bind(owner)
-        .bind(item_types(category))
-        .bind(&nets)
-        .bind(catalogue.registrar())
-        .bind(catalogue == Catalogue::Mainnet)
-        .bind(super::casts::to_i32(catalogue.chain_id(ChainNet::Matic))?)
-        .bind(super::casts::to_i32(
-            catalogue.chain_id(ChainNet::Ethereum),
-        )?)
-        .fetch_all(conn)
-        .await?;
+    let rows = crate::db::read_scope::named(
+        "owned.copies",
+        sqlx::query(COPIES_SQL)
+            .bind(owner)
+            .bind(item_types(category))
+            .bind(&nets)
+            .bind(catalogue.registrar())
+            .bind(catalogue == Catalogue::Mainnet)
+            .bind(super::casts::to_i32(catalogue.chain_id(ChainNet::Matic))?)
+            .bind(super::casts::to_i32(
+                catalogue.chain_id(ChainNet::Ethereum),
+            )?)
+            .fetch_all(conn),
+    )
+    .await?;
     let mut copies: Vec<OwnedCopy> = rows
         .iter()
         .map(|r| OwnedCopy {
