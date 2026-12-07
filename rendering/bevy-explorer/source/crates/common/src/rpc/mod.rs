@@ -548,7 +548,7 @@ pub mod crdt_bytes {
 /// A byte buffer as one binary value in the engine's msgpack IPC, and as a sequence of numbers in
 /// a human-readable format, which is how the web hands scenes the value (serde_wasm_bindgen; the
 /// native scene host copies the bytes into a buffer, without serde). As a msgpack sequence each
-/// byte from 0x80 up would take two.
+/// byte from 0x80 up would take two. Decoding takes a binary value or a sequence of numbers.
 mod binary_bytes {
     use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
@@ -561,11 +561,7 @@ mod binary_bytes {
     }
 
     pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<u8>, D::Error> {
-        if deserializer.is_human_readable() {
-            Vec::deserialize(deserializer)
-        } else {
-            serde_bytes::ByteBuf::deserialize(deserializer).map(serde_bytes::ByteBuf::into_vec)
-        }
+        serde_bytes::ByteBuf::deserialize(deserializer).map(serde_bytes::ByteBuf::into_vec)
     }
 }
 

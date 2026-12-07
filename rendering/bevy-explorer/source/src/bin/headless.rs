@@ -43,8 +43,9 @@ use wallet::{
     sign_request, Wallet,
 };
 
-// A linux-gnu build runs on glibc's malloc, whose arenas a server limits and trims
-// (`tune_for_server`); the choice is per build, so every run of that build has it.
+// A linux-gnu build runs on glibc's malloc, which held less freed memory than mimalloc. A server
+// limits its arenas and trims them from a thread (`tune_for_server`); the choice is per build, so
+// every run of that build has it.
 #[cfg(not(all(target_os = "linux", target_env = "gnu")))]
 #[global_allocator]
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;

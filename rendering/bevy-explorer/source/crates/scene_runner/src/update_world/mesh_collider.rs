@@ -362,7 +362,7 @@ impl ColliderLayers {
 
 struct ColliderState {
     entity: Option<Entity>,
-    /// the unscaled shape; `None` once a glTF mesh collider has been rescaled
+    /// the unscaled shape; a glTF mesh collider drops it at its first rescale unless `keeps_base`
     base: Option<SharedShape>,
     /// extents of the unscaled shape
     base_extents: Vec3,
@@ -757,9 +757,9 @@ impl SceneColliderData {
     }
 
     /// As [`Self::update_collider_transform`], for the colliders glTF nodes make, which keep a
-    /// single copy of their shape: the unscaled one goes after the first rescale and, if needed
-    /// again, comes from `shapes`, which builds it from `meshes` once for the colliders of that
-    /// mesh.
+    /// single copy of their shape: the unscaled one goes after the first rescale, unless
+    /// `keeps_base`, and, if needed again, comes from `shapes`, which builds it from `meshes` once
+    /// for the colliders of that mesh.
     pub(crate) fn update_mesh_collider_transform(
         &mut self,
         id: &ColliderId,
@@ -846,7 +846,7 @@ impl SceneColliderData {
                             *keeps_base = true;
                         } else if size_change > COLLIDER_RESCALE_SIZE {
                             warn!(
-                                "mesh for a collider is gone from the assets; it keeps its scale"
+                                "mesh for a collider is gone or has no main-world data; it keeps its scale"
                             );
                         }
                     }
