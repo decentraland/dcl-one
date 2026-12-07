@@ -30,6 +30,9 @@
   font-weight: 600;
   line-height: 44px;
 }
+.sectionTabs {
+  --hud-section-tab-fill: var(--dcl-transparencies-white-10);
+}
 .tools {
   display: flex;
   align-items: center;
