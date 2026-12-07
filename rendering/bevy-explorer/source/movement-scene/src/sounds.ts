@@ -79,6 +79,8 @@ export class AvatarSounds {
     if (landed) this.topHeight = -Infinity;
 
     const marks = t.pose.scene === 'locomotion' ? STEP_MARKS[t.locomotion.src] : undefined;
+    // a pose with no step marks (idle, a jump) ends the tracked clip: a return to it counts from its start again
+    if (marks === undefined) this.trackedSrc = undefined;
     // An air jump sounds as it starts the Double Jump state, on its press; its launch, still in that state, is silent.
     const airJump = t.pose.state === 'Double Jump';
     return [
@@ -90,12 +92,15 @@ export class AvatarSounds {
   }
 
   // The step of a foot that landed since the last tick: the played clip crossed one of its marks. A clip that starts
-  // part way, at the `start` the tick publishes, counts its marks from there.
+  // part way, at the `start` the tick publishes, counts its marks from there; one published with no start, from its first
+  // frame. Until the engine reports the clip, the ticks that publish no start keep the start it was published at.
   private footstep(t: SoundTick, marks: number[]): string[] {
-    const { locomotion: { src }, start = 0, played } = t;
+    const { locomotion: { src }, start, played } = t;
     if (played === undefined || played.src !== src) {
-      this.trackedSrc = src;
-      this.trackedTime = start;
+      if (start !== undefined || this.trackedSrc !== src) {
+        this.trackedSrc = src;
+        this.trackedTime = start ?? 0;
+      }
       return [];
     }
     const cur = played.playbackTime;

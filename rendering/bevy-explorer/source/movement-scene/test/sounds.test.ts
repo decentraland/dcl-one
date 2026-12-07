@@ -263,6 +263,40 @@ test('landing into a walk, a jog or a run steps on the first mark its clip cross
   }
 })
 
+test('a switch of gait clip steps only once the new clip crosses a mark, while the engine still reports the old one', () => {
+  // walk to jog: the switch tick publishes the jog's start, past its first mark; the engine reports the walk for one
+  // more tick, which publishes no start, before it reports the jog
+  const walk = CHARACTER_ANIMATOR.clips[LOCOMOTION.walk].length
+  const jog = CHARACTER_ANIMATOR.clips[LOCOMOTION.jog].length
+  const [first, second] = FOOT_DOWN[LOCOMOTION.jog]
+  const start = 0.2
+  assert.ok(first < start && start < second)
+  const sounds = new AvatarSounds()
+  const pose = { state: 'Movement', scene: 'locomotion', speed: 1, loop: true, blend: 0, entered: false }
+  const heard: { playbackTime: number | undefined; sounds: string[] }[] = []
+  let time = 0
+  const tick = (src: string, start: number | undefined, played: PlayedClip) => {
+    time += DT
+    const s = sounds.update({
+      time, pose, locomotion: { src, speed: 1, playbackTime: start, transitionSeconds: 0 }, start, played, gait: 'jog',
+      moveBlend: 1.5, jumpingOrFalling: false, newJump: false, height: 0,
+    })
+    heard.push({ playbackTime: played.src === src ? played.playbackTime : undefined, sounds: s.map(name) })
+  }
+  // the walk between its marks
+  for (const t of [0.2, 0.2 + DT]) tick(LOCOMOTION.walk, undefined, { src: LOCOMOTION.walk, speed: 1, playbackTime: t, duration: walk })
+  tick(LOCOMOTION.jog, start, { src: LOCOMOTION.walk, speed: 1, playbackTime: 0.2 + 2 * DT, duration: walk })
+  tick(LOCOMOTION.jog, undefined, { src: LOCOMOTION.walk, speed: 1, playbackTime: 0.2 + 3 * DT, duration: walk })
+  // the jog from its start until past its second mark
+  for (let t = start + DT; t < second + 2 * DT; t += DT) {
+    tick(LOCOMOTION.jog, undefined, { src: LOCOMOTION.jog, speed: 1, playbackTime: t, duration: jog })
+  }
+  const steps = heard.filter((h) => h.sounds.some((s) => STEP.test(s)))
+  assert.equal(steps.length, 1, `steps at ${steps.map((s) => s.playbackTime?.toFixed(3))} s of the jog`)
+  assert.ok(steps[0].playbackTime! >= second - 1e-6 && steps[0].playbackTime! < second + DT + 1e-6,
+    `the step is heard at ${steps[0].playbackTime!.toFixed(3)} s of the jog, its mark at ${second.toFixed(3)} s`)
+})
+
 test('a landing sounds after a drop of more than half a metre, not after a smaller one', () => {
   const landings = (drop: number) => {
     const scene = new Scene()
