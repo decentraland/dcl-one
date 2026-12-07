@@ -1700,9 +1700,11 @@ pub fn spawn_jobs(state: &Arc<MarketplaceState>, jobs: &Jobs, rentals: Option<bo
     log_switches(state, rentals);
     // The open-trade listing legs the catalogue reads serve from (#2852):
     // one fleet-wide drain of the journal its triggers keep. The LAND
-    // on-sale offers it copies into are refreshed by their own job.
+    // on-sale offers and the item offers it copies into are refreshed by
+    // their own jobs.
     super::trade_listing::spawn(jobs, state.pool.clone());
     super::land_listing::spawn(jobs, state.pool.clone());
+    super::item_offer::spawn(jobs, state.pool.clone());
     for net in ChainNet::ALL {
         if state.settings.market.indexes.sales_enabled
             && state.settings.market.indexes.serves_mainnet(net)
