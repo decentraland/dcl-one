@@ -46,7 +46,6 @@ pub const FAMILIES: &[dcl_metrics::Descriptor] = &[
 mod denylist;
 mod file_ids;
 pub mod gc;
-pub mod namespace;
 pub mod upload_spool;
 
 use content::set_times_to_now;

@@ -11,7 +11,7 @@ usage cheques. See MAPPING.md.
 
 Prerequisite: `migrate.py blobs builder-server` copies every item content hash
 from upstream's bucket (contents/<hash>) into the blob store's item-files
-namespace (<STORAGE_ROOT_FOLDER>/blobs/item-files) and records it, with its
+tree (<STORAGE_ROOT_FOLDER>/item-files) and records it, with its
 size, in dcl_migration.blob_inventory (source 'builder-server', object_key =
 hash); item_content stops on a missing hash of an item it writes.
 

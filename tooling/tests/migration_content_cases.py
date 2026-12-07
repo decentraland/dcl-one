@@ -99,16 +99,15 @@ class ContentMigrationCases:
     def in_tree(tree, cid):
         return tree / harness.blobs.shard(cid) / cid
 
-    def test_when_copying_builder_item_files_it_should_store_them_in_the_item_files_namespace(self):
+    def test_when_copying_builder_item_files_it_should_store_them_in_the_item_files_tree(self):
         _, tgt, upstream, node, copy, item = self.builder_blobs('builder_blobs')
         hashes, video = item(ITEM, {'model.glb': b'glb bytes', 'thumbnail.png': b'png bytes'}, b'mp4 bytes')
         code, out = copy('--from-dir', str(upstream))
         self.assertEqual(code, 0, out)
-        namespace = node / 'blobs' / 'item-files'
+        tree = node / 'item-files'
         for cid in [*hashes.values(), video]:
-            self.assertTrue(self.in_tree(namespace, cid).is_file(), cid)
+            self.assertTrue(self.in_tree(tree, cid).is_file(), cid)
         self.assertFalse((node / 'contents').exists())
-        self.assertFalse((node / 'item-files').exists())
         self.assertEqual(self.sql(tgt, "SELECT string_agg(object_key || ' ' || size, ',' ORDER BY object_key) "
                                        "FROM dcl_migration.blob_inventory WHERE source = 'builder-server';\n").strip(),
                          ','.join(f'{k} 9' for k in sorted([*hashes.values(), video])))
@@ -122,63 +121,10 @@ class ContentMigrationCases:
             f"'{ITEM}', '{file}', '{cid}', '{OWNER}', {i}, '2026-02-01Z'" for i, (file, cid) in enumerate(hashes.items())])
         code, out = copy('--verify')
         self.assertEqual(code, 0, out)
-        self.in_tree(namespace, hashes['model.glb']).unlink()
+        self.in_tree(tree, hashes['model.glb']).unlink()
         code, out = copy('--verify')
         self.assertEqual(code, 1, out)
         self.assertIn(f"{ITEM}/model.glb: 1 missing or corrupt: {hashes['model.glb']}", out)
-
-    def test_when_the_node_keeps_item_files_under_the_earlier_name_it_should_move_them_only_with_every_replica_stopped(self):
-        _, tgt, upstream, node, copy, item = self.builder_blobs('builder_blobs_move')
-        earlier_cid = harness.blobs.hash_bytes_v1(b'uploaded on the node')
-        earlier = self.in_tree(node / 'item-files', earlier_cid)
-        earlier.parent.mkdir(parents=True)
-        earlier.write_bytes(b'uploaded on the node')
-        hashes, _ = item(ITEM, {'model.glb': b'glb bytes'})
-        namespace = node / 'blobs' / 'item-files'
-
-        code, out = copy('--from-dir', str(upstream))
-        self.assertNotEqual(code, 0, out)
-        self.assertIn('--replicas-stopped', out)
-        self.assertTrue(earlier.is_file())
-
-        replica = subprocess.Popen(['psql', '-X', '-c', 'SELECT pg_sleep(60)'], stdout=subprocess.DEVNULL,
-                                   stderr=subprocess.DEVNULL,
-                                   env={**harness.migrate.connection_env(self.url(tgt)), 'PGAPPNAME': 'catalyst-serve'})
-        self.addCleanup(replica.wait)
-        self.addCleanup(replica.kill)
-        for _ in range(100):
-            if self.sql(tgt, "SELECT count(*) FROM pg_stat_activity WHERE application_name = 'catalyst-serve';\n").strip() == '1':
-                break
-            time.sleep(0.05)
-        code, out = copy('--from-dir', str(upstream), '--replicas-stopped')
-        self.assertNotEqual(code, 0, out)
-        self.assertIn('1 other sessions are connected to the target database (application names: catalyst-serve)', out)
-        self.assertTrue(earlier.is_file())
-        replica.kill()
-        replica.wait()
-        self.sql(tgt, "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE application_name = 'catalyst-serve';\n")
-        for _ in range(100):
-            if self.sql(tgt, "SELECT count(*) FROM pg_stat_activity WHERE application_name = 'catalyst-serve';\n").strip() == '0':
-                break
-            time.sleep(0.05)
-
-        code, out = copy('--from-dir', str(upstream), '--replicas-stopped')
-        self.assertEqual(code, 0, out)
-        self.assertIn(f"moved {node / 'item-files'} to {namespace}", out)
-        self.assertFalse((node / 'item-files').exists())
-        self.assertEqual(self.in_tree(namespace, earlier_cid).read_bytes(), b'uploaded on the node')
-        self.assertTrue(self.in_tree(namespace, hashes['model.glb']).is_file())
-        code, out = copy('--from-dir', str(upstream))
-        self.assertEqual(code, 0, out)
-        self.assertIn(f"nothing to move: no {node / 'item-files'}", out)
-
-        code, out = copy('--move-back')
-        self.assertNotEqual(code, 0, out)
-        self.assertTrue(namespace.is_dir())
-        code, out = copy('--move-back', '--replicas-stopped')
-        self.assertEqual(code, 0, out)
-        self.assertFalse(namespace.exists())
-        self.assertEqual(self.in_tree(node / 'item-files', earlier_cid).read_bytes(), b'uploaded on the node')
 
     def test_when_an_upstream_file_does_not_hash_to_its_name_the_copy_should_fail_naming_it_until_accepted(self):
         _, tgt, upstream, node, copy, item = self.builder_blobs('builder_blobs_corrupt')
@@ -192,7 +138,7 @@ class ContentMigrationCases:
         self.assertIn(f'--accept-corrupt {damaged}', out)
         self.assertEqual(self.sql(tgt, "SELECT count(*) FROM dcl_migration.blob_missing WHERE source = 'builder-server';\n")
                          .strip(), '0')
-        self.assertTrue(self.in_tree(node / 'blobs' / 'item-files', hashes['thumbnail.png']).is_file())
+        self.assertTrue(self.in_tree(node / 'item-files', hashes['thumbnail.png']).is_file())
 
         code, out = copy('--from-dir', str(upstream), '--accept-corrupt', damaged)
         self.assertEqual(code, 0, out)
@@ -211,7 +157,7 @@ class ContentMigrationCases:
             f"'{{}}', NULL, NULL, NULL, NULL, NULL, false, 0, NULL, NULL, '2026-01-01Z', '2026-02-01Z'"])
         self.content_load(tgt, 'builder-server', 'item_content', [
             f"'{ITEM}', 'model.glb', '{model}', '{OWNER}', 0, '2026-02-01Z'"])
-        stored = self.in_tree(node / 'blobs' / 'item-files', model)
+        stored = self.in_tree(node / 'item-files', model)
         stored.write_bytes(b'xxx bytes')
 
         code, out = copy('--verify')
@@ -240,7 +186,7 @@ class ContentMigrationCases:
 
         def volume_with_the_empty_file(tgt, name):
             node = original(tgt, name)
-            stored = node / 'blobs' / 'item-files' / harness.blobs.shard(empty) / empty
+            stored = node / 'item-files' / harness.blobs.shard(empty) / empty
             stored.parent.mkdir(parents=True)
             stored.write_bytes(b'')
             self.sql(tgt, "INSERT INTO dcl_migration.blob_inventory (source, object_key, hash, size, content_type) "
@@ -1139,10 +1085,10 @@ class ContentMigrationCases:
                     self.assertEqual(self.builder_digest(tgt), before)
 
     def builder_volume(self, tgt, name):
-        """A node volume whose item-files namespace holds the model `builder_source` names, recorded as copied."""
+        """A node volume whose item-files tree holds the model `builder_source` names, recorded as copied."""
         node = self.tmp / name
         self.addCleanup(shutil.rmtree, node, True)
-        stored = node / 'blobs' / 'item-files' / harness.blobs.shard(MODEL) / MODEL
+        stored = node / 'item-files' / harness.blobs.shard(MODEL) / MODEL
         stored.parent.mkdir(parents=True)
         stored.write_bytes(MODEL_BYTES)
         self.sql(tgt, "INSERT INTO dcl_migration.blob_inventory (source, object_key, hash, size, content_type) VALUES "

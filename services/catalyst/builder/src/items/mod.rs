@@ -1,6 +1,6 @@
 //! Items as builder-server answers them, and the draft store handle
 //! ([`ItemsComponent`]: the ONE pool plus the ONE blob store for uploaded
-//! item files): the body ([`body`]), the save's schema ([`schema`]), the
+//! item files, and the content tree its reads fall back to, [`files`]): the body ([`body`]), the save's schema ([`schema`]), the
 //! save, delete and uploads ([`save`], [`upload`], [`video`]), the listings
 //! ([`listing`]), third-party item URNs ([`urn`]), the content hash a
 //! published item's body carries ([`hash`]) and a minted item's public facts
@@ -13,6 +13,7 @@
 pub mod body;
 #[cfg(test)]
 mod catalyst_state_tests;
+pub mod files;
 pub mod hash;
 pub mod listing;
 pub mod minted;
@@ -42,6 +43,8 @@ use super::http::{ApiError, iso_timestamp};
 pub struct ItemsComponent {
     pub(crate) pool: PgPool,
     pub(crate) blobs: Arc<Storage>,
+    /// The node's content tree, which holds the files of items deployed on the catalyst.
+    pub(crate) content: Arc<Storage>,
     pub(crate) denylist: Arc<crate::content::Denylist>,
     /// What one wallet's drafts may hold.
     pub documents: crate::limits::Documents,
@@ -62,10 +65,12 @@ const DOCUMENTS_RELEASED: &str = "SELECT (SELECT count(*) FROM information_schem
        AND c.conrelid = 'builder.uploaded_contents'::regclass) = 2";
 
 impl ItemsComponent {
-    pub fn new(pool: PgPool, blobs: Arc<Storage>) -> Self {
+    /// `blobs` is the item-files tree, where uploads go; `content` is the content tree.
+    pub fn new(pool: PgPool, blobs: Arc<Storage>, content: Arc<Storage>) -> Self {
         Self {
             pool,
             blobs,
+            content,
             denylist: Arc::default(),
             documents: crate::limits::Documents::default(),
             network: crate::network::Network::default(),

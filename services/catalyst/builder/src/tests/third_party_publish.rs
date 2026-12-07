@@ -665,6 +665,23 @@ async fn every_refusal_answers_before_anything_is_written() {
     let (status, _) = call(&w.app, None, publish(id), Some(json!({ "itemIds": both }))).await;
     assert_eq!(status, 401);
     assert_eq!(written(&w.pool).await, before);
+    w.state
+        .items
+        .content
+        .store(&gone, bytes::Bytes::from_static(b"recorded, never stored"))
+        .await
+        .unwrap();
+    let (status, body) = call(
+        &w.app,
+        Some(MANAGER_KEY),
+        publish(id),
+        Some(json!({ "itemIds": [items[0], lost], "cheque": good(2) })),
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "a deployed file the content tree holds: {body}"
+    );
 }
 
 fn provider_of_other(w: &World, other: &str) -> String {

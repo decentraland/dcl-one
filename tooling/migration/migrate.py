@@ -1619,7 +1619,7 @@ SELECT encode(convert_to(o, 'UTF8'), 'hex'), encode(convert_to(k, 'UTF8'), 'hex'
     SELECT id || ' (video)', video FROM builder.items WHERE coalesce(video, '') <> ''
 ) x ORDER BY o, k""",
         'steps': {'item_content'},
-        'namespace': 'blobs/item-files',
+        'tree': 'item-files',
         's3_prefix': 'contents/',
         'verify_bytes': True,
         'corrupt_named_by': """
@@ -1647,32 +1647,8 @@ def hex_rows(out, width):
 
 
 def blob_store(source, root):
-    """The store a source's blobs go to: its namespace, resolved as the node resolves it, else `contents`."""
-    blobs = load_blobs_module()
-    namespace = BLOB_SETS.get(source, {}).get('namespace')
-    return blobs.Store(root, blobs.namespace_dir(root, namespace).relative_to(root) if namespace else 'contents')
-
-
-def move_namespace(args, blobs, namespace, target_url, log, back=False):
-    """Moves `namespace`'s earlier directory into it (or back), refusing unless every node replica is stopped:
-    the operator says so with --replicas-stopped and no other session is connected to the target database."""
-    source, target = blobs.move_ends(storage_root(args), namespace, back)
-    if source.exists():
-        if not args.replicas_stopped:
-            raise MigrationError(f'moving {source} to {target} needs every node replica stopped: a running node'
-                                 ' keeps reading and writing the path it opened; stop them and pass --replicas-stopped')
-        sessions = psql(target_url, "SELECT count(*), coalesce(string_agg(DISTINCT coalesce(nullif(application_name, ''),"
-                                    " '-'), ', '), '') FROM pg_stat_activity WHERE datname = current_database()"
-                                    " AND pid <> pg_backend_pid() AND backend_type = 'client backend';\n").strip()
-        count, _, names = sessions.partition('\t')
-        if int(count):
-            raise MigrationError(f'moving {source} to {target} needs every node replica stopped, but {count} other'
-                                 f' sessions are connected to the target database (application names: {names});'
-                                 ' stop them and run again')
-    try:
-        log(f'{args.source}: {blobs.move_namespace(storage_root(args), namespace, back)}')
-    except blobs.SourceError as e:
-        raise MigrationError(str(e)) from e
+    """The store a source's blobs go to: its tree of the volume, `contents` unless it names another."""
+    return load_blobs_module().Store(root, BLOB_SETS.get(source, {}).get('tree', 'contents'))
 
 
 def storage_root(args):
@@ -1957,12 +1933,6 @@ def cmd_blobs(args, sources):
     if args.verify:
         return verify_blobs(args.source, blob_store(args.source, storage_root(args)), target_url, log,
                             rehash=BLOB_SETS[args.source].get('verify_bytes', False))
-    namespace = BLOB_SETS[args.source].get('namespace')
-    if args.move_back:
-        if not namespace:
-            raise MigrationError(f'--move-back: {args.source} keeps its blobs in no namespace')
-        move_namespace(args, blobs, namespace, target_url, log, back=True)
-        return 0
     if bool(args.from_dir) == bool(args.from_s3):
         raise MigrationError('pass exactly one of --from-dir DIR or --from-s3 BUCKET')
     prefix = args.s3_prefix if args.s3_prefix is not None else BLOB_SETS[args.source].get('s3_prefix', '')
@@ -1970,8 +1940,6 @@ def cmd_blobs(args, sources):
         upstream = blobs.FolderSource(args.from_dir) if args.from_dir else blobs.S3Source(args.from_s3, prefix)
     except (OSError, RuntimeError) as e:
         raise MigrationError(str(e)) from e
-    if namespace:
-        move_namespace(args, blobs, namespace, target_url, log)
     store = blob_store(args.source, storage_root(args))
     source_url = database_url(sources[args.source].database_env)
     keys = [k for (k,) in hex_rows(psql(source_url, BLOB_SETS[args.source]['source'] + ';\n', read_only=True), 1)]
@@ -2414,12 +2382,6 @@ def parser():
     blobs.add_argument('--repair', action='store_true',
                        help='also hash the objects already copied, and copy again those whose bytes do not hash to'
                             ' their name')
-    blobs.add_argument('--replicas-stopped', action='store_true',
-                       help="confirm every node replica is stopped, which moving a namespace's earlier directory"
-                            ' (or --move-back) needs; refused anyway while other sessions use the target database')
-    blobs.add_argument('--move-back', action='store_true',
-                       help="move the source's namespace back to its earlier directory, for a release that reads"
-                            ' only the earlier name; copies nothing')
     blobs.add_argument('--verify', action='store_true',
                        help='list imported rows whose blobs are missing from the store (builder-server: or whose'
                             ' bytes do not hash to their name); copies nothing')

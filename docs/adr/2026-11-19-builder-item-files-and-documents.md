@@ -164,10 +164,13 @@ The builder answers items as `github.com/decentraland/builder-server` at
   check, and it opens the file to that wallet as the file routes below
   decide.
 - **Files are private until published.** The node keeps item files in the
-  item-files tree of the blob store, `<STORAGE_ROOT_FOLDER>/blobs/item-files`,
+  item-files tree of the blob store, `<STORAGE_ROOT_FOLDER>/item-files`,
   which no content or worlds route reads: `/contents/{hash}`,
   `/available-content` and a deployment's check for files already stored
-  never find an item file. The collector walks both trees. An upload checks
+  never find an item file. Every upload goes to the item-files tree; the
+  builder reads a file that tree lacks from the content tree, where a
+  deployed item's files arrive with its catalyst deployment. The collector
+  walks both trees. An upload checks
   for the stored file and records it under the store's shared lock, as a
   local deploy does, so the collector never removes a file an upload has
   just recorded. The node serves item files at `GET` and `HEAD

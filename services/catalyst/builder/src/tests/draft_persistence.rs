@@ -423,8 +423,9 @@ async fn a_name_another_save_is_claiming_is_refused_once_that_save_commits() {
         let pool = store.pool().clone();
         let name = name.to_uppercase();
         tokio::spawn(async move {
+            let blobs = super::support::temp_storage().await;
             let store =
-                crate::items::ItemsComponent::new(pool, super::support::temp_storage().await);
+                crate::items::ItemsComponent::new(pool, blobs.item_files().unwrap().clone(), blobs);
             save_collection(&store, OTHER, json!({ "id": second, "name": name })).await
         })
     };

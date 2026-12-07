@@ -596,7 +596,11 @@ async fn a_waiting_detach_rechecks_the_committed_publication_lock_and_an_upload_
             .execute(&mut *blocker)
             .await
             .unwrap();
-        let writer = ItemsComponent::new(writer_pool.clone(), store.blobs.clone());
+        let writer = ItemsComponent::new(
+            writer_pool.clone(),
+            store.blobs.clone(),
+            store.content.clone(),
+        );
         let attempt = tokio::spawn(async move {
             if detach {
                 item["collection_id"] = json!(null);

@@ -502,6 +502,7 @@ struct Files {
     pool: PgPool,
     app: Router,
     store: Arc<Storage>,
+    content: Arc<Storage>,
     denylist: Arc<crate::content::Denylist>,
 }
 
@@ -539,6 +540,7 @@ async fn files(committee: &FakeCommittee) -> Option<Files> {
         pool,
         app,
         store: store.item_files().unwrap().clone(),
+        content: store,
         denylist,
     })
 }
@@ -1084,6 +1086,35 @@ async fn a_withheld_file_is_refused_as_an_absent_one_before_any_read() {
             let refusal = send(&f.app, caller, "GET", &other, &[]).await;
             assert_eq!(withheld.shape(), refusal.shape(), "{path} as {caller:?}");
         }
+    }
+}
+
+#[tokio::test]
+async fn a_deployed_items_file_the_item_files_tree_lacks_is_read_from_the_content_tree() {
+    let committee = FakeCommittee::down();
+    let Some(f) = files(&committee).await else {
+        return;
+    };
+    let (kept, _) = file(&f.pool, &f.store, Minted).await;
+    let (deployed, bytes) = file(&f.pool, &f.content, Minted).await;
+    assert!(!f.store.exist(&deployed).await.unwrap());
+    for caller in CALLERS {
+        assert_eq!(
+            read(&f.app, caller, &deployed).await,
+            read(&f.app, caller, &kept).await,
+            "{caller:?}"
+        );
+    }
+    let path = format!("/v1/storage/contents/{deployed}");
+    assert_eq!(send(&f.app, Anonymous, "GET", &path, &[]).await.body, bytes);
+    let (draft, _) = file(&f.pool, &f.content, Draft).await;
+    let (private, _) = file(&f.pool, &f.store, Draft).await;
+    for caller in CALLERS {
+        assert_eq!(
+            read(&f.app, caller, &draft).await,
+            read(&f.app, caller, &private).await,
+            "{caller:?}"
+        );
     }
 }
 

@@ -40,7 +40,6 @@ pub fn store_file_copy_fallbacks() -> u64 {
 /// is not what the operator withholds. The projection is one per store ([`denylist`](Self::denylist)),
 /// which the content state, the builder and the camera reel share.
 pub struct Storage {
-    volume_root: PathBuf,
     root: PathBuf,
     known_shards: KnownShards,
     kind: &'static str,
@@ -80,21 +79,19 @@ impl CheckedContent<'_> {
 
 impl Storage {
     /// `root` is `STORAGE_ROOT_FOLDER`; blobs live under `<root>/contents/<shard>/<cid>`, the tree
-    /// the nginx `X-Accel-Redirect` alias serves from. Also opens the item-files tree in its
-    /// namespace ([`item_files`](Self::item_files)). Creates the trees; opening them sweeps nothing
+    /// the nginx `X-Accel-Redirect` alias serves from. Also opens the item-files tree beside it
+    /// ([`item_files`](Self::item_files)). Creates the trees; opening them sweeps nothing
     /// (see [`sweep_stale_staging`](Self::sweep_stale_staging)).
     pub async fn from_config(root: &Path) -> Result<Self, StorageError> {
         let denylist = Arc::new(Denylist::default());
         let item_files = Self::open_tree(
-            root,
-            crate::namespace::ITEM_FILES.resolve(root).await?,
+            root.join("item-files"),
             "item-files",
             denylist.clone(),
             None,
         )
         .await?;
         Self::open_tree(
-            root,
             root.join("contents"),
             "content",
             denylist,
@@ -104,7 +101,6 @@ impl Storage {
     }
 
     async fn open_tree(
-        volume_root: &Path,
         root: PathBuf,
         kind: &'static str,
         denylist: Arc<Denylist>,
@@ -114,7 +110,6 @@ impl Storage {
         debug!(kind, root = %root.display(), "storage initialized");
         Ok(Self {
             known_shards: KnownShards::new(root.clone()),
-            volume_root: volume_root.to_path_buf(),
             root,
             kind,
             denylist,
@@ -124,8 +119,7 @@ impl Storage {
         })
     }
 
-    /// The builder's item files, `<STORAGE_ROOT_FOLDER>/blobs/item-files/<shard>/<cid>` (or the earlier
-    /// `item-files` until a volume is moved, [`namespace::ITEM_FILES`](crate::namespace::ITEM_FILES)): a tree of its own
+    /// The builder's item files, `<STORAGE_ROOT_FOLDER>/item-files/<shard>/<cid>`: a tree of its own
     /// with this store's denylist, so no route or deploy check of the content tree reads, finds or
     /// reuses a draft file. `None` on the item-files tree itself. The collector walks both trees.
     pub fn item_files(&self) -> Option<&Arc<Storage>> {
@@ -205,9 +199,9 @@ impl Storage {
         Ok(())
     }
 
-    /// `<STORAGE_ROOT_FOLDER>/tmp`, wherever this tree sits under it: same filesystem, never walked as content.
+    /// A directory beside the blob tree (`<STORAGE_ROOT_FOLDER>/tmp`): same filesystem, never walked as content.
     pub fn scratch_dir(&self) -> PathBuf {
-        self.volume_root.join("tmp")
+        self.root.parent().unwrap_or(&self.root).join("tmp")
     }
 
     /// Stores the bytes of `src` under `hash` without reading them into memory; `src` is left in place.

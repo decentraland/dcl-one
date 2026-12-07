@@ -2362,7 +2362,7 @@ Tables and what they hold:
   `builder.uploaded_contents` by key.
 - `builder.uploaded_contents`: one row per hash and uploader, the record that
   this wallet sent the bytes and the node stored them in the blob store's
-  item-files tree (`<STORAGE_ROOT_FOLDER>/blobs/item-files`), which no content or worlds
+  item-files tree (`<STORAGE_ROOT_FOLDER>/item-files`), which no content or worlds
   route reads.
   An upload stores only a hash its item names, verified against the bytes.
   `size` is at most 250,000,000 bytes, the largest item video
@@ -2525,10 +2525,12 @@ reference data's size without secondary indexes and longer with them.
 ## Builder item files workload
 
 The builder serves item files from the blob store's item-files tree
-(`<STORAGE_ROOT_FOLDER>/blobs/item-files`, or the earlier `item-files` on a volume
-not moved yet: `storage::namespace::ITEM_FILES`) at `GET` and `HEAD
+(`<STORAGE_ROOT_FOLDER>/item-files`) at `GET` and `HEAD
 /v1/storage/contents/{hash}` and answers `GET .../exists`
-(`services/catalyst/builder/src/handlers/storage.rs`). One statement,
+(`services/catalyst/builder/src/handlers/storage.rs`). A file that tree lacks
+is read from the content tree, where a deployed item's files arrive with its
+catalyst deployment; the publication checks look in both
+(`services/catalyst/builder/src/items/files.rs`). One statement,
 `FILE_READ` in `services/catalyst/builder/src/access.rs`, decides each
 request before any byte is read.
 

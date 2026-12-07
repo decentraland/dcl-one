@@ -209,29 +209,11 @@ and video in its bucket under `contents/<hash>`. The copy reads each hash the so
 `items.contents` and `items.video` name from the bucket (`--from-s3 BUCKET`, keys under
 `contents/`) or from a local copy of that prefix (`--from-dir`, `aws s3 sync
 s3://<bucket>/contents DIR`), checks the bytes hash to the name, and stores them in the
-item-files namespace, `<STORAGE_ROOT_FOLDER>/blobs/item-files/<shard>/<hash>`, where the
-node keeps item files apart from the content tree. A node whose volume still keeps them
-under the earlier name `<STORAGE_ROOT_FOLDER>/item-files` has them moved into the namespace
-first, with every node replica stopped: a running node keeps reading and writing the
-path it opened at startup. The copy refuses to move without `--replicas-stopped`, and
-while other sessions are connected to the target database. The directory is renamed when
-the namespace isn't there yet and both share a filesystem. When the namespace isn't there
-and the two are on different filesystems, the whole tree is copied into a hidden
-`.<name>.moving` directory beside the namespace, each file compared with its source, and
-the staging directory renamed into place; only then is the source removed. A copy that
-fails leaves the source whole and the namespace absent, so the node keeps reading the
-earlier directory, and a re-run continues the staging. When the namespace already exists,
-each file moves to the same `<shard>/<hash>` in it, copied under a staging name and
-compared before its source is removed when the two are on different filesystems. A file
-the namespace already holds with the
-same bytes is removed from the earlier directory. Where the two hold other bytes under
-one name, the copy that hashes to its name is kept; where neither does, both stay and are
-reported, as are files that are not named by a content id (a staging file a crash left).
-Start the node again afterwards. With no earlier directory the copy skips that move.
-`blobs builder-server --move-back --replicas-stopped` moves the namespace back to
-`item-files` the same way; a release that reads only the earlier name is not deployed
-over a moved volume until then. `blobs builder-server --verify` lists the imported items
-whose files the namespace lacks or holds with bytes that don't hash to their name, hashing
+item-files tree, `<STORAGE_ROOT_FOLDER>/item-files/<shard>/<hash>`, where the node keeps
+item files apart from the content tree. Every item's files are copied, published ones
+too: the builder reads a file from that tree first, and from the content tree only when
+the tree lacks it. `blobs builder-server --verify` lists the imported items
+whose files the tree lacks or holds with bytes that don't hash to their name, hashing
 each file once; `run builder-server` ends with the same check for presence only.
 `blobs builder-server --repair` also hashes the files already copied and copies again
 those whose bytes don't match.
@@ -354,7 +336,7 @@ whenever a run leaves rows out with no duplicate upstream. Start over only
 while creator writes have stayed closed since the first run, and don't run
 the node's storage GC until the run that follows has finished: the copied
 blobs are unreferenced in between. The run's final check lists any file a GC
-removed from the item-files namespace; after a GC in that gap, delete the `builder-server`
+removed from the item-files tree; after a GC in that gap, delete the `builder-server`
 rows of `dcl_migration.blob_inventory` and copy the blobs again.
 
 ```sh

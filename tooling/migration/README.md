@@ -45,15 +45,9 @@ in-app purchases cannot be clawed back by a later Apple refund
   (world images are rewritten to the copied thumbnails' CIDs).
 - **Builder item files.** `migrate.py blobs builder-server --from-s3 BUCKET --to
   "$STORAGE_ROOT_FOLDER"` copies the files and videos upstream items name from the
-  bucket's `contents/` into the node's item-files namespace,
-  `<STORAGE_ROOT_FOLDER>/blobs/item-files`. On a node that still keeps them in the earlier
-  `<STORAGE_ROOT_FOLDER>/item-files`, it first moves them into the namespace (the whole
-  directory, or file by file when the namespace already holds files) and skips the move
-  when there is none. The move needs every node replica stopped: pass
-  `--replicas-stopped`, and it still refuses while other sessions are connected to the
-  target database. Start the node again afterwards. `--move-back` moves the namespace
-  back to `item-files`, the same way, before a release that reads only the earlier name
-  is deployed over the volume (`sources/builder-server/MAPPING.md`, "Blobs").
+  bucket's `contents/` into the node's item-files tree,
+  `<STORAGE_ROOT_FOLDER>/item-files`, the tree the node reads them from
+  (`sources/builder-server/MAPPING.md`, "Blobs").
 - **Badge art.** The node embeds the art of its seed badges only. After
   `run badges`, `migrate.py blobs badges --to "$BADGES_ASSETS_DIR"` copies
   every texture the imported catalog's `assets` name from upstream's CDN (or
@@ -167,7 +161,7 @@ python3 tooling/migration/migrate.py run places --since 2026-10-01T00:00:00Z
 python3 tooling/migration/migrate.py run places --since last
 python3 tooling/migration/migrate.py blobs worlds-content-server --from-dir DIR --to "$STORAGE_ROOT_FOLDER"
 python3 tooling/migration/migrate.py blobs worlds-content-server --verify --to "$STORAGE_ROOT_FOLDER"
-python3 tooling/migration/migrate.py blobs builder-server --from-s3 BUCKET --to "$STORAGE_ROOT_FOLDER" --replicas-stopped
+python3 tooling/migration/migrate.py blobs builder-server --from-s3 BUCKET --to "$STORAGE_ROOT_FOLDER"
 python3 tooling/migration/migrate.py blobs builder-server --verify --to "$STORAGE_ROOT_FOLDER"
 python3 tooling/migration/migrate.py blobs builder-server --from-s3 BUCKET --to "$STORAGE_ROOT_FOLDER" --repair
 python3 tooling/migration/migrate.py blobs badges --to "$BADGES_ASSETS_DIR"   # after `run badges`
