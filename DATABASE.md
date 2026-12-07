@@ -1614,6 +1614,18 @@ The object pass creates only objects the database lacks, so it then skips the
 index. A failed concurrent build leaves an invalid index of that name: drop it
 before retrying.
 
+The snapshot generator's outdated probe adds no index. It reads:
+- `content.local_entities` through `local_entities_tombstoned_idx`, with each
+  tombstone's own deployment as a correlated lookup on `deployments_entity_id_key`;
+- and, only when a scene was tombstoned since the window's generation,
+  `content.deployments` through `deployments_entity_pointers_index`, with the
+  tombstones' pointers bound as a `text[]` value.
+
+It does not depend on statistics for `content.local_entities`, which autovacuum
+never analyzes at its size. Each scan of the pointer index also reads that
+index's pending list, which is bounded by `gin_pending_list_limit` (4 MB by
+default). Measurements are in METRICS.md, "Snapshot outdated probe".
+
 **Migration 0024 does not support a rolling deployment from a pre-0024 binary,
 even when both binaries require schema version 3.** A pre-0024 binary treats any
 non-null `reward_tier` as permission to POST and ignores the new claim and lock.
