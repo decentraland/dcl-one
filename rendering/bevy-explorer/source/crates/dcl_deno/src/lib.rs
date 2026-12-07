@@ -41,25 +41,8 @@ pub fn terminate_scene(scene_id: SceneId) {
     }
 }
 
-/// Space-separated V8 flags applied before the platform starts; the headless server sets it for
-/// its JS sidecar, which inherits its environment.
-pub const SCENE_V8_FLAGS_ENV: &str = "DCL_SCENE_V8_FLAGS";
-
 /// must be called from main thread on linux before any isolates are created
 pub fn init_runtime() {
-    if let Ok(flags) = std::env::var(SCENE_V8_FLAGS_ENV) {
-        // the first entry stands for the program name
-        let args = std::iter::once(String::new())
-            .chain(flags.split_whitespace().map(str::to_owned))
-            .collect();
-        let unknown = deno_core::v8_set_flags(args);
-        if unknown.len() > 1 {
-            bevy::log::warn!(
-                "unrecognised V8 flags in {SCENE_V8_FLAGS_ENV}: {:?}",
-                &unknown[1..]
-            );
-        }
-    }
     deno_core::JsRuntime::init_platform(None);
 }
 
