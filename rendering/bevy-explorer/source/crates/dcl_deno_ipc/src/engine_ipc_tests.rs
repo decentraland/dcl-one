@@ -187,6 +187,81 @@ impl Host {
 }
 
 #[tokio::test]
+async fn startup_reports_a_host_that_exits_before_connecting() {
+    let endpoint = ipc_socket_name();
+    let name = endpoint.to_fs_name::<GenericFilePath>().unwrap();
+    let listener = ListenerOptions::new().name(name).create_tokio().unwrap();
+    let mut child = Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "engine_ipc_tests::startup_stderr_fixture",
+            "--nocapture",
+        ])
+        .env("DCL_TEST_EMIT_STARTUP_STDERR", "1")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+
+    let result = tokio::time::timeout(TIMEOUT, connect_to_host(&listener, &mut child))
+        .await
+        .expect("startup did not detect the child exit");
+    let Err(error) = result else {
+        panic!("host fixture connected instead of exiting");
+    };
+    let message = error.to_string();
+    assert!(message.contains("exited before connecting"), "{message}");
+    assert!(
+        message.contains("scene host stderr: startup\u{fffd}failure"),
+        "{message}"
+    );
+    assert!(child.id().is_none());
+}
+
+#[test]
+fn startup_stderr_fixture() {
+    use std::io::Write as _;
+
+    if std::env::var_os("DCL_TEST_EMIT_STARTUP_STDERR").is_some() {
+        std::io::stderr().write_all(b"startup\x1bfailure").unwrap();
+        std::process::exit(1);
+    }
+}
+
+#[tokio::test]
+async fn scene_registration_fails_when_the_host_disconnects() {
+    let mut host = Host::connect();
+    host.writer.shutdown().await.unwrap();
+    assert!(host.connection_ends().await);
+    let sender = host.new_scene.take().unwrap();
+    assert!(sender.is_closed());
+
+    let scene = SceneId(Entity::from_raw(1));
+    let register = || {
+        spawn_scene(
+            Default::default(),
+            CrdtContext::new(scene, String::new(), String::new(), false, false, false),
+            0,
+            SceneJsFile(Default::default()),
+            Default::default(),
+            SceneResponseSender::new(scene, host.responses_sx.clone()),
+            host.global.subscribe(),
+            String::new(),
+            false,
+            None,
+            Vec3::ZERO,
+            Default::default(),
+        )
+    };
+    let previous = NEW_SCENE_SENDER.write_ignore_poison().replace(sender);
+    let result = register();
+    *NEW_SCENE_SENDER.write_ignore_poison() = previous;
+    assert!(matches!(result, Err(e) if e.to_string().contains("ipc channel closed")));
+}
+
+#[tokio::test]
 async fn oversized_frame_ends_the_host_connection() {
     let mut host = Host::connect();
     let (scene, _) = host.start_scene(false).await;
