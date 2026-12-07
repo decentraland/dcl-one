@@ -1,4 +1,5 @@
 import { privateKey, privateDomain } from '@/data/lib/creators/queryKeys'
+import { MANA_BALANCE_QUERY_KEY } from '@shop/credits/mana-balance-query'
 import { useEffect, useMemo } from 'react'
 import { useMutation, useQuery, useQueryClient, type Query, type QueryClient } from '@tanstack/react-query'
 import { ContractName, getContract } from '@/data/lib/creators/chain/contracts'
@@ -146,6 +147,8 @@ export function usePublishCollection(session: Session | null) {
       void queryClient.invalidateQueries(privateDomain('collections'))
       void queryClient.invalidateQueries({ queryKey: privateKey(address, 'credits-balance') })
       void queryClient.invalidateQueries({ queryKey: privateKey(address, 'mana-balance') })
+      // The site header's MANA balances, which a publish paid in MANA changes too.
+      void queryClient.invalidateQueries({ queryKey: [MANA_BALANCE_QUERY_KEY] })
       // Detached on purpose: the modal closes right away and the server catches up on its own.
       usePublishSyncStore.getState().start(collection.id)
       const { contractAddress } = collection
