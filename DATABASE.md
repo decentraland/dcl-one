@@ -330,14 +330,20 @@ Shop mirrors and the fence:
   leaves a fresh table alone. A build that left a network out, whether found
   at a restart or just made, is looked at again after at most 10 min, with no
   jitter. A pass reads the two nft `shop.chain_cursor` rows once, by the
-  publish marker alone (a fresh `folded_block`, as the owned-items reads of
-  the nft index do), and hands the same answer to the rebuild: the schedule
-  and the rebuild cannot disagree on which networks are published. Each pass
-  is one keyed read of `shop.item_neighbors_meta` and the two cursor rows,
-  plus a second meta read after a rebuild. A pass that fails (a database
-  error, or the fence refusing the swap after a lease handoff) waits the
-  interval, doubled for each failure in a row and capped at 6 h: 6 h at the
-  default.
+  publish marker alone: a fresh `folded_block` on the chain the catalogue
+  serves on that network, mainnet or testnet, as the owned-items reads
+  check it. It hands the same answer to the rebuild, so the schedule and the
+  rebuild cannot disagree on which networks are published. Unlike those
+  reads, the rebuild reads the holdings in a later transaction: while a walk
+  is ahead of its fold, a build can take the rows of the next fold,
+  committed but not yet published, while `source_folded_block_*` names the
+  published block (harmless for statistical neighbours; the blocks are only
+  checked for NULL). Each pass is one keyed read of
+  `shop.item_neighbors_meta` and the two cursor rows, plus a second meta read
+  after a rebuild. A pass that fails (a database error, the cursors' read
+  included, or the fence refusing the swap after a lease handoff) builds
+  nothing and waits the interval, doubled for each failure in a row and
+  capped at 6 h: 6 h at the default.
 - Workload: one keyed `FOR SHARE` read per mirrored page, per state save and
   per swap.
 
@@ -3216,9 +3222,10 @@ contract ("Builder chain state workload"). The feature switch reads, never
 writes, `explore_api.feature_flags` (`app`, `document`) and
 `explore_api.feature_flags_local` (`app`, `name`, `value`) for app
 `builder` on the caller's connection, each by its primary key (or its
-prefix), once per publication, submission and validator call, and decides
-with `shared::feature_flags` (on only for the boolean `true`); Explore's
-flags mirror writes the `builder` document.
+prefix), once per publication, submission and validator call, through
+`shared::feature_flags::stored`, which holds both statements, and decides
+on its snapshot (on only for the boolean `true`); Explore's flags mirror
+writes the `builder` document.
 
 Invariants:
 
@@ -5688,8 +5695,10 @@ databases, without resetting wallet, photo or notification data.
 Credits keeps its own in-memory feature-flag snapshots, fetched with the
 configured Credits audience outside SQL transactions. Social's persisted
 `dapps` answer and Explorer's site answer cannot authorize these rewards.
-Local flag overrides remain in `explore_api.feature_flags_local`; missing
-remote policy is retryable rather than a completed photo decision.
+Local flag overrides remain in `explore_api.feature_flags_local`, read for
+both apps in one statement by `shared::feature_flags::local_overrides_of` on
+the gate's connection; missing remote policy is retryable rather than a
+completed photo decision.
 
 `credits.captcha_attempts` holds a wallet's failure count and most recent
 failure time. Three failures block claims for 24 hours from the last failure;
@@ -8511,8 +8520,9 @@ builder (`market::items::build_items_query`).
   them for 10 rows.
 
   The page and the total run with nested loops off (`SET LOCAL
-  enable_nestloop = off`), set back to the default after each
-  (`items::fetch_items`). A page that walks an index to its LIMIT expects
+  enable_nestloop = off`). After each, the transaction's own value is put
+  back, whatever the caller set (`items::fetch_items`). A page that walks
+  an index to its LIMIT expects
   to stop early. Custom plan or generic, the planner then puts the winners
   on a Nested Loop's inner side and scans all of them again for each item
   it walks. Under a price range few items meet, that is every item times
@@ -12147,6 +12157,8 @@ Where the Account listing guards are installed, the reset also needs Account cap
 ### LAND fold statistics and plans
 
 The fold analyzes `land_authz.authz_event` only when it rebuilds, with `folded_block` NULL: the first fold, a replay, a reorg rewind or a rights reset. A rebuild follows a bulk insert, and without statistics its legs nest loops over a mis-sized key set.
+
+Until a rebuild is published, `folded_block` stays NULL, so each pass rebuilds and analyzes the whole log again. A pass does not publish while `LAND_AUTHZ_STOP_BLOCK` holds the index short of the confirmed head, when the head moves more than `HEAD_LAG_BLOCKS` during the pass, or before a full replay is recorded. A network held or lagging before its rebuild is published therefore shows the ANALYZE once per pass in `pg_stat_statements`: the old per-pass cost, limited to those states. Once published, a held or lagging pass keeps the previous `folded_block` and folds without it, so a published network shows none.
 
 An incremental fold reads its keys by index at any statistics age, so it leaves the statistics to autovacuum. Incremental folds no longer refresh them, and autoanalyze seldom reaches its threshold on this slowly growing log, so if a sample turns out bad for a reader, the remedy is a manual `ANALYZE land_authz.authz_event`.
 
