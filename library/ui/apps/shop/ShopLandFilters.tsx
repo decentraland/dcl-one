@@ -1,7 +1,7 @@
 // Figma `shop-filters` on the LAND browse (Land list · aviso MANA): filter-land-type, filter-status, filter-price,
 // filter-estate-size and filter-location, each a filter-section, stacked as on the Collectibles page.
 
-import { useEffect, useId, useRef, useState, type ChangeEvent, type KeyboardEvent, type ReactNode } from 'react'
+import { useEffect, useId, useRef, useState, type ChangeEvent, type KeyboardEvent } from 'react'
 
 import {
   LAND_PRICE_SLIDER_MAX,
@@ -13,10 +13,10 @@ import {
 import { CheckboxLabel } from '../../components/CheckboxLabel/CheckboxLabel'
 import { InputWebCreatorTools } from '../../components/InputWebCreatorTools/InputWebCreatorTools'
 import { RadioLabel } from '../../components/RadioLabel/RadioLabel'
-import { RangeSlider } from '../../components/RangeSlider/RangeSlider'
 import { Switch } from '../../components/Switch/Switch'
 import { GeneralMana, GeneralMapPin } from '../../foundations/icons/general'
 import { ShopFilterSection } from './ShopCategoryFilter'
+import { ShopPriceRange, type ShopPriceRangeProps } from './ShopPriceRange'
 import styles from './ShopCatalogueFilters.module.css'
 import landStyles from './ShopLandFilters.module.css'
 
@@ -128,6 +128,18 @@ export function ShopLandFilters({ filters, onChange, rentalPeriods }: ShopLandFi
     onBlur: () => commitField(name),
     onKeyDown: (e: KeyboardEvent<HTMLInputElement>) => e.key === 'Enter' && commitField(name)
   })
+  // The price range's typed bounds, applied on blur or Enter as the other fields are.
+  const priceField = (name: 'minPrice' | 'maxPrice', label: string, ariaLabel: string, placeholder: string) => ({
+    label,
+    'aria-label': ariaLabel,
+    placeholder,
+    value: draft[name],
+    onChange: (value: string) => setDraft((d) => ({ ...d, [name]: value })),
+    onBlur: () => commitField(name),
+    onKeyDown: (e: KeyboardEvent<HTMLInputElement>) => {
+      if (e.key === 'Enter') commitField(name)
+    }
+  })
 
   const pickType = (type: Exclude<ShopLandCategory, 'land'>, on: boolean) => onChange({ category: on ? type : 'land' })
   const rent = filters.status === 'rent'
@@ -155,13 +167,8 @@ export function ShopLandFilters({ filters, onChange, rentalPeriods }: ShopLandFi
             <PriceRange
               min={filters.minPrice}
               max={filters.maxPrice}
-              inputs={
-                <div className={styles.filter_prices}>
-                  <InputWebCreatorTools className={styles.filter_price_field} label="Min" type="text" inputMode="decimal" aria-label="Min price in MANA" placeholder="0" {...field('minPrice')} />
-                  <span className={styles.filter_to}>to</span>
-                  <InputWebCreatorTools className={styles.filter_price_field} label="Max" type="text" inputMode="decimal" aria-label="Max price in MANA" placeholder={LAND_PRICE_SLIDER_MAX.toLocaleString('en-US')} {...field('maxPrice')} />
-                </div>
-              }
+              minField={priceField('minPrice', 'Min', 'Min price in MANA', '0')}
+              maxField={priceField('maxPrice', 'Max', 'Max price in MANA', LAND_PRICE_SLIDER_MAX.toLocaleString('en-US'))}
               onCommit={(patch) => onChange(patch, { slider: true })}
             />
           </ShopFilterSection>
@@ -194,8 +201,8 @@ export function ShopLandFilters({ filters, onChange, rentalPeriods }: ShopLandFi
         <>
           <ShopFilterSection title="Estate size" open={open.size} onToggle={toggle('size')} testId="land-filter-size">
             <div className={landStyles.sizes}>
-              <InputWebCreatorTools className={styles.filter_price_field} label="Min (parcels)" type="text" inputMode="decimal" aria-label="Min estate size in parcels" placeholder="0" {...field('minEstateSize')} />
-              <InputWebCreatorTools className={styles.filter_price_field} label="Max (parcels)" type="text" inputMode="decimal" aria-label="Max estate size in parcels" placeholder="1000" {...field('maxEstateSize')} />
+              <InputWebCreatorTools className={landStyles.size} label="Min (parcels)" type="text" inputMode="decimal" aria-label="Min estate size in parcels" placeholder="0" {...field('minEstateSize')} />
+              <InputWebCreatorTools className={landStyles.size} label="Max (parcels)" type="text" inputMode="decimal" aria-label="Max estate size in parcels" placeholder="1000" {...field('maxEstateSize')} />
             </div>
           </ShopFilterSection>
           <hr className={styles.filter_divider} />
@@ -247,12 +254,14 @@ function StatusRadios({ value, onChange }: { value: ShopLandStatus; onChange: (s
 function PriceRange({
   min,
   max,
-  inputs,
+  minField,
+  maxField,
   onCommit
 }: {
   min: string
   max: string
-  inputs: ReactNode
+  minField: ShopPriceRangeProps['min']
+  maxField: ShopPriceRangeProps['max']
   onCommit: (patch: { minPrice?: string; maxPrice?: string }) => void
 }) {
   const committedLow = landPriceToSliderPos(amount(min) ?? 0)
@@ -286,32 +295,34 @@ function PriceRange({
     onCommit(patch)
   }
   return (
-    <>
-      {inputs}
-      <div className={styles.filter_slider}>
-        <RangeSlider
-          low={lowPos}
-          high={highPos}
-          max={LAND_PRICE_SLIDER_STEPS}
-          lowLabel="Minimum price"
-          highLabel="Maximum price"
-          lowValueText={`${low.toLocaleString('en-US')} MANA`}
-          highValueText={`${high.toLocaleString('en-US')} MANA`}
-          onChange={(handle, position) => setDrag((d) => (handle === 'low' ? { ...d, low: position } : { ...d, high: position }))}
-          onCommit={commit}
-        />
-        <div className={styles.filter_range}>
-          <span>
-            <GeneralMana size={16} aria-hidden="true" />
-            {low.toLocaleString('en-US')}
-          </span>
-          <span>
-            <GeneralMana size={16} aria-hidden="true" />
-            {high.toLocaleString('en-US')}
-          </span>
-        </div>
-      </div>
-    </>
+    <ShopPriceRange
+      min={minField}
+      max={maxField}
+      to="to"
+      inputType="text"
+      inputMode="decimal"
+      slider={{
+        low: lowPos,
+        high: highPos,
+        max: LAND_PRICE_SLIDER_STEPS,
+        lowLabel: 'Minimum price',
+        highLabel: 'Maximum price',
+        lowValueText: `${low.toLocaleString('en-US')} MANA`,
+        highValueText: `${high.toLocaleString('en-US')} MANA`,
+        onChange: (handle, position) => setDrag((d) => (handle === 'low' ? { ...d, low: position } : { ...d, high: position })),
+        onCommit: commit
+      }}
+      ends={[
+        <>
+          <GeneralMana size={16} aria-hidden="true" />
+          {low.toLocaleString('en-US')}
+        </>,
+        <>
+          <GeneralMana size={16} aria-hidden="true" />
+          {high.toLocaleString('en-US')}
+        </>
+      ]}
+    />
   )
 }
 
@@ -336,19 +347,19 @@ function PlazaDistance({
       <span id={labelId} className={landStyles.distanceLabel}>
         Distance from a plaza (in parcels)
       </span>
-      <div className={styles.filter_slider}>
-        <RangeSlider
-          low={low}
-          high={high}
-          min={PLAZA_DISTANCE_MIN}
-          max={PLAZA_DISTANCE_MAX}
-          lowLabel="Minimum distance from a plaza"
-          highLabel="Maximum distance from a plaza"
-          lowValueText={`${low} parcels`}
-          highValueText={`${high} parcels`}
-          onChange={(handle, value) => setDrag((d) => (handle === 'low' ? { ...d, min: value } : { ...d, max: value }))}
+      <ShopPriceRange
+        slider={{
+          low,
+          high,
+          min: PLAZA_DISTANCE_MIN,
+          max: PLAZA_DISTANCE_MAX,
+          lowLabel: 'Minimum distance from a plaza',
+          highLabel: 'Maximum distance from a plaza',
+          lowValueText: `${low} parcels`,
+          highValueText: `${high} parcels`,
+          onChange: (handle, value) => setDrag((d) => (handle === 'low' ? { ...d, min: value } : { ...d, max: value })),
           // Only the bound that moved: a link with just a maximum gains no minimum.
-          onCommit={() => {
+          onCommit: () => {
             if (drag.min === undefined && drag.max === undefined) return
             const patch = {
               ...(drag.min !== undefined ? { minDistanceToPlaza: String(drag.min) } : {}),
@@ -356,19 +367,19 @@ function PlazaDistance({
             }
             setDrag({})
             onCommit(patch)
-          }}
-        />
-        <div className={styles.filter_range}>
-          <span>
+          }
+        }}
+        ends={[
+          <>
             <GeneralMapPin size={16} aria-hidden="true" />
             {low}
-          </span>
-          <span>
+          </>,
+          <>
             <GeneralMapPin size={16} aria-hidden="true" />
             {high}
-          </span>
-        </div>
-      </div>
+          </>
+        ]}
+      />
     </div>
   )
 }

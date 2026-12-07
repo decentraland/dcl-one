@@ -5677,6 +5677,14 @@
           "kind": "regular"
         },
         {
+          "name": "bindingLabels.bench.ts",
+          "kind": "regular"
+        },
+        {
+          "name": "bindingLabels.test.ts",
+          "kind": "regular"
+        },
+        {
           "name": "browser",
           "kind": "directory"
         },
@@ -6697,6 +6705,10 @@
         },
         {
           "name": "ShopLandFilters.module.css",
+          "kind": "regular"
+        },
+        {
+          "name": "ShopLandFilters.test.tsx",
           "kind": "regular"
         },
         {
@@ -11002,7 +11014,15 @@
       "path": "library/ui/components/ParcelAtlas",
       "entries": [
         {
+          "name": "InteractiveParcelMap.bench.ts",
+          "kind": "regular"
+        },
+        {
           "name": "InteractiveParcelMap.module.css",
+          "kind": "regular"
+        },
+        {
+          "name": "InteractiveParcelMap.test.tsx",
           "kind": "regular"
         },
         {
@@ -13687,7 +13707,7 @@
     },
     {
       "path": "library/shop/land/tiles.ts",
-      "sha256": "053acf28305bcb8202909291360f33591c5a99d89847ccd4ea03b04b5feea177"
+      "sha256": "30ef2e46b12c815535ec58c96a0c10e47234ff94d88c65b7944ce9a228e2e1c7"
     },
     {
       "path": "library/shop/model/address.ts",
@@ -16587,7 +16607,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/settings/KeyBindingsTab.tsx",
-      "sha256": "e9b9135c6407b3821d4a85de3d319230375aad6a9093c43dbdc9018d2d606a94"
+      "sha256": "e22da9f8dcae24a55598b829df1de449ddd460d43cd2a2baabde7f065d875cb2"
     },
     {
       "path": "library/ui/apps/hud/features/settings/LobbyStageTab.module.css",
@@ -16827,7 +16847,7 @@
     },
     {
       "path": "library/ui/apps/hud/lib/bindingLabels.ts",
-      "sha256": "d122b8b2238cd04f391667a79b31eb2f574ff8be6c409cd0d2a94db1cafc2909"
+      "sha256": "522d01fa1fc271c4d58033b21af777236003b113471eae1f675fa11914507808"
     },
     {
       "path": "library/ui/apps/hud/lib/engineWindow.ts",
@@ -16884,6 +16904,14 @@
     {
       "path": "library/ui/apps/hud/test/backpackModal.test.tsx",
       "sha256": "f21d9198421ac81f57ee14398efe4c349f97f34b9ab0759e699960dca4407c86"
+    },
+    {
+      "path": "library/ui/apps/hud/test/bindingLabels.bench.ts",
+      "sha256": "10758f470059794662e70248d730303e518ccae05c390041493bb72a9fc66d9b"
+    },
+    {
+      "path": "library/ui/apps/hud/test/bindingLabels.test.ts",
+      "sha256": "4871b31beb7010063d19b6269c87d075dc7db0d985376b3e205473c2a647c859"
     },
     {
       "path": "library/ui/apps/hud/test/browser/event-detail.tsx",
@@ -17847,11 +17875,11 @@
     },
     {
       "path": "library/ui/apps/shop/ShopLandFilters.module.css",
-      "sha256": "2a32285b59ddaf19e539247ea977a94a91a84f3425bfef2c7d678dce61b58499"
+      "sha256": "1d91266a788464730041c45fe8513cef23ed06de91fef1d93d00b713ce1f146a"
     },
     {
       "path": "library/ui/apps/shop/ShopLandFilters.tsx",
-      "sha256": "1abc6b16f37cfccb27b8932a1291b20c381785cf5a24403bfa7cbea867c9ee09"
+      "sha256": "a7de133fcb6b49189bc5318d800287fd873f53fcb157ec62627ae272a0d2a8aa"
     },
     {
       "path": "library/ui/apps/shop/ShopLoadMore.module.css",
@@ -17955,11 +17983,11 @@
     },
     {
       "path": "library/ui/apps/shop/ShopPriceRange.module.css",
-      "sha256": "2e5bc40d660229cb84505133ccf65cd68d4d15ec80716905fa802286c98014ac"
+      "sha256": "2cc97c882c755e5cef0c8b55aeea67e6ecdef214e16595b8c0a7d91ef60ac92e"
     },
     {
       "path": "library/ui/apps/shop/ShopPriceRange.tsx",
-      "sha256": "2ddcf625800d65b8b77115956967aa26b1f00f66624983983ac1ce2828f7637a"
+      "sha256": "3b259c40b9c912bcaec3ce4bd0e9e098604c8ebe08c6de3d72cbb44b2a255225"
     },
     {
       "path": "library/ui/apps/shop/ShopPropertyCards.module.css",
@@ -20331,7 +20359,7 @@
     },
     {
       "path": "library/ui/components/ParcelAtlas/InteractiveParcelMap.tsx",
-      "sha256": "a283f271898affed3a3fdbf0608dd1a442899e9c463bb60ceccfb26712e5f8b3"
+      "sha256": "ed7a2e1a90525faeaf37747350786416c10a15b645564aa47cc72c208f176c40"
     },
     {
       "path": "library/ui/components/ParcelAtlas/ParcelAtlas.module.css",
@@ -50693,6 +50721,66 @@
       "kind": "test:runtime"
     },
     {
+      "from": "library/ui/apps/hud/test/bindingLabels.bench.ts",
+      "to": "library/ui/apps/hud/features/settings/KeyBindingsTab.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/bindingLabels.bench.ts",
+      "to": "library/ui/apps/hud/features/settings/KeyBindingsTab.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/bindingLabels.bench.ts",
+      "to": "library/ui/apps/hud/features/settings/KeyBindingsTab.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/bindingLabels.bench.ts",
+      "to": "library/ui/apps/hud/lib/bindingLabels.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/bindingLabels.bench.ts",
+      "to": "library/ui/apps/hud/lib/bindingLabels.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/bindingLabels.bench.ts",
+      "to": "library/ui/apps/hud/lib/bindingLabels.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/bindingLabels.test.ts",
+      "to": "library/ui/apps/hud/features/settings/KeyBindingsTab.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/bindingLabels.test.ts",
+      "to": "library/ui/apps/hud/features/settings/KeyBindingsTab.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/bindingLabels.test.ts",
+      "to": "library/ui/apps/hud/features/settings/KeyBindingsTab.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/bindingLabels.test.ts",
+      "to": "library/ui/apps/hud/lib/bindingLabels.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/bindingLabels.test.ts",
+      "to": "library/ui/apps/hud/lib/bindingLabels.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/bindingLabels.test.ts",
+      "to": "library/ui/apps/hud/lib/bindingLabels.ts",
+      "kind": "test:runtime"
+    },
+    {
       "from": "library/ui/apps/hud/test/browser/event-detail.tsx",
       "to": "library/ui/apps/hud/design/index.ts",
       "kind": "native:runtime"
@@ -62409,6 +62497,21 @@
     },
     {
       "from": "library/ui/apps/shop/ShopLandFilters.tsx",
+      "to": "library/ui/apps/shop/ShopPriceRange.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopLandFilters.tsx",
+      "to": "library/ui/apps/shop/ShopPriceRange.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopLandFilters.tsx",
+      "to": "library/ui/apps/shop/ShopPriceRange.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopLandFilters.tsx",
       "to": "library/ui/components/CheckboxLabel/CheckboxLabel.tsx",
       "kind": "native:runtime"
     },
@@ -62450,21 +62553,6 @@
     {
       "from": "library/ui/apps/shop/ShopLandFilters.tsx",
       "to": "library/ui/components/RadioLabel/RadioLabel.tsx",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/apps/shop/ShopLandFilters.tsx",
-      "to": "library/ui/components/RangeSlider/RangeSlider.tsx",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/apps/shop/ShopLandFilters.tsx",
-      "to": "library/ui/components/RangeSlider/RangeSlider.tsx",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/apps/shop/ShopLandFilters.tsx",
-      "to": "library/ui/components/RangeSlider/RangeSlider.tsx",
       "kind": "test:runtime"
     },
     {
@@ -83315,6 +83403,16 @@
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/ui/apps/hud/test/backpackModal.test.tsx",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/ui/apps/hud/test/bindingLabels.bench.ts",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/ui/apps/hud/test/bindingLabels.test.ts",
       "kind": "type"
     },
     {
