@@ -68,11 +68,18 @@ pub(crate) fn with_sources(error: &dyn std::error::Error) -> String {
 /// Whether a failed send broke an established request rather than failing to connect: a
 /// connection reset or a protocol error before the response, which a new connection may not
 /// meet. A host that cannot be reached, a request that could not be built, and a closed gate
-/// are answered at once.
+/// are answered at once. A browser's fetch does not say whether it reached the host, so on the
+/// web a failed send is never one.
 fn send_broke(error: &anyhow::Error) -> bool {
-    error
+    #[cfg(not(target_arch = "wasm32"))]
+    return error
         .downcast_ref::<reqwest::Error>()
-        .is_some_and(|error| error.is_request() && !error.is_connect() && !error.is_timeout())
+        .is_some_and(|error| error.is_request() && !error.is_connect() && !error.is_timeout());
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = error;
+        false
+    }
 }
 
 impl IpfsIo {
