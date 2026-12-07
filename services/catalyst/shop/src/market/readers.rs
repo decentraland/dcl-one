@@ -21,9 +21,10 @@ use crate::shared::cache::TtlMap;
 use super::graph::{self, Network};
 use super::{MarketplaceState, Source, unavailable};
 
-/// Index snapshot SQL errors use the statement-bound 503 or a sanitized 500.
+/// Index snapshot SQL errors use the statement-bound 503 (counted as the
+/// read request's cut) or a sanitized 500.
 pub(super) fn index_read_error(e: sqlx::Error) -> Response {
-    if super::nft_reads::cancelled(&e) {
+    if crate::db::read_scope::observe(&e) {
         super::nft_reads::timed_out()
     } else {
         super::wire::ApiError::from(e).into_response()

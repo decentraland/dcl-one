@@ -94,6 +94,7 @@ pub(crate) async fn cached_base_wearables(state: &MarketplaceState) -> Arc<Vec<B
                 Ok(base) if !base.is_empty() => Ok(Arc::new(base)),
                 Ok(_) => Err(()),
                 Err(e) => {
+                    crate::db::read_scope::observe(&e);
                     tracing::warn!(error = %e, "base wearables lookup failed");
                     Err(())
                 }
@@ -604,6 +605,7 @@ async fn item_urns(
             fetch_item_urns(&mut read.tx, item_type_prefix, filters, limit, last_id)
                 .await
                 .map_err(|e| {
+                    crate::db::read_scope::observe(&e);
                     tracing::error!(error = %e, "lambdas catalogue query failed");
                     lambdas_internal_error()
                 })
@@ -1189,6 +1191,7 @@ pub async fn nfts_collections(State(state): State<SharedState>) -> Response {
     let items = match mirrored_collections(&mut read.tx).await {
         Ok(items) => items,
         Err(e) => {
+            crate::db::read_scope::observe(&e);
             tracing::error!(error = %e, "lambdas collections query failed");
             return lambdas_internal_error();
         }

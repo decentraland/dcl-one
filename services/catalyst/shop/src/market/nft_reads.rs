@@ -260,6 +260,8 @@ pub async fn land_snapshot(pool: &PgPool, net: LandNetwork) -> Option<ReadySnaps
     {
         Ok(snapshot) => snapshot,
         Err(e) => {
+            // A cut still answers the unpublished index's 503; it is counted.
+            crate::db::read_scope::observe(&e);
             tracing::warn!(error = %e, "cannot open the land-authz index snapshot");
             None
         }
@@ -311,9 +313,14 @@ impl std::ops::DerefMut for ReadConn {
 /// deepest page sorted by price naming no category.
 pub const READ_STATEMENT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 
+/// Bounds the rest of the transaction's statements at [`READ_STATEMENT_TIMEOUT`],
+/// or at the time a read request has left when that is shorter
+/// ([`crate::db::read_scope::statement_bound`]), so the transaction-local
+/// bound never lengthens the request's.
 pub(super) async fn set_read_timeout(conn: &mut PgConnection) -> Result<(), sqlx::Error> {
+    let bound = crate::db::read_scope::statement_bound().min(READ_STATEMENT_TIMEOUT);
     sqlx::query("SELECT set_config('statement_timeout', $1, true)")
-        .bind(format!("{}ms", READ_STATEMENT_TIMEOUT.as_millis()))
+        .bind(format!("{}ms", bound.as_millis()))
         .execute(conn)
         .await?;
     Ok(())
@@ -326,10 +333,11 @@ pub(super) async fn set_read_timeout(conn: &mut PgConnection) -> Result<(), sqlx
 /// ms for any owner), so the two meet at about a thousand tokens.
 pub const LARGE_OWNER_TOKENS: i64 = 1_000;
 
-/// Whether Postgres cancelled the statement ([`READ_STATEMENT_TIMEOUT`]).
+/// Whether Postgres cancelled the statement ([`READ_STATEMENT_TIMEOUT`], or
+/// the read request's bound): a pure predicate. The points that answer for a
+/// cut call [`crate::db::read_scope::observe`], which also counts it.
 pub(super) fn cancelled(e: &sqlx::Error) -> bool {
-    e.as_database_error()
-        .is_some_and(|d| d.code().as_deref() == Some("57014"))
+    crate::db::read_scope::is_cancelled(e)
 }
 
 /// The 503 of a read whose statement ran past [`READ_STATEMENT_TIMEOUT`].
@@ -531,8 +539,12 @@ pub async fn require_ready(
     checked.await.map_err(|e| match e {
         owned_items::ReadError::NotReady(source, m) => unavailable(source, &m),
         owned_items::ReadError::Db(e) => {
-            tracing::warn!(error = %e, "cannot read shop.chain_cursor; treating the nft index as not ready");
-            owned_items::not_ready("the nft index state cannot be read")
+            if crate::db::read_scope::observe(&e) {
+                timed_out()
+            } else {
+                tracing::warn!(error = %e, "cannot read shop.chain_cursor; treating the nft index as not ready");
+                owned_items::not_ready("the nft index state cannot be read")
+            }
         }
     })?;
     let land_ready = match land {
@@ -3678,10 +3690,13 @@ pub(super) async fn list_page_at(
         // The capped total first: the recently sold page walks its sources
         // only when it says the walk may pay. All read one snapshot.
         let (total_sql, total_args) = build_nfts_total(f, sources, land, now_ms, since);
-        let total: i64 = sqlx::query_scalar_with(sqlx::AssertSqlSafe(total_sql), total_args)
-            .fetch_one(&mut *conn)
-            .await
-            .map_err(index_read_error)?;
+        let total: i64 = crate::db::read_scope::named(
+            "nfts.total",
+            sqlx::query_scalar_with(sqlx::AssertSqlSafe(total_sql), total_args)
+                .fetch_one(&mut *conn),
+        )
+        .await
+        .map_err(index_read_error)?;
         let walked = walked_page(
             conn, f, sources, land, first, skip, now_ms, since, last_sale, total,
         )
@@ -3704,11 +3719,14 @@ pub(super) async fn list_page_at(
                 );
                 // An owner-first page is planned for its owner on every
                 // request ([`reads_owner_first`]).
-                sqlx::query_with(sqlx::AssertSqlSafe(page_sql), page_args)
-                    .persistent(!reads_owner_first(f, sources))
-                    .fetch_all(&mut *conn)
-                    .await
-                    .map_err(index_read_error)?
+                crate::db::read_scope::named(
+                    "nfts.page",
+                    sqlx::query_with(sqlx::AssertSqlSafe(page_sql), page_args)
+                        .persistent(!reads_owner_first(f, sources))
+                        .fetch_all(&mut *conn),
+                )
+                .await
+                .map_err(index_read_error)?
             }
         };
         (rows, total)
@@ -3782,8 +3800,13 @@ pub(crate) async fn prices_read(
         .map_err(|e| match e {
             ReadConnError::LandUnavailable => NFT_PRICES_LAND_UNAVAILABLE.to_string(),
             ReadConnError::NftUnavailable(source, m) => nft_prices_not_ready_error(source, &m),
-            ReadConnError::Pool(e) if cancelled(&e) => NFT_PRICES_TIMED_OUT.to_string(),
-            ReadConnError::Pool(e) => format!("acquiring a connection for the nft prices: {e}"),
+            ReadConnError::Pool(e) => {
+                if crate::db::read_scope::observe(&e) {
+                    NFT_PRICES_TIMED_OUT.to_string()
+                } else {
+                    format!("acquiring a connection for the nft prices: {e}")
+                }
+            }
         })?;
     Ok(PricesRead {
         conn,
@@ -3813,7 +3836,7 @@ pub(crate) async fn nft_prices_on(
     let land = state.land_network();
     let conn: &mut PgConnection = &mut read.conn;
     let read_error = |e: sqlx::Error| {
-        if cancelled(&e) {
+        if crate::db::read_scope::observe(&e) {
             NFT_PRICES_TIMED_OUT.to_string()
         } else {
             e.to_string()
@@ -3866,7 +3889,7 @@ pub(crate) async fn nft_prices_on(
         .fetch_all(&mut *conn)
         .await
         .map_err(|e| {
-            if cancelled(&e) {
+            if crate::db::read_scope::observe(&e) {
                 NFT_PRICES_TIMED_OUT.to_string()
             } else {
                 e.to_string()

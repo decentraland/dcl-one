@@ -55,8 +55,9 @@ export const PLAZA_DISTANCE_MAX = 10
 
 type RangeKey = 'minPrice' | 'maxPrice' | 'minEstateSize' | 'maxEstateSize'
 
-/** How a change came: `slider` is a slider's release, one of a run the page may keep in a single history entry. */
-export type ShopLandChange = { slider?: boolean }
+/** How a change came: `slider` names the slider a release came from; the page may keep a run of releases of that
+ * one slider in a single history entry. */
+export type ShopLandChange = { slider?: 'price' | 'plaza' }
 
 export type ShopLandFiltersProps = {
   filters: ShopLandFilterValues
@@ -105,22 +106,24 @@ export function ShopLandFilters({ filters, onChange, rentalPeriods }: ShopLandFi
       return next
     })
   }, [key])
-  // A bound the URL would drop (a negative or malformed amount), or one past the other bound, is not sent: the field
-  // shows the committed one again. The fields are text, so a malformed amount reaches this check as typed.
+  // A bound the URL would drop (a negative or malformed amount) is not sent: the field shows the committed one again.
+  // The fields are text, so a malformed amount reaches this check as typed. A bound past the other one (500 typed in
+  // Min over a 200 maximum, on the way to 500 to 1,000) is sent and clears that other bound, so the range never
+  // inverts and the visitor types the range in whichever order they like.
   const commitField = (name: RangeKey) => {
     const typed = draft[name].trim()
     if (typed === filters[name]) return
     const price = name === 'minPrice' || name === 'maxPrice'
+    if (typed !== '' && !(price ? MANA_AMOUNT : WHOLE_OR_DECIMAL).test(typed)) {
+      setDraft((d) => ({ ...d, [name]: filters[name] }))
+      return
+    }
     const other = { minPrice: 'maxPrice', maxPrice: 'minPrice', minEstateSize: 'maxEstateSize', maxEstateSize: 'minEstateSize' }[name] as RangeKey
     const lowSide = name === 'minPrice' || name === 'minEstateSize'
     const bound = scaled(filters[other])
     const mine = typed === '' ? null : scaled(typed)
     const inverted = mine !== null && bound !== null && (lowSide ? mine > bound : mine < bound)
-    if ((typed !== '' && !(price ? MANA_AMOUNT : WHOLE_OR_DECIMAL).test(typed)) || inverted) {
-      setDraft((d) => ({ ...d, [name]: filters[name] }))
-      return
-    }
-    onChange({ [name]: typed })
+    onChange(inverted ? { [name]: typed, [other]: '' } : { [name]: typed })
   }
   const field = (name: RangeKey) => ({
     value: draft[name],
@@ -169,7 +172,7 @@ export function ShopLandFilters({ filters, onChange, rentalPeriods }: ShopLandFi
               max={filters.maxPrice}
               minField={priceField('minPrice', 'Min', 'Min price in MANA', '0')}
               maxField={priceField('maxPrice', 'Max', 'Max price in MANA', LAND_PRICE_SLIDER_MAX.toLocaleString('en-US'))}
-              onCommit={(patch) => onChange(patch, { slider: true })}
+              onCommit={(patch) => onChange(patch, { slider: 'price' })}
             />
           </ShopFilterSection>
           <hr className={styles.filter_divider} />
@@ -220,7 +223,7 @@ export function ShopLandFilters({ filters, onChange, rentalPeriods }: ShopLandFi
               onChange(on ? { minDistanceToPlaza: String(PLAZA_DISTANCE_MIN), maxDistanceToPlaza: String(PLAZA_DISTANCE_MAX) } : { minDistanceToPlaza: '', maxDistanceToPlaza: '' })
             }
           />
-          {nearPlaza ? <PlazaDistance min={filters.minDistanceToPlaza} max={filters.maxDistanceToPlaza} onCommit={(patch) => onChange(patch, { slider: true })} /> : null}
+          {nearPlaza ? <PlazaDistance min={filters.minDistanceToPlaza} max={filters.maxDistanceToPlaza} onCommit={(patch) => onChange(patch, { slider: 'plaza' })} /> : null}
         </div>
       </ShopFilterSection>
     </div>
