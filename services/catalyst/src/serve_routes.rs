@@ -31,7 +31,10 @@ pub(super) fn shop_routes(states: shop::States) -> axum::Router {
             economy_routes(&economy).merge(shop::evm::health_router(economy)),
         )
         .merge(shop::rentals::router(signatures.clone()))
-        .nest("/signatures-api", shop::rentals::router(signatures))
+        .nest(
+            "/signatures-api",
+            shop::rentals::router(signatures).merge(shop::rentals::health_router()),
+        )
 }
 
 /// The live presence's two routes where the worlds core routers held them:

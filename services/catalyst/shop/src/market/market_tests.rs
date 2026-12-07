@@ -49,6 +49,36 @@ fn debug_output_never_carries_the_market_admin_bearer() {
 }
 
 #[tokio::test]
+async fn market_router_ping_answers_even_with_writes_disabled() {
+    let mut settings = Settings::for_tests();
+    settings.data_writes_enabled = false;
+    let app = market_router(state_without_db_settings(settings));
+    for uri in ["/ping", "/shop-api/ping", "/marketplace-api/ping"] {
+        let router = match uri {
+            "/ping" => app.clone(),
+            "/shop-api/ping" => Router::new().nest("/shop-api", app.clone()),
+            _ => Router::new().nest("/marketplace-api", app.clone()),
+        };
+        let resp = router
+            .oneshot(Request::builder().uri(uri).body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK, "{uri}");
+        assert_eq!(
+            resp.headers()
+                .get(header::CONTENT_TYPE)
+                .and_then(|v| v.to_str().ok()),
+            Some("text/plain; charset=utf-8"),
+            "{uri}"
+        );
+        let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        assert_eq!(bytes.as_ref(), b"/ping", "{uri}");
+    }
+}
+
+#[tokio::test]
 async fn mounted_shop_signatures_use_the_incoming_path() {
     let Some(state) = state_with_db(Settings::for_tests()).await else {
         return;

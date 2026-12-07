@@ -567,10 +567,58 @@ async fn ungated_routes_are_untouched_by_the_fail_closed_gate() {
     assert_eq!(status, StatusCode::OK);
     assert!(body["currentTime"].is_number() && body["version"].is_string());
     let resp = app
+        .clone()
         .oneshot(Request::get("/ping").body(Body::empty()).unwrap())
         .await
         .unwrap();
     assert_eq!(resp.status(), StatusCode::OK);
+    let body = axum::body::to_bytes(resp.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    assert_eq!(body.as_ref(), b"/ping");
+
+    let nested = axum::Router::new().nest("/comms-gatekeeper", app.clone());
+    let resp = nested
+        .clone()
+        .oneshot(
+            Request::get("/comms-gatekeeper/ping")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert_eq!(
+        resp.headers()
+            .get(axum::http::header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok()),
+        Some("text/plain; charset=utf-8")
+    );
+    let body = axum::body::to_bytes(resp.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    assert_eq!(body.as_ref(), b"/ping");
+
+    for (router, path) in [(app, "/mute"), (nested, "/comms-gatekeeper/mute")] {
+        let resp = router
+            .oneshot(Request::post(path).body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(
+            resp.headers()
+                .get(axum::http::header::CONTENT_TYPE)
+                .and_then(|v| v.to_str().ok()),
+            Some("application/json"),
+            "{path}"
+        );
+        let (status, body) = body_json(resp).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{path}");
+        assert_eq!(
+            body,
+            serde_json::json!({ "error": "Deprecated endpoint" }),
+            "{path}"
+        );
+    }
 }
 
 #[tokio::test]

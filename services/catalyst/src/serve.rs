@@ -1335,6 +1335,9 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
             skip_delivery: config.shop.shop_notify_skip_delivery,
             watch_interval: Duration::from_secs(config.shop.shop_notify_watch_interval_secs),
             writes_enabled: config.writes.data_writes_enabled,
+            version: market.settings.version.clone(),
+            commit_hash: config.commit_hash().unwrap_or_default(),
+            notify_trigger_token: Config::non_empty(&config.shop.notify_trigger_token),
         },
         outfits.eip1654.clone(),
     ));
@@ -1922,6 +1925,7 @@ mod shop_cors_mount_tests {
                 skip_delivery: false,
                 watch_interval: std::time::Duration::from_secs(60),
                 writes_enabled: false,
+                ..Default::default()
             },
             None,
         ));

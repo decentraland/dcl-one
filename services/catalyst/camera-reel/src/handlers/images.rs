@@ -838,26 +838,31 @@ pub async fn get_image_bytes(
     Path(image_id): Path<String>,
 ) -> Result<Response, ApiError> {
     if !valid_image_name(&image_id) {
-        return Err(ApiError::NotFound("image not found".to_string()));
+        return Ok(StatusCode::NOT_FOUND.into_response());
     }
-    let image_blob = state
+    let Some(image_blob) = state
         .db
         .image_blob_for_name(&image_id)
         .await
         .map_err(authority_unavailable)?
-        .ok_or_else(|| ApiError::NotFound("image not found".to_string()))?;
-    let bytes = state
-        .storage
-        .retrieve(&image_blob.hash)
-        .await
-        .map_err(|error| match error {
-            StorageError::Authority(error) => authority_unavailable(error),
-            error @ (StorageError::InvalidId(_) | StorageError::PathTraversal(_)) => {
-                ApiError::BadRequest(format!("invalid image id: {error}"))
-            }
-            other => ApiError::Internal(format!("failed to read image: {other}")),
-        })?
-        .ok_or_else(|| ApiError::NotFound("image not found".to_string()))?;
+    else {
+        return Ok(StatusCode::NOT_FOUND.into_response());
+    };
+    let Some(bytes) =
+        state
+            .storage
+            .retrieve(&image_blob.hash)
+            .await
+            .map_err(|error| match error {
+                StorageError::Authority(error) => authority_unavailable(error),
+                error @ (StorageError::InvalidId(_) | StorageError::PathTraversal(_)) => {
+                    ApiError::BadRequest(format!("invalid image id: {error}"))
+                }
+                other => ApiError::Internal(format!("failed to read image: {other}")),
+            })?
+    else {
+        return Ok(StatusCode::NOT_FOUND.into_response());
+    };
 
     let content_type =
         image_blob

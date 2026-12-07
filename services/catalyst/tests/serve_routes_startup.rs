@@ -76,6 +76,10 @@ async fn serve_joins_every_areas_routes_and_answers() {
             "/builder-api/v1/addresses",
             "/v1/addresses",
             "/shop-api/v1/campaign-collections?tag=x",
+            "/shop-api/ping",
+            "/shop-api/status",
+            "/marketplace-api/ping",
+            "/signatures-api/ping",
         ] {
             if let Ok(response) = client
                 .get(format!("http://127.0.0.1:{api}{path}"))
@@ -85,14 +89,14 @@ async fn serve_joins_every_areas_routes_and_answers() {
                 answered.push((path, response.status().as_u16()));
             }
         }
-        if answered.len() == 6 {
+        if answered.len() == 10 {
             break;
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
     child.kill().await.unwrap();
     let _ = std::fs::remove_dir_all(&root);
-    assert_eq!(answered.len(), 6, "serve never answered: {answered:?}");
+    assert_eq!(answered.len(), 10, "serve never answered: {answered:?}");
     assert!(
         answered.iter().all(|(_, status)| *status != 404),
         "{answered:?}"

@@ -758,6 +758,10 @@ pub struct ShopConfig {
     #[arg(long, env = "SHOP_NOTIFY_WATCH_INTERVAL_SECS", default_value_t = 60)]
     pub shop_notify_watch_interval_secs: u64,
 
+    /// Bearer token protecting `POST /shop-api/notify/item-on-sale`. Unset or empty refuses all requests.
+    #[arg(long, env = "NOTIFY_TRIGGER_TOKEN")]
+    pub notify_trigger_token: Option<String>,
+
     /// Where a checkout the builder opened returns (both set, or the Shop pair).
     #[arg(long, env = "CREDITS_CHECKOUT_SUCCESS_URL_BUILDER")]
     pub credits_checkout_success_url_builder: Option<String>,

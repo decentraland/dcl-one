@@ -462,19 +462,25 @@ async fn writes_are_gated_and_the_reads_never_are() {
 }
 
 #[tokio::test]
-async fn an_enabled_write_without_a_chain_is_401_with_the_old_body() {
+async fn an_enabled_write_without_a_chain_is_400_invalid_auth_chain() {
     let app = router(state_over(lazy_pool(), None, true));
     let doc = creation_json(&creation(&random_token_id(), "0xsig"));
-    let (status, _, body) = send(app, "POST", "/v1/rentals-listings", vec![], Some(doc)).await;
-    assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");
-    assert_eq!(body["ok"], false);
-    assert!(
-        body["error"]
-            .as_str()
-            .unwrap()
-            .starts_with("Invalid Auth Chain"),
-        "{body}"
-    );
+    for payload in [doc, json!({})] {
+        let (status, _, body) = send(
+            app.clone(),
+            "POST",
+            "/v1/rentals-listings",
+            vec![],
+            Some(payload),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+        assert_eq!(
+            body,
+            json!({ "ok": false, "message": "Invalid Auth Chain" }),
+            "{body}"
+        );
+    }
 }
 
 #[tokio::test]
@@ -833,17 +839,20 @@ async fn create_refresh_and_list_from_the_published_land_index() {
     .await;
     assert_eq!(status, StatusCode::OK, "{out}");
     assert_eq!(out["data"]["searchText"], "-10,-140,renamed plaza");
+    let missing_id = uuid::Uuid::new_v4().to_string();
     let (status, _, out) = send(
         app(),
         "PATCH",
-        &format!("/v1/rentals-listings/{}", uuid::Uuid::new_v4()),
+        &format!("/v1/rentals-listings/{missing_id}"),
         vec![],
         None,
     )
     .await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{out}");
     assert_eq!(
-        (status, out["error"].as_str().unwrap()),
-        (StatusCode::NOT_FOUND, "Rental listing was not found")
+        out,
+        json!({ "ok": false, "message": "The rental was not found", "data": { "id": missing_id } }),
+        "{out}"
     );
 
     // The nested copy verifies the signature over the request path (the ONE path rule).
@@ -2601,4 +2610,32 @@ async fn wallet_rentals_uses_the_published_chain_and_current_custody() {
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
     let (status, _, _) = request(path).await;
     assert_eq!(status, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn health_router_ping_answers_ping() {
+    let app = Router::new().nest(
+        "/signatures-api",
+        router(state_over(lazy_pool(), None, false)).merge(super::health_router()),
+    );
+    let resp = app
+        .oneshot(
+            Request::builder()
+                .uri("/signatures-api/ping")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert_eq!(
+        resp.headers()
+            .get(axum::http::header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok()),
+        Some("text/plain; charset=utf-8")
+    );
+    let body = axum::body::to_bytes(resp.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    assert_eq!(body.as_ref(), b"/ping");
 }

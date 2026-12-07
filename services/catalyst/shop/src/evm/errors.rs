@@ -191,14 +191,17 @@ impl ApiError {
             }
             other => other.to_string(),
         };
-        // Parse errors repeat the message in `error` for existing callers.
-        let error = err_code
-            .map(str::to_string)
-            .unwrap_or_else(|| message.clone());
-        let mut body = json!({ "ok": false, "error": error, "message": message });
+        if err_code.is_none() {
+            return (
+                self.status(),
+                Json(json!({ "ok": false, "message": message })),
+            )
+                .into_response();
+        }
+        let mut body = json!({ "ok": false, "message": message });
         let legacy_code = match &self {
             ApiError::RelayerRefused(_) => Some(code::EXPECTATION_FAILED),
-            _ => err_code.or(not_sent.then_some(code::INVALID_SCHEMA)),
+            _ => err_code,
         };
         if let Some(code) = legacy_code {
             body["code"] = json!(code);
@@ -260,13 +263,13 @@ mod tests {
         assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
         assert_eq!(
             v,
-            json!({ "ok": false, "error": "quota_reached", "code": "quota_reached", "message": "relay quota reached", "quota": 30, "retryAt": 1_795_100_000 })
+            json!({ "ok": false, "code": "quota_reached", "message": "relay quota reached", "quota": 30, "retryAt": 1_795_100_000 })
         );
     }
 
     /// A quota with no slot to free names its cap and no time. The spent budget across
     /// addresses says when it frees but names no cap (it is no one address's), and a labeled
-    /// error that is neither carries the code under both names only.
+    /// error that is neither carries `code` only.
     #[tokio::test]
     async fn only_a_quota_refusal_says_its_cap_and_when_it_frees() {
         let (_, closed) = body_of(ApiError::QuotaReached {
@@ -285,26 +288,31 @@ mod tests {
         assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
         assert_eq!(
             spent,
-            json!({ "ok": false, "error": "relay_budget_spent", "code": "relay_budget_spent", "message": "spent", "retryAt": 1_795_100_000 })
+            json!({ "ok": false, "code": "relay_budget_spent", "message": "spent", "retryAt": 1_795_100_000 })
         );
         let (_, labeled) = body_of(ApiError::HighCongestion("busy".to_string())).await;
         assert_eq!(
             labeled,
-            json!({ "ok": false, "error": "high_congestion", "code": "high_congestion", "message": "busy" })
+            json!({ "ok": false, "code": "high_congestion", "message": "busy" })
         );
     }
 
     #[tokio::test]
-    async fn an_unlabeled_error_repeats_its_message_as_the_code() {
-        let resp = ApiError::MalformedBody("bad json".to_string()).into_response();
-        assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
-        let bytes = axum::body::to_bytes(resp.into_body(), 1024).await.unwrap();
-        let v: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-        assert_eq!(
-            v,
-            json!({ "ok": false, "error": "bad json", "message": "bad json" }),
-            "no code field for an unlabeled error"
-        );
+    async fn parse_errors_return_ok_false_and_message_only() {
+        for resp in [
+            ApiError::MalformedBody("bad json".to_string()).into_response(),
+            ApiError::MalformedBody("bad json".to_string()).into_not_sent_response(),
+            ApiError::MissingTransactionData("missing".to_string()).into_not_sent_response(),
+        ] {
+            assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+            let bytes = axum::body::to_bytes(resp.into_body(), 1024).await.unwrap();
+            let v: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(v.get("ok"), Some(&json!(false)), "{v}");
+            assert!(v["message"].is_string(), "{v}");
+            assert!(v.get("code").is_none(), "{v}");
+            assert!(v.get("error").is_none(), "{v}");
+            assert!(v.get("not_sent").is_none(), "{v}");
+        }
     }
 
     #[tokio::test]
@@ -318,7 +326,7 @@ mod tests {
         let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(body["ok"], false);
         assert_eq!(body["code"], code::EXPECTATION_FAILED);
-        assert_eq!(body["error"], code::INVALID_TRANSACTION);
+        assert!(body.get("error").is_none(), "{body}");
         assert_eq!(body["message"], message);
         assert_eq!(body["not_sent"], true);
     }

@@ -1100,6 +1100,7 @@ pub(crate) async fn service_token_layer(
 pub fn router(state: SharedState) -> Router {
     room_authority_router(&state)
         .route("/ping", get(admission::handlers::ping))
+        .route("/mute", post(admission::handlers::mute))
         .route("/status", get(admission::handlers::status))
         .route(
             "/get-scene-adapter",

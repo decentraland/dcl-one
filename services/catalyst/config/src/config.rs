@@ -289,7 +289,7 @@ impl Config {
         Ok(())
     }
 
-    pub(crate) fn secret_slots(&mut self) -> [(&'static str, &mut Option<String>); 96] {
+    pub(crate) fn secret_slots(&mut self) -> [(&'static str, &mut Option<String>); 97] {
         [
             ("SEGMENT_SIGNING_KEY", &mut self.social.segment_signing_key),
             ("ETH_RPC_URL", &mut self.content.eth_rpc_url),
@@ -561,6 +561,7 @@ impl Config {
                 "DATA_TEAM_AUTH_TOKEN",
                 &mut self.explore.data_team_auth_token,
             ),
+            ("NOTIFY_TRIGGER_TOKEN", &mut self.shop.notify_trigger_token),
         ]
     }
 

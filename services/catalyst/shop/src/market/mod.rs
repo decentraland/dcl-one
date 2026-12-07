@@ -1412,6 +1412,7 @@ pub fn market_router(state: SharedState) -> Router {
     let request_timeout = state.settings.request_timeout;
     let writes_enabled = state.settings.data_writes_enabled;
     let app = Router::new()
+        .route("/ping", get(|| async { "/ping" }))
         .route("/v1/contracts", get(collections::get_contracts))
         .route("/v1/collections", get(collections::get_collections))
         .route("/v1/accounts", get(accounts::get_accounts))

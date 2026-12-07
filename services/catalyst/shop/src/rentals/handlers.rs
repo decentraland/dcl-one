@@ -5,6 +5,8 @@
 
 use std::collections::HashMap;
 
+use axum::Json;
+use axum::body::Bytes;
 use axum::extract::{OriginalUri, Path, Query, RawQuery, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
@@ -245,14 +247,20 @@ pub async fn create_rentals_listing(
     State(state): State<SharedState>,
     OriginalUri(original): OriginalUri,
     headers: HeaderMap,
-    axum::extract::Json(mut body): axum::extract::Json<RentalListingCreation>,
+    body: Bytes,
 ) -> Result<Response, ApiError> {
-    let signer = state
+    let signer = match state
         .require_signer(&headers, "post", &signed_path(&original, ROUTE_LISTINGS))
-        .await?;
-    // After the signature, so an unsigned request keeps the old 401. A refresh (below) only re-reads the chain for a
+        .await
+    {
+        Ok(signer) => signer,
+        Err(response) => return Ok(response),
+    };
+    // After the signature, so an unsigned request keeps its auth refusal. A refresh (below) only re-reads the chain for a
     // listing that exists, and stays open.
     state.require_marketplace()?;
+    let mut body: RentalListingCreation = serde_json::from_slice(&body)
+        .map_err(|e| ApiError::bad_request(format!("Invalid JSON body: {e}")))?;
 
     let now = chrono::Utc::now();
     if body.expiration < now.timestamp_millis() {
@@ -460,9 +468,20 @@ pub async fn refresh_rentals_listing(
     State(state): State<SharedState>,
     Path(id): Path<String>,
 ) -> Result<Response, ApiError> {
-    let not_found = || ApiError::not_found("Rental listing was not found");
-    let (chain_id, contract_address, token_id) =
-        state.db.listing_asset(&id).await?.ok_or_else(not_found)?;
+    let not_found_response = || {
+        (
+            StatusCode::NOT_FOUND,
+            Json(json!({
+                "ok": false,
+                "message": "The rental was not found",
+                "data": { "id": id },
+            })),
+        )
+            .into_response()
+    };
+    let Some((chain_id, contract_address, token_id)) = state.db.listing_asset(&id).await? else {
+        return Ok(not_found_response());
+    };
 
     let clock = chrono::Utc::now();
     let now = clock.naive_utc();
@@ -499,11 +518,9 @@ pub async fn refresh_rentals_listing(
         Err(e) => return Ok(reader_unavailable(e)),
     }
 
-    let listing = state
-        .db
-        .get_listing_by_id(&id)
-        .await?
-        .ok_or_else(not_found)?;
+    let Some(listing) = state.db.get_listing_by_id(&id).await? else {
+        return Ok(not_found_response());
+    };
     Ok(Ok2(StatusCode::OK, listing).into_response())
 }
 

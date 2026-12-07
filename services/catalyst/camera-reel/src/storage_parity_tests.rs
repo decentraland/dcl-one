@@ -883,3 +883,44 @@ async fn content_type_migration_preserves_legacy_rows_and_retained_metadata() {
     );
     s.done().await;
 }
+
+#[tokio::test]
+async fn missing_image_file_returns_empty_404_while_metadata_returns_json_404() {
+    let Some(s) = scratch(Settings::new(API_URL)).await else {
+        return;
+    };
+    let missing_id = Uuid::new_v4();
+    for path in [
+        format!("{PREFIX}/api/files/{missing_id}"),
+        format!("{PREFIX}/api/files/bad..name"),
+    ] {
+        let (status, headers, body) = send(s.app(), "GET", &path, vec![], None).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{path}");
+        assert!(
+            headers.get(header::CONTENT_TYPE).is_none(),
+            "{path} should not carry content-type"
+        );
+        assert!(body.is_empty(), "{path} should have an empty body");
+    }
+
+    let (status, headers, body) = send(
+        s.app(),
+        "GET",
+        &format!("{PREFIX}/api/images/{missing_id}/metadata"),
+        vec![],
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(
+        headers
+            .get(header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok()),
+        Some("application/json")
+    );
+    assert_eq!(
+        json_of(&body),
+        serde_json::json!({ "message": "image not found" })
+    );
+    s.done().await;
+}

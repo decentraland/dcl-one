@@ -87,9 +87,12 @@ mod tests;
 use std::sync::Arc;
 
 use crate::shared::routing::{erase, get, patch, post};
+use axum::Json;
 use axum::Router;
 use axum::extract::DefaultBodyLimit;
-use axum::http::HeaderMap;
+use axum::http::{HeaderMap, StatusCode};
+use axum::response::{IntoResponse, Response};
+use serde_json::json;
 use sqlx::PgPool;
 
 use crate::auth::eip1654::Eip1654Validator;
@@ -257,23 +260,42 @@ impl State {
         Err(ApiError::forbidden(crate::market::features::refusal()))
     }
 
-    /// The lowercased signer of a write; every refusal is the old 401 with
-    /// [`wire_message`], except a contract-wallet check the client source's
-    /// budget refused (429).
+    /// The lowercased signer of a write: missing or malformed auth chains
+    /// answer `400 { ok: false, message }`, rate-limited contract-wallet
+    /// checks answer `429`, and invalid/expired signatures answer `401`.
     pub async fn require_signer(
         &self,
         headers: &HeaderMap,
         method: &str,
         path: &SignedPath,
-    ) -> Result<String, ApiError> {
+    ) -> Result<String, Response> {
         self.verify(headers, method, path).await.map_err(|e| {
             tracing::debug!(error = %e, "auth chain verification failed on a rentals route");
-            if matches!(e, SignedFetchError::RateLimited) {
-                return ApiError::http(429, e.to_string());
+            match e {
+                SignedFetchError::InsufficientLinks => (
+                    StatusCode::BAD_REQUEST,
+                    Json(json!({ "ok": false, "message": "Invalid Auth Chain" })),
+                )
+                    .into_response(),
+                SignedFetchError::MalformedChain { .. } | SignedFetchError::InvalidTimestamp(_) => {
+                    let (_, msg) = e.http_status_and_message();
+                    (
+                        StatusCode::BAD_REQUEST,
+                        Json(json!({ "ok": false, "message": msg })),
+                    )
+                        .into_response()
+                }
+                SignedFetchError::RateLimited => ApiError::http(429, e.to_string()).into_response(),
+                _ => ApiError::unauthorized(wire_message(&e)).into_response(),
             }
-            ApiError::unauthorized(wire_message(&e))
         })
     }
+}
+
+/// The `/ping` health endpoint for the `/signatures-api` mount only (root `/ping`
+/// is owned by `content` and `/shop-api/ping` by `shop::market`).
+pub fn health_router() -> Router {
+    Router::new().route("/ping", get(|| async { "/ping" }))
 }
 
 /// The `/v1` rental-listings routes, wrapped in `DataWrites::guard` with the

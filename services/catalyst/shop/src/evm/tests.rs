@@ -589,7 +589,7 @@ async fn post_transaction(
 }
 
 #[tokio::test]
-async fn relay_parse_errors_have_a_legacy_code() {
+async fn relay_parse_errors_return_ok_false_and_message_only() {
     let app = router(state(lazy_pool(), Settings::for_tests()));
     for payload in ["{", "{}", r#"{"transactionData":null}"#] {
         let (status, text) =
@@ -597,10 +597,10 @@ async fn relay_parse_errors_have_a_legacy_code() {
         let body: Value = serde_json::from_str(&text).unwrap();
         assert_eq!(status, 400, "{body}");
         assert_eq!(body["ok"], false, "{body}");
-        assert_eq!(body["code"], "invalid_schema", "{body}");
         assert!(body["message"].as_str().is_some_and(|m| !m.is_empty()));
-        assert_eq!(body["error"], body["message"], "{body}");
-        assert_eq!(body["not_sent"], true, "{body}");
+        assert!(body.get("code").is_none(), "{body}");
+        assert!(body.get("error").is_none(), "{body}");
+        assert!(body.get("not_sent").is_none(), "{body}");
     }
 }
 
@@ -645,7 +645,7 @@ async fn create_order_on_the_legacy_marketplaces_is_refused_before_simulation() 
         ] {
             let (status, body) = post_transaction(&app, &user, market, &calldata).await;
             assert_eq!(status, 400, "{market}: {body}");
-            assert_eq!(body["error"], "invalid_transaction", "{body}");
+            assert_eq!(body["code"], "invalid_transaction", "{body}");
             assert_eq!(body["not_sent"], true, "{body}");
             assert_eq!(
                 body["message"],
@@ -681,7 +681,7 @@ async fn create_order_on_the_legacy_marketplaces_is_refused_before_simulation() 
             signed_combined_calldata(&key, inner),
         ] {
             let (_, body) = post_transaction(&app, &user, contract, &calldata).await;
-            assert_eq!(body["error"], later, "{contract}: {body}");
+            assert_eq!(body["code"], later, "{contract}: {body}");
         }
     }
 }
@@ -1545,12 +1545,7 @@ async fn terminal_oz_status_preserves_the_reservation_and_history_from_its_hash(
             "terminal hash {terminal_hash}: {body}"
         );
         assert_eq!(body["code"], error_code, "{body}");
-        let existing_error = if status_code == 400 {
-            "invalid_transaction"
-        } else {
-            error_code
-        };
-        assert_eq!(body["error"], existing_error, "{body}");
+        assert!(body.get("error").is_none(), "{body}");
         assert!(body.get("txHash").is_none(), "{body}");
         if status_code != 504 {
             assert_eq!(body["message"], "Transaction failed: dropped", "{body}");
@@ -1629,7 +1624,7 @@ async fn a_relayer_account_is_refused_as_the_user_with_only_the_oz_relayer() {
     ] {
         let (status, body) = post_transaction(&app, &user, COLLECTION, &calldata).await;
         assert_eq!(status, 400, "{body}");
-        assert_eq!(body["error"], "invalid_transaction", "{body}");
+        assert_eq!(body["code"], "invalid_transaction", "{body}");
         assert_eq!(body["message"], "Invalid transaction data.", "{body}");
         assert_eq!(body["not_sent"], true, "{body}");
     }
@@ -1828,7 +1823,7 @@ async fn a_refused_method_does_not_wait_for_the_relayer_list() {
     )
     .await;
     assert_eq!(status, 400, "{body}");
-    assert_eq!(body["error"], "invalid_transaction", "{body}");
+    assert_eq!(body["code"], "invalid_transaction", "{body}");
     assert!(started.elapsed() < std::time::Duration::from_secs(5));
 }
 
@@ -1888,7 +1883,7 @@ async fn a_garbage_signature_is_rejected_and_charges_no_one() {
         "a garbage-signed meta-transaction must consume no quota (status {status}, body {body})"
     );
     assert_eq!(status, 400, "body {body}");
-    assert_eq!(body["error"], "invalid_transaction", "body {body}");
+    assert_eq!(body["code"], "invalid_transaction", "body {body}");
 }
 
 #[tokio::test]
@@ -1921,7 +1916,7 @@ async fn a_signature_from_another_key_cannot_burn_a_victims_quota() {
         "the forged request must not be relayed at all"
     );
     assert_eq!(status, 400, "body {body}");
-    assert_eq!(body["error"], "invalid_transaction", "body {body}");
+    assert_eq!(body["code"], "invalid_transaction", "body {body}");
 }
 
 #[tokio::test]
@@ -1953,7 +1948,7 @@ async fn a_from_that_disagrees_with_the_signed_user_address_is_rejected() {
         "the mismatched request must not be relayed"
     );
     assert_eq!(status, 400, "body {body}");
-    assert_eq!(body["error"], "invalid_transaction", "body {body}");
+    assert_eq!(body["code"], "invalid_transaction", "body {body}");
 }
 
 #[tokio::test]
@@ -1974,7 +1969,7 @@ async fn undecodable_meta_tx_calldata_is_rejected() {
         "calldata whose userAddress cannot be recovered must never charge an address (status {status}, body {body})"
     );
     assert_eq!(status, 400, "body {body}");
-    assert_eq!(body["error"], "invalid_transaction", "body {body}");
+    assert_eq!(body["code"], "invalid_transaction", "body {body}");
 }
 
 #[tokio::test]
@@ -2002,7 +1997,7 @@ async fn a_target_without_a_verifiable_domain_is_refused() {
         "an unverifiable target relays nothing (status {status}, body {body})"
     );
     assert_eq!(status, 400, "body {body}");
-    assert_eq!(body["error"], "invalid_contract_address", "body {body}");
+    assert_eq!(body["code"], "invalid_contract_address", "body {body}");
 }
 
 #[tokio::test]
@@ -2031,7 +2026,7 @@ async fn a_mirrored_collection_not_running_decentraland_code_is_refused() {
         "unreviewed code relays nothing (status {status}, body {body})"
     );
     assert_eq!(status, 400, "body {body}");
-    assert_eq!(body["error"], "invalid_contract_address", "body {body}");
+    assert_eq!(body["code"], "invalid_contract_address", "body {body}");
     let (status, _) = send(
         &app,
         "GET",
@@ -2084,7 +2079,7 @@ async fn a_target_outside_the_allowlist_is_refused_only_after_a_complete_mirror_
             status, 503,
             "without a complete pass the mirror cannot say 'not a collection': {body}"
         );
-        assert_eq!(body["error"], "unknown", "{body}");
+        assert_eq!(body["code"], "unknown", "{body}");
         assert!(
             body["message"]
                 .as_str()
@@ -2102,7 +2097,7 @@ async fn a_target_outside_the_allowlist_is_refused_only_after_a_complete_mirror_
     mark_mirror_pass(&pool).await;
     let (status, body) = post_transaction(&app, &user, &unknown, &calldata).await;
     assert_eq!(status, 400, "{body}");
-    assert_eq!(body["error"], "invalid_contract_address", "{body}");
+    assert_eq!(body["code"], "invalid_contract_address", "{body}");
     assert_eq!(row_count(&pool, &user).await, 0);
     let (status, _) = send(&app, "GET", &format!("/v1/contracts/{unknown}"), None, &[]).await;
     assert_eq!(status, 404);
@@ -2405,7 +2400,7 @@ async fn upstream_timeout_keeps_the_slot_even_when_the_broadcast_lands_late() {
     assert_eq!(status, 504, "body {text}");
     let parsed: Value = serde_json::from_str(&text).expect("error envelope is JSON");
     assert_eq!(parsed["ok"], false, "body {text}");
-    assert_eq!(parsed["error"], "unknown", "body {text}");
+    assert_eq!(parsed["code"], "unknown", "body {text}");
     assert!(
         parsed["message"]
             .as_str()
@@ -2447,7 +2442,7 @@ async fn upstream_connection_refused_refunds_the_slot() {
     assert_eq!(status, 503, "body {text}");
     let parsed: Value = serde_json::from_str(&text).expect("error envelope is JSON");
     assert_eq!(parsed["ok"], false, "body {text}");
-    assert_eq!(parsed["error"], "unknown", "body {text}");
+    assert_eq!(parsed["code"], "unknown", "body {text}");
     assert_eq!(
         parsed["not_sent"], true,
         "the forward never reached the upstream: nothing was sent"
@@ -4556,7 +4551,7 @@ async fn without_a_relayer_key_dcl_ones_manager_is_refused_here_and_never_forwar
 
     let body: Value = serde_json::from_str(&text).unwrap();
     assert_eq!(status, 400, "{text}");
-    assert_eq!(body["error"], json!("invalid_contract_address"), "{text}");
+    assert_eq!(body["code"], json!("invalid_contract_address"), "{text}");
     assert_eq!(body["not_sent"], json!(true), "{text}");
     assert!(
         !forwarded_the_manager,

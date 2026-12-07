@@ -424,6 +424,28 @@ async fn the_signer_owns_the_subscription_and_the_wire_is_upstreams() {
     )
     .await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{v}");
+    assert_eq!(v["ok"], false, "{v}");
+    assert_eq!(v["message"], "Invalid JSON body", "{v}");
+    assert!(v["data"].is_array(), "{v}");
+    assert!(v.get("error").is_none(), "{v}");
+
+    let h = signed_headers(&r.buyer, "post", "/shop-api/v1/notify-requests").await;
+    let (status, _, v) = send(
+        &r.app,
+        "POST",
+        "/shop-api/v1/notify-requests",
+        h,
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{v}");
+    assert_eq!(v["ok"], false, "{v}");
+    assert_eq!(v["message"], "Invalid JSON body", "{v}");
+    assert_eq!(
+        v["data"][0]["params"]["missingProperty"], "contractAddress",
+        "{v}"
+    );
+    assert!(v.get("error").is_none(), "{v}");
 
     subscribe(&r, &r.buyer, &c.to_uppercase(), "7", "buyer@example.com").await;
     let h = signed_headers(&r.buyer, "get", "/shop-api/v1/notify-requests").await;
@@ -453,6 +475,8 @@ async fn the_signer_owns_the_subscription_and_the_wire_is_upstreams() {
     )
     .await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{v}");
+    assert!(v["error"].is_string(), "{v}");
+    assert!(v.get("ok").is_none(), "{v}");
     let h = signed_headers(&r.buyer, "get", "/shop-api/v1/notify-requests").await;
     let (status, _, _) = send(
         &r.app,
@@ -479,7 +503,7 @@ async fn the_signer_owns_the_subscription_and_the_wire_is_upstreams() {
     // Opt out: one of the two is ambiguous; one item; then all (idempotent, counts).
     subscribe(&r, &r.buyer, &c, "8", "new@example.com").await;
     let h = signed_headers(&r.buyer, "delete", "/shop-api/v1/notify-requests").await;
-    let (status, _, _) = send(
+    let (status, _, v) = send(
         &r.app,
         "DELETE",
         "/shop-api/v1/notify-requests?contractAddress=0xabc",
@@ -487,7 +511,9 @@ async fn the_signer_owns_the_subscription_and_the_wire_is_upstreams() {
         None,
     )
     .await;
-    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{v}");
+    assert!(v["error"].is_string(), "{v}");
+    assert!(v.get("ok").is_none(), "{v}");
     let h = signed_headers(&r.buyer, "delete", "/shop-api/v1/notify-requests").await;
     let (status, _, v) = send(&r.app, "DELETE", &path, h, None).await;
     assert_eq!((status, v), (StatusCode::OK, json!({ "unsubscribed": 1 })));
@@ -1009,5 +1035,177 @@ async fn watcher_reaches_item_501_after_unknown_prefix_and_resumes_its_sweep() {
     .await
     .unwrap();
     assert_eq!(pending, 502);
+    db.drop().await;
+}
+
+#[test]
+fn settings_debug_redacts_notify_trigger_token() {
+    let s = Settings {
+        notify_trigger_token: Some("super-secret-trigger".into()),
+        ..Default::default()
+    };
+    let rendered = format!("{s:?}");
+    assert!(!rendered.contains("super-secret-trigger"), "{rendered}");
+    assert!(
+        rendered.contains("notify_trigger_token: true"),
+        "{rendered}"
+    );
+}
+
+#[tokio::test]
+async fn shop_status_reports_build_info_even_when_writes_disabled() {
+    let pool = sqlx::postgres::PgPoolOptions::new()
+        .connect_lazy("postgres://localhost/shop_status_test")
+        .unwrap();
+    pool.close().await;
+    let state = Arc::new(State::new(
+        pool,
+        Arc::new(Recorder::default()),
+        Settings {
+            writes_enabled: false,
+            version: "1.2.3".into(),
+            commit_hash: "deadbeef".into(),
+            ..Default::default()
+        },
+        None,
+    ));
+    let app = Router::new().nest("/shop-api", shop_router(state));
+    let (status, _, v) = send(&app, "GET", "/shop-api/status", HeaderMap::new(), None).await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+    assert_eq!(v["version"], "1.2.3", "{v}");
+    assert_eq!(v["commitHash"], "deadbeef", "{v}");
+    assert!(v["currentTime"].as_i64().is_some_and(|t| t > 0), "{v}");
+}
+
+#[tokio::test]
+async fn notify_item_on_sale_validates_schema_before_bearer_and_fans_out_idempotently() {
+    let Some(db) = crate::test_db::OwnDatabase::create("notify_on_sale").await else {
+        return;
+    };
+    let make_app = |token: Option<&str>| {
+        let state = Arc::new(State::new(
+            db.pool.clone(),
+            Arc::new(Recorder::default()),
+            Settings {
+                shop_base_url: BASE.into(),
+                writes_enabled: true,
+                notify_trigger_token: token.map(str::to_string),
+                ..Default::default()
+            },
+            None,
+        ));
+        Router::new().nest("/shop-api", shop_router(state))
+    };
+
+    // Unset token: schema check runs first (400), valid body fails closed (401).
+    let unset_app = make_app(None);
+    let (status, _, v) = send(
+        &unset_app,
+        "POST",
+        "/shop-api/notify/item-on-sale",
+        HeaderMap::new(),
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{v}");
+    assert_eq!(v["ok"], false, "{v}");
+    assert_eq!(v["message"], "Invalid JSON body", "{v}");
+    assert_eq!(
+        v["data"][0]["params"]["missingProperty"], "contractAddress",
+        "{v}"
+    );
+
+    let c = contract();
+    let valid_body = json!({ "contractAddress": c.to_uppercase(), "itemId": "42" });
+    let mut auth = HeaderMap::new();
+    auth.insert(
+        axum::http::header::AUTHORIZATION,
+        "Bearer ".parse().unwrap(),
+    );
+    let (status, _, v) = send(
+        &unset_app,
+        "POST",
+        "/shop-api/notify/item-on-sale",
+        auth,
+        Some(valid_body.clone()),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "{v}");
+    assert_eq!(v, json!({ "error": "Unauthorized" }));
+
+    let app = make_app(Some("trigger-secret"));
+    // Invalid itemId without auth still returns 400 (schema before auth).
+    let (status, _, v) = send(
+        &app,
+        "POST",
+        "/shop-api/notify/item-on-sale",
+        HeaderMap::new(),
+        Some(json!({ "contractAddress": c, "itemId": "abc", "extra": 1 })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{v}");
+    assert_eq!(v["ok"], false, "{v}");
+
+    // Valid body with wrong or missing bearer returns 401.
+    for header_val in [None, Some("Bearer wrong-secret")] {
+        let mut h = HeaderMap::new();
+        if let Some(val) = header_val {
+            h.insert(axum::http::header::AUTHORIZATION, val.parse().unwrap());
+        }
+        let (status, _, v) = send(
+            &app,
+            "POST",
+            "/shop-api/notify/item-on-sale",
+            h,
+            Some(valid_body.clone()),
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "{v}");
+        assert_eq!(v, json!({ "error": "Unauthorized" }));
+    }
+
+    // Subscribe two buyers via POST /v1/notify-requests, then trigger item-on-sale.
+    let buyer1 = scratch_wallet();
+    let buyer2 = scratch_wallet();
+    for (w, email) in [(&buyer1, "one@example.com"), (&buyer2, "two@example.com")] {
+        let h = signed_headers(w, "post", "/shop-api/v1/notify-requests").await;
+        let (s, _, res) = send(
+            &app,
+            "POST",
+            "/shop-api/v1/notify-requests",
+            h,
+            Some(json!({ "contractAddress": c, "itemId": "42", "chainId": 137, "email": email })),
+        )
+        .await;
+        assert_eq!(s, StatusCode::CREATED, "{res}");
+    }
+
+    let mut ok_auth = HeaderMap::new();
+    ok_auth.insert(
+        axum::http::header::AUTHORIZATION,
+        "Bearer trigger-secret".parse().unwrap(),
+    );
+    let (status, _, v) = send(
+        &app,
+        "POST",
+        "/shop-api/notify/item-on-sale",
+        ok_auth.clone(),
+        Some(valid_body.clone()),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+    assert_eq!(v, json!({ "notified": 2 }));
+
+    // Idempotent repeat: pending outbox rows prevent duplicate enqueue.
+    let (status, _, v) = send(
+        &app,
+        "POST",
+        "/shop-api/notify/item-on-sale",
+        ok_auth,
+        Some(valid_body),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+    assert_eq!(v, json!({ "notified": 0 }));
     db.drop().await;
 }

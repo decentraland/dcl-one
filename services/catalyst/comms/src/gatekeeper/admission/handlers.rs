@@ -6,7 +6,6 @@ use axum::Json;
 use axum::body::Bytes;
 use axum::extract::{OriginalUri, Query, State};
 use axum::http::HeaderMap;
-use axum::response::IntoResponse;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -37,8 +36,12 @@ pub async fn status(State(state): State<SharedState>) -> Json<Value> {
     }))
 }
 
-pub async fn ping(OriginalUri(uri): OriginalUri) -> impl IntoResponse {
-    uri.path().to_string()
+pub async fn ping() -> &'static str {
+    "/ping"
+}
+
+pub async fn mute() -> ApiError {
+    ApiError::not_found("Deprecated endpoint")
 }
 
 #[derive(Debug, Serialize)]

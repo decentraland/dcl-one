@@ -35,7 +35,7 @@ mod tests;
 use std::sync::Arc;
 use std::time::Duration;
 
-use crate::shared::routing::{erase, get};
+use crate::shared::routing::{erase, get, post};
 use axum::Json;
 use axum::Router;
 use axum::body::Bytes;
@@ -43,7 +43,7 @@ use axum::extract::{OriginalUri, Query, State as Extract};
 use axum::http::{HeaderMap, Method, StatusCode};
 use axum::response::{IntoResponse, Response};
 use serde::Deserialize;
-use serde_json::json;
+use serde_json::{Value, json};
 use sqlx::PgPool;
 
 use crate::auth::eip1654::Eip1654Validator;
@@ -58,7 +58,7 @@ pub const DEFAULT_SHOP_BASE_URL: &str = "https://decentraland.org/shop";
 pub const DEFAULT_DELIVERY_INTERVAL: Duration = Duration::from_secs(30);
 pub const DEFAULT_WATCH_INTERVAL: Duration = Duration::from_secs(60);
 
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct Settings {
     /// `SHOP_BASE_URL`: the deep link base of the item page and the opt-out page in the email.
     pub shop_base_url: String,
@@ -67,6 +67,31 @@ pub struct Settings {
     pub watch_interval: Duration,
     pub skip_delivery: bool,
     pub writes_enabled: bool,
+    pub version: String,
+    pub commit_hash: String,
+    /// `NOTIFY_TRIGGER_TOKEN`: bearer token protecting `POST /notify/item-on-sale`.
+    pub notify_trigger_token: Option<String>,
+}
+
+impl std::fmt::Debug for Settings {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Settings")
+            .field("shop_base_url", &self.shop_base_url)
+            .field("delivery_interval", &self.delivery_interval)
+            .field("watch_interval", &self.watch_interval)
+            .field("skip_delivery", &self.skip_delivery)
+            .field("writes_enabled", &self.writes_enabled)
+            .field("version", &self.version)
+            .field("commit_hash", &self.commit_hash)
+            .field(
+                "notify_trigger_token",
+                &self
+                    .notify_trigger_token
+                    .as_deref()
+                    .is_some_and(|t| !t.is_empty()),
+            )
+            .finish()
+    }
 }
 
 impl Default for Settings {
@@ -77,6 +102,9 @@ impl Default for Settings {
             watch_interval: DEFAULT_WATCH_INTERVAL,
             skip_delivery: false,
             writes_enabled: false,
+            version: String::new(),
+            commit_hash: String::new(),
+            notify_trigger_token: None,
         }
     }
 }
@@ -169,6 +197,8 @@ impl State {
 pub fn shop_router(state: SharedState) -> Router {
     let enabled = state.settings.writes_enabled;
     let api = Router::new()
+        .route("/status", get(status))
+        .route("/notify/item-on-sale", post(notify_on_sale))
         .route(
             "/v1/notify-requests",
             get(read).post(erase(create)).delete(erase(unsubscribe)),
@@ -182,6 +212,7 @@ pub fn shop_router(state: SharedState) -> Router {
 #[derive(Debug)]
 pub enum ApiError {
     Status(StatusCode, String),
+    InvalidBody(Vec<Value>),
     /// The static signed-fetch refusal (verifier internals never leak).
     Unauthorized,
     Internal(String),
@@ -203,6 +234,11 @@ impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
         match self {
             Self::Status(status, message) => (status, Json(json!({ "error": message }))).into_response(),
+            Self::InvalidBody(data) => (
+                StatusCode::BAD_REQUEST,
+                Json(json!({ "ok": false, "message": "Invalid JSON body", "data": data })),
+            )
+                .into_response(),
             Self::Unauthorized => (
                 StatusCode::UNAUTHORIZED,
                 Json(json!({ "error": "unauthorized", "message": "This endpoint requires a signed-fetch request (ADR-44)." })),
@@ -313,6 +349,291 @@ pub struct ItemQuery {
     item_id: Option<String>,
 }
 
+fn ajv_error(
+    instance_path: &str,
+    schema_path: &str,
+    keyword: &str,
+    params: Value,
+    message: &str,
+) -> Value {
+    json!({
+        "instancePath": instance_path,
+        "schemaPath": schema_path,
+        "keyword": keyword,
+        "params": params,
+        "message": message,
+    })
+}
+
+fn parse_create_notify_request(body: &[u8]) -> Result<(CreateNotifyRequest, i32), ApiError> {
+    let Ok(value) = serde_json::from_slice::<Value>(body) else {
+        return Err(ApiError::InvalidBody(Vec::new()));
+    };
+    let Some(object) = value.as_object() else {
+        return Err(ApiError::InvalidBody(vec![ajv_error(
+            "",
+            "#/type",
+            "type",
+            json!({ "type": "object" }),
+            "must be object",
+        )]));
+    };
+    for required in ["contractAddress", "itemId", "chainId", "email"] {
+        if !object.contains_key(required) {
+            return Err(ApiError::InvalidBody(vec![ajv_error(
+                "",
+                "#/required",
+                "required",
+                json!({ "missingProperty": required }),
+                &format!("must have required property '{required}'"),
+            )]));
+        }
+    }
+    if let Some(extra) = object.keys().find(|k| {
+        !matches!(
+            k.as_str(),
+            "contractAddress" | "itemId" | "chainId" | "email"
+        )
+    }) {
+        return Err(ApiError::InvalidBody(vec![ajv_error(
+            "",
+            "#/additionalProperties",
+            "additionalProperties",
+            json!({ "additionalProperty": extra }),
+            "must NOT have additional properties",
+        )]));
+    }
+    let Some(contract_address) = object.get("contractAddress").and_then(Value::as_str) else {
+        return Err(ApiError::InvalidBody(vec![ajv_error(
+            "/contractAddress",
+            "#/properties/contractAddress/type",
+            "type",
+            json!({ "type": "string" }),
+            "must be string",
+        )]));
+    };
+    if !crate::market::is_valid_eth_address(contract_address) {
+        return Err(ApiError::InvalidBody(vec![ajv_error(
+            "/contractAddress",
+            "#/properties/contractAddress/pattern",
+            "pattern",
+            json!({ "pattern": "^0x[0-9a-fA-F]{40}$" }),
+            "must match pattern \"^0x[0-9a-fA-F]{40}$\"",
+        )]));
+    }
+    let Some(item_id) = object.get("itemId").and_then(Value::as_str) else {
+        return Err(ApiError::InvalidBody(vec![ajv_error(
+            "/itemId",
+            "#/properties/itemId/type",
+            "type",
+            json!({ "type": "string" }),
+            "must be string",
+        )]));
+    };
+    if item_id.is_empty() {
+        return Err(ApiError::InvalidBody(vec![ajv_error(
+            "/itemId",
+            "#/properties/itemId/minLength",
+            "minLength",
+            json!({ "limit": 1 }),
+            "must NOT have fewer than 1 characters",
+        )]));
+    }
+    if item_id.len() > 78 {
+        return Err(ApiError::InvalidBody(vec![ajv_error(
+            "/itemId",
+            "#/properties/itemId/maxLength",
+            "maxLength",
+            json!({ "limit": 78 }),
+            "must NOT have more than 78 characters",
+        )]));
+    }
+    let Some(chain_id_raw) = object.get("chainId").and_then(Value::as_i64) else {
+        return Err(ApiError::InvalidBody(vec![ajv_error(
+            "/chainId",
+            "#/properties/chainId/type",
+            "type",
+            json!({ "type": "integer" }),
+            "must be integer",
+        )]));
+    };
+    if chain_id_raw < 1 {
+        return Err(ApiError::InvalidBody(vec![ajv_error(
+            "/chainId",
+            "#/properties/chainId/minimum",
+            "minimum",
+            json!({ "comparison": ">=", "limit": 1 }),
+            "must be >= 1",
+        )]));
+    }
+    let Ok(chain_id) = i32::try_from(chain_id_raw) else {
+        return Err(ApiError::InvalidBody(vec![ajv_error(
+            "/chainId",
+            "#/properties/chainId/maximum",
+            "maximum",
+            json!({ "comparison": "<=", "limit": i32::MAX }),
+            &format!("must be <= {}", i32::MAX),
+        )]));
+    };
+    let Some(email) = object.get("email").and_then(Value::as_str) else {
+        return Err(ApiError::InvalidBody(vec![ajv_error(
+            "/email",
+            "#/properties/email/type",
+            "type",
+            json!({ "type": "string" }),
+            "must be string",
+        )]));
+    };
+    if !is_email(email) {
+        return Err(ApiError::InvalidBody(vec![ajv_error(
+            "/email",
+            "#/properties/email/format",
+            "format",
+            json!({ "format": "email" }),
+            "must match format \"email\"",
+        )]));
+    }
+    Ok((
+        CreateNotifyRequest {
+            contract_address: contract_address.to_string(),
+            item_id: item_id.to_string(),
+            chain_id: chain_id_raw,
+            email: email.to_string(),
+        },
+        chain_id,
+    ))
+}
+
+fn parse_notify_on_sale_request(body: &[u8]) -> Result<(String, String), ApiError> {
+    let Ok(value) = serde_json::from_slice::<Value>(body) else {
+        return Err(ApiError::InvalidBody(Vec::new()));
+    };
+    let Some(object) = value.as_object() else {
+        return Err(ApiError::InvalidBody(vec![ajv_error(
+            "",
+            "#/type",
+            "type",
+            json!({ "type": "object" }),
+            "must be object",
+        )]));
+    };
+    for required in ["contractAddress", "itemId"] {
+        if !object.contains_key(required) {
+            return Err(ApiError::InvalidBody(vec![ajv_error(
+                "",
+                "#/required",
+                "required",
+                json!({ "missingProperty": required }),
+                &format!("must have required property '{required}'"),
+            )]));
+        }
+    }
+    if let Some(extra) = object
+        .keys()
+        .find(|k| !matches!(k.as_str(), "contractAddress" | "itemId"))
+    {
+        return Err(ApiError::InvalidBody(vec![ajv_error(
+            "",
+            "#/additionalProperties",
+            "additionalProperties",
+            json!({ "additionalProperty": extra }),
+            "must NOT have additional properties",
+        )]));
+    }
+    let Some(contract_address) = object.get("contractAddress").and_then(Value::as_str) else {
+        return Err(ApiError::InvalidBody(vec![ajv_error(
+            "/contractAddress",
+            "#/properties/contractAddress/type",
+            "type",
+            json!({ "type": "string" }),
+            "must be string",
+        )]));
+    };
+    if !crate::market::is_valid_eth_address(contract_address) {
+        return Err(ApiError::InvalidBody(vec![ajv_error(
+            "/contractAddress",
+            "#/properties/contractAddress/pattern",
+            "pattern",
+            json!({ "pattern": "^0x[0-9a-fA-F]{40}$" }),
+            "must match pattern \"^0x[0-9a-fA-F]{40}$\"",
+        )]));
+    }
+    let Some(item_id) = object.get("itemId").and_then(Value::as_str) else {
+        return Err(ApiError::InvalidBody(vec![ajv_error(
+            "/itemId",
+            "#/properties/itemId/type",
+            "type",
+            json!({ "type": "string" }),
+            "must be string",
+        )]));
+    };
+    if item_id.len() > 78 {
+        return Err(ApiError::InvalidBody(vec![ajv_error(
+            "/itemId",
+            "#/properties/itemId/maxLength",
+            "maxLength",
+            json!({ "limit": 78 }),
+            "must NOT have more than 78 characters",
+        )]));
+    }
+    if item_id.is_empty() || !item_id.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(ApiError::InvalidBody(vec![ajv_error(
+            "/itemId",
+            "#/properties/itemId/pattern",
+            "pattern",
+            json!({ "pattern": "^[0-9]+$" }),
+            "must match pattern \"^[0-9]+$\"",
+        )]));
+    }
+    Ok((contract_address.to_ascii_lowercase(), item_id.to_string()))
+}
+
+async fn status(Extract(state): Extract<SharedState>) -> Json<Value> {
+    Json(json!({
+        "version": state.settings.version,
+        "commitHash": state.settings.commit_hash,
+        "currentTime": chrono::Utc::now().timestamp_millis(),
+    }))
+}
+
+async fn notify_on_sale(
+    Extract(state): Extract<SharedState>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<Response, ApiError> {
+    let (contract_address, item_id) = parse_notify_on_sale_request(&body)?;
+    if !crate::auth::admin_bearer::matches(state.settings.notify_trigger_token.as_deref(), &headers)
+    {
+        return Ok((
+            StatusCode::UNAUTHORIZED,
+            Json(json!({ "error": "Unauthorized" })),
+        )
+            .into_response());
+    }
+    let notified = match delivery::item_on_sale(
+        state.store.pool(),
+        &OnSaleItem {
+            contract_address,
+            item_id,
+            item_name: None,
+        },
+        "http",
+    )
+    .await
+    {
+        Ok(notified) => notified,
+        Err(e) => {
+            tracing::error!(error = %e, "item-on-sale trigger failed");
+            return Ok((
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "error": "Failed to process item-on-sale trigger" })),
+            )
+                .into_response());
+        }
+    };
+    Ok((StatusCode::OK, Json(json!({ "notified": notified }))).into_response())
+}
+
 /// `POST /v1/notify-requests`: upsert the signer's row for the item, status
 /// pending (a re-subscribe queues again). The email is PII: never logged.
 async fn create(
@@ -322,12 +643,8 @@ async fn create(
     body: Bytes,
 ) -> Result<Response, ApiError> {
     let address = require_signer(&state, &headers, &Method::POST, &OriginalUri(original)).await?;
-    let req: CreateNotifyRequest = serde_json::from_slice(&body)
-        .map_err(|e| ApiError::bad_request(format!("invalid request body: {e}")))?;
-    validate_create(&req).map_err(ApiError::bad_request)?;
+    let (req, chain_id) = parse_create_notify_request(&body)?;
     let contract = req.contract_address.to_ascii_lowercase();
-    let chain_id = i32::try_from(req.chain_id)
-        .map_err(|_| ApiError::bad_request("chainId is out of range"))?;
     let stored = state
         .store
         .upsert_capped(

@@ -348,6 +348,7 @@ pub(crate) mod tests {
                 skip_delivery: false,
                 watch_interval: std::time::Duration::from_secs(60),
                 writes_enabled: true,
+                ..Default::default()
             },
             None,
         ));
