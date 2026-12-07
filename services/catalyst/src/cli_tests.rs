@@ -71,6 +71,7 @@ fn the_operator_database_urls_are_hidden() {
             ("content", "import-denylist"),
             ("shop", "notice-rewind"),
             ("shop", "compare-sources"),
+            ("shop", "recount-trades"),
             ("explore", "moderators-add"),
             ("explore", "moderators-remove"),
             ("explore", "moderators-list"),
@@ -90,7 +91,7 @@ fn the_operator_database_urls_are_hidden() {
             );
             seen += 1;
         }
-        assert_eq!(seen, 11);
+        assert_eq!(seen, 12);
     });
 }
 

@@ -2196,16 +2196,15 @@ mod tests {
         }
     }
 
-    /// The trades mirror counts' triggers precede their seed in the object
-    /// pass, so a trade committed while the migration waits for
-    /// `shop.trades` is counted by the seed, and every later one counts
-    /// itself.
+    /// The trades mirror counts' triggers are planned before their seed, a
+    /// follow-up of `shop.trades_count_deltas` (the order the seed's lock
+    /// argument rests on; the upgrade test runs it against a held writer).
     #[test]
     fn trades_count_triggers_precede_their_seed() {
         let planned = plan(crate::SCHEMA_SQL).unwrap();
         let seed = planned
             .iter()
-            .position(|p| matches!(&p.step, Step::FollowUp(Object::Relation(n)) if n == "shop.trades_count"))
+            .position(|p| matches!(&p.step, Step::FollowUp(Object::Relation(n)) if n == "shop.trades_count_deltas"))
             .expect("the seed is planned");
         for name in [
             "trades_count_insert",

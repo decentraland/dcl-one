@@ -142,6 +142,7 @@ pub mod tips;
 pub mod trade_events;
 pub mod trade_listing;
 pub mod trades;
+pub mod trades_count;
 pub mod transak;
 pub mod transfer_notices;
 pub mod trending_sales;
@@ -960,8 +961,9 @@ impl MarketplaceState {
     }
 
     /// Attaches the trades mirror when `TRADES_SYNC_UPSTREAM_URL` is set
-    /// (one periodic job with a 30 s first-fire jitter and a 1 h error cap)
-    /// and, with `MARKETPLACE_MIRRORS_ENABLED`, the `collections-mirror` and
+    /// (one periodic job with a 30 s first-fire jitter and a 1 h error cap),
+    /// the fold of the trades counts' rows (`trades-count-fold`, whatever
+    /// writes `shop.trades`) and, with `MARKETPLACE_MIRRORS_ENABLED`, the `collections-mirror` and
     /// `items-mirror` jobs over every configured collections subgraph
     /// (`mirrors`): one pass per network per tick, the cursor persisted per
     /// page, the pass marker the mirror-served routes require. Then the chain
@@ -987,6 +989,7 @@ impl MarketplaceState {
                  shop.trades stays at its last mirrored state"
             ),
         }
+        trades_count::spawn(jobs, self.pool.clone());
         mirrors::spawn_jobs(self, jobs);
         chain_jobs::spawn_jobs(self, jobs, rentals);
         crate::mana::history::spawn(self, jobs);

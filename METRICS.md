@@ -580,13 +580,39 @@ The sales index's bid fold (`sales_index::FOLD_BIDS_SQL`), on every pass of both
 
 `an_idle_bid_fold_reads_a_bounded_number_of_buffers` (3,000 bids folded once) reads 14 buffers on an idle pass under the custom plan. Under the custom plan, a generic one, and the custom plan without nested loops, an idle pass reads no creation and a pass that touches five keys probes each key once. A read-only comparison of the old and new `created` over every bid key gave identical multisets (Ethereum 24,875 keys, Polygon 66,445). A full fold reads 2.3 to 3.3 times the buffers in no more time (Ethereum 366 ms against 396, Polygon 1,407 ms against 1,817).
 
-### Trades mirror status counts (2026-12-06)
+### Trades mirror status counts (2026-12-07)
 
 `GET /v1/trades-mirror`, which the Shop's discovery pages call on every page.
 
-**Before, on the dev database.** By pg_stat_statements, its count of `shop.trades` by provenance read 7,662 buffers (408 reads) for its one row, 129 ms, about 0.72 calls a minute. The page guard measured 1,683 ms first on 9fd4b1d85.
+**Before, on the dev database.** By pg_stat_statements, its count of `shop.trades` by provenance read 7,662 buffers (408 reads) for its one row, 129 ms, about 0.72 calls a minute. The page guard measured 1,683 ms first on 9fd4b1d85, and 1.97 s cold on 2026-12-07.
 
-**After: the counts from `shop.trades_count`**, kept by statement triggers: one row, one buffer. `the_mirror_counts_follow_every_trade_write` checks them against a scan after each kind of write.
+**After: the sums of `shop.trades_count_deltas`.** The read is a seq scan, and its buffers are the table's pages; `the_mirror_counts_read_the_table_pages` asserts that the two are equal. Local PostgreSQL 17:
+
+| Table | Rows | Pages, and the read's buffers |
+| --- | ---: | ---: |
+| 5,000 single-trade statements, before a fold | 5,001 | 32 |
+| after the fold: one live row, the deleted ones still on their pages | 1 | 32 |
+| after a VACUUM: the folded row on the last page keeps the table from shrinking | 1 | 32 |
+| 1,000 unfolded statements, on the database of the write runs below, after them | 1,003 | 8 |
+
+**Write cost.** Measured on local PostgreSQL 17 with 75,002 trades:
+- in warm sessions, as pooled connections run;
+- medians of 20 runs in rolled-back transactions;
+- in blocks alternating the counting triggers on and off.
+
+The triggers' buffers are their nested statements', as auto_explain logs them. Each statement's own plan read the same buffers with the triggers on or off.
+
+| Statement | Counting triggers | Their buffers | Statement, triggers on / off |
+| --- | ---: | ---: | ---: |
+| `insert_trade`'s insert (the mirror) | 0.037 ms | 3 | 0.195 / 0.141 ms |
+| listing creation's insert (`POST /v1/trades`) | 0.032 ms | 3 | 0.186 / 0.179 ms |
+| the TS import's trades upsert, 5,000 staged: 2,500 new, 2,500 mirrored copies turned local | 0.72 ms | 8 | 106.8 / 108.0 ms |
+
+**The rate of counting statements on dcl.dev.**
+- `/v1/trades`, newest first, held 945 trades created in the seven days to 2026-12-07T05:00Z, 72 of them in the last day. The mirror inserts each upstream trade in a statement of its own, so that is about 135 counting statements a day.
+- The node has 2 local trades.
+- With a fold every 60 s, the table holds the folded row and, most of the time, no delta. A day under a held xmin horizon adds about one page.
+- `catalyst_shop_trades_count_folded_rows_total` measures the rate once deployed.
 
 ## Factory list hint revalidation
 

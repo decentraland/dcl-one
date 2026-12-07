@@ -8518,6 +8518,7 @@ async fn api_jobs_never_attach_market_indexing_even_when_enabled() {
         "collections-mirror",
         "items-mirror",
         "trades-mirror",
+        "trades-count-fold",
         "item-neighbours",
     ] {
         assert!(
@@ -8534,6 +8535,7 @@ async fn api_jobs_never_attach_market_indexing_even_when_enabled() {
         "collections-mirror",
         "items-mirror",
         "trades-mirror",
+        "trades-count-fold",
         "item-neighbours",
     ] {
         assert!(

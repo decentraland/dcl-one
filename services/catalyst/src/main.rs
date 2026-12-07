@@ -155,6 +155,22 @@ enum ShopCommand {
         #[arg(long, env = "USER", hide_env_values = true)]
         actor: Option<String>,
     },
+    /// Replace the trades mirror's status counts (`GET /v1/trades-mirror`,
+    /// the rows of `shop.trades_count_deltas`) with an exact count of
+    /// `shop.trades`: the repair when they drifted (a counting trigger
+    /// dropped and recreated, a load with the triggers disabled). One
+    /// statement deletes the rows and counts the trades from one snapshot,
+    /// so a trade committed during it keeps its own row; writers are not
+    /// blocked, and the fold waits for it. Prints what it replaced and what
+    /// it wrote as JSON and records them in `ops.admin_audit` as `--actor`.
+    RecountTrades {
+        #[arg(long, env = "DATABASE_URL", hide_env_values = true)]
+        database_url: String,
+        /// Who ran it, recorded as the `ops.admin_audit` actor: the
+        /// operator's name, `$USER` when not given, `cli` when neither is set.
+        #[arg(long, env = "USER", hide_env_values = true)]
+        actor: Option<String>,
+    },
     /// Compare one chain index's logs over a block range as the RPC and a
     /// portal speaking the SQD portal protocol return them, window by
     /// window. Read-only: a read-only database connection for the index's
@@ -934,6 +950,33 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
                 marketplace_index_chain_id_matic,
             );
             let out = rewind(&pool, &producer, from, trade_chains, actor, dry_run).await?;
+            println!("{}", serde_json::to_string(&out)?);
+            Ok(())
+        }
+        Command::Shop {
+            command:
+                ShopCommand::RecountTrades {
+                    database_url,
+                    actor,
+                },
+        } => {
+            tracing_subscriber::fmt().with_target(false).init();
+            let pool = db::connect_pool(
+                &database_url,
+                &db::PoolSettings {
+                    max_connections: 1,
+                    ..Default::default()
+                },
+            )
+            .await
+            .context("connecting to DATABASE_URL")?;
+            db::bootstrap(&pool).await?;
+            let actor = actor
+                .as_deref()
+                .map(str::trim)
+                .filter(|a| !a.is_empty())
+                .unwrap_or("cli");
+            let out = catalyst::shop::market::trades_count::recount(&pool, actor).await?;
             println!("{}", serde_json::to_string(&out)?);
             Ok(())
         }
