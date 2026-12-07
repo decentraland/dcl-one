@@ -7336,9 +7336,14 @@ version it examined. Installing the groups seeds them from the existing log
 in the transaction that installs their maintenance triggers. Inserts,
 deletes and changes to a creation rebuild from the group containing the
 first affected position through the end of that factory. Appends revisit at
-most the last group of existing creations. A source truncation clears the
-groups. Writers update `shop.collection_factory_revision` to serialize
-changes to each factory and to make a stale repeatable-read writer retry.
+most the last group of existing creations. `shop.collection_event` is not
+truncated online (see TRUNCATE under the sales admission state). A drained
+truncation that lifts only its `collection_event_refuse_truncate` guard runs
+the groups' own TRUNCATE trigger, which clears them. One that disables every
+user trigger on the table leaves the groups as they were, and the documented
+reseed rebuilds them from the log. Writers update
+`shop.collection_factory_revision` to serialize changes to each factory and
+to make a stale repeatable-read writer retry.
 
 The revalidation target is 8 shared buffer accesses per pass plus 12 per
 changed hint, including writes. A local PostgreSQL 17.6 replay marked the
@@ -8595,7 +8600,11 @@ snapshot taken before it sees the source empty while the kept state is still
 the old one. A BEFORE TRUNCATE trigger on each refuses it, so delete the rows
 instead. A truncation during drained maintenance needs these triggers
 disabled, then the state rebuilt in one transaction with the writers still
-stopped. The transaction keeps the fence rows:
+stopped. Disable only the BEFORE TRUNCATE triggers, by name (on
+`shop.collection_event`, `collection_event_refuse_truncate`), so its AFTER
+TRUNCATE triggers still clear the factory slots and the curation repair
+projection. The transaction keeps the fence rows. It also rebuilds the
+factory slots, for a truncation that ran with every user trigger disabled:
 
 ```sql
 BEGIN;
@@ -8624,6 +8633,16 @@ CROSS JOIN LATERAL (
            OR EXISTS (SELECT FROM shop.collection_event e WHERE e.network = 'matic' AND e.kind = 'proxy_created'
                       AND e.contract_address = l.contract_address AND e.block_number <= l.block_number))) f
 WHERE f.first_block IS NOT NULL;
+-- The factory slots, rebuilt from the factory log. Each factory's revision moves on.
+DELETE FROM shop.collection_factory_slots;
+INSERT INTO shop.collection_factory_slots (network, factory, slot_group, addresses, blocks, first_log)
+SELECT network, account, pos / 32, array_agg(contract_address ORDER BY pos),
+       array_agg(block_number ORDER BY pos), min(log_index) FILTER (WHERE pos % 32 = 0)
+FROM (SELECT network, account, contract_address, block_number, log_index,
+             row_number() OVER (PARTITION BY network, account ORDER BY block_number, log_index) - 1 AS pos
+      FROM shop.collection_event WHERE kind = 'proxy_created' AND account IS NOT NULL) creations
+GROUP BY network, account, pos / 32;
+UPDATE shop.collection_factory_revision SET revision = revision + 1;
 COMMIT;
 ```
 

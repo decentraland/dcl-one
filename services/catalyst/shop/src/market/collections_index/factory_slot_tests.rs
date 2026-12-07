@@ -1,7 +1,11 @@
 use sqlx::PgPool;
 
 async fn assert_slots(pool: &PgPool) {
-    let mismatches: i64 = sqlx::query_scalar(
+    assert_eq!(slot_mismatches(pool).await, 0);
+}
+
+async fn slot_mismatches(pool: &PgPool) -> i64 {
+    sqlx::query_scalar(
         "WITH ranked AS (
             SELECT network, account AS factory,
                    row_number() OVER (PARTITION BY network, account ORDER BY block_number, log_index)-1 AS slot,
@@ -20,8 +24,56 @@ async fn assert_slots(pool: &PgPool) {
     )
     .fetch_one(pool)
     .await
+    .unwrap()
+}
+
+/// A drained truncation with every user trigger disabled skips the slots'
+/// own TRUNCATE trigger; DATABASE.md's documented reseed rebuilds them.
+#[tokio::test]
+async fn the_documented_reseed_rebuilds_the_factory_slots() {
+    let Some(pool) = crate::db::scratch::isolated_pool(1).await else {
+        return;
+    };
+    sqlx::raw_sql(
+        "INSERT INTO shop.collection_event(network,block_number,log_index,block_time,kind,account,contract_address)
+         SELECT 'matic',10+i,0,1,'proxy_created','factory','old-'||i FROM generate_series(1,40) i;
+         INSERT INTO shop.collection_event(network,block_number,log_index,block_time,kind,account,contract_address)
+         SELECT 'ethereum',10+i,0,1,'proxy_created','factory','old-'||i FROM generate_series(1,3) i",
+    )
+    .execute(&pool)
+    .await
     .unwrap();
-    assert_eq!(mismatches, 0);
+    assert_slots(&pool).await;
+    let revision = "SELECT revision FROM shop.collection_factory_revision WHERE network='matic' AND factory='factory'";
+    let before: i64 = sqlx::query_scalar(revision).fetch_one(&pool).await.unwrap();
+    sqlx::raw_sql(
+        "BEGIN;
+         ALTER TABLE shop.collection_event DISABLE TRIGGER USER;
+         TRUNCATE shop.collection_event CASCADE;
+         INSERT INTO shop.collection_event(network,block_number,log_index,block_time,kind,account,contract_address)
+         SELECT 'matic',10+i,0,1,'proxy_created','factory','new-'||i FROM generate_series(1,5) i;
+         ALTER TABLE shop.collection_event ENABLE TRIGGER USER;
+         COMMIT",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    assert!(
+        slot_mismatches(&pool).await > 0,
+        "the groups outlived the truncation"
+    );
+
+    let docs = include_str!(concat!(env!("DCL_ONE_ROOT"), "/DATABASE.md"));
+    let marker = "-- The factory slots, rebuilt from the factory log.";
+    let at = docs
+        .find(marker)
+        .expect("DATABASE.md gives the slots' reseed");
+    let from = docs[..at].rfind("BEGIN;").unwrap();
+    let to = at + docs[at..].find("COMMIT;").unwrap() + "COMMIT;".len();
+    sqlx::raw_sql(&docs[from..to]).execute(&pool).await.unwrap();
+    assert_slots(&pool).await;
+    let after: i64 = sqlx::query_scalar(revision).fetch_one(&pool).await.unwrap();
+    assert!(after > before, "the reseed moves the revision on");
 }
 
 #[tokio::test]
