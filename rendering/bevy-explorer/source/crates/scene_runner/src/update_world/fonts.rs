@@ -214,13 +214,13 @@ pub struct SceneFontServer<'w, 's> {
     families: ResMut<'w, SceneFonts>,
     assets: ResMut<'w, Assets<Font>>,
     ipfas: IpfsAssetServer<'w, 's>,
-    emoji: Option<Res<'w, EmojiFont>>,
+    emoji: Res<'w, EmojiFont>,
 }
 
 impl SceneFontServer<'_, '_> {
-    /// The colour emoji font, in an app that has one (`ui_core` makes it at startup).
-    pub fn emoji_face(&self) -> Option<Handle<Font>> {
-        self.emoji.as_ref().map(|emoji| emoji.0.clone())
+    /// The colour emoji font, which `ui_core` makes at startup.
+    pub(crate) fn emoji_face(&self) -> Handle<Font> {
+        self.emoji.0.clone()
     }
 
     pub fn assets(&self) -> &Assets<Font> {

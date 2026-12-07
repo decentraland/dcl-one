@@ -1796,10 +1796,16 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   colour emoji font (`Drawn::Emoji` in `update_world/text_shape.rs`). Left to glyph fallback, an
   emoji is drawn by the text's face where that face has the character, in one colour: Inter has
   ❤, ⚠, ☀ and ▶, and Noto Serif has ♥, so which emoji came out in colour would depend on the
-  text's `font` and weight. Five emoji that are characters of ordinary text (©, ®, ™, ‼, ⁉) stay
-  in the text's face unless a variation selector asks for the emoji. The engine's own UI does
-  not split emoji out: in its bold text, the emoji characters Inter Bold has and no bold Noto
-  face has (❤, ⚠ and ☀ among fourteen) are drawn from Inter Bold in the text's colour.
+  text's `font` and weight. Six emoji that are characters of ordinary text (©, ®, ™, ‼, ⁉, ℹ)
+  are left to the text's face and its glyph fallback unless a variation selector asks for the
+  emoji. Their spans are untinted too: where no text face is reached, the colour emoji face
+  draws them (⁉ and ℹ in Noto Serif Regular), and a tint would colour its image. A scene
+  `Input` and `Dropdown` are the exception to the rule: each lays its text out in one face with
+  no spans, so glyph fallback decides there, and in the default font the nineteen emoji
+  characters Inter has and Noto Sans lacks (❤, ⚠, ☀, ▶ and ♥ among them) are drawn from Inter
+  in the text's colour. The engine's own UI does not split emoji out either: in its bold text,
+  the emoji characters Inter Bold has and no bold Noto face has (❤, ⚠ and ☀ among fourteen) are
+  drawn from Inter Bold in the text's colour.
 - **glTF occlusion textures are ignored.** Scene materials drop a glTF's occlusion texture, so
   baked ambient occlusion does not darken the ambient light. The Unity client's scene shader
   does not sample it either, and content is authored against that look.
