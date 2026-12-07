@@ -33,15 +33,17 @@
 //! 8. under the studio's row lock, then the program's, everything is judged
 //!    again: the revision the request was prepared on (else `UNAVAILABLE`,
 //!    and the scene retries), the observation, the receipt, the status,
-//!    eligibility (deployers, denylist, multi-accounting flag, then any role
+//!    eligibility (deployers, denylist, then any role
 //!    over the location: a world's owner here, its on-chain NAME holder and
 //!    its deployment and streaming permission holders; in Genesis City any
 //!    LAND or Estate role over the approved footprint, now and
 //!    [`LAND_LOOKBACK_MINUTES`] ago), the NAME a program requiring one pays
 //!    on (an owned NAME token not yet rewarded by this program that UTC
-//!    reward day, whoever held it then), the program's ceiling and the
+//!    reward day, whoever held it then; holding none is `REQUIREMENT_NOT_MET`),
+//!    the program's ceiling and the
 //!    studio's balance (`BUDGET_EXHAUSTED`), the program's day cap and the
-//!    player's caps.
+//!    player's caps, and finally the private multi-accounting flag
+//!    (`RECIPIENT_NOT_ELIGIBLE`) immediately before the payment writes.
 //!
 //! Evidence the node cannot gather or that is incomplete (an index not
 //! current, a lookup that failed) is `UNAVAILABLE`: it neither proves a
@@ -679,6 +681,7 @@ pub enum GrantRefusal {
     ProgramCapReached,
     PlayerCapReached,
     RecipientNotEligible,
+    RequirementNotMet,
 }
 
 impl GrantRefusal {
@@ -696,6 +699,7 @@ impl GrantRefusal {
             Self::ProgramCapReached => "PROGRAM_CAP_REACHED",
             Self::PlayerCapReached => "PLAYER_CAP_REACHED",
             Self::RecipientNotEligible => "RECIPIENT_NOT_ELIGIBLE",
+            Self::RequirementNotMet => "REQUIREMENT_NOT_MET",
         }
     }
 
@@ -716,6 +720,20 @@ impl From<sqlx::Error> for GrantRefusal {
         tracing::warn!(%error, "scene reward: database error");
         Self::Unavailable
     }
+}
+
+/// Private eligibility reasons belong only in server diagnostics.
+fn ineligible(ask: &GrantAsk, reason: &'static str) -> GrantRefusal {
+    let refusal = GrantRefusal::RecipientNotEligible;
+    tracing::info!(
+        program_id = %ask.program_id,
+        outcome_id = %ask.outcome_id,
+        recipient = %ask.recipient,
+        code = refusal.code(),
+        reason,
+        "scene reward refused"
+    );
+    refusal
 }
 
 /// A reward paid, new or answered again.
@@ -1012,8 +1030,8 @@ async fn receipt<'e, E: sqlx::PgExecutor<'e>>(
 
 /// The first NAME `recipient` holds, in token order, that `program` has not
 /// rewarded on `day`, and the block the authority answered at. Holding none
-/// is not eligible; every one held already rewarded that day is the
-/// player's cap.
+/// is `REQUIREMENT_NOT_MET`; every one held already rewarded that day is
+/// `PLAYER_CAP_REACHED`.
 async fn unrewarded_name(
     evidence: &dyn SceneEvidence,
     conn: &mut sqlx::PgConnection,
@@ -1028,7 +1046,7 @@ async fn unrewarded_name(
         return Err(GrantRefusal::Unavailable);
     }
     if held.tokens.is_empty() {
-        return Err(GrantRefusal::RecipientNotEligible);
+        return Err(GrantRefusal::RequirementNotMet);
     }
     let contracts: Vec<&str> = held.tokens.iter().map(|t| t.contract.as_str()).collect();
     let ids: Vec<&str> = held.tokens.iter().map(|t| t.token_id.as_str()).collect();
@@ -1419,17 +1437,11 @@ impl Credits {
         if program.status != "active" || studio_status != "active" {
             return Err(GrantRefusal::ProgramPaused);
         }
-        if program.deployers.contains(&ask.recipient) || program.denylist.contains(&ask.recipient) {
-            return Err(GrantRefusal::RecipientNotEligible);
+        if program.deployers.contains(&ask.recipient) {
+            return Err(ineligible(ask, "program_deployer"));
         }
-        let flagged: bool = sqlx::query_scalar(
-            "SELECT EXISTS (SELECT 1 FROM credits.wallet_flags WHERE address = $1)",
-        )
-        .bind(&ask.recipient)
-        .fetch_one(&mut *tx)
-        .await?;
-        if flagged {
-            return Err(GrantRefusal::RecipientNotEligible);
+        if program.denylist.contains(&ask.recipient) {
+            return Err(ineligible(ask, "program_denylist"));
         }
         let controls = if program.world == GENESIS {
             let parcels = program
@@ -1458,7 +1470,7 @@ impl Credits {
                 .await?
         };
         if controls {
-            return Err(GrantRefusal::RecipientNotEligible);
+            return Err(ineligible(ask, "location_controller"));
         }
         let name = if program.requires_name {
             Some(
@@ -1520,6 +1532,18 @@ impl Credits {
             if player_total >= i64::from(limit) {
                 return Err(GrantRefusal::PlayerCapReached);
             }
+        }
+
+        // Keep private account restrictions behind every public eligibility,
+        // budget and cap check so an unpaid request cannot probe the flag.
+        let flagged: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM credits.wallet_flags WHERE address = $1)",
+        )
+        .bind(&ask.recipient)
+        .fetch_one(&mut *tx)
+        .await?;
+        if flagged {
+            return Err(ineligible(ask, "wallet_flag"));
         }
 
         let credits = (amount / USD_CENTS_PER_CREDIT).to_string();

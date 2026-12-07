@@ -387,7 +387,24 @@ async fn list_receipts(
     }
 }
 
-fn refusal(refusal: GrantRefusal) -> Response {
+fn refusal(
+    refusal: GrantRefusal,
+    program_id: Option<uuid::Uuid>,
+    body: Option<&(String, String, bool)>,
+    reason: &str,
+) -> Response {
+    tracing::info!(
+        program_id = %program_id.map(|id| id.to_string()).unwrap_or_default(),
+        outcome_id = body.map(|(_, outcome, _)| outcome.as_str()).unwrap_or_default(),
+        recipient = body.map(|(recipient, _, _)| recipient.as_str()).unwrap_or_default(),
+        code = refusal.code(),
+        reason,
+        "scene reward refused"
+    );
+    refusal_response(refusal)
+}
+
+fn refusal_response(refusal: GrantRefusal) -> Response {
     let status = StatusCode::from_u16(refusal.status()).unwrap_or(StatusCode::SERVICE_UNAVAILABLE);
     (status, Json(json!({ "ok": false, "code": refusal.code() }))).into_response()
 }
@@ -428,12 +445,17 @@ async fn grant(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
+    let program_id = uuid::Uuid::parse_str(&raw).ok();
+    // Only bounded, validated identifiers enter the diagnostic context. Do
+    // not log the body, signed metadata, claim or authentication headers.
+    let parsed = (body.len() <= MAX_GRANT_BODY_BYTES)
+        .then(|| parse_grant_body(&body))
+        .flatten();
+    let refuse = |error, reason: &str| refusal(error, program_id, parsed.as_ref(), reason);
     if body.len() > MAX_GRANT_BODY_BYTES {
-        return (
-            StatusCode::PAYLOAD_TOO_LARGE,
-            Json(json!({ "ok": false, "code": "INVALID_REQUEST" })),
-        )
-            .into_response();
+        let mut response = refuse(GrantRefusal::InvalidRequest, "body_too_large");
+        *response.status_mut() = StatusCode::PAYLOAD_TOO_LARGE;
+        return response;
     }
     let route = format!("/scene-rewards/programs/{raw}/grants");
     let Ok(signer) = require_signer_at(
@@ -445,7 +467,7 @@ async fn grant(
     )
     .await
     else {
-        return refusal(GrantRefusal::NotAuthorized);
+        return refuse(GrantRefusal::NotAuthorized, "signature_invalid");
     };
     // A scene's own signed fetch is never a payment, and the signature must
     // cover these exact bytes.
@@ -454,13 +476,13 @@ async fn grant(
         Some((hash, signer_kind))
             if hash.eq_ignore_ascii_case(&digest)
                 && signer_kind.as_deref() != Some("decentraland-kernel-scene") => {}
-        _ => return refusal(GrantRefusal::NotAuthorized),
+        _ => return refuse(GrantRefusal::NotAuthorized, "payload_not_bound"),
     }
     let Some(scope) = headers
         .get("x-authoritative-scope")
         .and_then(|v| v.to_str().ok())
     else {
-        return refusal(GrantRefusal::NotAuthorized);
+        return refuse(GrantRefusal::NotAuthorized, "claim_missing");
     };
     let claim = match verify_audience_claim(
         scope,
@@ -472,22 +494,21 @@ async fn grant(
     ) {
         Ok(claim) => claim,
         Err(reason) => {
-            tracing::info!(reason, "scene reward: refused a claim");
-            return refusal(GrantRefusal::NotAuthorized);
+            return refuse(GrantRefusal::NotAuthorized, reason);
         }
     };
-    let Some((recipient, outcome_id, recipient_connected)) = parse_grant_body(&body) else {
-        return refusal(GrantRefusal::InvalidRequest);
+    let Some((recipient, outcome_id, recipient_connected)) = parsed.as_ref() else {
+        return refuse(GrantRefusal::InvalidRequest, "body_invalid");
     };
-    let Ok(program_id) = uuid::Uuid::parse_str(&raw) else {
-        return refusal(GrantRefusal::NotAuthorized);
+    let Some(program_id) = program_id else {
+        return refuse(GrantRefusal::NotAuthorized, "program_id_invalid");
     };
     let ask = GrantAsk {
         program_id: program_id.to_string(),
         claim: claim.scope,
-        recipient,
-        outcome_id,
-        recipient_connected,
+        recipient: recipient.clone(),
+        outcome_id: outcome_id.clone(),
+        recipient_connected: *recipient_connected,
     };
     let prepared = match state
         .credits
@@ -496,10 +517,10 @@ async fn grant(
     {
         Ok(Prepare::Answered(paid)) => return paid_response(&paid),
         Ok(Prepare::Ready(prepared)) => prepared,
-        Err(e) => return refusal(e),
+        Err(e) => return refuse(e, e.code()),
     };
     let Ok(_permit) = GRANT_TRANSACTIONS.try_acquire() else {
-        return refusal(GrantRefusal::RateLimited);
+        return refuse(GrantRefusal::RateLimited, "transaction_capacity");
     };
     match state.credits.pay_scene_reward(&prepared).await {
         Ok(paid) => {
@@ -508,7 +529,12 @@ async fn grant(
             }
             paid_response(&paid)
         }
-        Err(e) => refusal(e),
+        // Eligibility causes are logged where they are decided, and never
+        // included in the public response.
+        Err(GrantRefusal::RecipientNotEligible) => {
+            refusal_response(GrantRefusal::RecipientNotEligible)
+        }
+        Err(e) => refuse(e, e.code()),
     }
 }
 

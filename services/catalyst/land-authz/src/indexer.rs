@@ -1423,6 +1423,7 @@ async fn fold_in_tx_before(
 ) -> Result<FoldCounts, sqlx::Error> {
     // Bound server work before taking any locks. The transaction deadline also
     // releases locks if the client drops this future during a running statement.
+    // Before PostgreSQL 17, only the statement timeout is available.
     if let Some(deadline) = deadline {
         let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
         if remaining.is_zero() {
@@ -1431,11 +1432,15 @@ async fn fold_in_tx_before(
             ));
         }
         let millis = remaining.as_millis().max(1);
-        sqlx::query("SELECT set_config('statement_timeout', $1, true), set_config('transaction_timeout', $2, true)")
-            .bind(format!("{}ms", (millis * 9 / 10).max(1)))
-            .bind(format!("{millis}ms"))
-            .execute(&mut **tx)
-            .await?;
+        sqlx::query(
+            "SELECT set_config('statement_timeout', $1, true), \
+                    CASE WHEN current_setting('server_version_num')::int >= 170000 \
+                    THEN set_config('transaction_timeout', $2, true) END",
+        )
+        .bind(format!("{}ms", (millis * 9 / 10).max(1)))
+        .bind(format!("{millis}ms"))
+        .execute(&mut **tx)
+        .await?;
     }
     let since = since.unwrap_or(-1);
     let bound: Option<i32> = sqlx::query_scalar(

@@ -11,6 +11,28 @@ use crate::shared::authoritative_delegation::DelegationScope;
 const DEPLOYER: &str = "0x00000000000000000000000000000000000000d1";
 const OTHER: &str = "0x00000000000000000000000000000000000000d2";
 
+#[derive(Clone, Default)]
+struct Logs(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+
+impl std::io::Write for Logs {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for Logs {
+    type Writer = Self;
+
+    fn make_writer(&'a self) -> Self::Writer {
+        self.clone()
+    }
+}
+
 fn object(value: Value) -> Map<String, Value> {
     value.as_object().unwrap().clone()
 }
@@ -437,6 +459,244 @@ fn world_ask(program: &str, world: &str, outcome: &str, recipient: &str) -> Gran
     }
 }
 
+#[tokio::test]
+async fn missing_name_and_private_flags_have_the_public_grant_responses() {
+    let logs = Logs::default();
+    let _guard = tracing::subscriber::set_default(
+        tracing_subscriber::fmt()
+            .json()
+            .with_writer(logs.clone())
+            .finish(),
+    );
+    let Some(pool) = crate::db::scratch::pool(8).await else {
+        return;
+    };
+    let (mut state, studio) = reward_state(&pool).await;
+    let root = crate::auth::wallet::Wallet::random().unwrap();
+    std::sync::Arc::get_mut(&mut state)
+        .unwrap()
+        .settings
+        .scene_rewards_trusted_roots = vec![root.address()];
+    let credits = &state.credits;
+    let evidence = std::sync::Arc::new(Evidence::default());
+    credits.attach_scene_evidence(evidence.clone());
+    let (program, world) = named_world_program(&pool, credits, &studio).await;
+    let player = "0x00000000000000000000000000000000000000f1";
+    let app = super::tests::app(state.clone());
+    let path = format!("/credits/scene-rewards/programs/{program}/grants");
+    let scope = world_ask(&program, &world, "o1", player).claim;
+    let request = |outcome: &str, recipient: &str| {
+        let body =
+            json!({ "recipient": recipient, "outcomeId": outcome, "recipientConnected": true });
+        let headers = delegated_grant_headers(&root, &scope, &path, &body);
+        let (app, path) = (app.clone(), path.clone());
+        async move { crate::outfits::testkit::send(&app, "POST", &path, headers, Some(body)).await }
+    };
+    let (status, _, response) = request("o1", player).await;
+    assert_eq!(status, axum::http::StatusCode::CONFLICT);
+    assert_eq!(
+        response,
+        json!({ "ok": false, "code": "REQUIREMENT_NOT_MET" })
+    );
+
+    evidence.hold(player, &["51", "52"]);
+    sqlx::query("INSERT INTO credits.wallet_flags (address, source) VALUES ($1, 'test')")
+        .bind(player)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let (status, _, flagged) = request("o1", player).await;
+    assert_eq!(status, axum::http::StatusCode::CONFLICT);
+    assert_eq!(
+        flagged,
+        json!({ "ok": false, "code": "RECIPIENT_NOT_ELIGIBLE" })
+    );
+    let (_, _, deployer) = request("o1", DEPLOYER).await;
+    assert_eq!(
+        flagged, deployer,
+        "private reasons never enter the response"
+    );
+    let mut refusal_bytes = Vec::new();
+    for recipient in [player, DEPLOYER] {
+        let body = json!({ "recipient": recipient, "outcomeId": "o1", "recipientConnected": true });
+        let headers = delegated_grant_headers(&root, &scope, &path, &body);
+        let (_, _, bytes) = crate::outfits::testkit::send_raw(
+            &app,
+            "POST",
+            &path,
+            headers,
+            Some((body.to_string().into_bytes(), "application/json")),
+        )
+        .await;
+        refusal_bytes.push(bytes);
+    }
+    assert_eq!(refusal_bytes[0], refusal_bytes[1]);
+    evidence.roles.lock().unwrap().push(OTHER.into());
+    let (_, _, controller) = request("o1", OTHER).await;
+    assert_eq!(flagged, controller);
+    evidence.roles.lock().unwrap().clear();
+    credits
+        .change_scene_reward_program(&program, "0xadmin", |p| {
+            let body = object(json!({ "expectedRevision": p.revision, "denylist": [OTHER] }));
+            apply_update(p, &body)
+        })
+        .await
+        .unwrap();
+    let (_, _, denied) = request("o1", OTHER).await;
+    assert_eq!(flagged, denied);
+    let writes: (i64, i64, i64, i64) = sqlx::query_as(
+        "SELECT (SELECT count(*) FROM credits.scene_reward_receipts WHERE program_id = $1::uuid), \
+                (SELECT count(*) FROM credits.ledger WHERE address = $2 AND kind = 'grant'), \
+                (SELECT count(*) FROM credits.studio_budget_entries WHERE studio_id = $3::uuid AND kind = 'grant'), \
+                (SELECT count(*) FROM credits.scene_reward_name_days WHERE program_id = $1::uuid)"
+    ).bind(&program).bind(player).bind(&studio).fetch_one(&pool).await.unwrap();
+    assert_eq!(writes, (0, 0, 0, 0));
+    assert_eq!(
+        credits
+            .scene_reward_program(&program)
+            .await
+            .unwrap()
+            .unwrap()
+            .issued_cents,
+        0
+    );
+
+    // An exhausted studio answers alike for flagged and unflagged players.
+    sqlx::query(
+        "DELETE FROM credits.studio_budget_entries WHERE studio_id = $1::uuid AND kind = 'deposit'",
+    )
+    .bind(&studio)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let other = "0x00000000000000000000000000000000000000f2";
+    evidence.hold(other, &["53"]);
+    for recipient in [player, other] {
+        let (_, _, response) = request("o2", recipient).await;
+        assert_eq!(response, json!({ "ok": false, "code": "BUDGET_EXHAUSTED" }));
+    }
+    sqlx::query("INSERT INTO credits.studio_budget_entries (studio_id, usd_cents, kind, created_by) VALUES ($1::uuid, 1000, 'deposit', 'test')")
+        .bind(&studio).execute(&pool).await.unwrap();
+    let (_, _, paid) = request("o1", other).await;
+    assert_eq!(paid["ok"], true);
+    evidence.hold(other, &["53", "54"]);
+    credits
+        .change_scene_reward_program(&program, "0xadmin", |p| {
+            let body = object(json!({ "expectedRevision": p.revision, "dailyLimit": 1 }));
+            apply_update(p, &body)
+        })
+        .await
+        .unwrap();
+    for recipient in [player, other] {
+        let (_, _, response) = request("o2", recipient).await;
+        assert_eq!(
+            response,
+            json!({ "ok": false, "code": "PROGRAM_CAP_REACHED" })
+        );
+    }
+    sqlx::query("INSERT INTO credits.wallet_flags (address, source) VALUES ($1, 'test')")
+        .bind(other)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let (_, _, replay) = request("o1", other).await;
+    assert_eq!(replay["replayed"], true);
+    assert_eq!(replay["receiptId"], paid["receiptId"]);
+
+    for cap in [
+        json!({ "playerDailyLimit": 1 }),
+        json!({ "playerDailyLimit": 5, "playerTotalLimit": 1 }),
+    ] {
+        credits
+            .change_scene_reward_program(&program, "0xadmin", |p| {
+                let mut body = object(cap);
+                body.insert("expectedRevision".into(), json!(p.revision));
+                body.insert("dailyLimit".into(), Value::Null);
+                apply_update(p, &body)
+            })
+            .await
+            .unwrap();
+        let (_, _, response) = request("o2", other).await;
+        assert_eq!(
+            response,
+            json!({ "ok": false, "code": "PLAYER_CAP_REACHED" })
+        );
+    }
+
+    let disconnected =
+        json!({ "recipient": player, "outcomeId": "o3", "recipientConnected": false });
+    let headers = delegated_grant_headers(&root, &scope, &path, &disconnected);
+    let (_, _, response) =
+        crate::outfits::testkit::send(&app, "POST", &path, headers, Some(disconnected)).await;
+    assert_eq!(
+        response,
+        json!({ "ok": false, "code": "RECIPIENT_NOT_CONNECTED" })
+    );
+
+    let body = json!({ "recipient": player, "outcomeId": "o3", "recipientConnected": true });
+    let (status, _, _) = crate::outfits::testkit::send(
+        &app,
+        "POST",
+        &path,
+        axum::http::HeaderMap::new(),
+        Some(body.clone()),
+    )
+    .await;
+    assert_eq!(status, axum::http::StatusCode::FORBIDDEN);
+    let mut headers = delegated_grant_headers(&root, &scope, &path, &body);
+    headers.insert("x-authoritative-scope", "invalid-claim".parse().unwrap());
+    let (status, _, _) =
+        crate::outfits::testkit::send(&app, "POST", &path, headers, Some(body)).await;
+    assert_eq!(status, axum::http::StatusCode::FORBIDDEN);
+    let (status, _, _) = crate::outfits::testkit::send_raw(
+        &app,
+        "POST",
+        &path,
+        axum::http::HeaderMap::new(),
+        Some((vec![b' '; MAX_GRANT_BODY_BYTES + 1], "application/json")),
+    )
+    .await;
+    assert_eq!(status, axum::http::StatusCode::PAYLOAD_TOO_LARGE);
+
+    let lines = String::from_utf8(logs.0.lock().unwrap().clone()).unwrap();
+    let refusals: Vec<Value> = lines
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap())
+        .filter(|line| line["fields"]["message"] == "scene reward refused")
+        .map(|line| line["fields"].clone())
+        .collect();
+    for (code, reason, recipient, outcome) in [
+        ("REQUIREMENT_NOT_MET", "REQUIREMENT_NOT_MET", player, "o1"),
+        ("RECIPIENT_NOT_ELIGIBLE", "wallet_flag", player, "o1"),
+        ("RECIPIENT_NOT_ELIGIBLE", "program_deployer", DEPLOYER, "o1"),
+        ("RECIPIENT_NOT_ELIGIBLE", "program_denylist", OTHER, "o1"),
+        ("RECIPIENT_NOT_ELIGIBLE", "location_controller", OTHER, "o1"),
+        ("BUDGET_EXHAUSTED", "BUDGET_EXHAUSTED", player, "o2"),
+        ("PROGRAM_CAP_REACHED", "PROGRAM_CAP_REACHED", player, "o2"),
+        ("PLAYER_CAP_REACHED", "PLAYER_CAP_REACHED", other, "o2"),
+        (
+            "RECIPIENT_NOT_CONNECTED",
+            "RECIPIENT_NOT_CONNECTED",
+            player,
+            "o3",
+        ),
+        ("NOT_AUTHORIZED", "signature_invalid", player, "o3"),
+        ("NOT_AUTHORIZED", "scope header is not base64", player, "o3"),
+        ("INVALID_REQUEST", "body_too_large", "", ""),
+    ] {
+        assert!(
+            refusals.iter().any(|line| line["program_id"] == program
+                && line["outcome_id"] == outcome
+                && line["recipient"] == recipient
+                && line["code"] == code
+                && line["reason"] == reason),
+            "missing {reason}: {refusals:?}"
+        );
+    }
+    assert!(!lines.contains("invalid-claim"));
+    assert!(!lines.contains("x-identity"));
+}
+
 /// One NAME pays one reward of a program a UTC day, whoever holds it: the
 /// holder's second reward and the wallet it passes to are refused until
 /// another NAME is held; the receipt keeps the token. A controller of the
@@ -463,8 +723,10 @@ async fn a_name_pays_once_a_day_and_controllers_and_unknown_evidence_are_not_pai
     let evidence = std::sync::Arc::new(Evidence::default());
     credits.attach_scene_evidence(evidence.clone());
     assert_eq!(
-        pay(credits, ask("o1", alice)).await,
-        Err(GrantRefusal::RecipientNotEligible),
+        pay(credits, ask("o1", alice))
+            .await
+            .map_err(GrantRefusal::code),
+        Err("REQUIREMENT_NOT_MET"),
         "no NAME held"
     );
     evidence.hold(alice, &["7"]);
