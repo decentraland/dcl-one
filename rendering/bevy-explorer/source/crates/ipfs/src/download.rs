@@ -463,8 +463,9 @@ impl IpfsIo {
                     );
                     warn!("{message}");
                     // asked for again after the retry window, as bytes changed on the way would
-                    // be; but a whole body with other bytes mostly comes from a stored file that
-                    // is broken or chunked another way, which asking again does not change
+                    // be; but a body read to its end with other bytes mostly comes from a stored
+                    // file that is broken or chunked another way, which asking again does not
+                    // change
                     self.failed_remotes.lock_ignore_poison().record_failure(
                         remote.clone(),
                         None,

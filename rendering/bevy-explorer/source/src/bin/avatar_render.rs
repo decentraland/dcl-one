@@ -68,9 +68,10 @@
 //! - 3 ([`EXIT_INCOMPLETE_AVATAR`]), writing no file, when an avatar could not be drawn
 //!   complete for a reason a retry cannot fix: a failure listed above that is not one of exit
 //!   4's (stderr names the entity and what failed). Among them: a status that `ipfs`'s
-//!   `failed_remotes::is_definitive` counts as definitive for a file, a file that downloaded
-//!   whole and does not hash to its name or does not parse, a model with no scene, a body with no
-//!   bones.
+//!   `failed_remotes::is_definitive` counts as definitive for a file, a file that downloaded to
+//!   its end and does not hash to its name or does not parse, a model with no scene, a body with
+//!   no bones. A body cut short on a response that gives neither its length nor chunks reads to
+//!   an end, so it is one of these.
 //! - 4 ([`EXIT_DOWNLOAD_FAILED`]), writing no file, when an avatar could not be drawn complete
 //!   and every failure is a file that could not be downloaded for a reason that may pass on a
 //!   later run: a connection error, a timeout or stall, a body that could not be read, any other

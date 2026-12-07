@@ -36,8 +36,8 @@ impl std::error::Error for DownloadFailed {}
 /// Whether a load that failed with `error` may pass when asked again: its file could not be
 /// downloaded for a reason that may pass (a connection error, a timeout or stall, a body that
 /// could not be read, a status [`is_definitive`] does not cover). Every other failure is not
-/// one: a definitive status, a whole body that does not hash to its name, a file that downloaded
-/// and does not parse, a file that is not there. Neither is a file a loader reads for itself, such as a
+/// one: a definitive status, a body read to its end that does not hash to its name, a file that
+/// downloaded and does not parse, a file that is not there. Neither is a file a loader reads for itself, such as a
 /// glTF's external buffer: the loader's error does not let the download's be read.
 pub fn may_pass_on_retry(error: &AssetLoadError) -> bool {
     let AssetLoadError::AssetReaderError(AssetReaderError::Io(error)) = error else {
