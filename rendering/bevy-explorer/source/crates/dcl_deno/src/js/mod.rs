@@ -273,11 +273,11 @@ fn create_runtime_with_limits(
 
     let storage_digest = multihash_codetable::Code::Sha2_256.digest(storage_root.as_bytes());
     let storage_hash = BASE64_URL_SAFE_NO_PAD.encode(storage_digest.digest());
-    let storage_folder = project_directories()
-        .unwrap()
-        .data_local_dir()
-        .join("LocalStorage")
-        .join(storage_hash);
+    let storage_folder = project_directories().map(|dirs| {
+        dirs.data_local_dir()
+            .join("LocalStorage")
+            .join(storage_hash)
+    });
 
     let (ops, op_map) = scene_ops(super_user);
     let own_ops: std::collections::HashSet<&str> = ops.iter().map(|op| op.name).collect();
@@ -320,10 +320,12 @@ fn create_runtime_with_limits(
     });
     isolate_hooks::install(runtime.v8_isolate());
 
-    runtime
-        .op_state()
-        .borrow_mut()
-        .put(local_storage::LocalStorageDir(storage_folder));
+    if let Some(storage_folder) = storage_folder {
+        runtime
+            .op_state()
+            .borrow_mut()
+            .put(local_storage::LocalStorageDir(storage_folder));
+    }
     runtime.op_state().borrow_mut().put(array_buffers.clone());
 
     // Past its heap cap or its ArrayBuffer budget the scene ends: termination alone only

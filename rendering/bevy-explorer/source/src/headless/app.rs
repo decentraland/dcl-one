@@ -190,6 +190,9 @@ pub fn assemble(
         .init_asset::<Image>()
         .register_asset_loader(StubImageLoader);
 
+    // PreviewMode is read while plugins build their debug panel sections.
+    crate::launch::apply(app, launch, &config, &map_realm_name(realm));
+
     app.add_plugins(MaterialPlugin::<StandardMaterial>::default())
         .add_plugins(GizmoPlugin)
         .add_plugins(UtilsPlugin)
@@ -204,10 +207,6 @@ pub fn assemble(
 
     // embedded assets (the preview grid plane's grid.png among them)
     app.add_plugins(assets::EmbedAssetsPlugin);
-
-    // the shared launch options' resources and plugins (--log-fps logs the tick rate, against
-    // --tick-hz)
-    crate::launch::apply(app, launch, &config, &map_realm_name(realm));
 
     scene_runtime_resources(app);
     // no stand-ins here: the live ring alone

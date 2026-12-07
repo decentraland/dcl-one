@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use bevy::{
     log::{
         debug, error, info,
@@ -131,11 +131,17 @@ fn main() -> Result<()> {
         .build()
         .unwrap();
 
-    // get the socket name from args
-    let name_str = env::args().nth(1).expect("No socket name provided");
+    let mut args = env::args().skip(1).peekable();
+    let name_str = args.next().context("No socket name provided")?;
+    let asked_for_v8 = args
+        .next_if(|arg| arg == dcl_deno_ipc::V8_ARGUMENT)
+        .is_some();
+    if let Some(arg) = args.next() {
+        anyhow::bail!("unknown argument {arg}");
+    }
+
     let name = name_str.to_fs_name::<GenericFilePath>()?;
 
-    let asked_for_v8 = env::args().nth(2).as_deref() == Some(dcl_deno_ipc::V8_ARGUMENT);
     let in_v8 = asked_for_v8 && cfg!(feature = "v8");
     if asked_for_v8 && !in_v8 {
         warn!("this scene host was built without V8 (`--features v8`): scenes run in the wasm container");
