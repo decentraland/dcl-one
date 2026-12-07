@@ -219,8 +219,11 @@ async fn a_page_seek_names_its_creators_as_the_directory_does() {
         .map(|a| a.to_string())
         .collect();
     page.sort();
+    let recorder = super::ranked_profile_tests::profile_series();
+    let series = recorder.handle();
+    let _recording = dcl_metrics::set_default_local_recorder(&recorder);
     // The seek first: with a fresh directory, the page would read it instead.
-    let seek = ranked_profiles(&state, "mirror", &page)
+    let seek = ranked_profiles(&state, Caller::Creators, "mirror", &page)
         .await
         .expect("the seek answers");
     let directory = creator_directory(
@@ -251,4 +254,40 @@ async fn a_page_seek_names_its_creators_as_the_directory_does() {
         ("Spaced", false)
     );
     assert!(seek[HOARDER].claimed && seek[HOARDER].face.is_some());
+    // With the directory fresh, a page reads it.
+    assert_eq!(
+        ranked_profiles(&state, Caller::Unified, "mirror", &page).await,
+        Some(from_directory.clone())
+    );
+    // With the directory past its freshness and a seek that fails, the kept
+    // copy answers. Another page, so the seek's two-second memo can't.
+    state.readers.forget(Ttl::M15, &directory_key("mirror"));
+    pool.close().await;
+    let part = page[..3].to_vec();
+    assert_eq!(
+        ranked_profiles(&state, Caller::Trending, "mirror", &part).await,
+        Some(creator_profiles(
+            &serde_json::to_value(&directory).unwrap(),
+            &part.iter().cloned().collect(),
+            &state.denylist,
+        ))
+    );
+    // Kept for an hour or more, it no longer answers.
+    state
+        .readers
+        .backdate_kept(&directory_key("mirror"), DIRECTORY_STALE_FOR);
+    assert_eq!(
+        ranked_profiles(&state, Caller::Trending, "mirror", &part).await,
+        None
+    );
+    super::ranked_profile_tests::assert_rendered(
+        &series,
+        &[
+            r#"catalyst_shop_ranked_profiles_total{caller="creators",answer="seek"} 1"#,
+            r#"catalyst_shop_ranked_profiles_total{caller="unified",answer="directory"} 1"#,
+            r#"catalyst_shop_ranked_profile_seek_failures_total{caller="trending",reason="error"} 2"#,
+            r#"catalyst_shop_ranked_profiles_total{caller="trending",answer="kept"} 1"#,
+            r#"catalyst_shop_ranked_profiles_total{caller="trending",answer="none"} 1"#,
+        ],
+    );
 }

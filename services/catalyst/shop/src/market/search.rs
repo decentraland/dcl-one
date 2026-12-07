@@ -19,6 +19,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use axum::Json;
@@ -184,6 +185,145 @@ const DIRECTORY_WAIT: Duration = Duration::from_millis(500);
 /// How old a kept directory a page still serves when its profile seek fails.
 const DIRECTORY_STALE_FOR: Duration = Duration::from_secs(3600);
 
+/// [`ranked_profiles`]' answers, by `caller` ([`Caller`]) and by what
+/// answered: `directory` (the fresh directory), `seek` (the bounded seek, or
+/// the same page another caller's seek just read), `kept` (the kept
+/// directory) or `none` (the page answers without inline profiles).
+const RANKED_PROFILES: dcl_metrics::CounterFamily<2> = dcl_metrics::CounterFamily::new(
+    "catalyst_shop_ranked_profiles_total",
+    "Creator profile reads for a ranked or feed page, by caller and by what answered.",
+    Some(dcl_metrics::Unit::Count),
+    &["caller", "answer"],
+);
+/// The seeks of [`ranked_profiles`] that did not answer, by `caller` and
+/// `reason` ([`SeekFailure`]).
+const RANKED_PROFILE_SEEK_FAILURES: dcl_metrics::CounterFamily<2> = dcl_metrics::CounterFamily::new(
+    "catalyst_shop_ranked_profile_seek_failures_total",
+    "Creator profile seeks that did not answer, by caller and reason.",
+    Some(dcl_metrics::Unit::Count),
+    &["caller", "reason"],
+);
+/// The serve process's creator profile series.
+pub const FAMILIES: &[dcl_metrics::Descriptor] = &[
+    RANKED_PROFILES.descriptor,
+    RANKED_PROFILE_SEEK_FAILURES.descriptor,
+];
+
+/// Who asks [`ranked_profiles`] for a page's profiles: its series' `caller`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Caller {
+    /// The top-creators rail.
+    Creators,
+    /// The grouped unified feed.
+    Unified,
+    /// The trending rail.
+    Trending,
+}
+
+impl Caller {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Creators => "creators",
+            Self::Unified => "unified",
+            Self::Trending => "trending",
+        }
+    }
+}
+
+/// Why a page's profile seek did not answer: its series' `reason`.
+#[derive(Debug)]
+enum SeekFailure {
+    /// Its [`DIRECTORY_WAIT`] ran out in a phase ([`Phase`]).
+    Deadline(Phase),
+    /// The catalogue's sources changed since the page was read: a handover.
+    SourcesChanged,
+    /// The catalogue refuses a profile read
+    /// ([`catalogue::ProfileCatalogueUnavailable`]).
+    Unavailable,
+    /// Anything else, with its cause.
+    Error(anyhow::Error),
+}
+
+impl SeekFailure {
+    /// The failure behind `error`, by its type, never by its text.
+    fn of(error: anyhow::Error) -> Self {
+        let statement_timeout = |e: &sqlx::Error| {
+            e.as_database_error()
+                .is_some_and(|d| d.code().as_deref() == Some("57014"))
+        };
+        if let Some(SeekDeadline(phase)) = error.downcast_ref() {
+            Self::Deadline(*phase)
+        } else if error
+            .downcast_ref::<sqlx::Error>()
+            .is_some_and(statement_timeout)
+        {
+            // Only the exchange sets a statement timeout.
+            Self::Deadline(Phase::Query)
+        } else if error.is::<SourcesChanged>() {
+            Self::SourcesChanged
+        } else if error.is::<catalogue::ProfileCatalogueUnavailable>() {
+            Self::Unavailable
+        } else {
+            Self::Error(error)
+        }
+    }
+
+    fn reason(&self) -> &'static str {
+        match self {
+            Self::Deadline(Phase::ReaderWait) => "reader_wait",
+            Self::Deadline(Phase::Pool) => "pool",
+            Self::Deadline(Phase::Query) => "query",
+            Self::SourcesChanged => "sources_changed",
+            Self::Unavailable => "unavailable",
+            Self::Error(_) => "error",
+        }
+    }
+
+    /// Counts it. Only an unexpected error is logged as a warning: the
+    /// others are what load and handovers do, and the counter carries them.
+    fn record(&self, caller: Caller) {
+        RANKED_PROFILE_SEEK_FAILURES
+            .handle([caller.label(), self.reason()])
+            .increment(1);
+        match self {
+            Self::Error(error) => tracing::warn!(
+                caller = caller.label(),
+                error = %format!("{error:#}"),
+                "ranked creator profiles unavailable"
+            ),
+            other => tracing::debug!(
+                caller = caller.label(),
+                reason = other.reason(),
+                "ranked creator profiles unavailable"
+            ),
+        }
+    }
+}
+
+/// Where a seek's [`DIRECTORY_WAIT`] ran out. Each points to its own fix:
+/// a reader of the feeds' own for the first, a larger pool for the second,
+/// the query or its plan for the third.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Phase {
+    /// Waiting for the node's single profile reader, behind other pages.
+    ReaderWait,
+    /// Waiting for a pool connection.
+    Pool,
+    /// The exchange: admission, the statement timeout, the query and its
+    /// rollback.
+    Query,
+}
+
+/// The seek ran out of its [`DIRECTORY_WAIT`] in its [`Phase`].
+#[derive(Debug, thiserror::Error)]
+#[error("profile seek deadline expired: {0:?}")]
+struct SeekDeadline(Phase);
+
+/// The catalogue's sources are no longer the page's.
+#[derive(Debug, thiserror::Error)]
+#[error("catalogue sources changed")]
+struct SourcesChanged;
+
 /// The inline profiles of `rows` ([`inline_profile`]), with their faces warmed.
 fn profiles_of(
     state: &MarketplaceState,
@@ -291,34 +431,46 @@ pub(super) type RankedProfilePages =
 /// else the kept directory; else `None`, and the page answers without inline
 /// profiles. Concurrent reads of the same source and page share the raw rows.
 /// Apply the denylist on every response, even when the previous caller filled
-/// the page.
+/// the page. Each answer for a nonempty page counts once in
+/// `catalyst_shop_ranked_profiles_total`, by `caller` and what answered, and a
+/// seek that did not answer in `catalyst_shop_ranked_profile_seek_failures_total`.
 pub(super) async fn ranked_profiles(
     state: &SharedState,
+    caller: Caller,
     sources: &str,
     addresses: &[String],
 ) -> Option<HashMap<String, CreatorProfile>> {
     if addresses.is_empty() {
         return Some(HashMap::new());
     }
+    let answered = |answer: &'static str| {
+        RANKED_PROFILES
+            .handle([caller.label(), answer])
+            .increment(1);
+    };
     let key = directory_key(sources);
     let from_directory = |directory: Arc<Value>| {
         let wanted = addresses.iter().cloned().collect();
         creator_profiles(&directory, &wanted, &state.denylist)
     };
     if let Some(directory) = state.readers.fresh(Ttl::M15, &key) {
+        answered("directory");
         return Some(from_directory(directory));
     }
     match seek_ranked_page(state, sources, addresses).await {
         Ok(page) => {
             page.stamp.note(state);
+            answered("seek");
             return Some(profiles_of(state, &page.rows));
         }
-        Err(error) => tracing::warn!(%error, "ranked creator profiles unavailable"),
+        Err(error) => SeekFailure::of(error).record(caller),
     }
-    state
+    let kept = state
         .readers
         .kept_within(&key, DIRECTORY_STALE_FOR)
-        .map(from_directory)
+        .map(from_directory);
+    answered(if kept.is_some() { "kept" } else { "none" });
+    kept
 }
 
 async fn seek_ranked_page(
@@ -343,23 +495,37 @@ async fn seek_ranked_page(
     let reader = tokio::select! {
         biased;
         page = wait_for_page => return Ok(page),
-        () = tokio::time::sleep_until(deadline) => anyhow::bail!("profile seek deadline expired"),
+        () = tokio::time::sleep_until(deadline) => {
+            return Err(SeekDeadline(Phase::ReaderWait).into());
+        }
         reader = Arc::clone(&state.readers.ranked_profile_reader).lock_owned() => reader,
     };
     if let Some(page) = cached() {
         return Ok(page);
     }
     let state = Arc::clone(state);
+    // Whether the task holds its connection yet. The wait on the task below
+    // can expire at the same instant as the task's own waits; it then counts
+    // in the phase the task reached.
+    let connected = Arc::new(AtomicBool::new(false));
+    let in_query = Arc::clone(&connected);
     let task = tokio::spawn(async move {
         let _reader = reader;
-        let mut connection = tokio::time::timeout_at(deadline, state.pool.acquire()).await??;
+        let mut connection = match tokio::time::timeout_at(deadline, state.pool.acquire()).await {
+            Ok(Ok(connection)) => connection,
+            Ok(Err(sqlx::Error::PoolTimedOut)) | Err(_) => {
+                return Err(SeekDeadline(Phase::Pool).into());
+            }
+            Ok(Err(error)) => return Err(error.into()),
+        };
+        in_query.store(true, Ordering::Relaxed);
         let exchange = async {
             use sqlx::Connection;
             let mut tx = connection
                 .begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ, READ ONLY")
                 .await?;
             let (sources, stamp) = catalogue::profile_preflight(&state, &mut tx, deadline).await?;
-            anyhow::ensure!(sources == key.0, "catalogue sources changed");
+            anyhow::ensure!(sources == key.0, SourcesChanged);
             catalogue::limit_statement_to(&mut tx, deadline).await?;
             let rows = sqlx::query_as(include_str!("ranked_profiles.sql"))
                 .bind(&key.1)
@@ -369,24 +535,37 @@ async fn seek_ranked_page(
             tx.rollback().await?;
             anyhow::ensure!(
                 tokio::time::Instant::now() < deadline,
-                "profile seek deadline expired"
+                SeekDeadline(Phase::Query)
             );
             Ok::<_, anyhow::Error>(page)
         };
-        let page = match tokio::time::timeout_at(deadline, exchange).await {
-            Ok(Ok(page)) => page,
-            result => {
+        let exchanged = tokio::time::timeout_at(deadline, exchange)
+            .await
+            .unwrap_or_else(|_| Err(SeekDeadline(Phase::Query).into()));
+        let page = match exchanged {
+            Ok(page) => page,
+            Err(error) => {
                 // A server-side timeout cannot end a stalled network reply.
                 // Discard the socket and free its pool slot without awaiting cleanup.
                 drop(connection.detach());
-                return result?;
+                return Err(error);
             }
         };
         state.readers.ranked_profiles.insert(key, Arc::clone(&page));
         state.readers.ranked_profile_ready.send_replace(());
         Ok::<_, anyhow::Error>(page)
     });
-    tokio::time::timeout_at(deadline, task).await??
+    match tokio::time::timeout_at(deadline, task).await {
+        Ok(joined) => joined?,
+        Err(_) => {
+            let phase = if connected.load(Ordering::Relaxed) {
+                Phase::Query
+            } else {
+                Phase::Pool
+            };
+            Err(SeekDeadline(phase).into())
+        }
+    }
 }
 
 /// A creator the dropdown can offer.

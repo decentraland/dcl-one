@@ -2093,3 +2093,15 @@ Both NAME probes bitmap-scanned every NFT the creator holds; the sample's top ho
 **The feeds' page seek** (`ranked_profiles.sql`), measured for 48 creators: 658 buffers (162 reads), 18 profiles.
 
 **After.** The directory's two NAME probes read `nft_named_owner_idx` index-only (asserted in the plan test). The feeds and the trending rail start no directory read. The deployment's figures follow the deploy.
+
+**Series.** The serve process counts how each page's profiles were answered:
+- `catalyst_shop_ranked_profiles_total{caller,answer}` counts one answer per nonempty page.
+  - `caller` is `creators`, `unified` or `trending`.
+  - `answer` is `directory`, `seek`, `kept` or `none`.
+- `catalyst_shop_ranked_profile_seek_failures_total{caller,reason}` counts each seek that didn't answer, and the same call then counts as `kept` or `none`. `reason` is one of:
+  - `reader_wait`: behind other pages for the node's single reader;
+  - `pool`: no connection in time;
+  - `query`: admission, the statement timeout or the query itself;
+  - `sources_changed`, `unavailable` or `error`.
+
+A feed that needs a reader of its own shows a high `reader_wait` share for its `caller`.

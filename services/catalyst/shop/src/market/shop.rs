@@ -77,7 +77,7 @@ use super::items::{
     USD_WEI_PER_CREDIT, mana_usd_rate, priced_preflight, priced_read, rate_to_numeric_string,
 };
 use super::readers::{self, Ttl, memoized_holding};
-use super::search::CreatorProfile;
+use super::search::{self, CreatorProfile};
 use super::trending_sales::{self, SignalSale};
 use super::wire::{
     ApiError, ChainId, DataTotal, Network, Params, body_shapes_for_genders, emote_play_mode_clause,
@@ -1593,7 +1593,9 @@ pub async fn get_unified_catalog(
     let sources = read.sources();
     drop(read);
     let profiles = match (&result, with_profiles) {
-        (Ok(body), true) => page_creator_profiles(&state, &sources, body).await,
+        (Ok(body), true) => {
+            page_creator_profiles(&state, search::Caller::Unified, &sources, body).await
+        }
         _ => None,
     };
     match result {
@@ -1728,7 +1730,7 @@ pub async fn get_trending_catalog(
     };
     let sources = read.sources();
     drop(read);
-    let profiles = page_creator_profiles(&state, &sources, &body).await;
+    let profiles = page_creator_profiles(&state, search::Caller::Trending, &sources, &body).await;
     // The page answers only while the sales it ranked are still published.
     if let Err(r) = trending_sales::ensure_fresh(published.as_ref()) {
         return r;
@@ -1742,12 +1744,13 @@ pub async fn get_trending_catalog(
 /// profiles, and its cards ask `/lambdas/profiles`.
 async fn page_creator_profiles(
     state: &SharedState,
+    caller: search::Caller,
     sources: &str,
     body: &Value,
 ) -> Option<HashMap<String, CreatorProfile>> {
     let mut creators: Vec<String> = page_creators(body).into_iter().collect();
     creators.sort_unstable();
-    super::search::ranked_profiles(state, sources, &creators).await
+    search::ranked_profiles(state, caller, sources, &creators).await
 }
 
 /// The creators of `body`'s rows, lowercase.
@@ -2085,7 +2088,7 @@ pub async fn get_top_creators(
         }
     };
     let ids: Vec<_> = data.iter().map(|creator| creator.id.clone()).collect();
-    let profiles = super::search::ranked_profiles(&state, &sources, &ids).await;
+    let profiles = search::ranked_profiles(&state, search::Caller::Creators, &sources, &ids).await;
     if let Err(r) = trending_sales::ensure_fresh(published.as_ref()) {
         return r;
     }
