@@ -1747,9 +1747,15 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   - The loops follow the Scene volume and the one-shots the Avatar volume; unity-explorer puts all
     four on the avatar mixer. The loops' level changes every tick, and an emitter on the Avatar bus
     plays at the Avatar volume whatever its own volume, so the loops stay scene audio sources.
-  - unity-explorer silences the glider while an avatar modifier area hides the avatar. Here the
-    loops and the one-shots keep playing: the movement scene can't tell that an area hides the
-    avatar.
+  - The loops' level follows the player's published horizontal velocity, scene pushes included;
+    unity-explorer takes the character's own move (`MoveVelocity`), without external velocity. A
+    scene's impulse or force (a wind area, say) that carries a hovering glider at 6 m/s along a
+    world axis raises the moving loop to full volume here.
+  - unity-explorer silences the glider while an avatar modifier area hides the avatar, and on a
+    player it hides as blocked or banned (`HiddenPlayerComponent`). Here the loops and the
+    one-shots keep playing under an area: the movement scene can't tell that an area hides the
+    avatar. Blocking and banning don't reach the loops either way: they play for the local player
+    only, whom neither hides.
 - **A loading screen that stops moving for 2 minutes ends in Connection Error.** unity-explorer's
   `LoadingScreenTimeout` counts 2 minutes in all, and shows Connection Error only on the first
   entry; an in-world teleport that runs out ends its loading screen silently or falls back to the

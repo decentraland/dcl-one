@@ -199,7 +199,7 @@ const gliderSound = new GliderSound();
 let gliderLoopEntities: Record<GliderLoopName, Entity>;
 let gliderLoopsWritten: Record<GliderLoopName, GliderLoop>;
 
-// The loops' sources exist from the start, stopped, so their clips are loaded before the first glide.
+// The loops' sources exist from the start, stopped, so no entity is created mid-glide; PRELOAD_ASSETS loads the clips.
 function initGliderLoops() {
   const sources = gliderLoopSources();
   gliderLoopEntities = { idle: createGliderLoop(sources.idle), moving: createGliderLoop(sources.moving) };
@@ -212,7 +212,6 @@ function createGliderLoop({ audioSource, transform }: GliderLoopSource) {
   return entity;
 }
 
-// Updates the glider's loops for this tick: writes the loops that changed (gliderLoopWrites).
 // `currentTime` stays unset, so a volume change keeps the loop playing where it is.
 function updateGliderLoops() {
   const frame = gliderSound.update(glideProp, velocity.x, velocity.z, tickTime);

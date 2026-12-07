@@ -4,7 +4,7 @@ import { AnimationParameters } from '../src/animation-parameters'
 import { Animator, Pose } from '../src/animator'
 import { CHARACTER_ANIMATOR } from '../src/character-animator'
 import { engine } from '@dcl/sdk/ecs'
-import { GLIDE_CLOSE_TIME } from '../src/constants'
+import { GLIDE_CLOSE_TIME, GLIDE_OPEN_TIME } from '../src/constants'
 import { GLIDER_FADE_TIME, GLIDER_LOOPS, GliderLoop, GliderLoopName, GliderSound, GliderSoundFrame, gliderLoopSources, gliderLoopWrites } from '../src/glider-sound'
 import { AvatarSounds, GLIDER_CLOSE_SOUND, GLIDER_OPEN_SOUND } from '../src/sounds'
 import { GlideProp } from '../src/vertical'
@@ -147,7 +147,7 @@ test('the loops play from the glider opening until it has closed, and not while 
 
 test('the loops are silent while the glider opens and fade in over a quarter second of gliding', () => {
   const sound = new GliderSound()
-  let frame = sound.update(GlideProp.OPENING, 0, 0, 0.36)
+  let frame = sound.update(GlideProp.OPENING, 0, 0, GLIDE_OPEN_TIME)
   assert.equal(frame.idle.volume, 0)
   frame = sound.update(GlideProp.GLIDING, 0, 0, 0.125)
   assert.ok(Math.abs(frame.idle.volume - 0.5) < 1e-9, `idle at ${frame.idle.volume} after 0.125 s`)
@@ -193,7 +193,7 @@ test('the loops fade out while the glider closes and keep their level for the ne
   assert.deepEqual(frame.moving, { playing: false, volume: 0 })
   // the next opening starts from the level the close left, 0.72, which settles toward zero while the glider opens,
   // and fades in from silence
-  frame = sound.update(GlideProp.OPENING, 0, 0, 0.36)
+  frame = sound.update(GlideProp.OPENING, 0, 0, GLIDE_OPEN_TIME)
   assert.equal(frame.moving.volume, 0)
   frame = sound.update(GlideProp.GLIDING, 6, 0, 0.125)
   assert.ok(Math.abs(frame.moving.volume - 0.485 * 0.5) < 1e-9, `moving at ${frame.moving.volume} on reopening`)
