@@ -3,14 +3,34 @@
 // Its steps: loading, the packs (or that they couldn't be read), the payment page being asked for, waiting for the
 // payment, a payment not seen in the watch's time, the Credits granted, and failed (RETRY where it can help).
 
-import { Button, Spinner } from '@dcl/one-ui'
+import { Button, Spinner, Tag } from '@dcl/one-ui'
 import { ArmedButton, Modal, ModalActions, ModalTitle } from '../../design'
 import coin from '../../assets/sidebar-shop/credits.svg?no-inline'
+import packStack1 from '../../assets/credits/pack-stack1.webp'
+import packStack2 from '../../assets/credits/pack-stack2.webp'
+import packStack3 from '../../assets/credits/pack-stack3.webp'
+import packChest from '../../assets/credits/pack-chest.webp'
 import { wholeCredits } from './useCredits'
 import { packPrice, type CreditsTopUpHandlers, type CreditsTopUpView, type TopUpPack } from './topUpTypes'
 import styles from './CreditsTopUpPanel.module.css'
 
 const TITLE = 'Choose your Credits Pack'
+/** The packs' pictures, smallest pack first, growing with the pack as the web Shop's Buy Credits page draws them. */
+const PACK_ART = [packStack1, packStack2, packStack3, packChest]
+/** A pack card's width and the space between cards (Figma credits-card, size md). */
+const CARD = 176
+const GAP = 16
+
+/**
+ * Each pack's picture: the catalogue's own, else the one for its place among the packs by size, counted from the largest,
+ * which always gets the chest (with fewer packs than pictures, the smallest ones are left out; with more, the largest
+ * share the chest).
+ */
+function packArt(packs: readonly TopUpPack[]): Map<string, string> {
+  const bySize = [...packs].sort((a, b) => a.credits - b.credits)
+  const shift = Math.max(0, PACK_ART.length - packs.length)
+  return new Map(packs.map((p) => [p.id, p.artUrl ?? PACK_ART[Math.min(bySize.indexOf(p) + shift, PACK_ART.length - 1)]!]))
+}
 
 function Balance({ credits }: { credits: number | null }): React.JSX.Element | null {
   if (credits == null) return null
@@ -23,17 +43,26 @@ function Balance({ credits }: { credits: number | null }): React.JSX.Element | n
   )
 }
 
-function Pack({ pack, onBuy }: { pack: TopUpPack; onBuy?: (packId: string) => void }): React.JSX.Element {
+/** A pack (Figma credits-card, explorer, md): its Credits, its picture and its price on the button that buys it. */
+function Pack({ pack, art, onBuy }: { pack: TopUpPack; art: string; onBuy?: (packId: string) => void }): React.JSX.Element {
   return (
-    <li className={styles.pack} data-best={pack.bestValue || undefined}>
-      {pack.bestValue && <span className={styles.badge}>BEST VALUE</span>}
-      <img className={styles.art} src={pack.artUrl ?? coin} alt="" draggable={false} />
-      <span className={styles.credits}>{wholeCredits(pack.credits)}</span>
-      <span className={styles.unit}>CREDITS</span>
-      <span className={styles.price}>{packPrice(pack.usd)}</span>
+    <li className={styles.pack}>
+      {pack.bestValue && (
+        <Tag variant="featured" className={styles.recommended}>
+          Recommended
+        </Tag>
+      )}
+      <span className={styles.amount}>
+        <span className={styles.credits}>
+          <img className={styles.coin} src={coin} alt="" draggable={false} />
+          {wholeCredits(pack.credits)}
+        </span>
+        <span className={styles.unit}>CREDITS</span>
+      </span>
+      <img className={styles.art} src={art} alt="" draggable={false} />
       {/* The packs replace the loading step under the pointer: a second click of the press that opened it must not buy. */}
-      <ArmedButton aria-label={`Buy ${wholeCredits(pack.credits)} Credits for ${packPrice(pack.usd)}`} onClick={() => onBuy?.(pack.id)}>
-        BUY
+      <ArmedButton variant="secondary" radius="md" className={styles.buy} aria-label={`Buy ${wholeCredits(pack.credits)} Credits for ${packPrice(pack.usd)}`} onClick={() => onBuy?.(pack.id)}>
+        {packPrice(pack.usd)}
       </ArmedButton>
     </li>
   )
@@ -60,18 +89,21 @@ export function CreditsTopUpPanel({ view, handlers }: { view: CreditsTopUpView; 
           </div>
         </Modal>
       )
-    case 'packs':
+    case 'packs': {
+      const art = packArt(view.packs)
+      const across = Math.min(4, view.packs.length)
       return (
-        <Modal ariaLabel={TITLE} width={Math.min(4, view.packs.length) * 184 + 64}>
+        <Modal ariaLabel={TITLE} className={styles.packsModal} width={across * CARD + (across - 1) * GAP}>
           <ModalTitle title={TITLE} onClose={handlers.onClose} />
           <Balance credits={view.balance} />
           <ul className={styles.packs}>
             {view.packs.map((pack) => (
-              <Pack key={pack.id} pack={pack} onBuy={handlers.onBuy} />
+              <Pack key={pack.id} pack={pack} art={art.get(pack.id)!} onBuy={handlers.onBuy} />
             ))}
           </ul>
         </Modal>
       )
+    }
     case 'packsFailed':
       return (
         <Modal ariaLabel={TITLE} width={480}>

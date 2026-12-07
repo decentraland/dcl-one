@@ -9,7 +9,6 @@ use std::{
 
 use alloy_core::primitives::Address;
 use bevy::{
-    math::DVec3,
     pbr::CascadeShadowConfig,
     platform::collections::{HashMap, HashSet},
     prelude::*,
@@ -1735,7 +1734,9 @@ impl AppConfig {
             | PermissionType::SetLocomotion
             | PermissionType::HideAvatarsNametags
             | PermissionType::DisableVoice
-            | PermissionType::OpenExplorerUi => PermissionValue::Allow,
+            | PermissionType::OpenExplorerUi
+            | PermissionType::Fetch
+            | PermissionType::Websocket => PermissionValue::Allow,
             _ => PermissionValue::Ask,
         }
     }
@@ -1934,6 +1935,9 @@ pub struct AudioSettings {
     pub avatar: i32,
     /// Whether [`Self::microphone_focus`] passes the client window's focus through.
     pub mute_mic_in_background: bool,
+    /// "Hear others": off is nearby voice off by the player's choice. Nobody nearby is heard and
+    /// the nearby mic stays closed. Calls are unaffected.
+    pub hear_nearby_voice: bool,
     /// The chosen audio input's device id; `None` uses the system default.
     pub microphone: Option<String>,
 }
@@ -1949,6 +1953,7 @@ impl Default for AudioSettings {
             system: 100,
             avatar: 100,
             mute_mic_in_background: true,
+            hear_nearby_voice: true,
             microphone: None,
         }
     }
@@ -1964,6 +1969,9 @@ impl AudioSettings {
         }
     }
     pub fn voice(&self) -> f32 {
+        if !self.hear_nearby_voice {
+            return 0.0;
+        }
         (self.voice * self.master) as f32 / 10_000.0
     }
     pub fn voice_chat(&self) -> f32 {
@@ -2545,23 +2553,41 @@ impl DialogPermit {
 }
 
 #[derive(Event, Clone)]
-pub struct SystemAudio(pub String);
+pub struct SystemAudio {
+    pub path: String,
+    /// Scales the System volume for this sound; 1 plays it as the setting has it.
+    pub volume: f32,
+}
+
+impl SystemAudio {
+    pub fn new(path: impl Into<String>) -> Self {
+        Self {
+            path: path.into(),
+            volume: 1.0,
+        }
+    }
+
+    pub fn with_volume(mut self, volume: f32) -> Self {
+        self.volume = volume;
+        self
+    }
+}
 
 impl From<&str> for SystemAudio {
     fn from(value: &str) -> Self {
-        Self(value.to_owned())
+        Self::new(value)
     }
 }
 
 impl From<String> for SystemAudio {
     fn from(value: String) -> Self {
-        Self(value)
+        Self::new(value)
     }
 }
 
 impl From<&String> for SystemAudio {
     fn from(value: &String) -> Self {
-        Self(value.to_owned())
+        Self::new(value)
     }
 }
 
@@ -2608,7 +2634,12 @@ pub const CAMERA_CURSOR_LOCK: &str = "camera";
 pub struct EngineMovementControl {
     /// Non-empty means collision/clipping is disabled (e.g. "noclip" from /idnoclip)
     pub suppress_clipping: HashSet<&'static str>,
-    /// Non-empty means avatar physics movement systems are suppressed (e.g. "move_player_to" during interpolation)
+    /// Non-empty means avatar physics movement systems are suppressed (e.g. "player_move" during a
+    /// timed `movePlayerTo`). The controller scene's velocity and orientation are then ignored:
+    /// whoever holds the suppression moves the avatar, writes its `AvatarDynamicState::velocity`
+    /// and sets that velocity to zero when it lets go. The scene's animation still plays: the
+    /// holder tells the scene the velocity it applies (`AvatarMovementInfo`'s `actual_velocity`,
+    /// with no `requested_velocity`), and the scene animates the move from it.
     pub suppress_avatar_physics: HashSet<&'static str>,
     /// Scene-driven `AvatarMovement` is ignored (physics suppressed) until a tick
     /// initiated strictly after this time (engine dispatch clock, `last_sent` secs)
@@ -2616,16 +2647,13 @@ pub struct EngineMovementControl {
     /// orientation survives until the controller scene reads the new transform and
     /// echoes it back, rather than being clobbered by an in-flight stale tick.
     pub accept_movement_after: f64,
-    /// Set by `movePlayerTo` (teleport or interpolation end): the scene deliberately
-    /// placed the player here, possibly inside a collider (sit-on-chair emotes).
-    /// While set, depenetration is not applied in x/z and the sweep ignores colliders
-    /// the player starts inside; movement is only clamped to not go deeper. Cleared
-    /// by `resolve_collisions` once no correction is required.
-    pub deliberate_penetration: bool,
-    /// While `deliberate_penetration` is set: the per-axis depenetration bounds
-    /// (min, max) relative to the current transform, refreshed each frame by
-    /// `resolve_collisions`. `min.axis > 0` means the eject direction is +axis.
-    pub penetration_bounds: (DVec3, DVec3),
+}
+
+impl EngineMovementControl {
+    /// Whether anything holds `suppress_avatar_physics`: the engine is moving the avatar itself.
+    pub fn avatar_physics_suppressed(&self) -> bool {
+        !self.suppress_avatar_physics.is_empty()
+    }
 }
 
 #[derive(Default, Clone, Copy, Debug, PartialEq, Eq)]
@@ -2753,7 +2781,7 @@ pub struct PhotoMode;
 
 /// The player is let back into the world (`OutOfWorld` removed), and why: the parcel scene is
 /// ready (or there is none), or it never will be and they go in regardless.
-#[derive(Event, Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ReturnedToWorld {
     SceneReady,
     /// the parcel scene hung past the not-responding timeout, errored or was unreachable
@@ -3045,6 +3073,12 @@ pub struct MicState {
     /// Counts the mic opens the scene refused.
     #[serde(default)]
     pub refusals: u32,
+    /// The mic key opened the nearby mic, this time or the last; false when the HUD did.
+    #[serde(skip)]
+    opened_by_key: bool,
+    /// A press of the mic key is holding the nearby mic open.
+    #[serde(default)]
+    key_held: bool,
 }
 
 impl MicState {
@@ -3092,12 +3126,39 @@ impl MicState {
         self.refusals = self.refusals.wrapping_add(1);
     }
 
+    pub const fn opened_by_key(&self) -> bool {
+        self.opened_by_key
+    }
+
+    pub const fn key_held(&self) -> bool {
+        self.key_held
+    }
+
+    /// The mic key went down outside a call: it opens the nearby mic and holds it open until
+    /// [`MicState::key_up`].
+    pub fn key_down(&mut self) {
+        if !self.enabled {
+            self.opened_by_key = true;
+        }
+        self.enabled = true;
+        self.key_held = true;
+    }
+
+    pub fn key_up(&mut self) {
+        self.enabled = false;
+        self.key_held = false;
+    }
+
     /// Closing the mic is never refused.
     pub fn request_enabled(&mut self, enabled: bool) {
         if enabled && self.available && self.scene_blocked {
             self.refuse();
         }
-        self.enabled = self.available && !self.scene_blocked && enabled;
+        let open = self.available && !self.scene_blocked && enabled;
+        if open && !self.enabled {
+            self.opened_by_key = false;
+        }
+        self.enabled = open;
     }
 }
 
@@ -3384,6 +3445,31 @@ pub struct DmPrivacyOf {
 #[derive(Asset, Debug, Clone, TypePath)]
 pub struct SceneJsFile(pub Arc<String>);
 
+impl SceneJsFile {
+    // Scene code travels as a `String` through the asset, the sidecar pipe and the web relay,
+    // so a wasm scene rides along as this marker plus base64.
+    const WASM_MARKER: &'static str = "\0asm:";
+
+    /// A scene's main file as loaded: javascript source, or a wasm module.
+    pub fn from_bytes(bytes: Vec<u8>) -> Result<Self, std::string::FromUtf8Error> {
+        use base64::Engine;
+        if bytes.starts_with(b"\0asm") {
+            let encoded = base64::engine::general_purpose::STANDARD.encode(&bytes);
+            return Ok(Self(Arc::new(format!("{}{encoded}", Self::WASM_MARKER))));
+        }
+        Ok(Self(Arc::new(String::from_utf8(bytes)?)))
+    }
+
+    /// The wasm module, when the scene is one.
+    pub fn wasm_module(&self) -> Option<Vec<u8>> {
+        use base64::Engine;
+        let encoded = self.0.strip_prefix(Self::WASM_MARKER)?;
+        base64::engine::general_purpose::STANDARD
+            .decode(encoded)
+            .ok()
+    }
+}
+
 /// Starts the `localStorage` root of a system scene (`scene_runner::initialize_scene::storage_root`).
 pub const SYSTEM_SCENE_STORAGE_PREFIX: &str = "system-scene.";
 
@@ -3602,6 +3688,7 @@ mod tests {
                 system: 20,
                 avatar: 10,
                 mute_mic_in_background: true,
+                hear_nearby_voice: true,
                 microphone: None,
             }
         );
@@ -3677,6 +3764,38 @@ mod tests {
         mic.request_enabled(true);
         assert!(mic.enabled);
         assert_eq!(mic.refusals, 1);
+    }
+
+    #[test]
+    fn hearing_off_silences_nearby_voice_at_any_volume() {
+        let mut audio = AudioSettings::default();
+        assert_eq!(audio.voice(), 1.0);
+        audio.hear_nearby_voice = false;
+        assert_eq!(audio.voice(), 0.0);
+        assert_eq!(audio.voice_chat(), 1.0, "calls are unaffected");
+    }
+
+    #[test]
+    fn the_mic_remembers_whether_the_key_opened_it() {
+        let mut mic = MicState {
+            available: true,
+            ..Default::default()
+        };
+        mic.key_down();
+        assert!(mic.enabled && mic.key_held && mic.opened_by_key);
+        mic.key_up();
+        assert!(!mic.enabled && !mic.key_held);
+        assert!(mic.opened_by_key, "the closing chime still follows the key");
+
+        mic.request_enabled(true);
+        assert!(mic.enabled && !mic.opened_by_key);
+        mic.key_down();
+        assert!(
+            mic.key_held && !mic.opened_by_key,
+            "a press with the mic open did not open it"
+        );
+        mic.key_up();
+        assert!(!mic.enabled && !mic.opened_by_key);
     }
 
     #[test]
