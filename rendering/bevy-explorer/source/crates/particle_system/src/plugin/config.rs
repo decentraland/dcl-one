@@ -170,11 +170,11 @@ fn range(range: Option<FloatRange>, default: f32) -> (f32, f32) {
 
 /// The roll a quaternion gives a camera-facing particle, in radians clockwise on screen.
 ///
-/// Billboards keep facing the camera and turn only in the screen plane. The reference
-/// client takes that turn from the quaternion's Euler Z angle (Z, then X, then Y, in the
-/// proto's left-handed frame), in [0, 2π), as its particle start rotation and rotation
-/// over lifetime, and a positive particle rotation turns clockwise on screen. A zero or
-/// invalid quaternion gives no roll; so does a quarter turn about X, where Z and Y coincide.
+/// Billboards keep facing the camera and turn only in the screen plane, by the
+/// quaternion's Euler Z angle (Z, then X, then Y, in the proto's left-handed frame) in
+/// [0, 2π): the start roll for `initial_rotation`, radians per second for
+/// `rotation_over_time`. A zero or invalid quaternion gives no roll; so does a quarter
+/// turn about X, where Z and Y coincide.
 fn billboard_roll(quat: Quaternion) -> f32 {
     let len = (quat.x * quat.x + quat.y * quat.y + quat.z * quat.z + quat.w * quat.w).sqrt();
     if !(len.is_finite() && len > 0.) {
@@ -540,7 +540,7 @@ mod tests {
     use super::*;
     use std::f32::consts::{FRAC_PI_2, FRAC_PI_4, TAU};
 
-    /// The reference client's `Quaternion.Euler(x, y, z)` in degrees: Z, then X, then Y.
+    /// A rotation from Euler angles in degrees, in the proto's order: Z, then X, then Y.
     fn euler_degrees(x: f32, y: f32, z: f32) -> Quaternion {
         let q = Quat::from_rotation_y(y.to_radians())
             * Quat::from_rotation_x(x.to_radians())
@@ -572,7 +572,7 @@ mod tests {
             billboard_roll(euler_degrees(-20., 170., 120.)),
             120f32.to_radians(),
         );
-        // the reference client reads Euler angles in [0, 2π)
+        // Euler angles are read in [0, 2π)
         assert_near(billboard_roll(euler_degrees(0., 0., -90.)), 3. * FRAC_PI_2);
         // the magnitude of the quaternion does not matter
         let mut doubled = euler_degrees(0., 0., 45.);
