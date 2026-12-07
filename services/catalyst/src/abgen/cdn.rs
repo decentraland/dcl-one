@@ -245,8 +245,7 @@ pub(super) mod fake {
     ) -> (StatusCode, HeaderMap, String) {
         fake.hits.lock().push(name.clone());
         let held = fake.objects.lock().get(&name).cloned();
-        let (status, body, modified) =
-            held.unwrap_or((*fake.fallback.lock(), String::new(), None));
+        let (status, body, modified) = held.unwrap_or((*fake.fallback.lock(), String::new(), None));
         let mut headers = HeaderMap::new();
         if let Some(value) = modified.and_then(|text| HeaderValue::from_str(&text).ok()) {
             headers.insert(axum::http::header::LAST_MODIFIED, value);
