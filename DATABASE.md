@@ -11696,6 +11696,53 @@ with no category 7 to 8 s. A statement
 repeated on one connection is planned generically from its sixth run: that
 plan took 1.0 s for the 78 ms page and 1.3 to 1.6 s for the price-sorted one.
 
+An owner's read that looks each candidate's orders up (`isOnSale=false`,
+page and total, or a sort by price or listing time without `isOnSale`)
+reads the owner's listings once. `owner_v3`, a MATERIALIZED CTE, holds the
+tokens of the unexpired NFT orders the owner signed: `shop.trades` by
+signer, each trade's sent token looked up by its trade
+(`idx_trade_assets_trade`; `OFFSET 0` keeps the lookup per trade, which a
+join would turn into a hash of every sent asset for an owner with thousands
+of expired listings). Each candidate's listing lookup is gated by
+`b.owner <> <owner> OR <token> IN owner_v3`, which the planner evaluates as
+a one-time filter over a hashed subplan: a token of the owner's outside the
+set skips the lookup. Every `unified_trades` row, composed live or copied
+into the listing legs, takes its signer, kind, expiry, network, contract
+and token from one such trade and its sent asset, and trades are only
+inserted, so the set holds every key the lookup can find for a candidate
+the owner holds; a candidate held by another wallet (a lessor's LAND, held
+by the rentals venue) is looked up as before. The set is only read through
+`IN`: a MATERIALIZED CTE is estimated at one row, and joined it would drive
+a nested loop over the candidates. These reads also put `OFFSET 0` on the
+legacy order lookup: without it a generic plan pulls the lookup up into a
+join on the owner's open orders, materializes them and scans them again
+for every candidate (1.01 million rows removed, 235 ms, on a seller with
+1,400 open orders). A large owner's page sorted by price reads its listed
+part from `on_sale` and its unlisted part through the gate, whose CTE joins
+the statement's prefix.
+
+Measured on the development deployment's data (PostgreSQL 18, warm cache,
+`first=48`, wearables newest `isOnSale=false`, page and total of four
+owners, each pair before and after on one snapshot with identical rows; ms
+and shared buffers):
+
+| Owner | Total before | Total after | Page before | Page after |
+|---|---|---|---|---|
+| 1,400 open legacy orders | 130 ms, 29 k | 37 ms, 16 k | 137 ms, 35 k | 48 ms, 21 k |
+| 2,300 live v3 listings, 5,700 signed | 791 ms, 113 k | 68 ms, 20 k | 785 ms, 117 k | 69 ms, 24 k |
+| 400 tokens | 366 ms, 34 k | 12 ms, 4 k | 408 ms, 35 k | 15 ms, 6 k |
+| 8,200 tokens | 368 ms, 122 k | 175 ms, 72 k | 73 ms, 5 k | 68 ms, 5 k |
+
+The generic plans match these within noise, except the 8,200-token owner's
+page (243 ms, 114 k: per-token work, no order lookup). The worst first load (total
+and page) of these owners over seven not-for-sale shapes went from 1.86 s
+to 0.41 s. The NAMEs page of the listings' signer went from 4 to 6–13 ms
+(`owner_v3` reads its 5,700 signed trades).
+`the_owner_gate_reads_what_the_per_candidate_lookup_reads` compares both
+forms row for row and
+`an_owners_listings_gate_each_candidate_lookup_in_both_plans` checks the
+custom and generic plans.
+
 The earlier seed (3.0M Polygon tokens, 3,500 legacy orders, no v3 listing)
 gave, before and after the per-source windows: newest wearables 1,605 ms to
 15 ms, newest with no category 5,138 ms to 282 ms. `sold_at` of the LAND
