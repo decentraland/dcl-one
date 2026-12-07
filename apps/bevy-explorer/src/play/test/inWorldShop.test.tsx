@@ -3,7 +3,6 @@ import { act, fireEvent, render, renderHook, screen, waitFor, within } from '@te
 import userEvent from '@testing-library/user-event'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import InWorldShop, { type InWorldShopProps } from '@dcl/one-ui/apps/shop/InWorldShop'
-import { ShopManaMark } from '@dcl/one-ui'
 import { tryOnUrn, webShopUrl } from '@dcl/one-ui/apps/shop/itemLinks'
 import { useShownPrice } from '@dcl/one-ui/apps/shop/ShopItems'
 import type { CatalogItem } from '@shop/discovery/lib/catalogItem'
@@ -855,17 +854,8 @@ describe('in-world shop', () => {
     expect(screen.queryByRole('button', { name: 'TRY ON' })).toBeNull()
   })
 
-  it("marks a MANA price with its network's MANA mark, on the card and in the open item", async () => {
-    const markOf = (network: 'ethereum' | 'polygon'): string => {
-      const { container, unmount } = render(<ShopManaMark network={network} />)
-      const svg = container.querySelector('svg')!.innerHTML
-      unmount()
-      return svg
-    }
-    const ethereum = markOf('ethereum')
-    const polygon = markOf('polygon')
-    const marks = (root: Element): string[] =>
-      [...root.querySelectorAll('svg')].flatMap((svg) => (svg.innerHTML === ethereum ? ['ethereum'] : svg.innerHTML === polygon ? ['polygon'] : []))
+  it("marks a MANA price with its network's MANA mark (Ethereum's in Decentraland's red), on the card and in the open item", async () => {
+    const marks = (root: Element): string[] => [...root.querySelectorAll('[data-network]')].map((mark) => mark.getAttribute('data-network')!)
     // an Ethereum wearable, priced in MANA at checkout, and a Polygon resale priced in MANA
     serve({
       listings: [

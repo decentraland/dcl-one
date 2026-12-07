@@ -507,28 +507,6 @@ async fn owns_any_nft_for_item(
     Ok(found)
 }
 
-/// Whether `signer` holds an active usage grant on `item_id` (the old lease
-/// probe: `status = 'active'`, whatever its unlock time).
-async fn has_active_lease_for_item(
-    pool: &PgPool,
-    signer: &str,
-    item_id: &str,
-) -> Result<bool, Response> {
-    let Some((contract, item)) = split_item(item_id) else {
-        return Ok(false);
-    };
-    sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM shop.usage_grants WHERE grantee_address = $1 AND status = 'active' \
-           AND lower(split_part(urn, ':', 5)) = $2 AND split_part(urn, ':', 6) = $3)",
-    )
-    .bind(signer.to_lowercase())
-    .bind(&contract)
-    .bind(&item)
-    .fetch_one(pool)
-    .await
-    .map_err(db_err)
-}
-
 pub async fn place_bid(
     State(state): State<SharedState>,
     headers: HeaderMap,
@@ -651,21 +629,7 @@ pub async fn create_order(
             Err(r) => return r,
         };
     let m = &signed.message;
-    let (leased, owns) = tokio::join!(
-        has_active_lease_for_item(&state.pool, &signer, &m.item_id),
-        owns_any_nft_for_item(&state, &signer, &m.item_id)
-    );
-    match leased {
-        Ok(true) => {
-            return err_json(
-                StatusCode::FORBIDDEN,
-                "item is in the return window (leased); cannot be listed until it unlocks",
-            );
-        }
-        Ok(false) => {}
-        Err(r) => return r,
-    }
-    match owns {
+    match owns_any_nft_for_item(&state, &signer, &m.item_id).await {
         Ok(true) => {}
         Ok(false) => {
             return err_json(
@@ -1496,6 +1460,8 @@ mod tests {
             (StatusCode::SERVICE_UNAVAILABLE, json!("nft-index")),
             "{body}"
         );
+        // A row left in `shop.usage_grants` neither refuses nor admits an
+        // order: the ownership leg alone decides it.
         let (contract, item_no) = split_item(&item).unwrap();
         sqlx::query("INSERT INTO shop.usage_grants (grantee_address, urn, token_id, collection, category, unlock_at) VALUES ($1, $2, '9', $3, 'wearable', timezone('UTC', now()) + interval '2 days')")
             .bind(&owner_addr)
@@ -1518,11 +1484,9 @@ mod tests {
         )
         .await;
         assert_eq!(
-            (status, body["message"].clone()),
-            (
-                StatusCode::FORBIDDEN,
-                json!("item is in the return window (leased); cannot be listed until it unlocks")
-            )
+            (status, body["source"].clone()),
+            (StatusCode::SERVICE_UNAVAILABLE, json!("nft-index")),
+            "{body}"
         );
 
         // An order already in the log (the ownership leg is the index's):

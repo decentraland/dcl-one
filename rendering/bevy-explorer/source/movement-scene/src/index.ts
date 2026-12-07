@@ -13,19 +13,24 @@ import { Animator } from './animator';
 import { CHARACTER_ANIMATOR, GLIDE_POSE, LOCOMOTION } from './character-animator';
 import { AnimationParameters, emoteWaits, LocomotionClip } from './animation-parameters';
 import { GliderLoop, GliderSound, gliderLoopSources } from './glider-sound';
-import { AvatarSounds } from './sounds';
+import { AvatarSounds, SOUND_FILES } from './sounds';
 
-// Every GLB clip the scene can drive, pre-loaded by a single AssetLoad entity in main(): otherwise the first use of a
-// clip hitches while its GLB streams in (most visible on the first jump/glide of a session).
-const PRELOAD_CLIPS: string[] = Object.keys(CHARACTER_ANIMATOR.clips);
+// Every GLB clip the scene can drive and every sound it plays, pre-loaded by a single AssetLoad entity in main(). The
+// engine keeps each loaded file while that AssetLoad exists, so for the scene's lifetime: otherwise the first use of a
+// clip hitches while its GLB streams in (most visible on the first jump/glide of a session), and the first play of a
+// sound starts late.
+export const PRELOAD_ASSETS: string[] = [
+  ...Object.keys(CHARACTER_ANIMATOR.clips),
+  ...SOUND_FILES,
+];
 
 // export all the functions required to make the scene work
 export * from '@dcl/sdk'
 
 // setup
 export function main() {
-  // Pre-load every movement clip up front so playback never hitches on first use.
-  AssetLoad.create(engine.addEntity(), { assets: PRELOAD_CLIPS });
+  // Pre-load every movement clip and sound up front so playback never hitches or starts late on first use.
+  AssetLoad.create(engine.addEntity(), { assets: PRELOAD_ASSETS });
 
   initGroundRaycast();
   initStepCasts();
