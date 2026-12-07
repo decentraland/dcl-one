@@ -39,7 +39,7 @@ use layout::{
     hidden_by_occupancy, TreeLayout, TreeLayoutLoader, TreeLayouts, GENESIS_LABEL, WORLDS_LABEL,
 };
 use lod::{
-    impostor_box, impostor_centre, impostor_step_scale, update_lods, ImpostorDraw,
+    farthest_draw, impostor_box, impostor_centre, impostor_step_scale, update_lods, ImpostorDraw,
     ImpostorsEnabled, ModelRange, TreeInstances, IMPOSTOR_SCALES,
 };
 use material::{
@@ -48,7 +48,7 @@ use material::{
 };
 use prototypes::PROTOTYPES;
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(test, not(target_arch = "wasm32")))]
 pub(crate) mod bake;
 pub(crate) mod layout;
 pub(crate) mod lod;
@@ -86,13 +86,6 @@ impl Plugin for LandscapeTreesPlugin {
                 PostUpdate,
                 dress_trees.before(VisibilitySystems::CalculateBounds),
             );
-        // After the material's own plugin: plugins finish in the order they were added, and the
-        // bake pipeline is built from the material's pipeline.
-        #[cfg(not(target_arch = "wasm32"))]
-        if !preview {
-            app.add_plugins(boimp::bake::ImposterBakeMaterialPlugin::<TreeMaterial>::default());
-            bake::add_bake_command(app);
-        }
         add_spawn_systems(app);
     }
 }
@@ -509,8 +502,21 @@ struct Landscape<'w> {
     surface: Res<'w, TerrainSurface>,
     pointers: Res<'w, ScenePointers>,
     distance: Res<'w, LandscapeDistance>,
+    impostors: Res<'w, ImpostorsEnabled>,
     assets: Res<'w, LandscapeTreeAssets>,
     layouts: Res<'w, Assets<TreeLayout>>,
+}
+
+/// The farthest the camera stands from the player, horizontally, in metres: the drone view's
+/// orbit is about 12 m, and a scene's own camera stays near the scene the player is in. The
+/// classes are measured from the camera, the list from the player.
+const CAMERA_REACH: f32 = 50.0;
+
+/// How far from the player, horizontally, an instance is listed: within the Landscape Distance,
+/// and no further than any instance can draw from a camera within [`CAMERA_REACH`] of the player,
+/// wherever in their parcel the player has walked since the list was made.
+fn listing_distance(distance: f32, impostors: bool) -> f32 {
+    distance.min(farthest_draw(impostors) + CAMERA_REACH + PARCEL_SIZE * std::f32::consts::SQRT_2)
 }
 
 /// The most instances that start to draw in one frame (`lod::update_lods`). Filling the Landscape
@@ -572,8 +578,8 @@ fn desired_trees(
     desired
 }
 
-/// Keep the layout's instances in range of the player, and the drawn ones on the terrain. What
-/// each draws, if anything, `update_lods` decides after.
+/// Keep the layout's instances in range of the player ([`listing_distance`]), and the drawn ones
+/// on the terrain. What each draws, if anything, `update_lods` decides after.
 fn update_trees(
     mut commands: Commands,
     landscape: Landscape,
@@ -593,6 +599,7 @@ fn update_trees(
         surface,
         pointers,
         distance,
+        impostors,
         assets,
         layouts,
     } = landscape;
@@ -604,6 +611,7 @@ fn update_trees(
         || state.world != Some(world)
         || state.generation != Some(pointers.generation())
         || distance.is_changed()
+        || impostors.is_changed()
         || changes.relayout
         || changes.targets.is_some();
     state.generation = Some(pointers.generation());
@@ -622,7 +630,8 @@ fn update_trees(
         state.centre = Some(centre);
         state.pending = false;
         // unknown parcels stay clear until the realm says they are empty
-        let desired = desired_trees(layout, position, distance.0, |parcel| {
+        let reach = listing_distance(distance.0, impostors.0);
+        let desired = desired_trees(layout, position, reach, |parcel| {
             surface.contains(parcel) && pointers.occupancy(parcel) == Occupancy::Empty
         });
         instances.replace(&mut commands, &surface, desired);

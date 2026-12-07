@@ -33,9 +33,10 @@ under `src/assets/landscape/trees/` dressed in its textures, so it carries that 
 The bake photographs the model, held still and with its textures at full size (no mips), from
 13 by 13 directions all around it (boimp's spherical grid), 128 by 128 texels each with 8 by 8
 samples per texel, framing a sphere around the model's bounds, and stores it in boimp's larger
-palette of 4096 entries with the depth per texel, built with boimp's default palette weights
-(`GRID_MODE`, `GRID_SIZE`, `TILE_SIZE` and `PALETTE_RMSE` in
-`crates/visuals/src/landscape_trees/bake.rs`). boimp trims the empty edges of each view. It runs
+palette of 4096 entries with the depth per texel, built with palette weights that favour colour
+and coverage over normals and keep the coverage of merged entries, where the scene impostors
+keep boimp's own (`GRID_MODE`, `GRID_SIZE`, `TILE_SIZE`, `PALETTE_RMSE` and `PALETTE_WEIGHTS`
+in `crates/visuals/src/landscape_trees/bake.rs`). boimp trims the empty edges of each view. It runs
 as a test in a renderer with no window, from `rendering/bevy-explorer/source` on a machine with a
 GPU:
 
@@ -43,11 +44,9 @@ GPU:
 LANDSCAPE_IMPOSTORS_OUT="$PWD/crates/assets/src/assets/landscape/impostors" cargo test -p visuals bake_landscape_impostors -- --ignored --nocapture
 ```
 
-The test deletes the old files first and checks each was written anew. The client's
-`/bake_landscape_impostors <out_dir>` console command (native builds outside preview mode) runs
-the same bake on the client's own textures, which carry mips, so its leaves come out thinner:
-the embedded files come from the test. A bake is not byte-for-byte repeatable: the GPU's sampling
-and the palette's ordering vary the bytes from run to run.
+The test deletes the old files first and checks each was written anew; the client cannot bake
+them. A bake is not byte-for-byte repeatable: the GPU's sampling and the palette's ordering vary
+the bytes from run to run.
 
 | Files here | Unity repository and commit | Unity source path | Licence | Conversion | Tool and version |
 | --- | --- | --- | --- | --- | --- |

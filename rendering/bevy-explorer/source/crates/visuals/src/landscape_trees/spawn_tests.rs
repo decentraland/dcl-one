@@ -499,6 +499,61 @@ fn lowering_distance_despawns_far_trees() {
     assert_eq!(spawned(&mut app).len(), near.len());
 }
 
+/// An instance is listed out to where any instance could draw from a camera near the player,
+/// and no further: past that the Landscape Distance lists nothing that could show.
+#[test]
+fn listing_reaches_every_drawn_instance() {
+    use super::lod::{lod_at, screen_height, Lod};
+    use super::{listing_distance, CAMERA_REACH};
+
+    for impostors in [true, false] {
+        let farthest = super::lod::farthest_draw(impostors);
+        for (index, prototype) in PROTOTYPES.iter().enumerate() {
+            let (low, high) = prototype.scale_y;
+            for scale in (0..=8).map(|step| low + (high - low) * step as f32 / 8.0) {
+                let offset = prototype.lod.reference.length() * scale;
+                for metres in 1..20_000 {
+                    let distance = metres as f32 * 0.5;
+                    let height = screen_height(index, scale, distance);
+                    if lod_at(index, scale, distance, height, impostors) != Lod::Culled {
+                        assert!(
+                            distance + offset <= farthest,
+                            "{} at {scale} draws {distance} m out, past {farthest} m",
+                            prototype.name
+                        );
+                    }
+                }
+            }
+        }
+        assert!(listing_distance(7000.0, impostors) < 7000.0);
+        assert!(listing_distance(7000.0, impostors) >= farthest + CAMERA_REACH);
+        assert_eq!(listing_distance(100.0, impostors), 100.0);
+    }
+    assert!(listing_distance(7000.0, false) < listing_distance(7000.0, true));
+}
+
+/// Switching the impostors lists the instances again: without them fewer instances can draw, so
+/// fewer are listed, and switched back on the list is what it was.
+#[test]
+fn switching_impostors_relists() {
+    use super::lod::ImpostorsEnabled;
+
+    let mut app = open_land(40, Vec3::ZERO);
+    app.world_mut().resource_mut::<LandscapeDistance>().0 = 7000.0;
+    settle(&mut app);
+    let listed = |app: &App| app.world().resource::<super::lod::TreeInstances>().listed();
+    let with = listed(&app);
+
+    app.world_mut().resource_mut::<ImpostorsEnabled>().0 = false;
+    app.update();
+    let without = listed(&app);
+    assert!(without > 0 && without < with, "{without} of {with}");
+
+    app.world_mut().resource_mut::<ImpostorsEnabled>().0 = true;
+    settle(&mut app);
+    assert_eq!(listed(&app), with);
+}
+
 /// Taking the pointers mutably without changing them, as the imposters' `crc` does every frame,
 /// does not send the trees through the layout again: a tree removed behind its back stays gone.
 #[test]

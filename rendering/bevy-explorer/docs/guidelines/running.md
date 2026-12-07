@@ -626,11 +626,6 @@ State, in every build:
   fails, its part of the ground or cliffs is drawn in a flat colour). With a layer and a value it
   shows or hides that layer, or switches the impostors, in preview mode only. The debug panel's
   "Landscape" section binds it.
-- `/bake_landscape_impostors <out_dir>` (native, outside preview mode): bakes the trees' and
-  bushes' impostors into `<out_dir>/<model>.boimp` with the embedded ones' settings, replacing
-  the old files, and answers with the files written, or fails if one was not written or the bake
-  took over 300 s. The trees hold still while it runs. It reads the client's textures, which carry
-  mips, so the embedded files come from the test `crates/assets/LANDSCAPE_NOTICE.md` names.
 - `/scene_logs [count] [--since seq] [--severity trace|debug|info|warn|error] [--client]
   [--panel]`: the active scene's log lines (the debug panel's parcel with `--panel`), oldest
   first, from the scene's own ring of its last 1000 lines. Every line, of any scene and of the

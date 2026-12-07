@@ -1,8 +1,8 @@
 //! Baking the landscape's impostors: each prototype that has one is dressed in its surfaces,
 //! held still, and photographed from all around into a `.boimp` file.
 //!
-//! `/bake_landscape_impostors <out_dir>` runs it in the client; the `bake_landscape_impostors`
-//! test runs it in a renderer with no window, which is how the embedded files are made.
+//! Only the `bake_landscape_impostors` test runs it, in a renderer with no window: that is how the
+//! embedded files are made, and the client carries none of it.
 
 use std::{
     path::{Path, PathBuf},
@@ -11,14 +11,10 @@ use std::{
 };
 
 use bevy::prelude::*;
-use bevy_console::ConsoleCommand;
 use boimp::{
     bake::{BakeState, ImposterBakeBundle, ImposterBakeCamera},
-    GridMode,
+    GridMode, PaletteWeights,
 };
-use common::rpc::RpcResultSender;
-use console::{DoAddConsoleCommand, PendingConsoleResponses};
-use serde_json::json;
 
 use super::{
     add_texture_mips, apply_tree_wind, material::TreeMaterial, prototypes::PROTOTYPES,
@@ -35,6 +31,17 @@ pub(crate) const TILE_SIZE: u32 = 128;
 /// per texel): none, so every impostor takes it. In 256 entries Tree03's trunk takes its leaves'
 /// green.
 const PALETTE_RMSE: f32 = 0.0;
+/// How the palette weighs each channel: colour and coverage over normals, and a merged group keeps
+/// the share of its pixels that is covered. A tree's impostor is mostly leaf edges that the bake's
+/// samples leave partly covered, and boimp's own weights, which the scene impostors keep, merge
+/// them into opaque groups and flatten the crowns' colours.
+const PALETTE_WEIGHTS: PaletteWeights = PaletteWeights {
+    // R, G, B, alpha, roughness, metallic, normal x, normal y, depth
+    cut: [2.0, 2.0, 2.0, 4.0, 1.0, 1.0, 0.5, 0.5, 3.0],
+    // the cut's without depth
+    merge: [2.0, 2.0, 2.0, 4.0, 1.0, 1.0, 0.5, 0.5],
+    alpha_by_count: true,
+};
 /// Samples per texel along each axis.
 pub(crate) const MULTISAMPLE: u32 = 8;
 
@@ -64,7 +71,6 @@ pub(crate) struct ImpostorBake {
     subjects: Vec<(usize, Entity)>,
     /// The wind as it was before the bake held the trees still.
     wind: bool,
-    reply: Option<RpcResultSender<Result<String, String>>>,
     /// When the bake started, on the clock and on the file system's.
     started: Option<(Instant, SystemTime)>,
     /// Why the bake failed.
@@ -88,19 +94,17 @@ impl ImpostorBake {
             stage: Stage::Start,
             subjects: Vec::new(),
             wind: true,
-            reply: None,
             started: None,
             error: None,
             heights: Default::default(),
         }
     }
 
-    #[cfg(test)]
     pub(crate) fn error(&self) -> Option<&str> {
         self.error.as_deref()
     }
 
-    /// End the bake: the models and any bake camera go, the wind comes back, and the reply says
+    /// End the bake: the models and any bake camera go, the wind comes back, and the log says
     /// what was written or why nothing was.
     fn finish(
         &mut self,
@@ -119,19 +123,12 @@ impl ImpostorBake {
             commands.entity(camera).despawn();
         }
         wind.0 = self.wind;
-        let reply = match result {
-            Ok(written) => {
-                info!("landscape impostors baked: {written:?}");
-                Ok(json!({ "written": written }).to_string())
-            }
+        match result {
+            Ok(written) => info!("landscape impostors baked: {written:?}"),
             Err(error) => {
                 warn!("landscape impostor bake failed: {error}");
-                self.error = Some(error.clone());
-                Err(error)
+                self.error = Some(error);
             }
-        };
-        if let Some(sender) = self.reply.take() {
-            sender.send(reply);
         }
         self.stage = Stage::Finished;
     }
@@ -150,7 +147,6 @@ impl ImpostorBake {
             .collect()
     }
 
-    #[cfg(test)]
     pub(crate) fn stage(&self) -> Stage {
         self.stage
     }
@@ -177,45 +173,11 @@ pub(crate) fn check_written(path: &Path, since: SystemTime) -> Result<(), String
     Ok(())
 }
 
-pub(crate) fn add_bake_command(app: &mut App) {
-    app.add_console_command::<BakeCommand, _>(bake_command);
-    add_bake_systems(app);
-}
-
 pub(crate) fn add_bake_systems(app: &mut App) {
     app.add_systems(
         Update,
         drive_bake.after(add_texture_mips).before(apply_tree_wind),
     );
-}
-
-/// Bake the impostors of the landscape's trees and bushes into `<out_dir>/<model>.boimp`.
-#[derive(clap::Parser, ConsoleCommand)]
-#[command(name = "/bake_landscape_impostors")]
-struct BakeCommand {
-    out_dir: PathBuf,
-}
-
-fn bake_command(
-    mut cmd: ConsoleCommand<BakeCommand>,
-    mut commands: Commands,
-    bake: Option<Res<ImpostorBake>>,
-    mut pending: ResMut<PendingConsoleResponses>,
-) {
-    let Some(Ok(args)) = cmd.take() else { return };
-    if bake.is_some_and(|bake| bake.stage != Stage::Finished) {
-        cmd.reply_failed("a bake is under way");
-        return;
-    }
-    if let Err(error) = std::fs::create_dir_all(&args.out_dir) {
-        cmd.reply_failed(format!("{}: {error}", args.out_dir.display()));
-        return;
-    }
-    let (sender, receiver) = RpcResultSender::channel();
-    let mut bake = ImpostorBake::new(args.out_dir);
-    bake.reply = Some(sender);
-    commands.insert_resource(bake);
-    pending.push_receiver(receiver, |result| result, cmd.take_responder());
 }
 
 /// The silhouette's height in metres in the views from the side: the rows with any coverage in
@@ -371,7 +333,12 @@ fn drive_bake(
                 grid_mode: GRID_MODE,
                 ..default()
             };
-            let save = camera.save_asset_callback_v2(bake.path(prototype), true, PALETTE_RMSE);
+            let save = camera.save_asset_callback_v2_weighted(
+                bake.path(prototype),
+                true,
+                PALETTE_RMSE,
+                PALETTE_WEIGHTS,
+            );
             let heights = bake.heights.clone();
             camera.set_callback(move |image| {
                 heights

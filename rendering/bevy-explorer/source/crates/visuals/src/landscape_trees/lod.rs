@@ -121,6 +121,27 @@ fn spawn_bounds(prototype: usize, scale: f32) -> (f32, f32) {
     )
 }
 
+/// The farthest from the camera, horizontally, that an instance's origin can be while it draws
+/// anything: its largest scale's farthest class, or the end of its model's spawn, past its
+/// reference point's offset and the classes' lag. Instances further out never draw, so they need
+/// not be listed.
+pub(crate) fn farthest_draw(impostors: bool) -> f32 {
+    (0..PROTOTYPES.len())
+        .map(|prototype| {
+            let prototype_ = &PROTOTYPES[prototype];
+            let scale = prototype_.scale_y.1;
+            let height = impostor_height(prototype)
+                .filter(|_| impostors)
+                .unwrap_or(prototype_.lod.mesh);
+            let far =
+                (switch_distance(prototype, height) * scale).max(spawn_bounds(prototype, scale).0);
+            // the reference point stands off the origin by the instance's scale on each axis
+            let offset = prototype_.lod.reference.length() * scale.max(prototype_.scale_xz.1);
+            far + offset + LOD_STEP + far * LOD_TOLERANCE
+        })
+        .fold(0.0, f32::max)
+}
+
 /// What an instance `distance` metres from the camera draws, its group covering `screen_height`
 /// of the view: its class, with the model kept and the impostor started early enough that both
 /// are spawned wherever their ranges dither.
@@ -323,6 +344,12 @@ impl TreeInstances {
     #[cfg(test)]
     pub(crate) fn passes(&self) -> u64 {
         self.passes
+    }
+
+    /// The instances listed, whatever they draw.
+    #[cfg(test)]
+    pub(crate) fn listed(&self) -> usize {
+        self.instances().count()
     }
 
     /// Whether instances still wait to start drawing.
