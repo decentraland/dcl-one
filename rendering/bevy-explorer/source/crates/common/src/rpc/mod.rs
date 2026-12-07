@@ -517,9 +517,8 @@ pub struct ReadFileResponse {
 }
 
 /// A byte buffer as one binary value in the engine's msgpack IPC, and as a sequence of numbers in
-/// a human-readable format, which is how the web hands scenes the value (serde_wasm_bindgen; the
-/// native scene host copies the bytes into a buffer, without serde). As a msgpack sequence each
-/// byte from 0x80 up would take two. Decoding takes a binary value or a sequence of numbers.
+/// a human-readable format. As a msgpack sequence each byte from 0x80 up would take two. Decoding
+/// takes a binary value or a sequence of numbers.
 mod binary_bytes {
     use serde::{Deserialize, Deserializer, Serialize, Serializer};
 

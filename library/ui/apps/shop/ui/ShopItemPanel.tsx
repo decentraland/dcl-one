@@ -25,8 +25,12 @@ export interface ShopItemHide {
 export interface ShopItemPanelProps {
   name: string
   thumbnail?: string | null
+  /** Drawn in the image's place instead of a thumbnail (a NAME's art). */
+  art?: React.ReactNode
   /** Its rarity (the art and the tag); `base` without one. */
   rarity: string
+  /** The tag's words in place of the rarity's (a NAME's "Decentraland Name"). */
+  tag?: string
   /** Its category's glyph, before the name. */
   icon: React.ReactNode
   price: CardPrice
@@ -38,10 +42,13 @@ export interface ShopItemPanelProps {
   manaPrice?: ManaWei | null
   /** What is left of its supply, as "35/1000", when known. */
   stock?: string
-  creator: { name: string; picture?: string | null; color: string }
+  /** Its creator, by line; none for what has no creator to name (a NAME). */
+  creator?: { name: string; picture?: string | null; color: string }
   /** The item's own description and what it hides, once known. */
   description?: string
   hides?: readonly ShopItemHide[]
+  /** Whether it has a heart at all: a NAME, which favourites can't hold, has none. */
+  favourite?: boolean
   /** Whether the item is in the buyer's favourites: a filled heart. */
   saved?: boolean
   /** The heart: saves the item, or removes it when `saved`. Without it the heart is shown off. */
@@ -57,7 +64,9 @@ export interface ShopItemPanelProps {
 export function ShopItemPanel({
   name,
   thumbnail,
+  art,
   rarity,
+  tag,
   icon,
   price,
   discount,
@@ -67,6 +76,7 @@ export function ShopItemPanel({
   creator,
   description,
   hides = [],
+  favourite = true,
   saved = false,
   onSave,
   onClose,
@@ -76,21 +86,23 @@ export function ShopItemPanel({
 }: ShopItemPanelProps): React.JSX.Element {
   return (
     <aside className={styles.panel} data-rarity={rarity} aria-label={name}>
-      <button
-        type="button"
-        className={styles.favourite}
-        aria-label={saved ? 'Remove from favourites' : 'Add to favourites'}
-        aria-pressed={saved}
-        data-on={saved || undefined}
-        disabled={onSave == null}
-        onClick={onSave}
-      >
-        {saved ? <GeneralFavoritesFilled size={30} aria-hidden="true" /> : <GeneralFavorites size={30} aria-hidden="true" />}
-      </button>
+      {favourite && (
+        <button
+          type="button"
+          className={styles.favourite}
+          aria-label={saved ? 'Remove from favourites' : 'Add to favourites'}
+          aria-pressed={saved}
+          data-on={saved || undefined}
+          disabled={onSave == null}
+          onClick={onSave}
+        >
+          {saved ? <GeneralFavoritesFilled size={30} aria-hidden="true" /> : <GeneralFavorites size={30} aria-hidden="true" />}
+        </button>
+      )}
       <button type="button" className={styles.close} aria-label="Close item" onClick={onClose}>
         <GeneralClose size={30} aria-hidden="true" />
       </button>
-      <div className={styles.image}>{thumbnail && <img src={thumbnail} alt="" />}</div>
+      <div className={styles.image}>{art ?? (thumbnail && <img src={thumbnail} alt="" />)}</div>
       <div className={styles.info}>
         <div className={styles.title}>
           <span className={styles.name}>
@@ -112,7 +124,7 @@ export function ShopItemPanel({
         <span className={styles.tags}>
           {/* Two words 8px apart, as the design's tag; the space between them keeps them two words when read. */}
           <span className={styles.rarity}>
-            <span>{rarity}</span>
+            <span>{tag ?? rarity}</span>
             {stock != null && (
               <>
                 {' '}
@@ -122,13 +134,15 @@ export function ShopItemPanel({
           </span>
           {discount != null && <ShopDiscountBadge label={discount} size="lg" />}
         </span>
-        <span className={styles.creator}>
-          {creator.picture ? <img className={styles.face} src={creator.picture} alt="" /> : <span className={styles.face} aria-hidden="true" />}
-          <span className={styles.by}>
-            {/* The creator's name colour is the HUD's per-user one, known only at run time. */}
-            By <span className={styles.creatorName} style={{ '--creator-color': creator.color } as React.CSSProperties}>{creator.name}</span>
+        {creator != null && (
+          <span className={styles.creator}>
+            {creator.picture ? <img className={styles.face} src={creator.picture} alt="" /> : <span className={styles.face} aria-hidden="true" />}
+            <span className={styles.by}>
+              {/* The creator's name colour is the HUD's per-user one, known only at run time. */}
+              By <span className={styles.creatorName} style={{ '--creator-color': creator.color } as React.CSSProperties}>{creator.name}</span>
+            </span>
           </span>
-        </span>
+        )}
         <hr className={styles.rule} />
         {description != null && description !== '' && (
           <div className={styles.section}>

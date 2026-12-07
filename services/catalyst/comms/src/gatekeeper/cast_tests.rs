@@ -4900,6 +4900,10 @@ async fn a_platform_banned_admin_cannot_read_or_change_presenters() {
 async fn extended_holders_manage_stream_access_and_cast_presenters() {
     use crate::gatekeeper::streaming::NOT_AUTHORIZED_TO_STREAM_MSG;
     use crate::gatekeeper::streaming::cast::{NOT_PRESENTER_ADMIN_MSG, NOT_STREAM_LINK_ADMIN_MSG};
+    // A 500 or 503 from the presenter routes names its cause only in the
+    // log, so a failure prints the warnings logged until then.
+    let (logs, _capture) = crate::test_logs::LogBuffer::capture(tracing::Level::WARN);
+    let _print = logs.print_on_panic();
     // Own database: a revocation whose delivery fails leaves a cleanup row another test's drain would pick up.
     let Some(database) =
         crate::db::scratch::OwnedDatabase::new("castholders", crate::db::scratch::Schema::Full, 8)
@@ -4993,6 +4997,10 @@ async fn extended_holders_manage_stream_access_and_cast_presenters() {
         outsider("PUT", access, NOT_AUTHORIZED_TO_STREAM_MSG).await;
         let (status, body) = h.signed(KEY, "PUT", access, &metadata, None).await;
         assert_eq!(status, StatusCode::OK, "{role} reset: {body}");
+        // The reset leaves the replaced key's cleanup to a task of its own,
+        // and that cleanup edits this room's presenters too: a presenter
+        // edit while it runs can find the room's stored state changed.
+        settled(&pool, &room_name).await;
 
         let link = "/cast/generate-stream-link";
         outsider("GET", link, NOT_STREAM_LINK_ADMIN_MSG).await;

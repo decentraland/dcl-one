@@ -50,7 +50,6 @@ use wallet::{
 #[global_allocator]
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 static SESSION_LOG: OnceLock<String> = OnceLock::new();
-const SERVER_V8_FLAGS: &str = "--max-semi-space-size=1";
 
 // The shared launch params (realm, position, preview, base domain, pulse server, content
 // server, and whatever gets added later — accepted here automatically) plus the headless-only
@@ -369,10 +368,9 @@ fn spawn_stdin_reader() -> std::sync::mpsc::Receiver<ControlCommand> {
     rx
 }
 
-/// Transparent huge pages back the allocator's sparse arenas and V8's pages with 2 MiB pages, so on
-/// a node with THP set to `always` an idle engine and its scene host commit several times the
-/// memory they use. Turned off for this process before anything large is allocated; the JS
-/// sidecar inherits the setting. mimalloc means to do this itself (`allow_large_os_pages` off)
+/// Transparent huge pages back the allocator's sparse arenas with 2 MiB pages, so on a node with
+/// THP set to `always` an idle engine commits several times the memory it uses. Turned off for
+/// this process before anything large is allocated; the scene sidecar inherits the setting. mimalloc means to do this itself (`allow_large_os_pages` off)
 /// but only acts when THP is already disabled.
 #[cfg(target_os = "linux")]
 fn disable_transparent_huge_pages() {
@@ -398,8 +396,6 @@ fn tune_for_server() {
             eprintln!("[headless] could not limit malloc arenas");
         }
     }
-    // the JS sidecar's mimalloc keeps its 10 ms purge delay: purging at once cost the sidecar
-    // half a point of one core and saved about 6 MiB
 }
 
 /// Threads that run scenes: `--scene-threads`, else 16 orchestrated and 4 otherwise.
@@ -449,12 +445,6 @@ fn main() -> AppExit {
     // Headless is always a server: a lost JS sidecar must restart the whole engine (the
     // desktop client and the scene_runner tests leave this false).
     dcl_deno_ipc::EXIT_ON_SIDECAR_LOSS.store(true, std::sync::atomic::Ordering::SeqCst);
-    // V8 sizes a young generation for a browser tab; each scene isolate on a server commits its
-    // semi-spaces in full while idle. Every headless run has the server's, so a scene runs
-    // locally with the heap it has there
-    if std::env::var_os(dcl_deno::SCENE_V8_FLAGS_ENV).is_none() {
-        std::env::set_var(dcl_deno::SCENE_V8_FLAGS_ENV, SERVER_V8_FLAGS);
-    }
     init_runtime().unwrap();
 
     println!(

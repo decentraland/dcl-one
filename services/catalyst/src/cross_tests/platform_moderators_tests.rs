@@ -178,8 +178,7 @@ async fn the_env_list_applies_until_the_first_dapps_document_then_the_flag_decid
 /// stored document through its reload.
 #[tokio::test]
 async fn two_processes_fetch_the_dapps_document_once_per_interval_and_both_hold_it() {
-    use std::sync::atomic::{AtomicUsize, Ordering};
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
 
     use crate::jobs::{JobState, Jobs, LeaseSettings};
 
@@ -191,12 +190,12 @@ async fn two_processes_fetch_the_dapps_document_once_per_interval_and_both_hold_
         uuid::Uuid::new_v4().simple()
     ));
     let storage = Arc::new(Storage::from_config(&dir).await.unwrap());
-    let fetches = Arc::new(AtomicUsize::new(0));
+    let fetches = Arc::new(Mutex::new(Vec::new()));
     let counted = fetches.clone();
     let stub = axum::Router::new().route(
         "/dapps.json",
         get(move || {
-            counted.fetch_add(1, Ordering::SeqCst);
+            counted.lock().push(Instant::now());
             async move {
                 Json(json!({
                     "flags": { "dapps-platform_user_moderators": true },
@@ -245,20 +244,20 @@ async fn two_processes_fetch_the_dapps_document_once_per_interval_and_both_hold_
         ));
         communities.load_flags().await.unwrap();
         assert!(!communities.flags.is_sourced(), "no document is stored yet");
-        let jobs = Jobs::with_leases(pool.clone(), leases.clone());
+        processes.push((communities, Jobs::with_leases(pool.clone(), leases.clone())));
+    }
+    // Both processes have read the empty store before either fetcher can fill it.
+    for (communities, jobs) in &processes {
         communities.spawn_flags_jobs_every(
-            &jobs,
+            jobs,
             api.clone(),
             FETCH_EVERY,
             Duration::from_millis(100),
         );
-        processes.push((communities, jobs));
     }
 
     let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
-    while fetches.load(Ordering::SeqCst) == 0
-        || processes.iter().any(|(c, _)| !c.flags.is_sourced())
-    {
+    while fetches.lock().is_empty() || processes.iter().any(|(c, _)| !c.flags.is_sourced()) {
         assert!(
             tokio::time::Instant::now() < deadline,
             "both processes hold the fetched document"
@@ -272,20 +271,41 @@ async fn two_processes_fetch_the_dapps_document_once_per_interval_and_both_hold_
                 .enabled("dapps", "platform_user_moderators")
         );
     }
-    let before = fetches.load(Ordering::SeqCst);
-    let window = FETCH_EVERY * 5;
-    tokio::time::sleep(window).await;
-    let made = fetches.load(Ordering::SeqCst) - before;
-    assert!(
-        (2..=6).contains(&made),
-        "one process fetching every {FETCH_EVERY:?} makes about 5 requests in {window:?}, two would make about 10; made {made}"
-    );
+    // Wait for completed passes, whose duration includes database and HTTP work.
+    // A loaded runner can spend longer than FETCH_EVERY in a single pass.
+    while !processes.iter().any(|(_, jobs)| {
+        jobs.report().iter().any(|job| {
+            job.name == "social-dapps-flags" && job.passes >= 3 && job.last_error.is_none()
+        })
+    }) || !processes.iter().any(|(_, jobs)| {
+        jobs.report()
+            .iter()
+            .any(|job| job.name == "social-dapps-flags" && job.state == JobState::Standby)
+    }) {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "one fetcher completed three passes"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    {
+        let times = fetches.lock();
+        assert!(times.len() >= 3);
+        assert!(
+            times
+                .windows(2)
+                .all(|pair| pair[1].duration_since(pair[0]) >= FETCH_EVERY),
+            "consecutive upstream requests must respect the fetch interval"
+        );
+    }
     let standing_by = processes
         .iter()
         .filter(|(_, jobs)| {
-            jobs.report()
-                .iter()
-                .any(|job| job.name == "social-dapps-flags" && job.state == JobState::Standby)
+            jobs.report().iter().any(|job| {
+                job.name == "social-dapps-flags"
+                    && job.state == JobState::Standby
+                    && job.passes == 0
+            })
         })
         .count();
     assert_eq!(standing_by, 1, "one process fetches, the other stands by");
@@ -306,7 +326,7 @@ async fn two_processes_fetch_the_dapps_document_once_per_interval_and_both_hold_
     let (communities, jobs) = processes.pop().unwrap();
     jobs.shutdown(Duration::from_secs(5)).await;
     let jobs = Jobs::with_leases(pool.clone(), leases.clone());
-    let before = fetches.load(Ordering::SeqCst);
+    let before = fetches.lock().len();
     communities.spawn_flags_jobs_every(
         &jobs,
         api.clone(),
@@ -314,7 +334,7 @@ async fn two_processes_fetch_the_dapps_document_once_per_interval_and_both_hold_
         Duration::from_secs(3600),
     );
     let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
-    while fetches.load(Ordering::SeqCst) == before {
+    while fetches.lock().len() == before {
         assert!(
             tokio::time::Instant::now() < deadline,
             "the process that takes the lease fetches without waiting an interval"
