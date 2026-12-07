@@ -13,7 +13,7 @@
 // | C is hit but out of reach from its far mark                  | 4           | `/hover_entity`: entries `tooFar`                      |
 // | C's enters and leaves balance on the readout                 | 5           | `/inspect_component <readout> TextShape`               |
 // | the free reticle is read without a hover or a press          | 6           | `/debug_pointer`                                       |
-// | a click at the free reticle's pixel names the same target    | 6           | todo: the reply names no cursor pixel                  |
+// | a click at A's pixel parks the free reticle on A              | 6           | `/entity_screen_position`, `/click_at`, `/debug_pointer` |
 // | a locked reticle reads what the camera aims at               | 7           | the toggle by `/click_entity`, then `/debug_pointer`   |
 // | the toggle releases the cursor lock                          | 8           | `/click_entity` on the toggle                          |
 import assert from 'node:assert/strict'
@@ -154,10 +154,22 @@ scenario('S5 the free reticle is read without a hover or a press', async ({ expl
   await log.none(/^\[S5-HOVER\] /)
 }, options)
 
-scenario('S5 a click at the free reticle\'s pixel names the same target', async () => {}, {
-  ...options,
-  todo: '/debug_pointer names the ray, not the cursor pixel it entered at, so there is no screen point to feed back to /click_at'
-})
+scenario('S5 a click at A\'s pixel parks the free reticle on A', async ({ explorer, t }) => {
+  // the script's consistency check, run the other way round: /debug_pointer names the ray, not
+  // the cursor pixel it entered at, so the pixel is A's own and the reticle read after a click
+  // there must name A. The click parks the cursor on A, which enters A: counts stay deltas.
+  const a = await entityId(explorer, 'S5 hover target A')
+  await explorer.setCameraMode('first_person')
+  await approach(explorer, world(20, 0, 23), world(20, 1, 19))
+  const at = await explorer.entityScreenPosition(a)
+  assert.ok(at.onScreen && at.normalized, `A should be on screen from its mark: ${JSON.stringify(at)}`)
+  await explorer.clickAt(at.normalized.x, at.normalized.y, 'left', { normalized: true })
+  const read = await pointerTarget(explorer)
+  t.diagnostic(`reticle after the click at ${JSON.stringify(at.normalized)}: ${JSON.stringify(read)}`)
+  assert.equal(read.rayFromScreenCenter, false, 'with a free cursor the ray does not go through the screen centre')
+  assert.equal(read.kind, 'scene_entity', `the reticle should be on a scene entity: ${read.kind}`)
+  assert.equal(read.container, a, 'the reticle should be on A, where the click landed')
+}, options)
 
 scenario('S5 a locked reticle reads what the camera aims at', async ({ explorer, t }) => {
   const toggle = await entityId(explorer, 'S5 pointer-lock toggle')
