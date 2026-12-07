@@ -457,7 +457,8 @@ fn service_urls(raw: &str) -> Result<ServiceUrls, String> {
             "pulse-server" if !authority(value, true) => {
                 return Err(format!("`{value}` is not host[:port]"));
             }
-            "base-domain" if !authority(value, false) => {
+            // the engine refuses a domain with no dot
+            "base-domain" if !authority(value, false) || !value.contains('.') => {
                 return Err(format!("`{value}` is not a domain"));
             }
             // storage delegations authorize an origin; not echoed, as it may carry credentials
@@ -492,9 +493,9 @@ fn service_urls(raw: &str) -> Result<ServiceUrls, String> {
     }
     let given = |name: &str| out.iter().find(|(s, _)| s == name).map(|(_, v)| v.as_str());
     if let (Some(domain), None) = (given("base-domain"), given("storage")) {
-        // the engine composes `https://storage.<domain>` and needs a dot in the domain
+        // the engine composes `https://storage.<domain>`
         let composed = url::Url::parse(&format!("https://storage.{domain}"));
-        if !domain.contains('.') || !composed.is_ok_and(|url| https_origin(&url)) {
+        if !composed.is_ok_and(|url| https_origin(&url)) {
             return Err(format!(
                 "`{domain}` does not compose an https storage origin; set storage="
             ));
@@ -756,6 +757,9 @@ pub(crate) mod tests {
                 "{domain}"
             );
         }
+        // a single label is refused even with an explicit storage origin
+        let value = "base-domain=localhost,storage=https://storage.example";
+        assert!(parse(&["--engine-service-urls", value]).is_err());
     }
 
     #[test]

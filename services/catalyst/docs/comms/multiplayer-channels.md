@@ -273,7 +273,8 @@ reads its first command.
   dot and IP addresses, and so are port 0, a leading-zero port and any path, credentials, query
   or fragment. An explicit `storage=` is used as given, with or without `base-domain`. Without
   it, the engine composes `https://storage.<domain>`, and a `base-domain` that does not make
-  that an https origin, such as `localhost` or an IP address, stops the controller at startup.
+  that an https origin, such as an IP address, stops the controller at startup. A `base-domain`
+  with no dot, such as `localhost`, is refused either way.
 
 With `--require-pulse-grant`, `pulseGrant` is required: without it the engine opens no listener
 session and emits `{"type":"error","scene":…,"error":"pulse grant missing"}`, and the listener
