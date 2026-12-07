@@ -432,9 +432,10 @@ fn in_cluster_http_origin(raw: &str) -> bool {
             .is_ok_and(|url| url.scheme() == "http" && url.host_str() == Some(host))
 }
 
-/// `https://host[:port]`: no path, credentials, query or fragment.
+/// `https://host[:port]`: no port 0, path, credentials, query or fragment.
 fn https_origin(url: &url::Url) -> bool {
     url.scheme() == "https"
+        && url.port() != Some(0)
         && url.path() == "/"
         && url.username().is_empty()
         && url.password().is_none()
@@ -488,6 +489,16 @@ fn service_urls(raw: &str) -> Result<ServiceUrls, String> {
             return Err(format!("`{service}` is given twice"));
         }
         out.push((service.to_owned(), value.to_owned()));
+    }
+    let given = |name: &str| out.iter().find(|(s, _)| s == name).map(|(_, v)| v.as_str());
+    if let (Some(domain), None) = (given("base-domain"), given("storage")) {
+        // the engine composes `https://storage.<domain>` and needs a dot in the domain
+        let composed = url::Url::parse(&format!("https://storage.{domain}"));
+        if !domain.contains('.') || !composed.is_ok_and(|url| https_origin(&url)) {
+            return Err(format!(
+                "`{domain}` does not compose an https storage origin; set storage="
+            ));
+        }
     }
     Ok(ServiceUrls(out))
 }
@@ -697,6 +708,7 @@ pub(crate) mod tests {
         assert!(ok("storage=https://storage.example/"));
         assert!(ok("storage=https://storage.example:8443"));
         for bad in [
+            "storage=https://storage.example:0",
             "storage=https://storage.example/world-storage",
             "storage=http://storage.example",
             "storage=https://user@storage.example",
@@ -735,6 +747,14 @@ pub(crate) mod tests {
             let at = args.iter().position(|arg| arg == "--base-domain").unwrap();
             let composed = url::Url::parse(&format!("https://storage.{}", args[at + 1])).unwrap();
             assert!(https_origin(&composed), "{composed}");
+        }
+        // the engine would compose no https origin from these, so the controller stops
+        for domain in ["10.0.0.1", "example.123", "localhost"] {
+            let value = format!("base-domain={domain}");
+            assert!(
+                parse(&["--engine-service-urls", &value]).is_err(),
+                "{domain}"
+            );
         }
     }
 

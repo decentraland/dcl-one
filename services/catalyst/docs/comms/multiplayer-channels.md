@@ -267,9 +267,13 @@ reads its first command.
   since storage delegations authorize an origin: an https origin, or the in-cluster
   `http://<name>.<namespace>.svc.cluster.local[:port]`, where name and namespace are lowercase
   DNS labels and the port is 1-65535 with no leading zero. The storage service is then reached
-  over plain HTTP inside the cluster network. Short service names (`name.namespace`, `name.namespace.svc`), a trailing
-  dot, IP addresses, http to any other host, and any path, credentials, query or fragment are
-  refused at startup. An explicit `storage=` is used as given, with or without `base-domain`.
+  over plain HTTP inside the cluster network. For https, port 0 and any path, credentials, query
+  or fragment are refused at startup. For http, any host other than the in-cluster form is
+  refused, among them short service names (`name.namespace`, `name.namespace.svc`), a trailing
+  dot and IP addresses, and so are port 0, a leading-zero port and any path, credentials, query
+  or fragment. An explicit `storage=` is used as given, with or without `base-domain`. Without
+  it, the engine composes `https://storage.<domain>`, and a `base-domain` that does not make
+  that an https origin, such as `localhost` or an IP address, stops the controller at startup.
 
 With `--require-pulse-grant`, `pulseGrant` is required: without it the engine opens no listener
 session and emits `{"type":"error","scene":…,"error":"pulse grant missing"}`, and the listener
