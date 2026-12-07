@@ -7,15 +7,15 @@ groups:
       # count the same requests (write POSTs are in neither), so the ratio
       # and the volume floor read one population.
       - record: catalyst_read:requests_5m
-        expr: sum by (job, instance, route) (increase(dcl_read_requests_total{job="catalyst-serve"}[5m]))
+        expr: sum by (cluster, job, instance, route) (increase(dcl_read_requests_total{job="catalyst-serve"}[5m]))
       - record: catalyst_read:cut_requests_5m
-        expr: sum by (job, instance, route) (increase(dcl_read_statements_cancelled_total{job="catalyst-serve"}[5m]))
+        expr: sum by (cluster, job, instance, route) (increase(dcl_read_statements_cancelled_total{job="catalyst-serve"}[5m]))
       - record: catalyst_read:cut_ratio_5m
         expr: catalyst_read:cut_requests_5m / catalyst_read:requests_5m
       - alert: CatalystReadStatementsCut
         expr: |
           catalyst_read:cut_ratio_5m > 0.05
-          and on(job, instance, route) catalyst_read:requests_5m >= 20
+          and on(cluster, job, instance, route) catalyst_read:requests_5m >= 20
         for: 5m
         labels: {team: operators, severity: warning}
         annotations:
