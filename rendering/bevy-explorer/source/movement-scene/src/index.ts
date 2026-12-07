@@ -1,4 +1,4 @@
-import { AssetLoad, AvatarAnimationState, AvatarMovement, AvatarMovementInfo, engine, MovementAnimation, Transform } from '@dcl/sdk/ecs'
+import { AssetLoad, AudioSource, AvatarAnimationState, AvatarMovement, AvatarMovementInfo, engine, Entity, MovementAnimation, Transform } from '@dcl/sdk/ecs'
 import { Quaternion, Vector3 } from '@dcl/sdk/math';
 import { grounded, initGroundRaycast, recordGroundForNextTick } from './ground';
 import { gait, moveSpeed, orientation, relativeDegrees, updateHorizontalVelocity } from './horizontal';
@@ -12,6 +12,7 @@ import { endEmoteOnInput } from './emote';
 import { Animator } from './animator';
 import { CHARACTER_ANIMATOR, GLIDE_POSE, LOCOMOTION } from './character-animator';
 import { AnimationParameters, emoteWaits, LocomotionClip } from './animation-parameters';
+import { GLIDER_LOOPS, GliderLoop, GliderLoopName, GliderLoopSource, GliderSound, gliderLoopSources, writeGliderLoops } from './glider-sound';
 import { AvatarSounds, SOUND_FILES } from './sounds';
 
 // Every GLB clip the scene can drive and every sound it plays, pre-loaded by a single AssetLoad entity in main(). The
@@ -21,6 +22,7 @@ import { AvatarSounds, SOUND_FILES } from './sounds';
 export const PRELOAD_ASSETS: string[] = [
   ...Object.keys(CHARACTER_ANIMATOR.clips),
   ...SOUND_FILES,
+  ...Object.values(GLIDER_LOOPS),
 ];
 
 // export all the functions required to make the scene work
@@ -34,6 +36,7 @@ export function main() {
   initGroundRaycast();
   initStepCasts();
   initWalkSystem();
+  initGliderLoops();
 
   engine.addSystem(initFrame, 100000 + 1);
   engine.addSystem(applyMovement, 100000 - 3);
@@ -181,9 +184,41 @@ function selectAnimation(): MovementAnimation {
   if (emoteWaits(animator, jumpingOrFalling, animationParameters.moveBlend)) animation.idle = false;
   animation.sounds = avatarSounds.update({
     time, pose, locomotion, start: animation.playbackTime, played: activeAnimationState, gait: animatedGait,
-    moveBlend: animationParameters.moveBlend, jumpingOrFalling, newJump, height: playerPosition.y,
+    moveBlend: animationParameters.moveBlend, jumpingOrFalling, newJump, height: playerPosition.y, glideProp,
   });
   return animation;
+}
+
+// --- Glider loops ---
+// The glider's opening and closing sounds go out with the avatar's animation (sounds.ts), so they play on the avatar's
+// audio with the glider's clips. Its idle and moving loops are AudioSources of the scene: their volume changes every
+// tick, which the animation's sounds cannot do. They play for the local player only, on purpose: other players hear
+// the opening and closing sounds.
+const gliderSound = new GliderSound();
+// each loop's entity, and what the scene last wrote to it, set by initGliderLoops
+let gliderLoopEntities: Record<GliderLoopName, Entity>;
+let gliderLoopsWritten: Record<GliderLoopName, GliderLoop>;
+
+// The loops' sources exist from the start, stopped, so no entity is created mid-glide; PRELOAD_ASSETS loads the clips.
+function initGliderLoops() {
+  const sources = gliderLoopSources();
+  gliderLoopEntities = { idle: createGliderLoop(sources.idle), moving: createGliderLoop(sources.moving) };
+  gliderLoopsWritten = { idle: { playing: false, volume: 0 }, moving: { playing: false, volume: 0 } };
+}
+function createGliderLoop({ audioSource, transform }: GliderLoopSource) {
+  const entity = engine.addEntity();
+  Transform.create(entity, transform);
+  AudioSource.create(entity, audioSource);
+  return entity;
+}
+
+// `currentTime` stays unset, so a volume change keeps the loop playing where it is.
+function updateGliderLoops() {
+  writeGliderLoops(gliderSound.update(glideProp, velocity.x, velocity.z, tickTime), gliderLoopsWritten, (name, loop) => {
+    const source = AudioSource.getMutable(gliderLoopEntities[name]);
+    source.playing = loop.playing;
+    source.volume = loop.volume;
+  });
 }
 
 // The clip, its speed, its start and its cross-fade come from the animation parameters, so the ground and the jump
@@ -213,6 +248,8 @@ function writeMovement() {
     walkSuccess: consumeWalkResult(),
     animation,
   })
+  // The glider's loops, from the same tick as the animation's sounds above
+  updateGliderLoops();
 
   Vector3.copyFrom(velocity, lastPublished);
 }

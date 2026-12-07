@@ -1735,6 +1735,31 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   (`MAX_SPEED`); the two constants are kept apart on purpose, since the engine
   and the scene can't share one. unity-explorer clamps the speed pushes give at 50 m/s
   (`MaxExternalVelocity`).
+- **The glider's opening and closing sounds go out with the avatar's animation.** The movement
+  scene (`movement-scene/src/sounds.ts`) lists them in `MovementAnimation.sounds`, the
+  route the footsteps, jump and landing sounds take, so they play on the avatar's audio with the
+  clips that open and close the glider, and other clients that play the animation hear them too.
+  unity-explorer plays them for the local player only. The idle and moving loops are the scene's
+  own audio sources, kept on the player around the glider: they fade with distance and pan with
+  the camera, as the one-shots at the avatar do. unity-explorer plays them at the glider of every
+  avatar on the avatar mixer; here they play for the local player only, on purpose: other players
+  hear the opening and closing sounds, and their gliders need no loops.
+  - The loops follow the Scene volume and the one-shots the Avatar volume; unity-explorer puts all
+    four on the avatar mixer. The loops' level changes every tick, and an emitter on the Avatar bus
+    plays at the Avatar volume whatever its own volume, so the loops stay scene audio sources.
+  - The loops' level follows the player's published horizontal velocity, scene pushes included;
+    unity-explorer takes the character's own move (`MoveVelocity`), without external velocity. A
+    scene's impulse or force (a wind area, say) that carries a hovering glider at 6 m/s along a
+    world axis raises the moving loop to full volume here.
+  - The loops' level is the larger of that velocity's two horizontal axes divided by 6 m/s, not the
+    speed, as unity-explorer computes it, so the mix depends on the heading: at the glide's default
+    top speed of 6 m/s along a world axis the moving loop plays alone, and on a diagonal it falls to
+    about 0.71 with the idle loop at 0.29. It is kept on purpose, to sound as unity-explorer does.
+  - unity-explorer silences the glider while an avatar modifier area hides the avatar, and on a
+    player it hides as blocked or banned (`HiddenPlayerComponent`). Here the loops and the
+    one-shots keep playing under an area: the movement scene can't tell that an area hides the
+    avatar. Blocking and banning don't reach the loops either way: they play for the local player
+    only, whom neither hides.
 - **A loading screen that stops moving for 2 minutes ends in Connection Error.** unity-explorer's
   `LoadingScreenTimeout` counts 2 minutes in all, and shows Connection Error only on the first
   entry; an in-world teleport that runs out ends its loading screen silently or falls back to the
