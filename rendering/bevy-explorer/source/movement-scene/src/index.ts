@@ -14,7 +14,7 @@ import { CHARACTER_ANIMATOR, GLIDE_POSE, LOCOMOTION } from './character-animator
 import { AnimationParameters, emoteWaits, LocomotionClip } from './animation-parameters';
 import { AvatarSounds, SOUND_FILES } from './sounds';
 import {
-  BurstEmitters, DUST, FootDust, GliderRibbons, LocomotionVfx, RING, soundsThenEffects,
+  BurstEmitters, DUST, FootDust, GliderWind, LocomotionVfx, RING, soundsThenEffects,
 } from './locomotion-vfx';
 
 // Every GLB clip the scene can drive and every sound it plays, pre-loaded by a single AssetLoad entity in main(). The
@@ -122,7 +122,7 @@ function initFrame() {
 const dust = new BurstEmitters(DUST);
 const ring = new BurstEmitters(RING);
 const footDust = new FootDust();
-const gliderWind = new GliderRibbons();
+const gliderWind = new GliderWind();
 const vfx = new LocomotionVfx(dust, ring, footDust, gliderWind);
 // The engine's report of the scene animation it plays, read in initFrame: the glide pose swap and the footsteps read
 // its playback time.

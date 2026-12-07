@@ -1,22 +1,21 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import {
-  AvatarAnchorPointType, AvatarAttach, AvatarMovementInfo, engine, Entity, Material, MeshRenderer, MoveRotateScale, ParticleSystem,
-  PBParticleSystem, PBParticleSystem_PlaybackState, PBParticleSystem_SimulationSpace, Transform, Tween, VisibilityComponent,
+  AvatarAnchorPointType, AvatarAttach, AvatarMovementInfo, engine, Entity, ParticleSystem, PBParticleSystem,
+  PBParticleSystem_PlaybackState, PBParticleSystem_SimulationSpace, Transform,
 } from '@dcl/sdk/ecs'
 import { Color4, Quaternion, Vector3 } from '@dcl/sdk/math'
 import { ModelState } from '../src/animation-parameters'
 import {
-  ANKLE_HEIGHT, BurstEmitters, BurstPool, DUST, DUST_INTERVAL, DUST_TICK, Emitter, FOOT_DUST, FootDust,
-  Glide, GLIDER_RIBBONS, GliderRibbons, LocomotionVfx, MovementEvents, RING, RUN_DUST, slotsFor,
-  STREAKS, Wind,
+  ANKLE_HEIGHT, BurstEmitters, BurstPool, DUST, DUST_FRAMES, DUST_INTERVAL, DUST_SHEET, DUST_TICK, Emitter, FOOT_DUST,
+  FootDust, Glide, GLIDER_WIND, GliderWind, LocomotionVfx, MovementEvents, RING, RUN_DUST, slotsFor, Wind, WIND_PARTICLES,
 } from '../src/locomotion-vfx'
 import { CHARACTER_ANIMATOR, LOCOMOTION } from '../src/character-animator'
 import { AIR_JUMP_SOUND, Foot, Footstep, STEPS } from '../src/sounds'
 import { AIR_JUMP_COOLDOWN, MAX_TICK_TIME } from '../src/constants'
 import { GlideProp } from '../src/glide-prop'
 import { initialVState } from '../src/vertical'
-import { linearToSrgb, lumpAlpha, srgbToLinear } from '../tools/textures'
+import { DUST_TILES, LUMP_OPACITY, LUMP_SIZE, LUMP_WIDTH } from '../tools/textures'
 import { DT, Player } from './player'
 import { seeded } from './random'
 import { Heard, model, name, Scene, STEP } from './scene'
@@ -333,27 +332,20 @@ function counts(particles: PBParticleSystem): [number, number] {
   return [always, bursts.reduce((n, b) => n + b.count, 0)]
 }
 
-// m: the part of a particle at least half opaque, of `size` m: the lump texture's (tools/textures.ts)
-function opaqueAcross(size: number): number {
-  let r = 0
-  while (lumpAlpha(r + 0.001) >= 0.5) r += 0.001
-  return size * r
-}
+// m: the width of a lump, half opaque, at its full size, of a particle `size` m across (tools/textures.ts)
+const seenAcross = (size: number) => size * LUMP_WIDTH
 
-// A particle `t` into its life (0 to 1): its alpha and its size over its initial size.
-function over(particles: PBParticleSystem, t: number): { alpha: number; size: number } {
-  const color = particles.colorOverTime!, size = particles.sizeOverTime!
-  return { alpha: color.start!.a + (color.end!.a - color.start!.a) * t, size: size.start + (size.end - size.start) * t }
-}
+// The frame of the dust's sheet a particle shows `t` into its life (0 to 1).
+const frameAt = (particles: PBParticleSystem, t: number) =>
+  Math.min(Math.floor(t * particles.lifetime! * particles.spriteSheet!.framesPerSecond!), DUST_FRAMES - 1)
 
 test('a puff of dust: 2 to 5 lumps of 0.12 to 0.26 m that rise 0.3 to 0.7 m and drift back about 1.5 to 2 m/s', () => {
   const { particles, rotation } = DUST
   assert.deepEqual(counts(particles), [2, 5])
   assert.ok(particles.maxParticles! >= counts(particles)[1], 'room for every lump of a burst')
-  assert.equal(particles.texture?.src, 'assets/textures/lump.png')
   const { start: small, end: large } = particles.initialSize!
-  assert.ok(Math.abs(opaqueAcross(small) - 0.12) < 0.01, `${opaqueAcross(small)} m`)
-  assert.ok(Math.abs(opaqueAcross(large) - 0.26) < 0.01, `${opaqueAcross(large)} m`)
+  assert.ok(Math.abs(seenAcross(small) - 0.12) < 0.01, `${seenAcross(small)} m`)
+  assert.ok(Math.abs(seenAcross(large) - 0.26) < 0.01, `${seenAcross(large)} m`)
   assert.equal(particles.simulationSpace, PBParticleSystem_SimulationSpace.PSS_WORLD, 'left where they were thrown')
   const lifetime = particles.lifetime!
   // along the cone's axis, the emitter's forward turned from the avatar's
@@ -369,61 +361,49 @@ test('a puff of dust: 2 to 5 lumps of 0.12 to 0.26 m that rise 0.3 to 0.7 m and 
   assert.deepEqual(FOOT_DUST.particles, particles, "a footstep's puff is the jump's")
 })
 
-test("the ring's lumps stay white and mostly opaque, keeping their shape: 0.7 opaque at 3/4 of their size, 3/4 into their life", () => {
-  const { particles } = RING
-  assert.deepEqual(over(particles, 0), { alpha: 1, size: 1 })
-  const late = over(particles, 0.75)
-  assert.ok(Math.abs(late.alpha - 0.7) <= 0.03, `${late.alpha} opaque`)
-  assert.ok(Math.abs(late.size - 0.775) <= 0.05, `${late.size} of its size`)
-  assert.ok(Math.abs(over(particles, 1).size - 0.7) <= 0.05, 'still 0.7 of its size at its end')
-  const { start, end } = particles.colorOverTime!
-  assert.deepEqual(start, Color4.White(), 'white')
-  // the colour runs in a line from start to end, so a white end keeps every lump white, with no blue
-  assert.deepEqual([end!.r, end!.g, end!.b], [1, 1, 1], 'white to its end')
-  assert.ok(Math.abs(end!.a - 0.6) <= 0.02, `${end!.a} opaque at its end`)
+test("every lump plays the dust's sheet once over its life: grown at once, held, then shrinking away", () => {
+  for (const { particles } of [DUST, RING, FOOT_DUST, RUN_DUST]) {
+    assert.equal(particles.texture?.src, DUST_SHEET.src)
+    const { tilesX, tilesY, framesPerSecond } = particles.spriteSheet!
+    assert.deepEqual([tilesX, tilesY], [DUST_TILES.x, DUST_TILES.y], "the baked sheet's tiles")
+    assert.ok(Math.abs(framesPerSecond! * particles.lifetime! - DUST_FRAMES) < 1e-9, 'every frame once over its life')
+    assert.equal(particles.sizeOverTime, undefined, 'the sheet shrinks the lump')
+    assert.equal(frameAt(particles, 0), 0)
+    assert.equal(frameAt(particles, 0.999), DUST_FRAMES - 1)
+  }
+  assert.equal(DUST_FRAMES, LUMP_SIZE.length)
+  assert.ok(LUMP_SIZE[0] >= 0.8, 'a lump from its first frame')
+  assert.equal(Math.max(...LUMP_SIZE), 1)
+  assert.ok(LUMP_SIZE[DUST_FRAMES - 1] <= 0.5, 'going at its end')
+  assert.ok(LUMP_OPACITY.slice(0, DUST_FRAMES - 2).every((a) => a === 1), 'opaque until its last frames')
 })
 
-// The on-screen colour (sRGB, 0 to 1) of a particle of `color` over a ground of sRGB `ground`: the engine blends in
-// linear light.
-function shown(color: Color4.ReadonlyColor4, ground: number): [number, number, number] {
-  const mix = (c: number) => linearToSrgb(color.a * srgbToLinear(c) + (1 - color.a) * srgbToLinear(ground))
-  return [mix(color.r), mix(color.g), mix(color.b)]
-}
-
-// sRGB: the walking track's grey ground, and the band of greys a shaded lump of dust shows over it
-const GROUND_GREY = 0.36
-const SHADED_LUMP = [0.68, 0.82]
-
-test('a puff of dust shows as grey shaded lumps over the ground, not white, and turns light blue as it fades, keeping its shape', () => {
-  const { particles } = DUST
-  const { start, end } = particles.colorOverTime!
-  const seen = shown(start!, GROUND_GREY)
-  for (const c of seen) assert.ok(c >= SHADED_LUMP[0] && c <= SHADED_LUMP[1], `shows as ${seen.map((v) => Math.round(255 * v))}`)
-  assert.ok(seen[2] > seen[0], 'a cool grey')
-  assert.ok(start!.a < 1, 'not quite opaque')
-  assert.ok(end!.b > end!.g && end!.g > end!.r && end!.r > 0.3, 'light blue at its end')
-  const late = over(particles, 0.75)
-  assert.ok(late.alpha >= 0.5 && late.alpha < start!.a, `${late.alpha} opaque three quarters into its life`)
-  assert.ok(Math.abs(late.size - 0.7) <= 0.05, `${late.size} of its size`)
-  assert.ok(Math.abs(over(particles, 1).size - 0.6) <= 0.05, 'still 0.6 of its size at its end: a lump, not a dot')
+test("the dust is white, turning light blue as it goes, and opaque: the sheet's lumps carry the shading and the fade", () => {
+  const { start, end } = DUST.particles.colorOverTime!
+  assert.deepEqual(start, Color4.White())
+  assert.ok(end!.b > end!.g && end!.g > end!.r && end!.r >= 0.7, 'light blue at its end')
+  assert.equal(end!.a, 1)
 })
 
-test("an air jump's ring: 20 lumps of 0.28 m thrown out level for 0.2 s, 1.15 m across while still 0.7 opaque", () => {
+test("an air jump's ring: 20 white lumps of 0.29 m thrown out level for 0.2 s, 1.15 m across while still near their size", () => {
   const { particles, rotation } = RING
   assert.deepEqual(counts(particles), [20, 20])
   const { start: size, end: largest } = particles.initialSize!
   assert.equal(largest, size, 'all of one size')
-  assert.ok(Math.abs(opaqueAcross(size) - 0.21) < 0.01, 'lumps opaque across 0.21 m')
-  const { start: speed, end } = particles.initialVelocitySpeed!
-  assert.equal(end, speed, 'all at one speed')
+  assert.ok(Math.abs(seenAcross(size) - 0.29) < 0.01, `lumps of ${seenAcross(size)} m`)
+  const { start, end } = particles.colorOverTime!
+  assert.deepEqual([start, end], [Color4.White(), Color4.White()], 'white to the end')
+  const { start: speed, end: fastest } = particles.initialVelocitySpeed!
+  assert.equal(fastest, speed, 'all at one speed')
   const lifetime = particles.lifetime!
   assert.ok(Vector3.distance(Vector3.rotate(Vector3.Forward(), rotation), Vector3.Up()) < 1e-6, 'a cone turned up')
   assert.ok(particles.shape?.$case === 'cone')
   const { angle, radius } = particles.shape.cone
   assert.equal(angle, 90, 'its rim particles leave level')
   const across = (t: number) => 2 * (radius! + speed * t)
-  // three quarters into their life the lumps are last seen well (0.7 opaque, at 0.775 of their size)
-  assert.ok(over(particles, 0.75).alpha >= 0.7 - 1e-9)
+  // three quarters into their life the lumps are last seen well
+  const late = frameAt(particles, 0.75)
+  assert.ok(LUMP_SIZE[late] >= 0.7 && LUMP_OPACITY[late] >= 0.9, `frame ${late}`)
   // 2.45 to 2.55 m/s
   assert.ok(Math.abs(across(0.75 * lifetime) - 1.15) <= 0.015, `${across(0.75 * lifetime)} m across`)
 })
@@ -669,12 +649,12 @@ test("a foot's two emitters play two puffs at a time: a third step on the same f
 test("a running step's puff has a lump more always, 3 to 6, from the run's own two emitters on the foot", () => {
   const strip = (p: PBParticleSystem) => ({ ...p, bursts: undefined, maxParticles: undefined, initialSize: undefined })
   assert.deepEqual(strip(RUN_DUST.particles), strip(FOOT_DUST.particles), "otherwise the walk's puff")
-  // a lump is half opaque across three quarters of its size: the run's 0.165 to 0.255 m, as large as the 0.16 to
-  // 0.26 m lumps of the run it matches; the walk's start smaller, at 0.12 m
-  const halfOpaque = ({ initialSize }: PBParticleSystem) => [initialSize!.start * 0.75, initialSize!.end * 0.75]
-  const [runLeast, runMost] = halfOpaque(RUN_DUST.particles)
+  // the run's lumps as large as the 0.16 to 0.26 m lumps of the run it matches; the walk's start smaller, at 0.12 m
+  const seen = ({ initialSize }: PBParticleSystem) => [seenAcross(initialSize!.start), seenAcross(initialSize!.end)]
+  const [runLeast, runMost] = seen(RUN_DUST.particles)
   assert.ok(runLeast >= 0.16 && runMost <= 0.26, `the run's lumps, ${runLeast} to ${runMost} m`)
-  assert.deepEqual(halfOpaque(FOOT_DUST.particles).map((size) => Math.round(size * 1000) / 1000), [0.12, 0.255])
+  const [walkLeast, walkMost] = seen(FOOT_DUST.particles)
+  assert.ok(Math.abs(walkLeast - 0.12) < 0.01 && Math.abs(walkMost - 0.26) < 0.01, `the walk's, ${walkLeast} to ${walkMost} m`)
   assert.deepEqual([RUN_DUST.rotation, RUN_DUST.poolSize], [FOOT_DUST.rotation, FOOT_DUST.poolSize])
   assert.deepEqual(counts(FOOT_DUST.particles), [2, 5])
   assert.deepEqual(counts(RUN_DUST.particles), [3, 6])
@@ -701,317 +681,83 @@ test("a running step's puff has a lump more always, 3 to 6, from the run's own t
   assert.ok(footDust.burst(1.5, true, 'left'), "the run's emitters play again once their puffs are gone")
 })
 
-// A random source that cycles through `values`.
-function cycle(values: number[]): () => number {
-  let i = 0
-  return () => values[i++ % values.length]
-}
+const isPlaying = (e: Entity) => ParticleSystem.get(e).playbackState === PBParticleSystem_PlaybackState.PS_PLAYING
+const emitting = (e: Entity) => isPlaying(e) && ParticleSystem.get(e).active !== false
 
-type StreakState = { visible: boolean; tween?: MoveRotateScale; duration?: number }
-
-function streakOf(entity: Entity): StreakState {
-  const visible = VisibilityComponent.get(entity).visible === true
-  const tween = Tween.getOrNull(entity)
-  if (tween === null) return { visible }
-  assert.equal(tween.mode?.$case, 'moveRotateScale')
-  return { visible, tween: tween.mode.$case === 'moveRotateScale' ? tween.mode.moveRotateScale : undefined, duration: tween.duration }
-}
-
-test("the glider's ribbons wait hidden, without a Tween, in boxes under the glider's wing, 2.6 m up, facing back", () => {
-  const ribbons = new GliderRibbons()
-  ribbons.init()
-  const { parent, position, rotation } = Transform.get(ribbons.wing!)
-  assert.equal(AvatarAttach.get(parent!).anchorPointId, AvatarAnchorPointType.AAPT_POSITION)
-  assert.deepEqual(position, Vector3.create(0, 2.6, 0))
-  assert.ok(Vector3.distance(Vector3.rotate(Vector3.Forward(), rotation), Vector3.Backward()) < 1e-6, 'facing back')
-  assert.equal(ribbons.streaks.length, STREAKS)
-  for (const { entity } of ribbons.streaks) {
-    assert.equal(Transform.get(entity).parent, ribbons.wing)
-    assert.equal(MeshRenderer.get(entity).mesh?.$case, 'box')
-    const material = Material.get(entity).material
-    assert.ok(material?.$case === 'unlit')
-    assert.equal(material.unlit.alphaTexture?.tex?.$case, 'texture')
-    assert.deepEqual(streakOf(entity), { visible: false })
-  }
-})
-
-test("the glider's ribbons: three streaks a second while the avatar glides faster than 1 m/s, none otherwise", () => {
-  const ribbons = new GliderRibbons(cycle([0.5])) // each lives 1.4 s
-  ribbons.init()
-  const started = () => ribbons.streaks.filter((s) => streakOf(s.entity).visible).length
-  ribbons.update(1, false, 8)
-  for (let t = 1.1; t < 1.99; t += 0.05) ribbons.update(t, true, 1)
-  assert.equal(started(), 0, 'not gliding, or not fast enough')
-  ribbons.update(2, true, 6)
-  assert.equal(started(), 1, 'the first starts with the wind')
-  for (let t = 2.05; t < 2.9; t += 0.05) ribbons.update(t, true, 6)
-  assert.equal(started(), 3, 'three a second')
-  ribbons.update(2.95, true, 0.5)
-  ribbons.update(3, true, 0.5)
-  assert.equal(started(), 3, 'too slow for the wind: no more start, those started live on')
-})
-
-test('a glide whose speed dips under 1 m/s on every other tick starts no more than three streaks a second', () => {
-  const ribbons = new GliderRibbons(seeded(3))
-  ribbons.init()
-  let started = 0
-  let before = ribbons.streaks.map(({ phase }) => phase)
-  for (let i = 0; i < 120; i++) {
-    ribbons.update(1 + i / 60, true, i % 2 === 0 ? 0.99 : 1.01)
-    started += ribbons.streaks.filter((s, k) => s.phase === 'growing' && before[k] !== 'growing').length
-    before = ribbons.streaks.map(({ phase }) => phase)
-  }
-  // the first with the wind, then three a second
-  assert.ok(started <= 1 + GLIDER_RIBBONS.rate * 2, `${started} streaks started in 2 s`)
-  assert.ok(started >= GLIDER_RIBBONS.rate * 2 - 1, `${started} streaks started in 2 s: the dips lose none of the rate`)
-})
-
-test('a steady glide starts three streaks a second, none dropped, and shows three or four at once, never more than the pool', () => {
-  const ribbons = new GliderRibbons(seeded(7))
-  ribbons.init()
-  const counts: number[] = []
-  // a streak starts on a tick it grows on and did not grow on before, or grows to a new end
-  let started = 0, last = 1
-  let before = ribbons.streaks.map(({ phase, until }) => ({ phase, until }))
-  for (let t = 1; t < 30; t += 1 / 30) {
-    ribbons.update(t, true, 6)
-    last = t
-    started += ribbons.streaks.filter((s, i) => s.phase === 'growing' && (before[i].phase !== 'growing' || before[i].until !== s.until)).length
-    before = ribbons.streaks.map(({ phase, until }) => ({ phase, until }))
-    if (t > 3) counts.push(ribbons.streaks.filter((s) => s.phase !== 'waiting').length)
-  }
-  // the first with the wind, then three a second
-  const due = 1 + GLIDER_RIBBONS.rate * (last - 1)
-  assert.ok(started >= due - 1 && started <= due, `${started} streaks started, ${due} due`)
-  const mean = counts.reduce((a, b) => a + b, 0) / counts.length
-  assert.ok(mean >= 3 && mean <= 4.5, `${mean} at once`)
-  assert.ok(Math.max(...counts) <= STREAKS)
-})
-
-// The streaks a 30 s glide drops on ticks of `tick()` s: those due, the first with the wind and then `rate` a second,
-// that start on no tick.
-function streaksDropped(ribbons: GliderRibbons, tick: () => number): number {
-  ribbons.init()
-  let started = 0, t = 1, last = 1
-  let before = ribbons.streaks.map(({ phase, until }) => ({ phase, until }))
-  for (; t < 31; t += tick()) {
-    ribbons.update(t, true, 6)
-    last = t
-    started += ribbons.streaks.filter((s, i) => s.phase === 'growing' && (before[i].phase !== 'growing' || before[i].until !== s.until)).length
-    before = ribbons.streaks.map(({ phase, until }) => ({ phase, until }))
-  }
-  // the scene sums the due streaks tick by tick: a streak due at the end may fall a rounding short
-  return Math.floor(1 + GLIDER_RIBBONS.rate * (last - 1) - 1e-9) - started
-}
-
-// 60 seeded patterns of 2 to 8 ticks up to `longest` s, each over and over: on some, the ticks that turn a streak to
-// thinning and end it come late for streak after streak.
-function repeating(longest: number): (() => number)[] {
-  return Array.from({ length: 60 }, (_, i) => {
-    const random = seeded(i + 1)
-    const pattern = Array.from({ length: 2 + ((i + 1) % 7) }, () => longest * random())
-    let k = 0
-    return () => pattern[k++ % pattern.length]
+test("the glider's wind waits stopped in two emitters by the glider's wing, 2.6 m up, facing back and turned out to each side", () => {
+  const wind = new GliderWind()
+  wind.init()
+  assert.equal(wind.emitters.length, 2)
+  const sides = wind.emitters.map((entity) => {
+    const { parent, position, rotation, scale } = Transform.get(entity)
+    assert.equal(AvatarAttach.get(parent!).anchorPointId, AvatarAnchorPointType.AAPT_POSITION, 'it moves with the avatar')
+    assert.equal(position.y, GLIDER_WIND.wing)
+    assert.ok(position.z < 0, 'behind the avatar')
+    const axis = Vector3.rotate(Vector3.Forward(), rotation)
+    assert.ok(Math.abs(axis.y) < 1e-6, 'level')
+    assert.ok(axis.z < 0, 'back')
+    assert.ok(Math.sign(axis.x) === Math.sign(position.x), 'out to its side')
+    const out = (Math.atan2(Math.abs(axis.x), -axis.z) * 180) / Math.PI
+    assert.ok(Math.abs(out - GLIDER_WIND.out) < 1e-6, `turned out ${out} degrees`)
+    assert.ok(scale.y < 1 && scale.x === 1 && scale.z === 1, 'its disc flattened up and down')
+    const particles = ParticleSystem.get(entity)
+    assert.equal(particles.playbackState, PBParticleSystem_PlaybackState.PS_STOPPED)
+    assert.equal(particles.simulationSpace, PBParticleSystem_SimulationSpace.PSS_LOCAL, 'its streaks move with the avatar')
+    assert.equal(particles.faceTravelDirection, true, 'each streak along its travel')
+    assert.equal(particles.texture?.src, 'assets/textures/streak.png')
+    return position.x
   })
-}
+  assert.deepEqual(sides, [-GLIDER_WIND.side, GLIDER_WIND.side])
+})
 
-test('a glide drops none of its streaks on any ticks up to the longest the scene runs', () => {
-  for (const tick of [...ticksUpTo(MAX_TICK_TIME), ...repeating(MAX_TICK_TIME)]) {
-    // streaks that all live the longest, and streaks of a seeded life
-    assert.equal(streaksDropped(new GliderRibbons(cycle([0.999])), tick), 0, 'the longest lives')
-    assert.equal(streaksDropped(new GliderRibbons(seeded(5)), tick), 0, 'seeded lives')
+test("the glider's wind blows three streaks a second, the first as it starts, and holds every streak it blows", () => {
+  const { rate, bursts, lifetime, maxParticles, loop } = WIND_PARTICLES
+  assert.equal(2 * rate!, GLIDER_WIND.rate)
+  assert.deepEqual(bursts?.values, [{ time: 0, count: 1 }], 'the first streak as the wind starts')
+  assert.equal(loop, true)
+  assert.ok(maxParticles! >= Math.ceil(rate! * lifetime!) + 1, 'room for every streak of its life and the first')
+})
+
+test("the glider's wind plays while the avatar glides, blows only faster than 1 m/s across the ground, and stops at once when the glider closes", () => {
+  const wind = new GliderWind()
+  wind.init()
+  const states = () => wind.emitters.map((e) => [isPlaying(e), emitting(e)])
+  wind.update(1, false, 8)
+  assert.deepEqual(states(), [[false, false], [false, false]], 'not gliding')
+  wind.update(1.1, true, 1)
+  assert.deepEqual(states(), [[true, false], [true, false]], 'gliding, too slow for the wind')
+  wind.update(1.2, true, 6)
+  assert.deepEqual(states(), [[true, true], [true, true]], 'the wind blows')
+  wind.update(1.3, true, 0.5)
+  assert.deepEqual(states(), [[true, false], [true, false]], 'too slow: no more streaks, those blown live on')
+  wind.update(1.4, false, 6)
+  assert.deepEqual(states(), [[false, false], [false, false]], 'the glider closes: stopped, which clears the streaks')
+})
+
+test('a glide whose speed dips under 1 m/s on every other tick keeps its emitters playing: the first streak plays once', () => {
+  const wind = new GliderWind()
+  wind.init()
+  wind.update(1, true, 6)
+  for (let i = 1; i < 120; i++) {
+    wind.update(1 + i / 60, true, i % 2 === 0 ? 0.99 : 1.01)
+    // a restart from stopped would play the first streak's burst again
+    for (const entity of wind.emitters) assert.ok(isPlaying(entity), `stopped on tick ${i}`)
   }
 })
 
-test('a glide that stops and starts again starts its streaks afresh: the first with the wind, then three a second', () => {
-  const ribbons = new GliderRibbons(cycle([0.5])) // each lives 1.4 s
-  ribbons.init()
-  const started = () => ribbons.streaks.filter((s) => s.phase !== 'waiting').length
-  // s: the time `streaks` streaks come due in
-  const after = (streaks: number) => streaks / GLIDER_RIBBONS.rate
-  ribbons.update(1, true, 6)
-  ribbons.update(1 + after(0.6), true, 6) // 0.6 of a streak due
-  assert.equal(started(), 1)
-  ribbons.update(1 + after(0.7), false, 6) // the glide stops
-  ribbons.update(1.8, false, 6)
-  ribbons.update(2.6, false, 6)
-  assert.equal(started(), 0, 'the streak has ended')
-  ribbons.update(4, true, 6) // it glides again
-  ribbons.update(4 + after(0.7), true, 6)
-  assert.equal(started(), 1, '0.7 of a streak due since, none left over from the last glide')
-  ribbons.update(4 + after(1.2), true, 6)
-  assert.equal(started(), 2)
-})
-
-test("a streak's start writes its Tween and visibility, not its Transform: the Tween places it", () => {
-  const ribbons = new GliderRibbons(cycle([1, 0, 1, 1, 1]))
-  ribbons.init()
-  const { entity } = ribbons.streaks[0]
-  const before = Transform.get(entity)
-  ribbons.update(5, true, 6)
-  assert.equal(streakOf(entity).visible, true)
-  assert.deepEqual(Transform.get(entity), before)
-  assert.deepEqual(before.scale, Vector3.Zero(), 'without width until the Tween places it')
-})
-
-test("a ribbon streak starts behind the wing's line, grows back over half its life, thins out over the rest, then waits", () => {
-  // the draws: across, height, behind, length, life, then its tilt and turn out (1 and 0: up 7 and out 25 degrees)
-  const ribbons = new GliderRibbons(cycle([1, 0, 1, 1, 1]))
-  ribbons.init()
-  ribbons.update(5, true, 6)
-  const { entity } = ribbons.streaks[0]
-  const { width, span, height, behind, length, life } = GLIDER_RIBBONS
-  const front = Vector3.create(span / 2, -height / 2, behind[1])
-  const grow = streakOf(entity)
-  assert.equal(grow.visible, true)
-  assert.equal(grow.duration, life[1] / 2 * 1000)
-  assert.deepEqual(grow.tween?.positionStart, front)
-  const turn = grow.tween!.rotationEnd!
-  assert.deepEqual(grow.tween?.rotationStart, turn)
-  const end = Vector3.add(front, Vector3.rotate(Vector3.create(0, 0, length[1] / 2), turn))
-  assert.ok(Vector3.distance(grow.tween!.positionEnd!, end) < 1e-9, 'its front end stays')
-  assert.deepEqual(grow.tween?.scaleStart, Vector3.create(width, width, 0))
-  assert.deepEqual(grow.tween?.scaleEnd, Vector3.create(width, width, length[1]))
-
-  // gliding too slowly for the wind: the streak lives on
-  ribbons.update(5 + life[1] / 2 - 0.01, true, 0)
-  assert.deepEqual(streakOf(entity), grow, 'still growing')
-  ribbons.update(5 + life[1] / 2, true, 0)
-  const thin = streakOf(entity)
-  assert.deepEqual(thin.tween?.positionStart, grow.tween?.positionEnd)
-  assert.deepEqual(thin.tween?.positionEnd, grow.tween?.positionEnd)
-  assert.deepEqual(thin.tween?.scaleStart, grow.tween?.scaleEnd)
-  assert.deepEqual(thin.tween?.scaleEnd, Vector3.create(0, 0, length[1]))
-  assert.deepEqual([thin.tween?.rotationStart, thin.tween?.rotationEnd], [turn, turn], 'it keeps its turn')
-  assert.equal(thin.duration, life[1] / 2 * 1000)
-
-  ribbons.update(5 + life[1], true, 0)
-  assert.deepEqual(streakOf(entity), { visible: false }, 'hidden, without a Tween')
-  assert.equal(ribbons.streaks[0].phase, 'waiting')
-})
-
-test('ribbon streaks start within their ranges: across the line, behind it, their length and life, thin', () => {
-  const ribbons = new GliderRibbons(cycle([0, 0.13, 0.37, 0.61, 0.88, 1, 0.5]))
-  ribbons.init()
-  ribbons.update(1, true, 6)
-  for (let t = 1.1; t < 2.6; t += 0.1) ribbons.update(t, true, 6)
-  const { width, span, height, behind, length, life } = GLIDER_RIBBONS
-  assert.ok(width >= 0.025 && width <= 0.035, `${width} m wide: a thin line near the camera too`)
-  const within = (v: number, [low, high]: readonly [number, number]) => v >= low - 1e-9 && v <= high + 1e-9
-  const streaks = ribbons.streaks.map((s) => streakOf(s.entity)).filter((s) => s.tween !== undefined)
-  assert.ok(streaks.length >= 4)
-  let across = 0
-  for (const { tween, duration } of streaks) {
-    const growing = tween!.scaleStart!.z === 0
-    const start = growing ? tween!.positionStart! : undefined
-    if (start !== undefined) {
-      across = Math.max(across, Math.abs(start.x))
-      assert.ok(within(start.x, [-span / 2, span / 2]), `x ${start.x}`)
-      assert.ok(within(start.y, [-height / 2, height / 2]), `y ${start.y}`)
-      assert.ok(within(start.z, behind), `behind ${start.z}`)
-      assert.equal(tween!.scaleEnd!.x, width)
+test("a streak's front end stays 0.5 to 1 m behind the glider's wing as it grows back and drifts, at every length", () => {
+  const wind = new GliderWind()
+  wind.init()
+  const { position, rotation } = Transform.get(wind.emitters[1])
+  const axis = Vector3.rotate(Vector3.Forward(), rotation)
+  const { initialSize, sizeOverTime, initialVelocitySpeed, lifetime } = WIND_PARTICLES
+  for (const length of [initialSize!.start, initialSize!.end]) {
+    for (let t = 0; t <= lifetime!; t += lifetime! / 10) {
+      const size = length * (sizeOverTime!.start + ((sizeOverTime!.end - sizeOverTime!.start) * t) / lifetime!)
+      // the streak's middle travels from the emitter along its axis; its front end is half its length ahead
+      const front = initialVelocitySpeed!.start * t - size / 2
+      const behind = -(position.z + axis.z * front)
+      assert.ok(behind >= 0.5 && behind <= 1, `${behind} m behind the wing at ${t} s, ${length} m long`)
     }
-    const long = growing ? tween!.scaleEnd!.z : tween!.scaleStart!.z
-    assert.ok(within(long, length), `length ${long}`)
-    assert.ok(within(duration! * 2 / 1000, life), `life ${duration! * 2 / 1000}`)
   }
-  assert.ok(Math.abs(across - 1.75) < 1e-9, `a streak starts at the line's end, ${across} m out`)
-})
-
-test("when the glider closes, each streak thins out from where it is in GLIDER_RIBBONS.close, keeping its turn, then waits", () => {
-  // the draws of two streaks: across, height, behind, length, life (1.6 s), tilt, turn out
-  const ribbons = new GliderRibbons(cycle([1, 0.5, 0, 0, 1, 1, 0.5]))
-  ribbons.init()
-  ribbons.update(5, true, 6)
-  ribbons.update(5.34, true, 6) // a second streak
-  ribbons.update(6, true, 6) // the first, grown at 5.8 s, thins out from this tick; the second grows until 6.14 s
-  const [first, second] = ribbons.streaks.map((s) => s.entity)
-  const before = [first, second].map((e) => streakOf(e).tween!)
-  ribbons.update(6.1, false, 6) // the glider closes
-  const along = (tween: MoveRotateScale, t: number) => ({
-    position: Vector3.lerp(tween.positionStart!, tween.positionEnd!, t), scale: Vector3.lerp(tween.scaleStart!, tween.scaleEnd!, t),
-  })
-  // where each was: the first 0.1 s into its 0.8 s thinning, the second 0.76 s into its 0.8 s growth
-  for (const [entity, tween, t] of [[first, before[0], 0.1 / 0.8], [second, before[1], 0.76 / 0.8]] as const) {
-    const was = along(tween, t)
-    const close = streakOf(entity)
-    assert.equal(close.duration, GLIDER_RIBBONS.close * 1000)
-    assert.ok(Vector3.distance(close.tween!.positionStart!, was.position) < 1e-9, 'from where it is')
-    assert.deepEqual(close.tween?.positionEnd, close.tween?.positionStart)
-    assert.ok(Vector3.distance(close.tween!.scaleStart!, was.scale) < 1e-9, 'at the size it is')
-    assert.deepEqual(close.tween?.scaleEnd, Vector3.create(0, 0, was.scale.z))
-    assert.deepEqual([close.tween?.rotationStart, close.tween?.rotationEnd], [tween.rotationEnd, tween.rotationEnd])
-  }
-  ribbons.update(6.1 + GLIDER_RIBBONS.close - 0.01, false, 6)
-  assert.deepEqual([first, second].map((e) => streakOf(e).visible), [true, true])
-  ribbons.update(6.1 + GLIDER_RIBBONS.close, false, 6)
-  assert.deepEqual([first, second].map((e) => streakOf(e)), [{ visible: false }, { visible: false }], 'gone')
-})
-
-test('a streak due to end within 0.12 s of the glider closing ends on its own time', () => {
-  const ribbons = new GliderRibbons(cycle([0.5])) // each lives 1.4 s, thinning from 5.7 s to 6.4 s
-  ribbons.init()
-  ribbons.update(5, true, 6)
-  ribbons.update(5.7, true, 6)
-  ribbons.update(6.3, true, 6)
-  const thinning = streakOf(ribbons.streaks[0].entity)
-  ribbons.update(6.3, false, 6)
-  assert.deepEqual(streakOf(ribbons.streaks[0].entity), thinning)
-  ribbons.update(6.4, false, 6)
-  assert.deepEqual(streakOf(ribbons.streaks[0].entity), { visible: false })
-})
-
-// degrees: a streak's turn out from the wing's forward (to its right, +x, above 0) and its tilt up or down
-function fanOf(tween: MoveRotateScale): { out: number; tilt: number } {
-  const axis = Vector3.rotate(Vector3.Forward(), tween.rotationEnd!)
-  const degrees = (radians: number) => radians * 180 / Math.PI
-  return { out: degrees(Math.atan2(axis.x, axis.z)), tilt: degrees(Math.asin(Math.abs(axis.y))) }
-}
-
-test('ribbon streaks fan out: each turns 25 to 35 degrees out to the side it starts on, and up or down by up to 7 degrees', () => {
-  // the draws of two streaks: across, height, behind, length, life, tilt, turn out
-  const ribbons = new GliderRibbons(cycle([0.1, 0.5, 0.5, 0.5, 0.5, 0, 0, 0.9, 0.5, 0.5, 0.5, 0.5, 1, 1]))
-  ribbons.init()
-  ribbons.update(1, true, 6)
-  ribbons.update(1.34, true, 6)
-  const [left, right] = ribbons.streaks.map((s) => streakOf(s.entity).tween!)
-  assert.ok(left.positionStart!.x < 0 && right.positionStart!.x > 0)
-  const near = (a: number, b: number) => Math.abs(a - b) < 1e-6
-  assert.ok(near(fanOf(left).out, -25) && near(fanOf(left).tilt, 7), JSON.stringify(fanOf(left)))
-  assert.ok(near(fanOf(right).out, 35) && near(fanOf(right).tilt, 7), JSON.stringify(fanOf(right)))
-
-  // a steady glide's streaks, each as it starts
-  const glide = new GliderRibbons(seeded(11))
-  glide.init()
-  const fans: { out: number; tilt: number; x: number }[] = []
-  let before = glide.streaks.map(({ phase, until }) => ({ phase, until }))
-  for (let t = 1; t < 20; t += 1 / 30) {
-    glide.update(t, true, 6)
-    glide.streaks.forEach((s, i) => {
-      if (s.phase !== 'growing' || (before[i].phase === 'growing' && before[i].until === s.until)) return
-      const tween = streakOf(s.entity).tween!
-      fans.push({ ...fanOf(tween), x: tween.positionStart!.x })
-    })
-    before = glide.streaks.map(({ phase, until }) => ({ phase, until }))
-  }
-  assert.ok(fans.length > 50, `${fans.length} streaks`)
-  for (const { out, tilt, x } of fans) {
-    assert.ok(Math.abs(out) >= 25 - 1e-6 && Math.abs(out) <= 35 + 1e-6, `out ${out}`)
-    assert.equal(Math.sign(out), Math.sign(x), 'out to the side it starts on')
-    assert.ok(tilt <= 7 + 1e-6, `tilt ${tilt}`)
-  }
-  const outs = fans.map(({ out }) => Math.abs(out))
-  assert.ok(Math.max(...outs) - Math.min(...outs) > 8, 'each its own direction')
-})
-
-test('ribbon streaks past the pool are dropped, not queued', () => {
-  const ribbons = new GliderRibbons(cycle([0.5])) // each lives 1.4 s
-  ribbons.init()
-  const visible = () => ribbons.streaks.filter((s) => streakOf(s.entity).visible).length
-  ribbons.update(1, true, 6)
-  ribbons.update(4, true, 6) // 9 due at once: the first streak thins out, four more start
-  assert.equal(visible(), STREAKS)
-  ribbons.update(4.75, true, 6) // the first ends and starts again; the four thin out
-  ribbons.update(5.5, true, 6) // the four end: the three due since the last tick start, not the ones dropped before
-  assert.equal(visible(), 4)
 })

@@ -39,9 +39,9 @@ parameters as the scene derives them from the movement model, with the jump, gli
 and the gait of a move the engine makes itself (`src/animation-parameters.ts`), that move's emote
 rule (`src/emote.ts`), the movement sounds each tick lists (`src/sounds.ts`), the files the scene
 preloads, which must hold every audio file under `assets/` (`src/index.ts`), the locomotion effects'
-events, intervals and emitter pool (`src/locomotion-vfx.ts`), and the texels of the textures the
-scene draws itself (`tools/textures.ts`), as the engine reads them. A test also checks that the
-files in `assets/textures` are the tool's. CI fetches them from Git LFS for this check, so there it
+events, intervals and emitter pool (`src/locomotion-vfx.ts`), and the textures the scene bakes
+itself (`tools/textures.ts`). A test also checks that the files in `assets/textures` are the
+tool's. CI fetches them from Git LFS for this check, so there it
 fails on a Git LFS pointer; elsewhere it skips one. It fails on any other file.
 `node tools/write-textures.ts` writes them again.
 
@@ -73,9 +73,9 @@ the capsule along the facing (1.3m) and a ray down onto the tread past the face 
 
 ## Locomotion effects
 
-The scene draws the local player's jump, landing and footstep dust and the air jump's ring with the
-SDK's `ParticleSystem`, and the glider's wind with tweened boxes (`src/locomotion-vfx.ts`), from the
-events of its own movement model. The sizes, speeds, colours, rates and pool sizes are the
+The scene draws the local player's jump, landing and footstep dust, the air jump's ring and the
+glider's wind with the SDK's `ParticleSystem` (`src/locomotion-vfx.ts`), from the events of its own
+movement model. The sizes, speeds, colours, rates and pool sizes are the
 constants there.
 
 - Dust where a jump leaves the ground and where the avatar lands, and a ring where an air jump
@@ -86,15 +86,17 @@ constants there.
   step's puff has a lump more and no small lumps. A step puffs at the foot its mark names, from
   emitters under an entity attached to that foot's bone (`AvatarAttach`), set down to the sole and
   turned from the foot's rotation in the pose the engine writes back to that entity.
-- Wind while the avatar glides faster than `GLIDER_WIND_SPEED` across the ground: streaks that
-  start behind a line across the glider's wing, grow back by a `Tween` over half their life and
-  thin out over the rest, each turned out to its side and tilted up or down by its own random
-  amount (`GLIDER_RIBBONS`). When the glider closes, each thins out quickly from where it is; a
-  glide too slow for the wind starts none but lets those started live on.
+- Wind while the avatar glides faster than `GLIDER_WIND_SPEED` across the ground: thin streaks
+  from two emitters behind the glider's wing, one each side, thrown back and turned out to their
+  side (`GLIDER_WIND`). Each streak grows back from where it starts as it drifts and fades. When
+  the glider closes, the emitters stop and the engine clears the streaks at once; a glide too slow
+  for the wind starts none but lets those started live on.
 
-The dust and the ring are flat lumps (`assets/textures/lump.png`, drawn by `tools/textures.ts`).
-The SDK's colour over a particle's life is linear, so they fade and shrink only part way and keep
-their shape to the end. They stay where they were thrown (world space).
+The dust and the ring are lit lumps: each particle plays the frames of a sprite sheet,
+`assets/textures/dust.png`, over its life, in which the lump grows, holds and shrinks away, so it
+keeps its shape to its end. `tools/textures.ts` bakes the sheet: a lump lit from above with a
+lilac grey underside and a highlight. The particles' colour multiplies it. They stay where they
+were thrown (world space).
 
 Each burst effect has a fixed pool of emitters, sized so that no event is dropped on ticks up to
 the longest each allows (`slotsFor`). The jump, landing and ring emitters are children of the
@@ -104,13 +106,11 @@ plays its one burst. Once the particles are gone it stops, and it stays stopped 
 the engine sees the stop before the next play. An event that finds every emitter of its pool busy
 is dropped.
 
-The wind's streaks are thin boxes with an unlit material whose alpha texture,
-`assets/textures/ribbon.png`, fades them out to their ends and edges. The engine loads an alpha
-texture as sRGB and reads the length of its linear colour, which `tools/textures.ts` accounts for.
-The streaks hang under an entity attached to the avatar's position, so they move with it; there is
-a box for every streak a glide holds at once on ticks up to the longest the scene runs
-(`STREAKS`). A waiting streak is hidden and has no `Tween`, so it costs the engine nothing. While a
-streak tweens, the engine writes its `Transform` and `TweenState` back to the scene every frame.
+Each wind streak is a particle turned along its travel (`faceTravelDirection`), its texture,
+`assets/textures/streak.png`, a thin line down the middle of its square, clear at its ends. The
+wind's emitters hang under an entity attached to the avatar's position and simulate there (local
+space), so the streaks move with it. They wait stopped while the avatar does not glide, and the
+scene writes them only when the glide starts or ends or its speed crosses `GLIDER_WIND_SPEED`.
 
 Every emitter hangs under the player's entity or under an entity attached to the avatar. Where an
 avatar modifier area hides the avatar, the effects still show until the engine hides the player's

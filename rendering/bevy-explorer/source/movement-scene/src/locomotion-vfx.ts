@@ -1,12 +1,10 @@
 // The local player's locomotion effects: dust where a jump leaves the ground and where a fall lands, a ring where an
 // air jump starts, dust at the foot of each footstep, and the glider's wind. The dust and the ring play on the jumps,
-// air jumps, landings and steps the scene's sounds hear (sounds.ts). The scene draws the dust and the ring with the
-// SDK's ParticleSystem and the wind with tweened boxes, from a fixed set of emitters and boxes that cost nothing while
-// they wait.
+// air jumps, landings and steps the scene's sounds hear (sounds.ts). The scene draws them all with the SDK's
+// ParticleSystem, from a fixed set of emitters that cost nothing while they wait.
 import {
-  AvatarAnchorPointType, AvatarAttach, EasingFunction, engine, Entity, Material, MeshRenderer, ParticleSystem,
-  PBParticleSystem, PBParticleSystem_BlendMode, PBParticleSystem_PlaybackState, PBParticleSystem_SimulationSpace,
-  Transform, Tween, VisibilityComponent,
+  AvatarAnchorPointType, AvatarAttach, engine, Entity, ParticleSystem, PBParticleSystem, PBParticleSystem_BlendMode,
+  PBParticleSystem_PlaybackState, PBParticleSystem_SimulationSpace, Transform,
 } from '@dcl/sdk/ecs'
 import { Color4, Quaternion, Vector3 } from '@dcl/sdk/math'
 import { LOCOMOTION } from './character-animator'
@@ -138,41 +136,46 @@ export class BurstEmitters implements Emitter {
 // leans back over the avatar's back, so the dust rises and trails behind it.
 const UP = Quaternion.fromEulerDegrees(-90, 0, 0);
 const UP_AND_BACK = Quaternion.fromEulerDegrees(-130, 0, 0);
-// the dust's and the ring's lump: a solid core and a soft edge (tools/textures.ts)
-const LUMP = { src: 'assets/textures/lump.png' };
-// the ring's: white throughout the particles' lifetime, fading only part way
-const RING_COLOUR = { start: Color4.White(), end: Color4.create(1, 1, 1, 0.6) };
-// The dust's: a light grey, not quite opaque, turning light blue as it fades. Over the ground's grey it shows as the
-// grey of a shaded lump, not a white disc.
-const DUST_COLOUR = { start: Color4.create(0.77, 0.8, 0.85, 0.85), end: Color4.create(0.43, 0.83, 1, 0.4) };
+// s: a lump's life
+const LUMP_LIFE = 0.2;
+// The dust's and the ring's lump: a lit lump of dust over its life, a sprite sheet of DUST_FRAMES frames that
+// tools/textures.ts bakes. It grows, holds and shrinks away within its square, so a lump keeps its shape to its end,
+// which the SDK's linear colour and size over a particle's life cannot give it. The engine turns a camera-facing
+// particle to the camera alone, so the lumps take no rotation: they differ in size.
+export const DUST_SHEET = { src: 'assets/textures/dust.png', tilesX: 4, tilesY: 2 } as const;
+export const DUST_FRAMES = DUST_SHEET.tilesX * DUST_SHEET.tilesY;
+const LUMP = {
+  texture: { src: DUST_SHEET.src },
+  spriteSheet: { tilesX: DUST_SHEET.tilesX, tilesY: DUST_SHEET.tilesY, framesPerSecond: DUST_FRAMES / LUMP_LIFE },
+};
+// the ring's: white throughout the particles' lifetime
+const RING_COLOUR = { start: Color4.White(), end: Color4.White() };
+// the dust's: white, turning light blue as it goes
+const DUST_COLOUR = { start: Color4.White(), end: Color4.create(0.75, 0.88, 1, 1) };
 
-// A puff of dust: lumps that always come, and more at even odds each. A linear colour cannot hold them opaque and then
-// fade, so they fade and shrink only part way, keeping their shape to the end. Thrown along UP_AND_BACK, they rise from
-// the feet and drift back behind the avatar, left where they were thrown.
+// A puff of dust: lumps that always come, and more at even odds each. Thrown along UP_AND_BACK, they rise from the feet
+// and drift back behind the avatar, left where they were thrown.
 const DUST_PARTICLES: PBParticleSystem = {
   rate: 0,
   loop: false,
   maxParticles: 5,
-  lifetime: 0.2,
-  initialSize: { start: 0.16, end: 0.34 },
-  sizeOverTime: { start: 1, end: 0.6 },
+  lifetime: LUMP_LIFE,
+  initialSize: { start: 0.14, end: 0.3 },
   initialVelocitySpeed: { start: 2, end: 3.5 },
   colorOverTime: DUST_COLOUR,
-  texture: LUMP,
+  ...LUMP,
   blendMode: PBParticleSystem_BlendMode.PSB_ALPHA,
   simulationSpace: PBParticleSystem_SimulationSpace.PSS_WORLD,
   shape: { $case: 'cone', cone: { angle: 20, radius: 0.1 } },
   bursts: { values: [{ time: 0, count: 2 }, ...[1, 2, 3].map(() => ({ time: 0, count: 1, probability: 0.5 }))] },
 };
 
-// An air jump's ring: lumps of one size thrown out at one speed from a disc, the outer ones level, white to the end. As
-// the dust's, they fade and shrink only part way, so the ring spreads to its width while its lumps are still seen.
+// An air jump's ring: lumps of one size thrown out at one speed from a disc, the outer ones level, white to the end.
 const RING_PARTICLES: PBParticleSystem = {
   ...DUST_PARTICLES,
   colorOverTime: RING_COLOUR,
   maxParticles: 20,
-  initialSize: { start: 0.28, end: 0.28 },
-  sizeOverTime: { start: 1, end: 0.7 },
+  initialSize: { start: 0.34, end: 0.34 },
   initialVelocitySpeed: { start: 2.5, end: 2.5 },
   shape: { $case: 'cone', cone: { angle: 90, radius: 0.2 } },
   bursts: { values: [{ time: 0, count: 20 }] },
@@ -213,7 +216,7 @@ export const RUN_DUST: BurstEffect = {
   particles: {
     ...DUST_PARTICLES,
     maxParticles: 6,
-    initialSize: { start: 0.22, end: 0.34 },
+    initialSize: { start: 0.2, end: 0.3 },
     bursts: { values: [{ time: 0, count: 3 }, ...[1, 2, 3].map(() => ({ time: 0, count: 1, probability: 0.5 }))] },
   },
 };
@@ -317,159 +320,89 @@ export function soundsThenEffects(
 
 // m/s: the glider throws wind while it glides faster than this across the ground.
 const GLIDER_WIND_SPEED = 1;
-// The wing's entity faces back: the streaks grow behind the glider.
-const BACK = Quaternion.fromEulerDegrees(0, 180, 0);
 
-// The glider's wind: thin streaks, `rate` a second while the avatar glides faster than GLIDER_WIND_SPEED across the
-// ground. Each starts `behind` a line `span` across the avatar at the glider's wing, within `height` of the wing's
-// height, grows back to its length over half its life and thins out over the rest. It moves with the avatar. The streaks
-// fan out: each turns `out` to the side of the line it starts on, and up or down by up to `tilt`. When the glider
-// closes, each streak thins out from where it is in `close`; a glide too slow for the wind starts none but lets those
-// started live on.
-export const GLIDER_RIBBONS = {
+// The glider's wind: thin streaks behind its wing, each a particle turned along its travel (`faceTravelDirection`)
+// with a streak texture that tools/textures.ts bakes. Two emitters, one each side, throw them back and out from the
+// wing's line, so they fan out to the sides. The emitters hang under an entity attached to the avatar and simulate
+// there (local space), so the streaks move with it. A streak grows back from its front end as it drifts back, and
+// fades as it goes.
+export const GLIDER_WIND = {
+  // streaks a second, both sides together
   rate: 3,
+  // s: a streak's life
+  life: 1.4,
   // m: the wing's height above the feet in the glide clips
   wing: 2.6,
-  // m: the line across the wing the streaks start on
-  span: 3.5,
-  height: 0.2,
-  // m: as thin as the far streaks look, so a streak near the camera stays a line, not a wide grey band
-  width: 0.03,
-  length: [3, 5],
-  behind: [0.5, 1],
-  life: [1.2, 1.6],
-  // degrees: a streak's turn out to its side, and up or down
-  out: [25, 35],
-  tilt: 7,
-  // s: a streak's thinning out once the glider closes
-  close: 0.12,
+  // m: each side's emitter out from the middle, and behind the wing
+  side: 1,
+  behind: 1.35,
+  // m: across an emitter's disc, which the emitter flattens to `flat` of it up and down
+  spread: 0.75,
+  flat: 0.2,
+  // degrees: each side's turn out, and the spread of its streaks about it
+  out: 30,
+  fan: 8,
+  // m: a streak's length at its end, which it grows to from `grow` of it
+  length: [3, 4],
+  grow: 0.4,
 } as const;
-// The streaks a glide holds at once, `rate` a second, on ticks of any length up to MAX_TICK_TIME, the longest the scene
-// runs: a streak holds its box for up to the longest `life` and two ticks more, as the ticks that turn it to thinning
-// and end it each come up to a tick after their time.
-export const STREAKS = Math.ceil(GLIDER_RIBBONS.rate * (GLIDER_RIBBONS.life[1] + 2 * MAX_TICK_TIME));
-// An alpha texture, which the engine loads as sRGB and reads by its linear colour's length: clear at a streak's ends
-// and edges (tools/textures.ts draws it).
-const RIBBON_ALPHA = 'assets/textures/ribbon.png';
-const ribbonMaterial = () => ({ diffuseColor: Color4.White(), alphaTexture: Material.Texture.Common({ src: RIBBON_ALPHA }) });
+// m/s: a streak drifts back as far as it grows, so its front end stays where it started
+const WIND_DRIFT = ((1 - GLIDER_WIND.grow) * (GLIDER_WIND.length[0] + GLIDER_WIND.length[1])) / 4 / GLIDER_WIND.life;
+const STREAK = { src: 'assets/textures/streak.png' };
 
-// A streak's Tween runs from `since` to `until` s; its `turn` is its rotation under the wing, for all of its life.
-type Streak = {
-  entity: Entity; phase: 'waiting' | 'growing' | 'thinning'; since: number; until: number; half: number;
-  turn: Quaternion.MutableQuaternion;
+// A side's streaks: the first as the wind starts, then at the side's share of the rate.
+export const WIND_PARTICLES: PBParticleSystem = {
+  loop: true,
+  rate: GLIDER_WIND.rate / 2,
+  bursts: { values: [{ time: 0, count: 1 }] },
+  maxParticles: Math.ceil((GLIDER_WIND.rate / 2) * GLIDER_WIND.life) + 1,
+  lifetime: GLIDER_WIND.life,
+  initialSize: { start: GLIDER_WIND.length[0], end: GLIDER_WIND.length[1] },
+  sizeOverTime: { start: GLIDER_WIND.grow, end: 1 },
+  initialVelocitySpeed: { start: WIND_DRIFT, end: WIND_DRIFT },
+  colorOverTime: { start: Color4.White(), end: Color4.create(1, 1, 1, 0) },
+  texture: STREAK,
+  faceTravelDirection: true,
+  blendMode: PBParticleSystem_BlendMode.PSB_ALPHA,
+  simulationSpace: PBParticleSystem_SimulationSpace.PSS_LOCAL,
+  shape: { $case: 'cone', cone: { angle: GLIDER_WIND.fan, radius: GLIDER_WIND.spread } },
 };
 
-// A streak is a box on an entity under the wing, with an unlit material and the alpha texture; a waiting streak is
-// hidden and has no Tween, so it costs the engine nothing. The engine grows and thins it with a Tween, and writes its
-// Transform and the Tween's state back to the scene every frame while it tweens; the scene writes only when a streak
-// starts (its Tween and visibility), turns to thinning, thins out as the glider closes, and ends.
-export class GliderRibbons implements Wind {
-  wing: Entity | undefined;
-  readonly streaks: Streak[] = [];
-  // streaks due to start, by the rate since the last tick
-  private due = 0;
-  private last: number | undefined = undefined;
-
-  constructor(private readonly random: () => number = Math.random) {}
+// The emitters wait stopped and play while the avatar glides; they emit while it glides faster than
+// GLIDER_WIND_SPEED across the ground, so a glide too slow for the wind starts no streak but lets those started live
+// on. When the glider closes they stop, and the engine clears their streaks at once.
+export class GliderWind implements Wind {
+  readonly emitters: Entity[] = [];
+  private gliding = false;
+  private blowing = false;
 
   init() {
     const avatar = engine.addEntity();
     AvatarAttach.create(avatar, { anchorPointId: AvatarAnchorPointType.AAPT_POSITION });
-    this.wing = engine.addEntity();
-    Transform.create(this.wing, { parent: avatar, position: { x: 0, y: GLIDER_RIBBONS.wing, z: 0 }, rotation: BACK });
-    for (let i = 0; i < STREAKS; i++) {
+    const { wing, side, behind, out, flat } = GLIDER_WIND;
+    for (const x of [-1, 1]) {
       const entity = engine.addEntity();
-      Transform.create(entity, { parent: this.wing, scale: Vector3.Zero() });
-      MeshRenderer.setBox(entity);
-      Material.setBasicMaterial(entity, ribbonMaterial());
-      VisibilityComponent.create(entity, { visible: false });
-      this.streaks.push({ entity, phase: 'waiting', since: 0, until: 0, half: 0, turn: Quaternion.Identity() });
+      // the avatar faces its forward: the emitter faces back, turned out to its side
+      Transform.create(entity, {
+        parent: avatar,
+        position: Vector3.create(x * side, wing, -behind),
+        rotation: Quaternion.fromEulerDegrees(0, 180 - x * out, 0),
+        scale: Vector3.create(1, flat, 1),
+      });
+      ParticleSystem.create(entity, { ...WIND_PARTICLES, playbackState: PBParticleSystem_PlaybackState.PS_STOPPED, active: false });
+      this.emitters.push(entity);
     }
   }
 
-  update(now: number, gliding: boolean, horizontalSpeed: number) {
-    if (this.wing === undefined) return;
-    for (const streak of this.streaks) {
-      if (streak.phase === 'growing' && now >= streak.until) this.thin(streak, now, streak.half);
-      else if (streak.phase === 'thinning' && now >= streak.until) this.end(streak);
-      // the glider closes: a streak that would outlive the close thins out now, from where it is
-      const ends = streak.phase === 'growing' ? streak.until + streak.half : streak.until;
-      if (!gliding && streak.phase !== 'waiting' && ends - now > GLIDER_RIBBONS.close) this.thin(streak, now, GLIDER_RIBBONS.close);
+  update(_now: number, gliding: boolean, horizontalSpeed: number) {
+    const blowing = gliding && horizontalSpeed > GLIDER_WIND_SPEED;
+    if (gliding === this.gliding && blowing === this.blowing) return;
+    this.gliding = gliding;
+    this.blowing = blowing;
+    for (const entity of this.emitters) {
+      const particles = ParticleSystem.getMutable(entity);
+      particles.playbackState = gliding ? PBParticleSystem_PlaybackState.PS_PLAYING : PBParticleSystem_PlaybackState.PS_STOPPED;
+      particles.active = blowing;
     }
-    if (!gliding) {
-      this.due = 0;
-      this.last = undefined;
-      return;
-    }
-    // the first streak starts with the wind; the rate runs on through the glide, and its speed only holds the starts back
-    this.due += this.last === undefined ? 1 : GLIDER_RIBBONS.rate * (now - this.last);
-    this.last = now;
-    for (; this.due >= 1 && horizontalSpeed > GLIDER_WIND_SPEED; this.due -= 1) {
-      const streak = this.streaks.find((s) => s.phase === 'waiting');
-      if (streak === undefined) break;
-      this.start(streak, now);
-    }
-    // a streak that finds none waiting is dropped
-    this.due = Math.min(this.due, 1);
-  }
-
-  private between([low, high]: readonly [number, number]): number {
-    return low + (high - low) * this.random();
-  }
-
-  private start(streak: Streak, now: number) {
-    const { span, height, width, length, behind, life, out, tilt } = GLIDER_RIBBONS;
-    const front = Vector3.create((this.random() - 0.5) * span, (this.random() - 0.5) * height, this.between(behind));
-    const long = this.between(length);
-    streak.half = this.between(life) / 2;
-    streak.phase = 'growing';
-    streak.since = now;
-    streak.until = now + streak.half;
-    // a turn about the wing's up turns its forward to the side the streak starts on
-    const side = front.x < 0 ? -1 : 1;
-    streak.turn = Quaternion.fromEulerDegrees((2 * this.random() - 1) * tilt, side * this.between(out), 0);
-    // the wing's forward is the avatar's back: the streak grows back from its front end, along its turn
-    const middle = Vector3.add(front, Vector3.rotate(Vector3.create(0, 0, long / 2), streak.turn));
-    // the Tween places it; until then it keeps the last scale a Tween gave it, or its first, both without width
-    VisibilityComponent.getMutable(streak.entity).visible = true;
-    const thin = Vector3.create(width, width, 0);
-    this.tween(streak, streak.half, { start: front, end: middle }, { start: thin, end: Vector3.create(width, width, long) });
-  }
-
-  // Thins the streak out over `seconds` from where its Tween has it at `now`.
-  private thin(streak: Streak, now: number, seconds: number) {
-    const { position, scale } = this.tweenAt(streak, now);
-    streak.phase = 'thinning';
-    streak.since = now;
-    streak.until = now + seconds;
-    const end = Vector3.create(0, 0, scale.z);
-    this.tween(streak, seconds, { start: position, end: Vector3.clone(position) }, { start: scale, end });
-  }
-
-  private end(streak: Streak) {
-    streak.phase = 'waiting';
-    VisibilityComponent.getMutable(streak.entity).visible = false;
-    Tween.deleteFrom(streak.entity);
-  }
-
-  // The streak's position and scale at `now` s by its linear Tween, from its start at `since` to its end at `until`.
-  private tweenAt(streak: Streak, now: number): { position: Vector3.MutableVector3; scale: Vector3.MutableVector3 } {
-    const mode = Tween.get(streak.entity).mode;
-    if (mode?.$case !== 'moveRotateScale') throw new Error('a streak tweens its position and scale');
-    const { positionStart, positionEnd, scaleStart, scaleEnd } = mode.moveRotateScale;
-    const t = Math.min(Math.max((now - streak.since) / (streak.until - streak.since), 0), 1);
-    return { position: Vector3.lerp(positionStart!, positionEnd!, t), scale: Vector3.lerp(scaleStart!, scaleEnd!, t) };
-  }
-
-  private tween(
-    streak: Streak, seconds: number, position: { start: Vector3; end: Vector3 }, scale: { start: Vector3; end: Vector3 },
-  ) {
-    Tween.createOrReplace(streak.entity, {
-      duration: seconds * 1000,
-      easingFunction: EasingFunction.EF_LINEAR,
-      mode: Tween.Mode.MoveRotateScale({
-        position, scale, rotation: { start: { ...streak.turn }, end: { ...streak.turn } },
-      }),
-    });
   }
 }

@@ -1558,11 +1558,13 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   [`646bc7d2ab`](https://github.com/decentraland/unity-explorer/tree/646bc7d2ab05028136dc762bee0a22120c8093a2)
   (`dev`). Other differences:
   - A particle system has one lifetime, where unity-explorer gives each particle its own.
-  - The SDK's colour over a particle's life is linear, so a lump cannot stay opaque and then fade
-    as unity-explorer's do: the lumps fade and shrink only part way, so they keep their shape near
-    the ground rather than reading as dots rising from the feet.
-  - The dust and the ring are flat lumps, not lit dust meshes. The dust starts a light grey, so
-    that over the ground it shows the grey of unity-explorer's shaded lumps, not a white disc.
+  - The dust and the ring are camera-facing particles, not lit dust meshes: each plays a sprite
+    sheet of a lit lump that the scene bakes (`movement-scene/tools/textures.ts`). unity-explorer
+    lights a dust mesh with a plain white texture, so it has no texture to take. The sheet grows,
+    holds and shrinks the lump away, which the SDK's linear colour and size over a particle's life
+    cannot do.
+  - The engine turns a camera-facing particle to the camera alone and starts every particle of a
+    system at one rotation, so the lumps differ in size, not in turn.
   - The ring's lumps leave faster than unity-explorer's, so the ring reaches its width while its
     lumps are still seen.
   - The jump's dust plays at the ground on the launch's tick, and the landing's on the
@@ -1582,25 +1584,23 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
     together, which the lump more gives, so both keep the same top size.
   - The puff starts under the foot's bone, set down to the sole and not below the player's feet,
     where unity-explorer's starts at the ground a cast finds under the animated foot.
-- **The glider's wind is tweened streaks, not particle trails.** The SDK particle system has no
-  trails, so the movement scene draws the local player's glider wind
-  (`movement-scene/src/locomotion-vfx.ts`) as the streaks unity-explorer's trails show: thin
-  boxes under an entity attached to the avatar, so they move with it as unity-explorer's
-  local-space trails do, each grown and thinned by a `Tween`. Differences:
-  - Each streak takes its own random turn out to its side and its own tilt up or down.
-    unity-explorer turns every particle out by the same angle and none up or down, and its noise
-    spreads its streaks; the random turn and tilt stand in for that noise, so the fan shows from
-    the side.
-  - A streak is a box, not a trail turned to the camera at one width, so one passing near the
-    camera shows wider than the far ones. It is as thin as the far streaks look, so a near one
-    stays a line, not a wide grey band.
-  - Each streak is straight, takes its alpha from a texture along it and fades by thinning, where
-    unity-explorer's trails follow their particles' noise and fade by colour over the particle's
-    life.
+- **The glider's wind is particles turned along their travel, not trails.** The SDK particle
+  system has no trails, so the movement scene draws the local player's glider wind
+  (`movement-scene/src/locomotion-vfx.ts`) as particles that face their travel
+  (`faceTravelDirection`), each a thin streak drawn down the middle of its square. On web, from
+  the side and from behind the avatar, they show as thin lines, as unity-explorer's trails do.
+  Their emitters hang under an entity attached to the avatar and simulate there, as
+  unity-explorer's local-space trails do. Differences:
+  - Two emitters, one each side, each turned out to its side, with a small cone spreading its
+    streaks. unity-explorer turns every particle out by the same angle from one edge emitter, and
+    its noise spreads its streaks.
+  - Each streak is straight and grows back from where it starts as it drifts back and fades,
+    where unity-explorer's trails follow their particles' noise.
+  - A streak's width grows with its length, from its texture.
   - The wind blows above its speed across the ground, not in any direction, so a glider sinking
     straight down throws none.
-  - When the glider closes, its streaks thin out quickly from where they are; unity-explorer's
-    trails go with the glider prop as it closes.
+  - When the glider closes, the emitters stop and the engine clears the streaks at once, as
+    unity-explorer's trails go with the glider prop.
 - **A requested emote waits at most 1.5 s for the player to stand.** `animate` holds the
   local player's full-body emote while the movement scene's animation is not idle (moving, in
   the air, landing) and plays it once the animation is idle; a request not taken within 1.5 s
