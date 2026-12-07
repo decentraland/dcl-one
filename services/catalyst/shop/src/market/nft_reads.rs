@@ -4282,18 +4282,8 @@ mod tests {
             }
             let land = Some(LAND_MAINNET);
             let ((page, _), (total, _)) = build_nfts_query(&f, s, land, 48, 0, 1, None);
-            let (large, _) = build_nfts_page(
-                &f,
-                s,
-                land,
-                48,
-                0,
-                1,
-                None,
-                true,
-                LastSale::default(),
-                None,
-            );
+            let (large, _) =
+                build_nfts_page(&f, s, land, 48, 0, 1, None, true, LastSale::default(), None);
             let (listing, _) =
                 build_land_listing_page(&f, LAND_MAINNET, 48, 0, 1, None, LastSale::default());
             [page, total, large, listing]
@@ -4308,7 +4298,11 @@ mod tests {
             &[("owner", owner), ("sortBy", "recently_sold")],
             &[("owner", owner), ("category", "ens")],
             &[("owner", owner), ("isOnSale", "true")],
-            &[("owner", owner), ("isOnSale", "true"), ("sortBy", "cheapest")],
+            &[
+                ("owner", owner),
+                ("isOnSale", "true"),
+                ("sortBy", "cheapest"),
+            ],
             &[("owner", owner), ("minPrice", "1")],
             &[("owner", owner), ("isLand", "true"), ("isOnSale", "true")],
         ];
@@ -4597,7 +4591,8 @@ mod tests {
                                             .filter(|row| {
                                                 row.iter().any(|(name, value)| {
                                                     name == "token_text"
-                                                        && value.as_deref() == Some(b"10".as_slice())
+                                                        && value.as_deref()
+                                                            == Some(b"10".as_slice())
                                                 })
                                             })
                                             .count();
@@ -4626,9 +4621,18 @@ mod tests {
         // The gate ran on most reads, and the pages it answered carried both
         // kinds of listing.
         assert!(gated_reads > compared / 3, "{gated_reads} of {compared}");
-        assert!(v3_priced > 0 && legacy_priced > 0, "{v3_priced} {legacy_priced}");
-        assert!(venue_listed > 0, "no lessor page priced the venue's listing");
-        assert!(not_yet_effective > 0, "token 10 never shown as not for sale");
+        assert!(
+            v3_priced > 0 && legacy_priced > 0,
+            "{v3_priced} {legacy_priced}"
+        );
+        assert!(
+            venue_listed > 0,
+            "no lessor page priced the venue's listing"
+        );
+        assert!(
+            not_yet_effective > 0,
+            "token 10 never shown as not for sale"
+        );
         own.drop().await;
     }
 
@@ -4811,7 +4815,10 @@ mod tests {
                                 .as_str()
                                 .is_some_and(|cond| cond.starts_with("(trade_id = "))
                         });
-                        assert!(by_trade, "owner_v3 reads every sent asset; {what}: {plan:#}");
+                        assert!(
+                            by_trade,
+                            "owner_v3 reads every sent asset; {what}: {plan:#}"
+                        );
                     }
                     checked += 1;
                 }
