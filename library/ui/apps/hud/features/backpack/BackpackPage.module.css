@@ -415,36 +415,10 @@
 .slot:hover .slotHover {
   transform: scale(1);
 }
-.tooltip {
-  position: absolute;
-  left: 98px;
-  bottom: calc(100% - 4px);
+.slotTip {
   z-index: 3;
-  padding: 10px 14px;
-  border-radius: var(--r-md);
-  background: var(--panel);
-  color: var(--text);
-  font-size: var(--type-14);
-  font-weight: var(--fw-semibold);
-  text-transform: uppercase;
-  white-space: nowrap;
-  transform: translateX(-50%);
-  opacity: 0;
-  pointer-events: none;
-  transition: opacity var(--dur-hover) linear;
 }
-.tooltip::after {
-  content: '';
-  position: absolute;
-  left: 50%;
-  top: 100%;
-  border: 6px solid transparent;
-  border-top-color: var(--panel);
-  transform: translateX(-50%);
-}
-.slot:hover .tooltip {
-  opacity: 1;
-}
+
 .tooltipTitle {
   display: block;
 }

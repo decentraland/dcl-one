@@ -8,12 +8,13 @@ import { MAX_SUPPLY } from '@shop/discovery/lib/rarity'
 import { isSaleActive, saleDiscountPct } from '@shop/discovery/lib/sale'
 import { parseManaWei } from '@shop/model/money'
 import { SIGNED_OUT } from '@shop/model/settlement'
-import { MaskIcon, ShopCard as CatalogueCard } from '@dcl/one-ui'
+import { GeneralMapPin, MaskIcon, ShopCard as CatalogueCard } from '@dcl/one-ui'
 import { shortAddr, userColor } from '@explorer-core/lib/identity'
 import emotesIcon from '@hud/assets/backpack/icon-emotes.webp'
 import { CategoryIcon } from '@hud/features/backpack/categoryIcons'
 import { useProfile } from '@hud/features/session/profileStore'
 import { useItemEntity } from './itemEntity'
+import type { ShopLand } from './landsQuery'
 import { tryOnUrn, webShopUrl } from './itemLinks'
 import { buyableInWorld, PriceTag, ShopCardActions, ShopItemPanel, type PressedWith } from './ui'
 
@@ -129,6 +130,24 @@ export function ShopCard({
   )
 }
 
+/**
+ * A LAND on sale (Figma explorer-shop-card, type=land): its map, a pin in the corner, "Parcel x,y" or the estate's name,
+ * its owner and its MANA price, with no rarity tag. Selecting it offers its page on the web Shop, where LAND is bought.
+ */
+export function LandCard({ land, onSelect }: { land: ShopLand; onSelect: () => void }): React.JSX.Element {
+  const owner = useProfile(land.owner)
+  return (
+    <CatalogueCard
+      name={land.name}
+      image={land.image ?? undefined}
+      creator={{ name: owner?.name || shortAddr(land.owner), picture: owner?.picture }}
+      price={land.priceWei != null ? <PriceTag price={{ kind: 'mana', mana: land.priceWei, reasons: [] }} size={16} network={land.network} /> : undefined}
+      categoryIcon={<GeneralMapPin size={16} aria-hidden="true" />}
+      onSelect={onSelect}
+    />
+  )
+}
+
 /** A creator's name, from their profile (their short address without one). */
 export function CreatorName({ address }: { address: string }): React.JSX.Element {
   const creator = useProfile(address)
@@ -147,7 +166,9 @@ export function SelectedItemPanel({
   onClose,
   onOpenOnWeb,
   onBuy,
-  onAddToCart
+  onAddToCart,
+  saved = false,
+  onSave
 }: {
   item: CatalogItem
   /** The buyer is shown MANA (capabilities' `mana`): the MANA equivalent goes under a credits price. */
@@ -158,6 +179,10 @@ export function SelectedItemPanel({
   onBuy: (input: PressedWith) => void
   /** ADD TO CART; absent while the cart can't take it (or nothing is bought here). */
   onAddToCart?: () => void
+  /** Whether the item is in the buyer's favourites. */
+  saved?: boolean
+  /** The heart: saves or removes the item; absent while it can't (its favourites not read yet). */
+  onSave?: () => void
 }): React.JSX.Element {
   const creator = useProfile(item.creator)
   const entity = useItemEntity(tryOnUrn(item))
@@ -183,6 +208,8 @@ export function SelectedItemPanel({
       onOpenOnWeb={webShopUrl(item) != null ? onOpenOnWeb : undefined}
       onBuy={onBuy}
       onAddToCart={onAddToCart}
+      saved={saved}
+      onSave={onSave}
     />
   )
 }

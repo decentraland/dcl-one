@@ -18,16 +18,25 @@ import {
   FieldError,
   FieldLabel,
   SubmitField,
+  RangeSlider,
   Slider
 } from '@dcl/one-ui'
 import type { GalleryEntry } from '../registry'
 import layout from './layout.module.css'
 
-function SearchBarDemo({ initial }: { initial: string }) {
+function SearchBarDemo({
+  initial,
+  semiTransparent = false
+}: {
+  initial: string
+  semiTransparent?: boolean
+}) {
   const [value, setValue] = useState(initial)
   return (
     <div className={layout.field}>
       <SearchBar
+        appearance={semiTransparent ? 'semiTransparent' : undefined}
+        leading={semiTransparent ? <GeneralSearch size={30} aria-hidden="true" /> : undefined}
         label="Search places"
         placeholder="Search places"
         value={value}
@@ -91,7 +100,7 @@ function SingleDropdownDemo({
   variant
 }: {
   initial: Network | null
-  variant?: 'light' | 'dark'
+  variant?: 'light' | 'dark' | 'secondary'
 }) {
   const [value, setValue] = useState<Network | null>(initial)
   return (
@@ -527,6 +536,12 @@ export const formEntries: GalleryEntry[] = [
         title: 'Dark, chosen (the Places filters)',
         render: () => <SingleDropdownDemo initial="ethereum" variant="dark" />
       },
+      {
+        id: 'secondary',
+        title: 'Secondary (the Shop results bar)',
+        note: "Figma's dropdown-secondary: the label inside the trigger, no container until hovered or open, and its dropdown-panel.",
+        render: () => <SingleDropdownDemo initial="ethereum" variant="secondary" />
+      },
       { id: 'multiple', title: 'Multiple', render: () => <MultipleDropdownDemo /> },
       {
         id: 'disabled',
@@ -581,6 +596,11 @@ export const formEntries: GalleryEntry[] = [
         id: 'value',
         title: 'With a value and the clear button',
         render: () => <SearchBarDemo initial="Genesis" />
+      },
+      {
+        id: 'semi-transparent',
+        title: 'Semi-transparent (the Shop results bar)',
+        render: () => <SearchBarDemo initial="" semiTransparent />
       },
       {
         id: 'hud',
@@ -703,6 +723,20 @@ export const formEntries: GalleryEntry[] = [
         id: 'variants',
         title: 'Thin, thick with steppers, pin with steppers, rail, and disabled',
         render: () => <SliderExample />
+      }
+    ]
+  },
+  {
+    name: 'RangeSlider',
+    group: 'Forms',
+    summary:
+      "Figma's slider-range-bar: two handles over one track, the range between them in action/primary.",
+    components: ['RangeSlider'],
+    examples: [
+      {
+        id: 'range',
+        title: 'A range, and disabled',
+        render: () => <RangeSliderExample />
       }
     ]
   },
@@ -845,6 +879,31 @@ function DateFieldExample({
         disabled={disabled}
       />
       <p>{date === '' ? 'No date yet' : date}</p>
+    </div>
+  )
+}
+
+function RangeSliderExample() {
+  const [range, setRange] = useState({ low: 20, high: 70 })
+  return (
+    <div className={layout.narrow}>
+      <div className={layout.stack}>
+        <RangeSlider
+          low={range.low}
+          high={range.high}
+          lowLabel="Minimum"
+          highLabel="Maximum"
+          onChange={(handle, value) => setRange((current) => ({ ...current, [handle]: value }))}
+        />
+        <RangeSlider
+          low={20}
+          high={70}
+          disabled
+          lowLabel="Minimum, disabled"
+          highLabel="Maximum, disabled"
+          onChange={() => {}}
+        />
+      </div>
     </div>
   )
 }

@@ -2,7 +2,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { CatalystError } from "../client";
 import * as events from "./events";
-import * as places from "./index";
 import {
   eventsAgentData,
   eventsPageKeys,
@@ -146,14 +145,21 @@ describe("fetchUpcoming", () => {
 });
 
 describe("fetchLiveNow", () => {
-  describe("when the places read fails", () => {
+  describe("when the feed includes public, private and non-live records", () => {
     beforeEach(() => {
-      vi.spyOn(events, "fetchEvents").mockResolvedValueOnce({ data: [], total: 0 });
-      vi.spyOn(places, "fetchMostActivePlaces").mockRejectedValueOnce(new CatalystError("down", "/places", 502));
+      vi.spyOn(events, "fetchEvents").mockResolvedValueOnce({
+        data: [
+          event({ id: "live", live: true, connected_addresses: [] }),
+          event({ id: "pending", live: true, approved: false }),
+          event({ id: "upcoming", live: false }),
+        ],
+        total: 3,
+      });
     });
 
-    it("should fail rather than show the rail without places", async () => {
-      await expect(fetchLiveNow()).rejects.toThrow("down");
+    it("should request connected players and retain only the public live event", async () => {
+      await expect(fetchLiveNow()).resolves.toEqual({ events: [expect.objectContaining({ id: "live", connected_addresses: [] })] });
+      expect(events.fetchEvents).toHaveBeenCalledWith(expect.objectContaining({ list: "live", with_connected_users: true }), expect.anything());
     });
   });
 });
@@ -169,7 +175,7 @@ describe("eventsAgentData", () => {
           {
             queryKey: eventsPageKeys.live(),
             queryHash: "",
-            state: { data: { events: [event({ id: "l" })], places: [] } },
+            state: { data: { events: [event({ id: "l" })] } },
           },
           { queryKey: eventsPageKeys.upcoming(), queryHash: "", state: { data: [event({ id: "u" })] } },
         ],
