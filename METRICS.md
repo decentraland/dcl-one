@@ -2954,3 +2954,22 @@ The live winners of the sold-out keys plan in 7–9 ms. Their first run read 300
 - **A request sent live** (`mana_price`, a gate clause) pays W. W reads the same tables as the cold bound in "Items grid winners (2026-12-07)", less `trade_chain_state`, which only the listing-legs reads use: about 1.5–1.75 s cold once the grouped reads no longer keep its pages cached.
 
 **After the flip:** `catalyst_shop_item_winners_reads_total{path}` gives the share of winners' reads served by the offers. Its denominator is only the requests that read winners. Bracket the grid's price sorts and not-for-sale pages, and report the latency of the requests that fell back.
+
+## Snapshot pass at a restart (2026-12-07)
+
+Before, the snapshot generator's schedule lived in one process's memory, so every new process (each deploy, each lease takeover) ran a full pass at its first tick. On the development deployment (19 saved windows, 1,181,129 entity lines), that pass ran for each window:
+
+- leg 1 of the outdated probe: 228 calls and 129 s in one 6 h window with 12 starts; 323 calls at 574 ms each since 10-19 under the current query id. For the oldest-generation window (28 days), 397 ms and 2,886 buffers (956 read);
+- the inactive-entities count, for windows generated over a month ago;
+- a re-read and re-hash of every reused file: all 19, because a new process had verified none.
+
+None of those passes found a late arrival: 0 in all 19 windows. A high-water mark (`max(local_timestamp)` against a generation) cannot answer instead, because rows land every hour; one combined read of every window cost 1.8 s and 70 k buffers, no real saving.
+
+Now a pass that saw windows writes `snapshot_pass_completed_at` (DATABASE.md), and a new process whose last completed pass is under one interval old, with every saved window's file in the store, waits out the rest of the interval. What a start costs instead: one primary key read and one stat per saved window. A window marked outdated, a requested pass, a missing file or an aged mark still runs a pass at the first tick.
+
+**After the deploy:**
+
+- The deploy that ships this finds no mark: it passes at its start as before and writes the mark. The checks below are for the starts after it.
+- Read `snapshot_pass_completed_at` before and after a deploy: the deploy does not change it, unless the interval ran out in between.
+- The first tick logs "Snapshot pass deferred" with the seconds left, and the job's progress line changes only at the interval.
+- Leg-1 calls in `pg_stat_statements`: none from the deploy, then 19 per pass, four passes a day at the default 6 h interval.
