@@ -10,7 +10,7 @@
 use url::Url;
 
 use crate::{
-    base_domain::{self, Service, DECENTRALAND_DOMAINS},
+    base_domain::{self, within_domain, Service, DECENTRALAND_DOMAINS},
     util::UrlLoopbackExt,
 };
 
@@ -30,17 +30,11 @@ const TRUSTED_DOMAINS: [&str; 1] = ["decentraland.zone"];
 /// host, anything else stays on this one.
 const NO_HOST: &str = "base.invalid";
 
-/// The domain itself, or a host below it.
-fn within_domain(host: &str, domain: &str) -> bool {
-    host == domain
-        || host
-            .strip_suffix(domain)
-            .is_some_and(|below| below.ends_with('.'))
-}
-
-/// A world name, as the engine tells one from a url (`ipfs::map_realm_name`): it is looked up on
-/// the deployment's own worlds server.
-fn is_world_name(realm: &str) -> bool {
+/// Whether a realm request is a world name and not a url. This is the one test of it:
+/// `ipfs::map_realm_name` sends what passes to the deployment's own worlds server, and the trust
+/// rule below lets it in unasked for that reason, so the two cannot disagree about a string
+/// such as `http://evil.example/boedo.dcl.eth`.
+pub fn is_world_name(realm: &str) -> bool {
     realm.ends_with(".dcl.eth") && !realm.starts_with("https://")
 }
 
@@ -111,7 +105,9 @@ fn is_statically_trusted(
 
 /// The static rule (`is_statically_trusted`) for the running client: its base domain and the services it
 /// resolved, which on native include the operator's own `--base-domain`, gateway and service
-/// flags.
+/// flags. The three services are the HUD's `REALM_SERVICES`
+/// (`library/explorer-core/lib/trustedRealm.ts`). The shared case table passes services
+/// explicitly, so it does not pin this list: a change here is a change there.
 pub fn is_trusted_for_session(realm: &str) -> bool {
     let base_domain = base_domain::get();
     let services = [

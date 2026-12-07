@@ -1108,7 +1108,7 @@ pub fn change_realm(
 }
 
 pub fn map_realm_name(request: &str) -> String {
-    if request.ends_with(".dcl.eth") && !request.starts_with("https://") {
+    if common::trusted_realm::is_world_name(request) {
         common::base_domain::url(
             common::base_domain::Service::WorldsServer,
             &format!("/world/{request}"),
