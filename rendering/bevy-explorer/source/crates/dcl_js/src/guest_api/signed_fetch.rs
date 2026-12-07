@@ -1,9 +1,13 @@
 use std::collections::HashMap;
 
+use bevy::platform::time::Instant;
+use common::rpc::{SceneStorageAnswer, SceneStorageError, SignedFetchReply};
+
 use super::prelude::*;
 use crate::{
     fetch,
-    http::{self as client, HttpRequest, Redirect},
+    http::{self as client, HttpRequest, HttpResponse, Redirect},
+    scene_storage,
 };
 
 pub const METHODS: &[&str] = &["SignedFetch", "GetHeaders"];
@@ -23,20 +27,19 @@ pub async fn call(state: Rc<RefCell<impl State>>, method: &str, request: &[u8]) 
             !name.starts_with("x-identity-") && name != "x-authoritative-scope"
         })
         .collect::<Vec<_>>();
-    let signing = fetch::start_signed_fetch_headers(
-        state.clone(),
-        request.url.clone(),
-        init.method.clone(),
-        init.body.clone(),
-    )
-    .map_err(text)?;
-    let signed = fetch::finish_signed_fetch_headers(signing)
-        .await
-        .map_err(text)?;
-    require_body_hash(&signed, init.body.is_some())?;
-
     match method {
         "GetHeaders" => {
+            let signing = fetch::start_signed_fetch_headers(
+                state.clone(),
+                request.url.clone(),
+                init.method.clone(),
+                init.body.clone(),
+            )
+            .map_err(text)?;
+            let signed = fetch::finish_signed_fetch_headers(signing)
+                .await
+                .map_err(text)?;
+            require_body_hash(&signed, init.body.is_some())?;
             // the scene's own headers and then the signature's: of a name given twice, in
             // whatever case, the later stands, under the name as it was then given
             let mut merged = HashMap::<String, (String, String)>::new();
@@ -49,18 +52,43 @@ pub async fn call(state: Rc<RefCell<impl State>>, method: &str, request: &[u8]) 
             .encode_to_vec())
         }
         "SignedFetch" => {
-            headers.extend(signed);
-            let response = client::fetch(
-                &state,
-                HttpRequest {
-                    method: init.method.unwrap_or_default(),
-                    url: request.url,
-                    headers,
-                    body: init.body.map(String::into_bytes),
-                    redirect: Redirect::Follow,
-                },
+            let content_type = headers
+                .iter()
+                .rev()
+                .find(|(name, _)| name.eq_ignore_ascii_case("content-type"))
+                .map(|(_, value)| value.clone());
+            let started = Instant::now();
+            let asked = fetch::start_signed_fetch(
+                state.clone(),
+                request.url.clone(),
+                init.method.clone(),
+                init.body.clone(),
+                content_type,
             )
-            .await?;
+            .map_err(text)?;
+            let reply = asked.await.map_err(text)?.map_err(text)?;
+            let response = match reply {
+                SignedFetchReply::Headers(signed) => {
+                    require_body_hash(&signed, init.body.is_some())?;
+                    headers.extend(signed);
+                    client::fetch(
+                        &state,
+                        HttpRequest {
+                            method: init.method.unwrap_or_default(),
+                            url: request.url,
+                            headers,
+                            body: init.body.map(String::into_bytes),
+                            redirect: Redirect::Follow,
+                        },
+                    )
+                    .await?
+                }
+                // the engine sent it to the scene's storage service
+                SignedFetchReply::Performed(answer) => {
+                    scene_storage::count_storage_answer(&mut *state.borrow_mut(), started, &answer);
+                    performed(answer, request.url)?
+                }
+            };
             // one value per name, as `Headers.get` answers
             let mut headers = HashMap::<String, String>::new();
             for (name, value) in response.headers {
@@ -85,6 +113,36 @@ pub async fn call(state: Rc<RefCell<impl State>>, method: &str, request: &[u8]) 
     }
 }
 
+/// The storage service's answer to a signed fetch the engine sent, as the scene's response; no
+/// answer is the error a failed request is.
+fn performed(answer: SceneStorageAnswer, url: String) -> Result<HttpResponse, String> {
+    let status = match (answer.error, answer.status) {
+        (None, Some(status)) => u16::try_from(status).map_err(text)?,
+        (Some(error), _) if error == SceneStorageError::RateLimited as i32 => {
+            return Err("storage request refused: too many in flight".to_owned())
+        }
+        (Some(error), _) if error == SceneStorageError::Unavailable as i32 => {
+            return Err("storage is not available for this scene".to_owned())
+        }
+        _ => return Err("the storage service did not answer".to_owned()),
+    };
+    Ok(HttpResponse {
+        status,
+        status_text: http::StatusCode::from_u16(status)
+            .ok()
+            .and_then(|status| status.canonical_reason())
+            .unwrap_or_default()
+            .to_owned(),
+        headers: answer
+            .content_type
+            .map(|value| ("content-type".to_owned(), value))
+            .into_iter()
+            .collect(),
+        url,
+        body: answer.body.unwrap_or_default(),
+    })
+}
+
 /// A request with a body is only sent when the signer bound it: an engine too old to hash it
 /// would sign the request without it.
 fn require_body_hash(headers: &[(String, String)], has_body: bool) -> Result<(), String> {
@@ -102,5 +160,36 @@ fn require_body_hash(headers: &[(String, String)], has_body: bool) -> Result<(),
     match bound {
         true => Ok(()),
         false => Err("signed fetch signer did not bind the request body".to_owned()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_performed_request_is_the_scenes_response_and_no_answer_its_error() {
+        let response = performed(
+            SceneStorageAnswer::answered(201, b"{}".to_vec(), Some("application/json".into())),
+            "https://storage.decentraland.org/values/k".into(),
+        )
+        .unwrap();
+        assert_eq!(
+            (response.status, response.status_text.as_str(), response.body.as_slice()),
+            (201, "Created", &b"{}"[..])
+        );
+        assert_eq!(
+            response.headers,
+            [("content-type".to_owned(), "application/json".to_owned())]
+        );
+        assert_eq!(response.url, "https://storage.decentraland.org/values/k");
+        for error in [
+            SceneStorageError::Unavailable,
+            SceneStorageError::RateLimited,
+            SceneStorageError::Network,
+            SceneStorageError::InvalidRequest,
+        ] {
+            assert!(performed(SceneStorageAnswer::refused(error), String::new()).is_err());
+        }
     }
 }

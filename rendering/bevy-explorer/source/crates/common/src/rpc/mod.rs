@@ -396,6 +396,86 @@ pub enum RpcCall {
         response: RpcResultSender<VideoTracksActiveStreamsResponse>,
     },
     GrantCredits(GrantCreditsRequest),
+    SceneStorage(SceneStorageRequest),
+    SignedFetch(SignedFetchRequest),
+}
+
+/// A scene's request to its world storage service (`~system/SceneStorage.request`). Only a server
+/// holding the scene's storage delegation sends it, to the storage service it is configured with;
+/// anywhere else the answer is `Unavailable`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SceneStorageRequest {
+    pub method: String,
+    /// percent-encoded, as sent
+    pub path: String,
+    /// without the leading `?`, percent-encoded, as sent
+    pub query: Option<String>,
+    pub body: Option<Vec<u8>>,
+    pub content_type: Option<String>,
+    pub response: RpcResultSender<SceneStorageAnswer>,
+}
+
+/// The storage service's answer, shaped like the protocol's `SceneStorageResponse`
+/// (`kernel/apis/scene_storage.proto`): `status`, `body` and `content_type`, or only `error`, a
+/// `SceneStorageError` number. Every field is always serialized (positional IPC encoding).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SceneStorageAnswer {
+    pub status: Option<u32>,
+    pub body: Option<Vec<u8>>,
+    pub content_type: Option<String>,
+    pub error: Option<i32>,
+}
+
+/// The protocol's `SceneStorageError`, numbered as in `kernel/apis/scene_storage.proto`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(i32)]
+pub enum SceneStorageError {
+    Unavailable = 0,
+    InvalidRequest = 1,
+    RateLimited = 2,
+    Network = 3,
+}
+
+impl SceneStorageAnswer {
+    pub fn answered(status: u16, body: Vec<u8>, content_type: Option<String>) -> Self {
+        Self {
+            status: Some(status.into()),
+            body: Some(body),
+            content_type,
+            error: None,
+        }
+    }
+
+    pub fn refused(error: SceneStorageError) -> Self {
+        Self {
+            status: None,
+            body: None,
+            content_type: None,
+            error: Some(error as i32),
+        }
+    }
+}
+
+/// A scene's `signedFetch`: the engine either signs it, answering the headers to add before the
+/// scene runtime sends it, or sends it itself and answers the response. `body` and `content_type`
+/// cross only from a server's scenes (the engine sends nothing for a client's); `body_hash` always
+/// binds the body that is signed.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SignedFetchRequest {
+    pub method: String,
+    pub uri: String,
+    pub body_hash: Option<String>,
+    pub body: Option<String>,
+    pub content_type: Option<String>,
+    pub response: RpcResultSender<Result<SignedFetchReply, String>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SignedFetchReply {
+    /// The signature's headers; the scene runtime sends the request.
+    Headers(Vec<(String, String)>),
+    /// The engine sent the request to the scene's storage service: its answer.
+    Performed(SceneStorageAnswer),
 }
 
 /// A scene asks its authoritative server to pay `recipient` Credits from the Credits program

@@ -476,11 +476,17 @@ impl CreditsDelegations {
     }
 }
 
-/// True when a signed fetch to `uri` must be signed with a storage delegation: exact-match
-/// world-storage hosts, or the resolved storage service (host and port; an explicit override
-/// chooses them). https only either way — the claim must never go out in cleartext, so an http
-/// storage override is simply never signed for.
+/// True when a scene's signing request for `uri` is signed with a storage delegation: https at
+/// exactly the configured storage service's host and port. The hardcoded storage hosts never are:
+/// on a server the engine sends a scene's signed fetches to them itself.
 pub fn is_storage_request(uri: &http::Uri) -> bool {
+    is_storage_request_for(
+        uri,
+        &common::base_domain::service(common::base_domain::Service::Storage),
+    )
+}
+
+fn is_storage_request_for(uri: &http::Uri, storage: &str) -> bool {
     fn https_origin(u: &http::Uri) -> Option<(String, u16)> {
         if u.scheme_str() != Some("https") {
             return None;
@@ -490,8 +496,8 @@ pub fn is_storage_request(uri: &http::Uri) -> bool {
     let Some((host, port)) = https_origin(uri) else {
         return false;
     };
-    STORAGE_HOSTS.contains(&host.as_str())
-        || common::base_domain::service(common::base_domain::Service::Storage)
+    !STORAGE_HOSTS.contains(&host.as_str())
+        && storage
             .parse::<http::Uri>()
             .ok()
             .and_then(|storage| https_origin(&storage))
@@ -559,41 +565,33 @@ mod test {
 
     #[test]
     fn storage_host_matching() {
-        assert!(is_storage_request(
-            &"https://storage.decentraland.org/values/x".parse().unwrap()
-        ));
-        assert!(!is_storage_request(
-            &"http://storage.decentraland.org/values/x".parse().unwrap()
-        ));
-        assert!(!is_storage_request(
-            &"https://storage.decentraland.org.evil.com/values"
-                .parse()
-                .unwrap()
-        ));
-    }
-
-    // NOTE: latches the process-wide storage override — the only test in this crate that may.
-    #[test]
-    fn storage_override_matching() {
-        common::base_domain::set_services([(
-            common::base_domain::Service::Storage,
-            "https://storage.example:8443/",
-        )])
-        .unwrap();
-        assert!(is_storage_request(
-            &"https://storage.example:8443/values/x".parse().unwrap()
-        ));
-        // the known hosts stay signed for alongside an override
-        assert!(is_storage_request(
-            &"https://storage.decentraland.org/values/x".parse().unwrap()
-        ));
+        let matches =
+            |uri: &str, storage: &str| is_storage_request_for(&uri.parse().unwrap(), storage);
+        let storage = "https://storage.example:8443";
+        assert!(matches("https://storage.example:8443/values/x", storage));
+        assert!(matches("https://STORAGE.example:8443/values/x", storage));
         // port is part of the origin (default 443 when implicit), and https is not negotiable
-        assert!(!is_storage_request(
-            &"https://storage.example/values/x".parse().unwrap()
+        assert!(!matches("https://storage.example/values/x", storage));
+        assert!(!matches("http://storage.example:8443/values/x", storage));
+        assert!(!matches(
+            "https://storage.example:8443.evil.com/values",
+            storage
         ));
-        assert!(!is_storage_request(
-            &"http://storage.example:8443/values/x".parse().unwrap()
+        assert!(!matches(
+            "https://storage.example/values/x",
+            "http://storage.example"
         ));
+        // the hardcoded hosts never get the delegation, not even as the storage service
+        for storage in [storage, "https://storage.decentraland.org"] {
+            assert!(!matches(
+                "https://storage.decentraland.org/values/x",
+                storage
+            ));
+            assert!(!matches(
+                "https://storage.decentraland.zone/values/x",
+                storage
+            ));
+        }
     }
 
     // throwaway key 1, whose address is 0x7e5f…5bdf

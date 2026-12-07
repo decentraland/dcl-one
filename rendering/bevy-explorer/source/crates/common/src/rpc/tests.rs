@@ -414,3 +414,66 @@ fn grant_credits_answer_crosses_messagepack_bridge() {
         assert_eq!(rx.try_recv().unwrap(), answer);
     }
 }
+
+// the storage answer and the signed fetch reply cross the bridge as the engine sent them
+#[test]
+fn scene_storage_and_signed_fetch_cross_messagepack_bridge() {
+    let mut bridge = Bridge::new();
+    let _guard = bridge.rt.enter();
+    for answer in [
+        SceneStorageAnswer::answered(200, b"{\"a\":1}".to_vec(), Some("application/json".into())),
+        SceneStorageAnswer::refused(SceneStorageError::RateLimited),
+    ] {
+        let (response, mut rx) = RpcResultSender::channel();
+        let call = RpcCall::SceneStorage(SceneStorageRequest {
+            method: "PUT".into(),
+            path: "/values/a%2Fb".into(),
+            query: Some("x=1".into()),
+            body: Some(b"{}".to_vec()),
+            content_type: Some("application/json".into()),
+            response,
+        });
+        let bytes = rmp_encode(&call).unwrap();
+        let RpcCall::SceneStorage(request) = rmp_serde::from_slice(&bytes).unwrap() else {
+            panic!("wrong RPC variant");
+        };
+        assert_eq!(
+            (request.path.as_str(), request.query.as_deref()),
+            ("/values/a%2Fb", Some("x=1"))
+        );
+        request.response.send(answer.clone());
+        bridge.settle();
+        bridge.route_to_scene();
+        bridge.settle();
+        assert_eq!(rx.try_recv().unwrap(), answer);
+    }
+
+    for reply in [
+        Ok(SignedFetchReply::Headers(vec![("a".into(), "b".into())])),
+        Ok(SignedFetchReply::Performed(SceneStorageAnswer::answered(
+            404,
+            Vec::new(),
+            None,
+        ))),
+        Err("refused".to_owned()),
+    ] {
+        let (response, mut rx) = RpcResultSender::channel();
+        let call = RpcCall::SignedFetch(SignedFetchRequest {
+            method: "GET".into(),
+            uri: "https://example.org/values".into(),
+            body_hash: None,
+            body: None,
+            content_type: None,
+            response,
+        });
+        let bytes = rmp_encode(&call).unwrap();
+        let RpcCall::SignedFetch(request) = rmp_serde::from_slice(&bytes).unwrap() else {
+            panic!("wrong RPC variant");
+        };
+        request.response.send(reply.clone());
+        bridge.settle();
+        bridge.route_to_scene();
+        bridge.settle();
+        assert_eq!(rx.try_recv().unwrap(), reply);
+    }
+}

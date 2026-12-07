@@ -9,6 +9,7 @@ mod map_pins;
 pub mod portables;
 #[cfg(not(target_arch = "wasm32"))]
 mod scene_credits;
+pub mod scene_storage;
 pub mod smart_wearables;
 pub mod teleport;
 pub mod world_access;
@@ -137,6 +138,7 @@ impl Plugin for RestrictedActionsPlugin {
                 .in_set(SceneSets::RestrictedActions),
         );
         app.add_plugins(SceneCreditsPlugin);
+        app.add_plugins(scene_storage::SceneStoragePlugin);
         app.init_resource::<PendingPortableCommands>();
         app.add_plugins(explorer_ui::ExplorerUiPlugin);
         app.add_plugins(teleport::diagnostics::TeleportDiagnosticsPlugin);
@@ -2512,12 +2514,62 @@ fn signed_fetch_is_guest(server: bool, profile: Option<&UserProfile>) -> Result<
         .ok_or_else(|| "no player identity!".to_owned())
 }
 
+/// Who waits for a signature: a signing request (`getHeaders`) or a signed fetch the scene
+/// runtime sends itself.
+enum SignatureReply {
+    Headers(RpcResultSender<Result<Vec<(String, String)>, String>>),
+    SignedFetch(RpcResultSender<Result<common::rpc::SignedFetchReply, String>>),
+}
+
+impl SignatureReply {
+    fn send(&self, result: Result<Vec<(String, String)>, String>) {
+        match self {
+            SignatureReply::Headers(sender) => sender.send(result),
+            SignatureReply::SignedFetch(sender) => {
+                sender.send(result.map(common::rpc::SignedFetchReply::Headers))
+            }
+        }
+    }
+}
+
+/// A scene's request to sign: its method, URI, body hash and who waits for the headers. A server's
+/// signed fetch to a hardcoded storage host is not one: `scene_storage` sends it.
+fn signature_request(
+    call: &RpcCall,
+    server: bool,
+) -> Option<(&String, &String, &Option<String>, SignatureReply)> {
+    match call {
+        RpcCall::SignRequest(common::rpc::SignRequest {
+            method,
+            uri,
+            body_hash,
+            response,
+        }) => Some((
+            method,
+            uri,
+            body_hash,
+            SignatureReply::Headers(response.clone()),
+        )),
+        RpcCall::SignedFetch(request)
+            if !(server && scene_storage::hardcoded_storage_route(&request.uri).is_some()) =>
+        {
+            Some((
+                &request.method,
+                &request.uri,
+                &request.body_hash,
+                SignatureReply::SignedFetch(request.response.clone()),
+            ))
+        }
+        _ => None,
+    }
+}
+
 fn handle_sign_request(
     mut events: EventReader<RpcCallEvent>,
     mut system_events: EventReader<SystemApi>,
     mut tasks: Local<
         Vec<(
-            RpcResultSender<Result<Vec<(String, String)>, String>>,
+            SignatureReply,
             Task<Result<Vec<(String, String)>, anyhow::Error>>,
         )>,
     >,
@@ -2534,16 +2586,10 @@ fn handle_sign_request(
     for ev in events.read() {
         // the requesting scene's hash: the engine builds the signed metadata from it, and it
         // selects a per-scene storage delegation in server mode
-        if let (
-            RpcOrigin::Scene { hash: scene, .. },
-            RpcCall::SignRequest(common::rpc::SignRequest {
-                method,
-                uri,
-                body_hash,
-                response,
-            }),
-        ) = (&ev.origin, &ev.call)
-        {
+        if let (RpcOrigin::Scene { hash: scene, .. }, Some((method, uri, body_hash, response))) = (
+            &ev.origin,
+            signature_request(&ev.call, delegations.is_some()),
+        ) {
             let (uri, hash_payload) =
                 match validate_signed_fetch(uri, body_hash.as_deref(), preview_mode.is_preview) {
                     Ok(inputs) => inputs,
@@ -2583,7 +2629,7 @@ fn handle_sign_request(
                     )
                     .await
                 });
-                tasks.push((response.clone(), task));
+                tasks.push((response, task));
                 continue;
             }
 
@@ -2637,7 +2683,7 @@ fn handle_sign_request(
 
                 sign_request(&method, &uri, &wallet, serde_json::to_string(&meta)?).await
             });
-            tasks.push((response.clone(), task));
+            tasks.push((response, task));
         }
     }
 
@@ -2656,7 +2702,7 @@ fn handle_sign_request(
             let task = IoTaskPool::get().spawn_compat(async move {
                 wallet::sign_service_request(&method, &uri, &wallet, meta).await
             });
-            tasks.push((response.clone(), task));
+            tasks.push((SignatureReply::Headers(response.clone()), task));
         }
     }
 
@@ -3599,6 +3645,36 @@ mod signed_fetch_identity_tests {
 #[cfg(test)]
 mod signed_fetch_body_tests {
     use super::*;
+
+    #[test]
+    fn a_servers_signed_fetch_to_a_hardcoded_storage_host_is_sent_not_signed() {
+        let storage = "https://storage.decentraland.org/values/k";
+        let signed_fetch = |uri: &str| {
+            RpcCall::SignedFetch(common::rpc::SignedFetchRequest {
+                method: "GET".into(),
+                uri: uri.into(),
+                body_hash: None,
+                body: None,
+                content_type: None,
+                response: RpcResultSender::channel().0,
+            })
+        };
+        let get_headers = RpcCall::SignRequest(common::rpc::SignRequest {
+            method: "GET".into(),
+            uri: storage.into(),
+            body_hash: None,
+            response: RpcResultSender::channel().0,
+        });
+        assert!(signature_request(&signed_fetch(storage), true).is_none());
+        // a client's, and any other host's, are signed as before
+        assert!(signature_request(&signed_fetch(storage), false).is_some());
+        assert!(signature_request(&signed_fetch("https://api.example/values/k"), true).is_some());
+        // getHeaders is signed, and the hardcoded hosts never get the storage delegation
+        assert!(signature_request(&get_headers, true).is_some());
+        assert!(!wallet::delegation::is_storage_request(
+            &storage.parse().unwrap()
+        ));
+    }
     #[test]
     fn malformed_scene_body_hash_is_rejected() {
         for hash in [

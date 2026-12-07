@@ -179,6 +179,11 @@ fn parse_args() -> Args {
     // latch the process-global server-role flags before the app is built
     if args.server_mode {
         common::structs::set_server_mode();
+        // a server sends its scenes' storage requests to its storage service itself
+        let storage = common::base_domain::service(common::base_domain::Service::Storage);
+        if let Err(why) = restricted_actions::scene_storage::storage_base(&storage) {
+            usage_error(format!("--storage {storage}: {why}"));
+        }
     }
     if args.orchestrated {
         common::structs::set_multi_tenant();
