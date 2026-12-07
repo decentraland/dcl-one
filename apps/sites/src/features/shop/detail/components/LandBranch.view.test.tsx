@@ -323,8 +323,30 @@ describe("the LAND page", () => {
     expect(offer).toHaveAttribute("aria-disabled", "true");
     expect(offer).not.toHaveAttribute("href");
     expect(offer).toHaveAttribute("title", "Offers open again once this LAND is back from its rental.");
+    // a keyboard reaches it, and hears why it does nothing
+    expect(offer.tagName).toBe("BUTTON");
+    offer.focus();
+    expect(offer).toHaveFocus();
+    expect(offer).toHaveAccessibleDescription("Offers open again once this LAND is back from its rental.");
     const activity = screen.getByTestId("land-activity");
     expect(await within(activity).findByText("Offers open again once this LAND is back from its rental.")).toBeInTheDocument();
+  });
+
+  it("keeps the rows' own page in the summary while the next page is on its way", async () => {
+    const rentals = Array.from({ length: 14 }, (_, i) => listing("executed", LESSOR, `rental-${i}`));
+    renderLand({
+      answers: {
+        ...NO_ACTIVITY,
+        "/v1/rentals-listings": (url: URL) => (url.searchParams.get("offset") === "5" ? new Promise(() => {}) : { ok: true, data: { results: rentals.slice(0, 5), total: 14 } }),
+      },
+    });
+    await screen.findByText("There are no offers yet");
+    fireEvent.click(screen.getByRole("tab", { name: "Rentals" }));
+    expect(await screen.findByText(/Showing 1-5\s+of 14/)).toBeInTheDocument();
+    fireEvent.click(within(screen.getByRole("navigation", { name: "Latest rentals pages" })).getByRole("button", { name: "2" }));
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(screen.getByText(/Showing 1-5\s+of 14/)).toBeInTheDocument();
+    expect(screen.queryByText(/Showing 6-10/)).toBeNull();
   });
 
   it("says a later rentals page failed instead of keeping the first page's rows under it", async () => {
@@ -383,6 +405,17 @@ describe("the LAND page", () => {
       });
       expect(writeText).toHaveBeenCalledWith(window.location.href);
     });
+  });
+
+  it("names the estate's owner on a parcel inside an estate, not the Estate registry", async () => {
+    const ESTATE_OWNER = evmAddress("0x00000000000000000000000000000000000e5ae7");
+    const estateNft = { nft: { ...parcel().nft, id: "estate-6394", category: "estate", contractAddress: landNetwork(1).estate, tokenId: "6394", owner: ESTATE_OWNER, name: "Dragon City", data: { estate: { size: 2, parcels: [{ x: 12, y: -4 }], description: null } } }, order: null, rental: null };
+    renderLand({
+      nft: parcel({ owner: landNetwork(1).estate, estate: { name: "Dragon City", tokenId: "6394" } }),
+      answers: { ...NO_ACTIVITY, "/v1/nfts": (url: URL) => ({ data: [url.searchParams.get("tokenId") === "6394" ? estateNft : parcel({ owner: landNetwork(1).estate, estate: { name: "Dragon City", tokenId: "6394" } })], total: 1 }) },
+    });
+    expect(await ownerLink()).toHaveAttribute("href", `/shop/accounts/${ESTATE_OWNER}`);
+    expect(screen.queryByRole("link", { name: (_, el) => el.getAttribute("href") === `/shop/accounts/${landNetwork(1).estate}` })).toBeNull();
   });
 
   describe("an open offer of the visitor's", () => {

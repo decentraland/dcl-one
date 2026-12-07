@@ -638,6 +638,32 @@ describe("/shop/token/:contract/:tokenId/manage", () => {
     return client;
   };
 
+  it("lists every rental of the LAND, newest first, a page at a time by offset", async () => {
+    const reads: URLSearchParams[] = [];
+    const rentals = Array.from({ length: 14 }, (_, i) => rentalListing({ id: `rental-${i}`, status: "executed", tenant: TENANT }));
+    renderManage(
+      "web3",
+      parcelResult(),
+      {
+        "GET /shop-api/v1/rentals-listings": (_req, url) => {
+          reads.push(url.searchParams);
+          const offset = Number(url.searchParams.get("offset") ?? 0);
+          return { body: { ok: true, data: { results: rentals.slice(offset, offset + 12), total: rentals.length } } };
+        },
+      },
+      fakeWallet({ account: OWNER, chainId: 1 }),
+    );
+    const history = await screen.findByRole("region", { name: "Latest rentals" });
+    expect(within(history).getAllByRole("row")).toHaveLength(13);
+    fireEvent.click(within(history).getByRole("button", { name: "Next" }));
+    await waitFor(() => expect(within(screen.getByRole("region", { name: "Latest rentals" })).getAllByRole("row")).toHaveLength(3));
+    const last = reads[reads.length - 1]!;
+    expect(last.get("history")).toBe("true");
+    expect(last.get("sortDirection")).toBe("desc");
+    expect(last.get("offset")).toBe("12");
+    expect(last.get("page")).toBeNull();
+  });
+
   it("shows the owner's sell and rent boxes, the Builder boundary and the highlights", async () => {
     const result = parcelResult({ order: saleOrder((4000n * MANA).toString()) });
     renderManage("web3", result, {}, fakeWallet({ account: OWNER, chainId: 1 }));

@@ -156,7 +156,12 @@ const HISTORY_PAGE = 12;
 export function RentalHistory({ contractAddress, tokenId, client }: { contractAddress: string; tokenId: string; client?: ShopClient }) {
   const [page, setPage] = useState(1);
   const history = useResource(
-    (signal) => fetchRentalListings({ contractAddresses: [contractAddress], tokenId, status: ["executed", "claimed"], limit: HISTORY_PAGE, page: (page - 1) * HISTORY_PAGE }, { client: client ?? shopClient(), signal }),
+    // every rental of this LAND (`history`), newest first, paged by offset as the rentals service reads it
+    (signal) =>
+      fetchRentalListings(
+        { contractAddresses: [contractAddress], tokenId, status: ["executed", "claimed"], history: true, sortDirection: "desc", limit: HISTORY_PAGE, offset: (page - 1) * HISTORY_PAGE },
+        { client: client ?? shopClient(), signal },
+      ),
     [contractAddress, tokenId, page, client],
   );
   const rows = history.data?.results ?? [];

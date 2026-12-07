@@ -11,7 +11,7 @@
 // Copyright 2020 Metaverse Holdings Ltd. (marketplace), Apache-2.0.
 
 import { Button, CopyFeedback, EmptyState, GeneralCalendar, GeneralEthereum, GeneralInfoButton, GeneralMapPin, MenusShare, ShopManaMark, ShopOffer, Tabs, TabsBar, useShopQuery } from "@dcl/one-ui";
-import { useContext, useEffect, useMemo, useState, type MouseEvent, type ReactNode } from "react";
+import { useContext, useEffect, useId, useMemo, useRef, useState, type MouseEvent, type ReactNode } from "react";
 import { Link, useNavigate } from "react-router";
 import { QueryClientContext } from "@tanstack/react-query";
 
@@ -183,8 +183,7 @@ function LandTokenView({ result, tiles, account, backTo, onSignIn, onChanged }: 
   const footprint = useMemo(() => landFootprint(tiles, parcels, estateId), [tiles, parcels, estateId]);
   // While the Rentals contract holds the LAND the page has no proof of whose it is, so it names nobody: the owner
   // row says where it is, and the offers' empty state invites no one.
-  const heldByRentals = isHeldByRentals(nft);
-  const owner = heldByRentals ? null : nft.owner || null;
+  const { owner, heldByRentals } = useLandHolder(nft, land);
   const isOwner = !!owner && !!account && sameAddress(owner, account);
 
   return (
@@ -241,6 +240,21 @@ function LandTokenView({ result, tiles, account, backTo, onSignIn, onChanged }: 
       <TransactionHistory contractAddress={nft.contractAddress} tokenId={nft.tokenId} />
     </div>
   );
+}
+
+/**
+ * Who holds the LAND, as the owner row names it. A parcel inside an estate is held by the Estate registry, so its
+ * holder is the estate's: that NFT is read on its own (no row until it answers). While the Rentals contract holds the
+ * LAND, or its estate, the page has no proof of whose it is and names nobody.
+ */
+function useLandHolder(nft: NftResult["nft"], land: LandNftData): { owner: string | null; heldByRentals: boolean } {
+  const registry = estateContract(nft.chainId);
+  const estateId = land.kind === "parcel" && land.estate && sameAddress(nft.owner, registry) ? land.estate.tokenId : null;
+  const estate = useShopQuery(estateId ? ["land-parcel-estate", registry, estateId] : null, (signal) => fetchNftResult(registry, estateId!, { client: shopClient(), signal }));
+  const holder = estateId ? (estate.data?.nft ?? null) : nft;
+  if (!holder) return { owner: null, heldByRentals: false };
+  const heldByRentals = isHeldByRentals(holder);
+  return { owner: heldByRentals ? null : holder.owner || null, heldByRentals };
 }
 
 /** Figma land-info's share button: the system share sheet where there is one, else (or when it refuses) the link copied. */
@@ -582,6 +596,8 @@ function SaleRentBox({ result, land, account, onSignIn, onChanged }: SaleRentBox
   // Offers are locked while the Rentals contract holds the LAND (rented, or waiting to be claimed back): the activity's
   // empty state says the same.
   const offersLocked = partOfEstateOf(land) || isHeldByRentals(asset);
+  const lockedReason = partOfEstateOf(land) ? "This parcel is part of an Estate and can't receive offers on its own." : HELD_OFFERS_LINE;
+  const lockedReasonId = useId();
   const isTenant = !!rental?.tenant && !!account && sameAddress(rental.tenant, account);
   const brokenListing = isEstateListingAffectedByUpgrade(land.kind === "estate" ? land.size : 0, order?.createdAt);
   const maxPrice = rental ? maxPriceOfPeriods(rental) : null;
@@ -694,11 +710,17 @@ function SaleRentBox({ result, land, account, onSignIn, onChanged }: SaleRentBox
                     </button>
                   ) : null}
                   {offersLocked ? (
-                    // a disabled link keeps no destination, so no menu or new tab reaches the bid page either
-                    <a className="shop-landtoken__bid" role="link" aria-disabled="true" data-testid="make-offer" title={partOfEstate ? "This parcel is part of an Estate and can't receive offers on its own." : HELD_OFFERS_LINE}>
-                      <img src={offerIcon} alt="" aria-hidden />
-                      Make an offer
-                    </a>
+                    // A button that does nothing, so no menu or new tab reaches the bid page, yet it takes the focus and
+                    // its reason is read with it.
+                    <>
+                      <button type="button" className="shop-landtoken__bid" aria-disabled="true" aria-describedby={lockedReasonId} data-testid="make-offer" title={lockedReason}>
+                        <img src={offerIcon} alt="" aria-hidden />
+                        Make an offer
+                      </button>
+                      <span id={lockedReasonId} className="shop-landpdp__sr">
+                        {lockedReason}
+                      </span>
+                    </>
                   ) : (
                     <Link className="shop-landtoken__bid" to={shopPath("tokenBid", params)} data-testid="make-offer">
                       <img src={offerIcon} alt="" aria-hidden />
@@ -970,6 +992,13 @@ function useStayInRange(read: { data: unknown; isPlaceholder?: boolean }, rows: 
   }, [answered, rows, total, last, page, prefix, setPage]);
 }
 
+/** The page the rows on screen belong to: while `keepPrevious` shows the previous page's rows, that page, not the one asked for. */
+function useShownPage(read: { data: unknown; isPlaceholder?: boolean }, page: number): number {
+  const shown = useRef(page);
+  if (read.data !== undefined && !read.isPlaceholder) shown.current = page;
+  return shown.current;
+}
+
 function TransactionHistory({ contractAddress, tokenId }: { contractAddress: string; tokenId: string }) {
   const [page, setPage] = useState(1);
   const sales = useShopQuery(
@@ -980,6 +1009,7 @@ function TransactionHistory({ contractAddress, tokenId }: { contractAddress: str
   const rows = sales.data?.data ?? [];
   const total = sales.data?.total ?? 0;
   useStayInRange(sales, rows.length, total, page, SALES_PER_PAGE, ["land-sales", contractAddress, tokenId], setPage);
+  const shownPage = useShownPage(sales, page);
   // Figma's pdp-sales-table stands under the activity for every LAND: once read, a history with no sales at all says so.
   if (!rows.length) {
     if (!sales.error && (!sales.data || total > 0)) return null;
@@ -1011,7 +1041,7 @@ function TransactionHistory({ contractAddress, tokenId }: { contractAddress: str
           eventDate(epochMs(sale.timestamp)),
           <InlineMana key="price" wei={sale.price} network={sale.network} />,
         ])}
-        page={page}
+        page={shownPage}
         total={sales.data?.total ?? rows.length}
         perPage={SALES_PER_PAGE}
         onPage={setPage}
@@ -1050,6 +1080,7 @@ function RentalHistory({
   const rows = history.data?.results ?? [];
   const total = history.data?.total ?? 0;
   useStayInRange(history, rows.length, total, page, RENTALS_PER_PAGE, ["land-rental-history", contractAddress, tokenId], setPage);
+  const shownPage = useShownPage(history, page);
   if (!rows.length) {
     if (history.error) return failed ? <>{failed(history.refetch)}</> : null;
     return history.data && total === 0 ? <>{empty}</> : null;
@@ -1069,7 +1100,7 @@ function RentalHistory({
           chosen ? <InlineMana key="price" wei={chosen.pricePerDay} network={r.network} /> : "-",
         ];
       })}
-      page={page}
+      page={shownPage}
       total={history.data?.total ?? rows.length}
       perPage={RENTALS_PER_PAGE}
       onPage={setPage}
