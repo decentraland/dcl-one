@@ -7202,6 +7202,10 @@
           "kind": "regular"
         },
         {
+          "name": "default-avatar-body.webp",
+          "kind": "regular"
+        },
+        {
           "name": "filter-down-chevron.svg",
           "kind": "regular"
         },
@@ -7284,6 +7288,10 @@
         },
         {
           "name": "ShopNamesHero.module.css",
+          "kind": "regular"
+        },
+        {
+          "name": "ShopNamesHero.test.tsx",
           "kind": "regular"
         },
         {
@@ -11004,6 +11012,10 @@
         },
         {
           "name": "ShopCard.tsx",
+          "kind": "regular"
+        },
+        {
+          "name": "thumb-shadow.svg",
           "kind": "regular"
         }
       ]
@@ -17715,6 +17727,10 @@
       "sha256": "b4badae7b454e99d025881739c8f74f126a14ccb661201a450d79ab794f4b4b3"
     },
     {
+      "path": "library/ui/apps/shop/assets/names/web/default-avatar-body.webp",
+      "sha256": "cc456857884d32f16c4b8369c70156d1d324512d83199a2afe681a70f2c232bc"
+    },
+    {
       "path": "library/ui/apps/shop/assets/names/web/filter-down-chevron.svg",
       "sha256": "6ab5b9d9c1b9ff96f7b0b9b3f7b39f5dd7a437cef8333814f7a3277f65623f63"
     },
@@ -17804,7 +17820,7 @@
     },
     {
       "path": "library/ui/apps/shop/names/ShopNamesHero.tsx",
-      "sha256": "a42dbdb872d15d7b6c0e9fec4dfb6e8017efa11aedb1ba9df7727e56d04fc4e3"
+      "sha256": "2f7ec5a40cea30cc916fa9f499e83bd0e7afb9d9e780306d88887d11d038e016"
     },
     {
       "path": "library/ui/apps/shop/names/ShopNamesTabs.module.css",
@@ -19992,11 +20008,15 @@
     },
     {
       "path": "library/ui/components/ShopCard/ShopCard.module.css",
-      "sha256": "dc94487ce94550aac5f448ebd0ffdd5b5c2244066a55767cbb43ef6c92db7b36"
+      "sha256": "92f71df159315930cdbc1d46dd2915d264c122ae7c8e83e6052ee8a9416d2282"
     },
     {
       "path": "library/ui/components/ShopCard/ShopCard.tsx",
-      "sha256": "e0ca3854ec39a4918084d9677b9ee1be348486d2f456757a2f22d209b7f014bc"
+      "sha256": "4509d8399d72b61f37cfa4b80563284a1619160a32f09e5c8c3fff425294ba72"
+    },
+    {
+      "path": "library/ui/components/ShopCard/thumb-shadow.svg",
+      "sha256": "7f7b766828ac75ee5d1cfcf5e96728aa0a914bbe27647816444f766fc9c4b63b"
     },
     {
       "path": "library/ui/components/Skeleton/Skeleton.module.css",
@@ -63360,6 +63380,21 @@
     },
     {
       "from": "library/ui/apps/shop/names/ShopNamesHero.tsx",
+      "to": "library/ui/apps/shop/assets/names/web/default-avatar-body.webp",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/names/ShopNamesHero.tsx",
+      "to": "library/ui/apps/shop/assets/names/web/default-avatar-body.webp",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/names/ShopNamesHero.tsx",
+      "to": "library/ui/apps/shop/assets/names/web/default-avatar-body.webp",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/names/ShopNamesHero.tsx",
       "to": "library/ui/apps/shop/assets/names/web/nametag-verified.svg",
       "kind": "native:runtime"
     },
@@ -75701,6 +75736,21 @@
     {
       "from": "library/ui/components/ShopCard/ShopCard.tsx",
       "to": "library/ui/components/ShopCard/ShopCard.module.css",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/components/ShopCard/ShopCard.tsx",
+      "to": "library/ui/components/ShopCard/thumb-shadow.svg",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/ShopCard/ShopCard.tsx",
+      "to": "library/ui/components/ShopCard/thumb-shadow.svg",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/ShopCard/ShopCard.tsx",
+      "to": "library/ui/components/ShopCard/thumb-shadow.svg",
       "kind": "test:runtime"
     },
     {
@@ -90060,6 +90110,21 @@
     },
     {
       "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
+      "to": "library/ui/apps/shop/assets/names/web/default-avatar-body.webp",
+      "kind": "native:asset"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
+      "to": "library/ui/apps/shop/assets/names/web/default-avatar-body.webp",
+      "kind": "production:asset"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
+      "to": "library/ui/apps/shop/assets/names/web/default-avatar-body.webp",
+      "kind": "test:asset"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
       "to": "library/ui/apps/shop/assets/names/web/filter-down-chevron.svg",
       "kind": "native:asset"
     },
@@ -90886,6 +90951,11 @@
     {
       "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
       "to": "library/ui/assets/slider-handle.webp",
+      "kind": "test:asset"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
+      "to": "library/ui/components/ShopCard/thumb-shadow.svg",
       "kind": "test:asset"
     }
   ]

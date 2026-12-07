@@ -9,6 +9,7 @@ import { Button } from '../../../components/Button/Button'
 import atIcon from '../assets/names/web/claim-at.svg'
 import creditsIcon from '../assets/names/web/claim-credits.svg'
 import verifiedIcon from '../assets/names/web/nametag-verified.svg'
+import defaultAvatar from '../assets/names/web/default-avatar-body.webp'
 import styles from './ShopNamesHero.module.css'
 
 /** What the nametag reads while no NAME is typed. */
@@ -17,7 +18,7 @@ export const SHOP_NAMETAG_PLACEHOLDER = 'YourName'
 export type ShopNamesHeroProps = {
   title?: string
   subtitle?: string
-  /** The visitor's full-body render; without it the avatar column holds the nametag alone. */
+  /** The visitor's full-body render; without it (signed out, or no snapshot) Decentraland's default avatar. */
   avatar?: string
   /** The typed NAME, already cleaned. */
   value: string
@@ -64,15 +65,18 @@ export function ShopNamesHero({
   const messageId = useId()
   const [focused, setFocused] = useState(false)
   const [brokenAvatar, setBrokenAvatar] = useState<string | null>(null)
-  const showAvatar = !!avatar && brokenAvatar !== avatar
+  const body = avatar && brokenAvatar !== avatar ? avatar : defaultAvatar
   return (
     <section className={styles.hero} aria-labelledby={titleId} data-testid="names-hero">
       <div className={styles.avatar}>
         <ShopNametagPreview name={value} typing={focused} />
         <div className={styles.crop}>
-          {showAvatar ? (
-            <img className={styles.body} src={avatar} alt="" onError={() => setBrokenAvatar(avatar)} />
-          ) : null}
+          <img
+            className={styles.body}
+            src={body}
+            alt=""
+            onError={body === avatar ? () => setBrokenAvatar(avatar) : undefined}
+          />
         </div>
       </div>
       <div className={styles.content}>

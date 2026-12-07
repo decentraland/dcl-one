@@ -17,6 +17,7 @@ import {
 } from '../../foundations/icons/general'
 import { ShopCredits } from '../../foundations/icons/shop'
 import { imageSource } from '../../link.helpers'
+import thumbShadow from './thumb-shadow.svg'
 import styles from './ShopCard.module.css'
 
 /** The router's link, passed in so the card opens its item under any router. */
@@ -223,6 +224,9 @@ export function ShopCard({
     >
       {hit}
       {favorite != null && <span className={styles.favoriteSlot}>{favorite}</span>}
+      {variant === 'catalogue' && (
+        <img className={styles.thumbShadow} src={thumbShadow} alt="" aria-hidden="true" />
+      )}
       <span className={styles.thumb} data-testid={testId && `${testId}-media`}>
         {artwork ??
           (thumbnail && !failed ? (
