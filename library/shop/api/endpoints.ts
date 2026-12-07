@@ -131,12 +131,6 @@ export const ENDPOINTS = {
   iapRegister: e("POST", "/v1/iap/register", "/credits/credits/iap/register", "signed"),
   iapVerify: e("POST", "/v1/iap/verify", "/credits/credits/iap/verify", "signed"),
 
-  cart: e("GET", "/v1/cart", "/credits/cart", "signed"),
-  addCartItem: e("POST", "/v1/cart/items", "/credits/cart/items", "signed"),
-  removeCartItem: e("DELETE", "/v1/cart/items/{collection}/{itemId}", "/credits/cart/items/{collection}/{itemId}", "signed"),
-  createCheckout: e("POST", "/v1/checkouts", "/credits/checkout", "signed"),
-  checkout: e("GET", "/v1/checkouts/{id}", "/credits/checkout/{id}", "signed"),
-
   outfits: e("GET", "/v1/outfits", null),
   outfitsAll: e("GET", "/v1/outfits/all", null, "signed"),
   outfit: e("GET", "/v1/outfits/{id}", null, "optional"),

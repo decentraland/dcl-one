@@ -56,6 +56,11 @@
     background: var(--dcl-brand-ruby);
   }
 
+  /* Ruby measures about 2:1 on the Explorer loading screen's purple; yellow keeps the current page above 3:1 there. */
+  .root[data-tone='yellow'] .dot[aria-current='true'] {
+    background: var(--dcl-brand-yellow);
+  }
+
   .root[data-appearance='plain'] .dot {
     background: var(--dcl-transparencies-white-40);
   }

@@ -32,6 +32,10 @@ export const STEPS: Record<Gait, Steps> = {
   jog: { sounds: pool('light', 4), interval: 0.31 },
   run: { sounds: pool('run', 8), interval: 0.25 },
 };
+// Every clip the sounds play, each once: the scene preloads them (index.ts).
+export const SOUND_FILES: string[] = [
+  ...new Set([...Object.values(STEPS).flatMap((steps) => steps.sounds), ...JUMP_SOUNDS, ...LAND_SOUNDS, AIR_JUMP_SOUND]),
+];
 // A step sounds only above this movement blend: a creep plays the walk without its steps.
 const STEP_MOVE_BLEND = 0.1;
 

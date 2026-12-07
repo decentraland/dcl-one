@@ -53,7 +53,10 @@ use scene_material::{
     SceneMaterial, SCENE_MATERIAL_NO_DITHERING_MESH_TAG,
 };
 #[cfg(feature = "explorer")]
-use scene_runner::{asset_preload::plugin::PreloadedGltf, permissions::Permission};
+use scene_runner::{
+    asset_preload::plugin::{PreloadedAudio, PreloadedGltf},
+    permissions::Permission,
+};
 
 use crate::{
     material_cache::{bounds_bits, PropMatKey},
@@ -547,6 +550,8 @@ fn broadcast_emote(
     }) {
         senders.push(sender.clone());
     }
+    // a closed sender holds one of its scene host's channels until it is dropped
+    senders.retain(|sender| !sender.is_closed());
 
     // The currently-broadcastable emote: the one `playing` (the wire has one emote slot too), still
     // going, whose clip has resolved (`duration_ms` is stamped by the play system only once the
@@ -2584,12 +2589,18 @@ fn emote_console_command(
 // the same list across frames doesn't re-fire sounds — a new play is triggered
 // only when the list transitions to a different value (including the scene clearing
 // and re-asserting it on a later frame). Emitters are `OneShotAudio`, so the audio
-// backend despawns them once they finish.
+// backend despawns them once they finish. A clip the scene's `AssetLoad` holds
+// (`PreloadedAudio`) plays from there; any other clip is loaded for the play and held
+// only by its emitter, so a clip that loads goes when its sound ends and the next play
+// loads it again. A clip whose load fails does not play then: the audio backend keeps
+// retrying its emitter, which holds the clip and plays it late if a later load of the
+// clip succeeds.
 fn play_scene_driven_sounds(
     mut commands: Commands,
     avatars: Query<(Entity, &SceneDrivenAnim)>,
     ipfas: IpfsAssetServer,
     mut last_sounds: Local<HashMap<Entity, Vec<String>>>,
+    #[cfg(feature = "explorer")] preloaded_audio: Query<&PreloadedAudio>,
 ) {
     let mut seen: HashSet<Entity> = HashSet::default();
     for (entity, scene_anim) in avatars.iter() {
@@ -2603,10 +2614,19 @@ fn play_scene_driven_sounds(
             continue;
         }
         for content_hash in &active.sounds {
-            let handle = ipfas.load_scene_content_hash::<bevy_kira_audio::AudioSource>(
-                &active.scene_hash,
-                content_hash,
-            );
+            #[cfg(feature = "explorer")]
+            let preloaded = preloaded_audio
+                .iter()
+                .find(|p| p.scene_hash == active.scene_hash && &p.content_hash == content_hash)
+                .map(|p| p.handle.clone());
+            #[cfg(not(feature = "explorer"))]
+            let preloaded = None;
+            let handle = preloaded.unwrap_or_else(|| {
+                ipfas.load_scene_content_hash::<bevy_kira_audio::AudioSource>(
+                    &active.scene_hash,
+                    content_hash,
+                )
+            });
             let audio_entity = commands
                 .spawn((
                     Transform::default(),
@@ -2817,6 +2837,207 @@ mod stop_tests {
         assert!(ends_with_stop(&one_shot(
             comms::PULSE_MAX_EMOTE_DURATION_MS + 1
         )));
+    }
+}
+
+#[cfg(all(test, feature = "explorer"))]
+mod scene_sound_tests {
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    use bevy::asset::{
+        io::memory::{Dir, MemoryAssetReader},
+        LoadState,
+    };
+    use bevy::platform::time::Instant;
+    use common::structs::SceneDrivenAnimationRequest;
+    use ipfs::{IpfsIo, IpfsResource};
+
+    use super::*;
+
+    type Clip = AssetId<bevy_kira_audio::AudioSource>;
+
+    const SCENE: &str = "bafymovementscene";
+    const STEP: &str = "bafystep";
+
+    /// Bounds a wait for a load against the in-memory reader, which settles within a few frames;
+    /// generous so a slow runner does not fail the test.
+    const LOAD_SETTLE_DEADLINE: Duration = Duration::from_secs(60);
+
+    fn app_playing_scene_sounds() -> App {
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, AssetPlugin::default()))
+            .init_asset::<bevy_kira_audio::AudioSource>()
+            .insert_resource(IpfsResource {
+                inner: Arc::new(IpfsIo::new(
+                    false,
+                    Box::new(MemoryAssetReader {
+                        root: Dir::default(),
+                    }),
+                    None,
+                    Default::default(),
+                    1,
+                    tokio::sync::mpsc::unbounded_channel().0,
+                )),
+            })
+            .add_systems(Update, play_scene_driven_sounds);
+        app
+    }
+
+    /// The scene's `AssetLoad` holds the step sound: the entity of that hold and its clip.
+    fn preload_step(app: &mut App) -> (Entity, Clip) {
+        let handle = app
+            .world()
+            .resource::<Assets<bevy_kira_audio::AudioSource>>()
+            .reserve_handle();
+        let clip = handle.id();
+        let preloaded = app
+            .world_mut()
+            .spawn(PreloadedAudio {
+                scene_hash: SCENE.to_owned(),
+                content_hash: STEP.to_owned(),
+                handle,
+            })
+            .id();
+        (preloaded, clip)
+    }
+
+    /// The avatar's scene animation lists `sounds` this frame.
+    fn list_sounds(app: &mut App, avatar: Entity, sounds: &[&str]) {
+        app.world_mut().entity_mut(avatar).insert(SceneDrivenAnim {
+            active: Some(SceneDrivenAnimationRequest {
+                scene_hash: SCENE.to_owned(),
+                sounds: sounds.iter().map(|s| (*s).to_owned()).collect(),
+                ..Default::default()
+            }),
+        });
+        app.update();
+    }
+
+    /// The avatar plays the step: the clip of the one emitter playing it.
+    fn play_step(app: &mut App, avatar: Entity) -> Clip {
+        list_sounds(app, avatar, &[]);
+        list_sounds(app, avatar, &[STEP]);
+        let [(_, clip)] = emitters(app)[..] else {
+            panic!("one emitter plays the step");
+        };
+        clip
+    }
+
+    /// The one-shot emitters playing, by entity and clip.
+    fn emitters(app: &mut App) -> Vec<(Entity, Clip)> {
+        let mut query = app.world_mut().query::<(Entity, &AudioEmitter)>();
+        query
+            .iter(app.world())
+            .map(|(entity, emitter)| (entity, emitter.handle.id()))
+            .collect()
+    }
+
+    fn load_state(app: &App, clip: Clip) -> Option<LoadState> {
+        app.world().resource::<AssetServer>().get_load_state(clip)
+    }
+
+    /// The step's clip is still loaded (or loading) under the path a play loads it by.
+    fn step_held(app: &App) -> bool {
+        app.world()
+            .resource::<AssetServer>()
+            .get_handle::<bevy_kira_audio::AudioSource>(IpfsAssetServer::scene_content_hash_path::<
+                bevy_kira_audio::AudioSource,
+            >(SCENE, STEP))
+            .is_some()
+    }
+
+    /// The sounds playing end: the test despawns their one-shot emitters, as the audio backend
+    /// does once a loaded clip ends. Each clip's load settles first (a play's load fails here:
+    /// the test serves no files), so no load task holds it.
+    fn end_sounds(app: &mut App) {
+        let deadline = Instant::now() + LOAD_SETTLE_DEADLINE;
+        while emitters(app).iter().any(|(_, clip)| {
+            matches!(
+                load_state(app, *clip),
+                Some(LoadState::NotLoaded | LoadState::Loading)
+            )
+        }) {
+            assert!(Instant::now() < deadline, "the clip's load never settled");
+            std::thread::sleep(Duration::from_millis(5));
+            app.update();
+        }
+        for (emitter, _) in emitters(app) {
+            app.world_mut().entity_mut(emitter).despawn();
+        }
+        app.update();
+    }
+
+    #[test]
+    fn a_second_play_of_a_preloaded_movement_sound_reuses_the_preloaded_clip() {
+        let mut app = app_playing_scene_sounds();
+        let (_, preloaded) = preload_step(&mut app);
+        let avatar = app.world_mut().spawn_empty().id();
+        // another avatar playing the same scene, as a remote player's does
+        let other = app.world_mut().spawn_empty().id();
+
+        assert_eq!(play_step(&mut app, avatar), preloaded);
+        end_sounds(&mut app);
+        assert_eq!(
+            play_step(&mut app, other),
+            preloaded,
+            "the second step plays the preloaded clip"
+        );
+        assert!(!step_held(&app), "no play loads the step by itself");
+    }
+
+    #[test]
+    fn a_movement_sound_the_scene_did_not_preload_goes_when_it_ends() {
+        let mut app = app_playing_scene_sounds();
+        let remote = app.world_mut().spawn_empty().id();
+
+        play_step(&mut app, remote);
+        assert!(step_held(&app), "the playing step's clip is loaded");
+        end_sounds(&mut app);
+        // the remote avatar keeps playing the scene's animation
+        list_sounds(&mut app, remote, &[]);
+        assert!(
+            !step_held(&app),
+            "a sound named over the network is held only by its emitter"
+        );
+    }
+
+    #[test]
+    fn a_movement_sound_whose_load_failed_loads_again_on_its_next_play() {
+        let mut app = app_playing_scene_sounds();
+        let avatar = app.world_mut().spawn_empty().id();
+
+        let first = play_step(&mut app, avatar);
+        end_sounds(&mut app);
+        assert!(
+            matches!(load_state(&app, first), None | Some(LoadState::Failed(_))),
+            "the first play's load failed"
+        );
+        let second = play_step(&mut app, avatar);
+        let state = load_state(&app, second);
+        assert!(
+            matches!(state, Some(LoadState::Loading)),
+            "the next play loads the clip again: {state:?}"
+        );
+    }
+
+    #[test]
+    fn a_movement_sound_whose_preload_failed_loads_on_its_next_play() {
+        let mut app = app_playing_scene_sounds();
+        let (preload, preloaded) = preload_step(&mut app);
+        let avatar = app.world_mut().spawn_empty().id();
+
+        assert_eq!(play_step(&mut app, avatar), preloaded);
+        end_sounds(&mut app);
+        // the preload failed: its `AssetLoad` drops the `PreloadedAudio`
+        app.world_mut().entity_mut(preload).despawn();
+        let second = play_step(&mut app, avatar);
+        assert_ne!(second, preloaded, "the failed preload's clip is not played");
+        let state = load_state(&app, second);
+        assert!(
+            matches!(state, Some(LoadState::Loading)),
+            "the next play loads the clip: {state:?}"
+        );
     }
 }
 

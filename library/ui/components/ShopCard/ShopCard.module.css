@@ -531,15 +531,21 @@
   }
 
   @media (max-width: 720px) {
+    /* One row each, except the price and the round action, which share the last one while both fit. A longer
+       price (a sale's pair) keeps its own line and the action drops under it, at the row's end, rather than the
+       two overlapping. */
     .catalogue[data-compact] .info {
-      display: grid;
-      grid-template-columns: minmax(0, 1fr) auto;
-      column-gap: var(--dcl-space-8);
+      display: flex;
+      flex-direction: row;
+      flex-wrap: wrap;
+      align-items: flex-end;
       align-content: start;
+      column-gap: var(--dcl-space-8);
     }
 
     .catalogue[data-compact] .info > * {
-      grid-column: 1 / -1;
+      flex: 0 0 100%;
+      min-width: 0;
     }
 
     .catalogue[data-compact] .creator {
@@ -547,7 +553,7 @@
     }
 
     .catalogue[data-compact] .meta {
-      grid-column: 1;
+      flex: 1 1 auto;
       opacity: 1;
     }
 
@@ -566,8 +572,8 @@
       position: relative;
       z-index: 2;
       display: inline-flex;
-      grid-column: 2;
-      align-self: end;
+      flex: none;
+      margin-left: auto;
     }
   }
 

@@ -842,8 +842,9 @@ mod tests {
             let bytes = Bytes::from(serde_json::to_vec(&entity).unwrap());
             let id = crate::auth::hash::hash_bytes_v1(&bytes);
             let chain = serde_json::to_value(signed_chain(ENTITY_KEY, &id).await).unwrap();
-            // A fresh deployer per deploy: the profile rate limit is per instance.
+            // A fresh deployer per deploy, each with its rate limit to itself.
             WriteDeployer::with_partial_validation_for_tests(pool.clone(), storage.clone(), None)
+                .with_own_rate_limits_only()
                 .deploy_entity(vec![bytes], &id, chain, "LOCAL")
                 .await
                 .unwrap();

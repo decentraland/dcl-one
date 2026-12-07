@@ -195,6 +195,7 @@
   --dur-capture: 500ms; /* photo mode: the flash and the fly-to-gallery of a taken photo */
   --dur-capture-pause: 100ms; /* photo mode: between the flash and the fly */
   --dur-photo-hud: 200ms; /* photo mode: its HUD fades in and out */
+  --dur-lobby-preview: 150ms; /* Settings, Lobby: the preview fades to another background */
   --ease-in-out: cubic-bezier(0.45, 0, 0.55, 1);
 
   /* ---- photo detail (the camera reel's viewer) ---- */
@@ -284,7 +285,7 @@
   --loading-glow: rgba(168, 0, 190, 0.5);
   --loading-track: #242424;
   --loading-lava: linear-gradient(90deg, #edb602 0%, #edb602 45%, #f68002 75%, #fe6f00 100%);
-  --loading-key: #ffbe47; /* key names in tip actions, the current tip dot */
+  --loading-key: #ffbe47; /* key names in tip actions */
   --loading-pill-edge: #ba67f1;
 
   --r-minimap: 5px; /* the minimap's square */
@@ -501,11 +502,9 @@
   /* ---- events ---- the Events page: its calendar, cards and detail.
      Alphas are the sRGB equivalents of overlays designed for linear-space blending, each worked
      out over the surface it sits on. */
-  --events-dot: rgba(255, 255, 255, 0.32); /* a carousel dot that is not the current one */
   --tint-shade: rgba(0, 0, 0, 0.54);
   --tint-veil: rgba(255, 255, 255, 0.15); /* the detail's buttons, over its picture's shade */
   --tint-veil-hover: rgba(255, 255, 255, 0.25);
-  --events-detail-handle: rgba(0, 0, 0, 0.13);
   --tint-dark-hover: rgba(255, 255, 255, 0.128); /* a dark button under the pointer */
   --tint-dark-press: rgba(255, 255, 255, 0.067);
   --tint-glass: rgba(255, 255, 255, 0.095); /* the header's Today */

@@ -63,6 +63,18 @@ describe('when the default dots render', () => {
   })
 })
 
+describe('when the yellow tone renders', () => {
+  it('should fill only the current page with the brand yellow', async () => {
+    const row = await dots('yellow')
+    expect(row.map((d) => d.background)).toEqual([
+      'rgba(255, 255, 255, 0.2)',
+      'rgb(255, 201, 91)',
+      'rgba(255, 255, 255, 0.2)',
+      'rgba(255, 255, 255, 0.2)'
+    ])
+  })
+})
+
 describe('when the Lobby dots render', () => {
   it('should use the existing Lobby hover fill and select the pressed page', async () => {
     const row = await dots('lobby')
