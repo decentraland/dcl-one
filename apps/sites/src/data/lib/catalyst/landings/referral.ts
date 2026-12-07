@@ -44,7 +44,7 @@ export function referrerFromAddress(address: string | null): ReferrerVM {
   return { name: null, address, hasClaimedName: false, resolved: false, face256: null };
 }
 
-/** The wallet an invite names: the address itself, or the owner of the NAME. None when the NAME has no owner; a lookup that fails throws. */
+/** The wallet an invite names: the address itself, or the owner of the NAME. None when the NAME has no owner; a lookup that fails, or answers an owner that is not an address, throws. */
 export async function resolveReferrerAddress(referrer: string, opts: GetOptions = {}): Promise<string | null> {
   const p = referrer.trim();
   if (ETH_ADDRESS_RE.test(p)) return p.toLowerCase();
@@ -53,7 +53,10 @@ export async function resolveReferrerAddress(referrer: string, opts: GetOptions 
     if (err instanceof CatalystError && err.status === 404) return null;
     throw err;
   });
-  return raw?.owner ? String(raw.owner).toLowerCase() : null;
+  const owner = raw?.owner;
+  if (owner == null) return null;
+  if (typeof owner !== "string" || !ETH_ADDRESS_RE.test(owner)) throw new Error("Catalyst returned a NAME owner that is not an address");
+  return owner.toLowerCase();
 }
 
 export async function fetchReferrerProfile(

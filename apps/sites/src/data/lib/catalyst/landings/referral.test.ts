@@ -66,9 +66,23 @@ describe("when resolving an invite's referrer", () => {
   });
 
   describe("and it is a NAME with an owner", () => {
-    it("should return the owner, lowercased", async () => {
-      vi.mocked(getJSON).mockResolvedValue({ owner: ADDRESS.toUpperCase().replace("0X", "0x") });
+    it("should return a mixed-case owner, lowercased", async () => {
+      vi.mocked(getJSON).mockResolvedValue({ owner: "0x0000000000000000000000000000000000000aBc" });
       expect(await resolveReferrerAddress("Jane")).toBe(ADDRESS);
+    });
+  });
+
+  describe.each([
+    ["a name", "jane"],
+    ["an address with trailing text", `${ADDRESS}/../profiles`],
+    ["an address too short", ADDRESS.slice(0, -1)],
+    ["empty", ""],
+    ["false", false],
+    ["an address inside an array", [ADDRESS]],
+  ])("and the NAME's owner is %s, not an address", (_label, owner) => {
+    it("should throw instead of returning it as the wallet", async () => {
+      vi.mocked(getJSON).mockResolvedValue({ owner });
+      await expect(resolveReferrerAddress("Jane")).rejects.toThrow("not an address");
     });
   });
 
