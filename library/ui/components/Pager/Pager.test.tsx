@@ -1,6 +1,6 @@
 import '@testing-library/jest-dom/vitest'
-import { fireEvent, render, screen } from '@testing-library/react'
-import { describe, expect, it, vi } from 'vitest'
+import { fireEvent, render, screen, within } from '@testing-library/react'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { Pager, pageWindow } from './Pager'
 
 describe('pageWindow', () => {
@@ -131,17 +131,129 @@ describe('Pager', () => {
 })
 
 describe('the web catalogue pager', () => {
-  it('disables the outward arrow and keeps the first and last pages reachable', () => {
-    const onChange = vi.fn()
-    const { rerender } = render(
-      <Pager variant="catalogue" page={0} count={40} onChange={onChange} />
+  const nativeMatchMedia = window.matchMedia
+  // A viewport of `width` CSS pixels: answers the width queries the way a browser does.
+  const atWidth = (width: number) => {
+    window.matchMedia = ((query: string) => {
+      const max = /max-width:\s*(\d+)px/.exec(query)
+      const min = /min-width:\s*(\d+)px/.exec(query)
+      const matches = max ? width <= Number(max[1]) : min ? width >= Number(min[1]) : false
+      return { matches, media: query, addEventListener() {}, removeEventListener() {} }
+    }) as unknown as typeof window.matchMedia
+  }
+  afterEach(() => {
+    window.matchMedia = nativeMatchMedia
+  })
+
+  it.each([0, 1])('renders nothing for %s pages', (count) => {
+    const { container } = render(
+      <Pager variant="catalogue" page={0} count={count} onChange={() => {}} />
     )
-    expect(screen.getByRole('button', { name: 'Previous page' })).toBeDisabled()
+    expect(container).toBeEmptyDOMElement()
+  })
+
+  it('shows the first five pages, an ellipsis and the last page on the first page', () => {
+    render(<Pager variant="catalogue" page={0} count={12} onChange={() => {}} />)
+    const nav = screen.getByRole('navigation', { name: 'Pages' })
+    expect(
+      within(nav)
+        .getAllByRole('button')
+        .map((button) => button.getAttribute('aria-label') ?? button.textContent)
+    ).toEqual(['Previous page', '1', '2', '3', '4', '5', '12', 'Next page'])
+    expect(within(nav).getByText('…')).toHaveAttribute('aria-hidden', 'true')
+    expect(screen.getByRole('button', { name: '1' })).toHaveAttribute('aria-current', 'page')
+  })
+
+  it('keeps the arrow at the first page disabled: not focusable and not clickable', () => {
+    const onChange = vi.fn()
+    render(<Pager variant="catalogue" page={0} count={12} onChange={onChange} />)
+    const previous = screen.getByRole('button', { name: 'Previous page' })
+    expect(previous).toBeDisabled()
+    previous.focus()
+    expect(previous).not.toHaveFocus()
+    fireEvent.click(previous)
+    expect(onChange).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole('button', { name: 'Next page' }))
+    expect(onChange).toHaveBeenCalledWith(1)
+  })
+
+  it('keeps the arrow at the last page disabled: not focusable and not clickable', () => {
+    const onChange = vi.fn()
+    render(<Pager variant="catalogue" page={11} count={12} onChange={onChange} />)
+    const next = screen.getByRole('button', { name: 'Next page' })
+    expect(next).toBeDisabled()
+    next.focus()
+    expect(next).not.toHaveFocus()
+    fireEvent.click(next)
+    expect(onChange).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole('button', { name: 'Previous page' }))
+    expect(onChange).toHaveBeenCalledWith(10)
+  })
+
+  it('goes to the page that is clicked, the first and last included', () => {
+    const onChange = vi.fn()
+    render(<Pager variant="catalogue" page={5} count={40} onChange={onChange} />)
     fireEvent.click(screen.getByRole('button', { name: '40' }))
-    expect(onChange).toHaveBeenLastCalledWith(39)
-    rerender(<Pager variant="catalogue" page={39} count={40} onChange={onChange} />)
-    expect(screen.getByRole('button', { name: 'Next page' })).toBeDisabled()
     fireEvent.click(screen.getByRole('button', { name: '1' }))
-    expect(onChange).toHaveBeenLastCalledWith(0)
+    expect(onChange.mock.calls).toEqual([[39], [0]])
+  })
+
+  it.each([
+    [50, '12', 'Next page', 'Previous page', 10],
+    [-3, '1', 'Previous page', 'Next page', 1]
+  ])(
+    'draws page %s of 12 as the nearest end and steps from it',
+    (page, current, disabled, enabled, target) => {
+      const onChange = vi.fn()
+      render(<Pager variant="catalogue" page={page} count={12} onChange={onChange} />)
+      expect(screen.getByRole('button', { name: current })).toHaveAttribute('aria-current', 'page')
+      expect(screen.getByRole('button', { name: disabled })).toBeDisabled()
+      fireEvent.click(screen.getByRole('button', { name: enabled }))
+      expect(onChange).toHaveBeenCalledWith(target)
+    }
+  )
+
+  it.each([767, 768])('shows a counter between mobile arrows at %spx', (width) => {
+    atWidth(width)
+    const onChange = vi.fn()
+    render(<Pager variant="catalogue" page={2} count={12} onChange={onChange} />)
+    const nav = screen.getByRole('navigation', { name: 'Pages' })
+    expect(within(nav).getAllByRole('button')).toHaveLength(2)
+    expect(within(nav).getByText('3 / 12')).toHaveAttribute('aria-hidden', 'true')
+    expect(within(nav).getByText('Page 3 of 12')).not.toHaveAttribute('aria-hidden')
+    const previous = screen.getByRole('button', { name: 'Previous page' })
+    expect(previous).toHaveAttribute('data-viewport', 'mobile')
+    expect(screen.getByRole('button', { name: 'Next page' })).toHaveAttribute(
+      'data-viewport',
+      'mobile'
+    )
+    fireEvent.click(previous)
+    expect(onChange).toHaveBeenCalledWith(1)
+  })
+
+  it('shows the page numbers and desktop arrows at 769px', () => {
+    atWidth(769)
+    render(<Pager variant="catalogue" page={2} count={12} onChange={() => {}} />)
+    expect(screen.queryByText('Page 3 of 12')).toBeNull()
+    expect(screen.getByRole('button', { name: '3' })).toHaveAttribute('aria-current', 'page')
+    expect(screen.getByRole('button', { name: 'Next page' })).toHaveAttribute(
+      'data-viewport',
+      'desktop'
+    )
+  })
+
+  it("reads the counter with the caller's label and disables the arrow at the boundary", () => {
+    atWidth(390)
+    render(
+      <Pager
+        variant="catalogue"
+        page={11}
+        count={12}
+        onChange={() => {}}
+        counterLabel={(page, count) => `Página ${page} de ${count}`}
+      />
+    )
+    expect(screen.getByText('Página 12 de 12')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Next page' })).toBeDisabled()
   })
 })

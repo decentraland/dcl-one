@@ -873,8 +873,14 @@ export const navigationEntries: GalleryEntry[] = [
     examples: [
       {
         id: 'variants',
-        title: 'The two variants, on the third of nine pages',
+        title: 'The two HUD variants, on the third of nine pages',
         render: () => <PagerExample />
+      },
+      {
+        id: 'catalogue',
+        title: 'The web catalogue, on the first of twelve pages',
+        note: 'At 768px and below it shows a counter between the mobile arrows: change the canvas width to see it.',
+        render: () => <CataloguePagerExample />
       }
     ]
   },
@@ -976,6 +982,15 @@ function PagerExample() {
       <div className={layout.strip}>
         <Pager variant="shop" page={page} count={9} onChange={setPage} />
       </div>
+    </div>
+  )
+}
+
+function CataloguePagerExample() {
+  const [page, setPage] = useState(0)
+  return (
+    <div className={layout.strip}>
+      <Pager variant="catalogue" page={page} count={12} onChange={setPage} />
     </div>
   )
 }

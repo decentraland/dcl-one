@@ -1,5 +1,7 @@
 import type { ReactNode } from 'react'
 import { pageWindow as catalogueWindow } from '../../../web-core/pageWindow'
+import { useMediaQuery } from '../../hooks/useMediaQuery'
+import { NavArrow } from '../NavArrow/NavArrow'
 import styles from './Pager.module.css'
 
 const WINDOW = 5
@@ -15,19 +17,12 @@ export function pageWindow(current: number, count: number): number[] {
   return Array.from({ length: size }, (_, index) => start + index)
 }
 
-export type PagerProps = {
+type PagerCommonProps = {
   /** The current page, counted from zero. */
   page: number
   /** How many pages there are. Nothing renders for one page or none. */
   count: number
   onChange: (page: number) => void
-  /**
-   * `backpack` has 34px page buttons and violet arrows. `shop` has 38px round pages, white-washed
-   * arrows, and an ellipsis while more pages follow the window. The web catalogue keeps the first and last pages visible and stops at either end.
-   */
-  variant?: 'backpack' | 'shop' | 'catalogue'
-  /** The glyph of the previous arrow, 12px; the next arrow mirrors it. A chevron by default. */
-  arrowIcon?: ReactNode
   /** The landmark's accessible name. "Pages" by default. */
   label?: string
   /** The previous arrow's accessible name. "Previous page" by default. */
@@ -36,6 +31,24 @@ export type PagerProps = {
   nextLabel?: string
   className?: string
 }
+
+export type PagerProps = PagerCommonProps &
+  (
+    | {
+        /** `backpack` has 34px page buttons and violet arrows. `shop` has 38px round pages, white-washed arrows, and an ellipsis while more pages follow the window. */
+        variant?: 'backpack' | 'shop'
+        /** The glyph of the previous arrow, 12px; the next arrow mirrors it. A chevron by default. */
+        arrowIcon?: ReactNode
+        counterLabel?: never
+      }
+    | {
+        /** The web catalogue: Figma's `pagination`, with the shared `NavArrow`. */
+        variant: 'catalogue'
+        arrowIcon?: never
+        /** What a screen reader hears for the phone counter. "Page 3 of 12" by default. */
+        counterLabel?: (page: number, count: number) => string
+      }
+  )
 
 const chevron = (
   <svg width={12} height={12} viewBox="0 0 12 12" fill="none" focusable="false" aria-hidden="true">
@@ -49,24 +62,30 @@ const chevron = (
   </svg>
 )
 
+/** Figma's mobile pagination: at 768px and below the catalogue shows a counter between bigger arrows. */
+export const CATALOGUE_PHONE = '(max-width: 768px)'
+
+const pageOf = (page: number, count: number) => `Page ${page} of ${count}`
+
 /**
  * The HUD wraps at the ends and shows up to five page numbers. The catalogue keeps the first and last page in a
  * seven-slot window and disables the arrows at the ends.
  */
-export function Pager({
-  page,
-  count,
-  onChange,
-  variant = 'backpack',
-  arrowIcon = chevron,
-  label = 'Pages',
-  previousLabel = 'Previous page',
-  nextLabel = 'Next page',
-  className
-}: PagerProps) {
-  if (!(count > 1)) return null
-  const catalogue = variant === 'catalogue'
-  const pages = catalogue ? catalogueWindow(page, count) : pageWindow(page, count)
+export function Pager(props: PagerProps) {
+  if (!(props.count > 1)) return null
+  if (props.variant === 'catalogue') return <CataloguePager {...props} />
+  const {
+    page,
+    count,
+    onChange,
+    variant = 'backpack',
+    arrowIcon = chevron,
+    label = 'Pages',
+    previousLabel = 'Previous page',
+    nextLabel = 'Next page',
+    className
+  } = props
+  const pages = pageWindow(page, count)
   const lastVisiblePage = pages[pages.length - 1]
   const more =
     variant === 'shop' && typeof lastVisiblePage === 'number' && lastVisiblePage < count - 1
@@ -82,29 +101,22 @@ export function Pager({
         type="button"
         className={styles.arrow}
         aria-label={previousLabel}
-        disabled={catalogue && page <= 0}
         onClick={() => onChange(page === 0 ? count - 1 : page - 1)}
       >
         <span className={styles.glyph}>{arrowIcon}</span>
       </button>
       <span className={styles.pages}>
-        {pages.map((index, slot) =>
-          index === 'gap' ? (
-            <span key={`gap-${slot}`} className={styles.gap} aria-hidden="true">
-              …
-            </span>
-          ) : (
-            <button
-              key={index}
-              type="button"
-              className={[styles.page, index === page && styles.current].filter(Boolean).join(' ')}
-              aria-current={index === page ? 'page' : undefined}
-              onClick={() => onChange(index)}
-            >
-              {catalogue ? (index + 1).toLocaleString() : index + 1}
-            </button>
-          )
-        )}
+        {pages.map((index) => (
+          <button
+            key={index}
+            type="button"
+            className={[styles.page, index === page && styles.current].filter(Boolean).join(' ')}
+            aria-current={index === page ? 'page' : undefined}
+            onClick={() => onChange(index)}
+          >
+            {index + 1}
+          </button>
+        ))}
         {more && (
           <span className={styles.more} aria-hidden="true">
             ...
@@ -115,11 +127,76 @@ export function Pager({
         type="button"
         className={`${styles.arrow} ${styles.next}`}
         aria-label={nextLabel}
-        disabled={catalogue && page >= count - 1}
         onClick={() => onChange(page >= count - 1 ? 0 : page + 1)}
       >
         <span className={styles.glyph}>{arrowIcon}</span>
       </button>
+    </nav>
+  )
+}
+
+/** A page outside `0..count - 1` is drawn and stepped from as the nearest end. */
+function CataloguePager({
+  page,
+  count,
+  onChange,
+  label = 'Pages',
+  previousLabel = 'Previous page',
+  nextLabel = 'Next page',
+  counterLabel = pageOf,
+  className
+}: Extract<PagerProps, { variant: 'catalogue' }>) {
+  const phone = useMediaQuery(CATALOGUE_PHONE)
+  const current = Math.min(Math.max(page, 0), count - 1)
+  const viewport = phone ? 'mobile' : 'desktop'
+  return (
+    <nav
+      className={[styles.catalogue, className].filter(Boolean).join(' ')}
+      data-variant="catalogue"
+      aria-label={label}
+    >
+      <NavArrow
+        direction="left"
+        viewport={viewport}
+        aria-label={previousLabel}
+        disabled={current === 0}
+        onClick={() => onChange(current - 1)}
+      />
+      {phone ? (
+        <span className={styles.counter}>
+          <span aria-hidden="true">
+            {(current + 1).toLocaleString()} / {count.toLocaleString()}
+          </span>
+          <span className={styles.visuallyHidden}>{counterLabel(current + 1, count)}</span>
+        </span>
+      ) : (
+        <span className={styles.pages}>
+          {catalogueWindow(current, count).map((index, slot) =>
+            index === 'gap' ? (
+              <span key={`gap-${slot}`} className={styles.gap} aria-hidden="true">
+                …
+              </span>
+            ) : (
+              <button
+                key={index}
+                type="button"
+                className={styles.page}
+                aria-current={index === current ? 'page' : undefined}
+                onClick={() => onChange(index)}
+              >
+                {(index + 1).toLocaleString()}
+              </button>
+            )
+          )}
+        </span>
+      )}
+      <NavArrow
+        direction="right"
+        viewport={viewport}
+        aria-label={nextLabel}
+        disabled={current === count - 1}
+        onClick={() => onChange(current + 1)}
+      />
     </nav>
   )
 }
