@@ -223,6 +223,10 @@ tag (name, badges, distance, opacity, scale) and `/nametag_bubble` shows a test 
       whether the scene had it). Tests: `library/ui/apps/hud/test/hosted/chatGoto.test.tsx` (the
       session), `library/explorer-core/features/chat/chatCommands.test.ts` (the destinations),
       `src/test/bridgeTravel.test.ts` (the bridge).
+- [ ] **`/reload` and the minimap's Reload Scene**: away from a scene's spawn point, either one
+      answers `Reloading <scene>…` in chat, starts the scene again and, once it has loaded, puts
+      the player on the scene's spawn point. In a scene preview the scene starts again and the
+      player stays where they are. Tests: `src/test/bridgeTravel.test.ts` (the bridge).
 - [ ] **Chat bubbles**: a message opens its author's tag into a bubble with a tail for 5 s (a new
       message restarts it); a long message wraps and is cut at 100 characters with an ellipsis; a message that @-mentions you has a pink-to-purple
       ring. A message said in a **community** chat by a player standing nearby shows the community's

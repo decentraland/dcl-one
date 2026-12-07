@@ -11892,7 +11892,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/domains/world.ts",
-      "sha256": "909bdec23f5ae655e83589c929d2abb3b7159343351c159c863fc6fc47b64fb9"
+      "sha256": "de24e5b20ca31496240be866bfa751ca436de08d64a7fc685be5b47ce7ece4ed"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/http.ts",
@@ -12192,7 +12192,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/bridgeTravel.test.ts",
-      "sha256": "1f79b585bb07614b4a3fd94f315dd66781bf0e5926411ba0b9712dbee5b8c972"
+      "sha256": "103345c76feed8bb0c7dd8f80524407c4cc692718acf0e30685736c328d50660"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/bridgeVoice.test.ts",
@@ -12563,7 +12563,7 @@
     },
     {
       "path": "library/explorer-core/engine/protocol.ts",
-      "sha256": "c14ef95792a926852042ad9a2b02f4261f8c5643263f1680a09390ef50d73060"
+      "sha256": "2828790ca1a6fba0d78b8fa56a19ef3810c4b9ae644a92082745f2c0f6d9f055"
     },
     {
       "path": "library/explorer-core/engine/requestIds.ts",
