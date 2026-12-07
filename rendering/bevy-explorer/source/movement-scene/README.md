@@ -34,15 +34,15 @@ exist only inside the engine, so the bundle replaces them with empty modules. A 
 scene's logic through its exported functions: the vertical model's state and step
 (`src/vertical.ts`), the steep face the ground casts find and the slope state (`src/ground.ts`,
 `src/slope.ts`), the gait each key moves at under an input modifier (`src/parameters.ts`), the
-walk toggle and the gait key it gives with sprint, the reply's horizontal velocity and the move
-speed the animation reads (`src/horizontal.ts`), the
-animator and its state machine (`src/animator.ts`, `src/character-animator.ts`), the animator's
-parameters as the scene derives them from the movement model, with the jump, glide, slope slide and
-emote rules and the gait of a move the engine makes itself (`src/animation-parameters.ts`), that
-move's emote rule (`src/emote.ts`), the movement sounds each tick lists, with the glider's opening
-and closing timed with the clips that open and close it (`src/sounds.ts`), the glider's loops, their
-volumes and where they play (`src/glider-sound.ts`), and the files the scene preloads, which must
-hold every audio file under `assets/` (`src/index.ts`).
+walk toggle, the gait key it gives with sprint and the keys `readInput` reads for them, the reply's
+horizontal velocity and the move speed the animation reads (`src/horizontal.ts`), the animator and
+its state machine (`src/animator.ts`, `src/character-animator.ts`), the animator's parameters as the
+scene derives them from the movement model, with the jump, glide, slope slide and emote rules and
+the gait of a move the engine makes itself (`src/animation-parameters.ts`), that move's emote rule
+(`src/emote.ts`), the movement sounds each tick lists, with the glider's opening and closing timed
+with the clips that open and close it (`src/sounds.ts`), the glider's loops, their volumes and where
+they play (`src/glider-sound.ts`), and the files the scene preloads, which must hold every audio
+file under `assets/` (`src/index.ts`).
 
 `typecheck` checks the scene (`tsconfig.json`, which covers `src/`) and then the tests with the
 modules they import (`test/tsconfig.json`), with Node.js's types in place of the scene runtime's.
