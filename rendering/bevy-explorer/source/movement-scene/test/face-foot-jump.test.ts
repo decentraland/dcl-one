@@ -1,19 +1,10 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { JUMP_COYOTE_TIME } from '../src/constants'
-import { noSlope, Slope } from '../src/slope'
 import { initialVState } from '../src/vertical'
-import { DT, nextSlopeFacingX, Player } from './player'
+import { DT, on, Player } from './player'
 
 const NEVER = initialVState().airLaunchT
-
-// Sliding down an 85 degree face, as the scene finds it after a while on the face.
-function on85(): Slope {
-  const s = noSlope()
-  nextSlopeFacingX(s, 85, 5)
-  nextSlopeFacingX(s, 85, 5)
-  return s
-}
 
 // A player sliding down the face past the coyote time, the ground cast finding the face under the feet each tick and
 // the ray from the centre finding the floor at `floor` (-Infinity: none in reach).
@@ -23,7 +14,7 @@ function sliding(floor: number) {
   const tick = () => {
     p.s.ground = p.s.y
     p.s.rayGround = floor
-    p.tick(false, 1, on85())
+    p.tick(false, 1, on(85))
   }
   for (let i = 0; i < Math.ceil(JUMP_COYOTE_TIME / DT) + 10; i++) tick()
   return { p, tick }

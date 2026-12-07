@@ -10,12 +10,16 @@ import { GlideProp, initialVState, vadvance, VState } from '../src/vertical'
 export const DT = 1 / 60
 const NEVER = initialVState().airLaunchT
 
+export const rad = (deg: number) => deg * Math.PI / 180
+
+// The unit normal of a face `deg` degrees from the horizontal, facing up and +x.
+export const face = (deg: number) => Vector3.create(Math.sin(rad(deg)), Math.cos(rad(deg)), 0)
+
 // The slope after a tick on a face of `angle` (src/slope.ts, nextSlope), its unit normal that of the face of that angle
 // that faces +x unless given, the frame having asked the avatar along the face at `asked` (m/s; by default a slide
 // under way).
 export function nextSlopeFacingX(s: Slope, angle: number, speed: number, normal?: Vector3, asked = Infinity) {
-  const a = angle * Math.PI / 180
-  nextSlope(s, angle, speed, normal ?? Vector3.create(Math.sin(a), Math.cos(a), 0), asked)
+  nextSlope(s, angle, speed, normal ?? face(angle), asked)
 }
 
 // The slope as the scene finds it after ticks on a face of `angle` degrees that faces +x: sliding, or stuck.
@@ -24,6 +28,12 @@ export function on(angle: number, stuck = false): Slope {
   nextSlopeFacingX(s, angle, 5)
   nextSlopeFacingX(s, angle, stuck ? 0 : 5)
   return s
+}
+
+// The model's height as the scene sets it before the vertical model (src/vertical.ts, applyJumpAndGravity): on the
+// ground or on a steep face, unless it rises, the model stands where the avatar stands, at `y`.
+export function standOnGround(s: VState, onGround: boolean, slope: Slope, y: number) {
+  if ((onGround || slope.angle > 0) && s.vy <= 0) s.y = y
 }
 
 export class Player {

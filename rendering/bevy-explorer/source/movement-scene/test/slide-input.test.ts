@@ -9,8 +9,7 @@ import { steepNormal } from '../src/ground'
 import { initParameters } from '../src/parameters'
 import { slope, updateSlope } from '../src/slope'
 import { expectSlide, initialVState, slideResync, verticalTick, VState } from '../src/vertical'
-
-const rad = (deg: number) => deg * Math.PI / 180
+import { face, rad, standOnGround } from './player'
 
 // The scene's slope for a tick on a face of `deg` degrees with the unit normal `n` (0: none), from the engine's report
 // of the last frame: the velocity it applied, `applied`, and the one the avatar moved at, `actual` (updateSlope).
@@ -44,7 +43,7 @@ function slide(deg: number, x: number, z: number, seconds = 2, fps = 60) {
   // off the face of the last run
   updateSlope(0)
   const dt = 1 / fps
-  const n = Vector3.create(Math.sin(rad(deg)), Math.cos(rad(deg)), 0)
+  const n = face(deg)
   const s = initialVState()
   // falling at 1 m/s onto the face, which turns it down the face, so the slide does not start stuck
   Object.assign(s, { vy: -1, vg: -1 })
@@ -106,7 +105,7 @@ function jumpAtFace(deg: number, u: number, held: boolean, fps: number, seconds 
   // off the face of the last run
   updateSlope(0)
   const dt = 1 / fps
-  const n = Vector3.create(Math.sin(rad(deg)), Math.cos(rad(deg)), 0)
+  const n = face(deg)
   const up = Vector3.create(0, 1, 0)
   const s = initialVState()
   const v = Vector3.create(0, 0, 0)
@@ -120,7 +119,7 @@ function jumpAtFace(deg: number, u: number, held: boolean, fps: number, seconds 
     const gap = Vector3.dot(p, n)
     const onGround = p.y <= GROUNDED_HEIGHT && p.x >= 0
     slopeOn(!onGround && gap <= GROUNDED_HEIGHT ? deg : 0, n, v, actual)
-    if ((onGround || slope.angle > 0) && s.vy <= 0) s.y = p.y
+    standOnGround(s, onGround, slope, p.y)
     slideResync(s, slope, actual.y)
     s.triggerT = s.t
     v.y = verticalTick(s, 0, onGround, false, held, false, false, dt, dt, slope)
@@ -170,7 +169,7 @@ function groove(a: number, b: number, fps: number) {
   updateSlope(0)
   const dt = 1 / fps
   const faces = [
-    { deg: a, n: Vector3.create(Math.sin(rad(a)), Math.cos(rad(a)), 0) },
+    { deg: a, n: face(a) },
     { deg: b, n: Vector3.create(-Math.sin(rad(b)), Math.cos(rad(b)), 0) },
   ]
   const s = initialVState()
@@ -184,7 +183,7 @@ function groove(a: number, b: number, fps: number) {
     s.airLaunched = false
     const on = faces.filter((f) => Vector3.dot(p, f.n) <= GROUNDED_HEIGHT).sort((f, g) => g.deg - f.deg)[0]
     slopeOn(on?.deg ?? 0, on?.n, v, actual)
-    if (slope.angle > 0 && s.vy <= 0) s.y = p.y
+    standOnGround(s, false, slope, p.y)
     slideResync(s, slope, actual.y)
     if (press) s.triggerT = s.t
     v.y = verticalTick(s, 0, false, false, held, false, false, dt, dt, slope)
@@ -254,7 +253,7 @@ function liveClimb(deg: number, start: number, seed: number, slow: number) {
   let r = seed >>> 0
   const random = () => (r = (Math.imul(r, 1664525) + 1013904223) >>> 0) / 2 ** 32
   const frame = () => (random() < slow ? 2 : 1) / 60
-  const n = Vector3.create(Math.sin(rad(deg)), Math.cos(rad(deg)), 0)
+  const n = face(deg)
   const up = Vector3.create(0, 1, 0)
   const s = initialVState()
   const v = Vector3.create(0, 0, 0)
@@ -270,7 +269,7 @@ function liveClimb(deg: number, start: number, seed: number, slow: number) {
     const gap = Vector3.dot(sent, n)
     const onGround = sent.y <= GROUNDED_HEIGHT && sent.x >= 0
     slopeOn(!onGround && gap <= GROUNDED_HEIGHT ? deg : 0, n, v, actual)
-    if ((onGround || slope.angle > 0) && s.vy <= 0) s.y = sent.y
+    standOnGround(s, onGround, slope, sent.y)
     slideResync(s, slope, actual.y)
     v.y = verticalTick(s, 0, onGround, false, held, false, false, dt, last, slope)
     if (s.launched) launch = Math.max(launch, sent.y)

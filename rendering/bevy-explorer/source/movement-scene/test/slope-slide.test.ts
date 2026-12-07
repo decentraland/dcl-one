@@ -12,7 +12,7 @@ import { GlideProp } from '../src/glide-prop'
 import { initParameters } from '../src/parameters'
 import { noSlope, Slope } from '../src/slope'
 import { animationVerticalSpeed, expectSlide, initialVState, slideResync, verticalTick } from '../src/vertical'
-import { nextSlopeFacingX, on } from './player'
+import { nextSlopeFacingX, on, rad } from './player'
 
 const ANIM = 'assets/animations/'
 const DT = 1 / 60
@@ -140,7 +140,7 @@ test('stuck on a steep face the scene lands as the animation does: the landing s
 test('on a steep face the animation reads the vertical speed the avatar slides at, not the stuck press down the face', () => {
   initParameters(undefined, undefined)
   const angle = 60
-  const sin = Math.sin(angle * Math.PI / 180)
+  const sin = Math.sin(rad(angle))
   const s = initialVState()
   const face = noSlope()
   // the vertical speed the avatar moved at over the last tick: the reply sends the slide along the face, which

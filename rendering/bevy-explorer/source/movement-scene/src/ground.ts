@@ -192,14 +192,20 @@ export function recordGroundForNextTick() {
     prevGroundSlope = slopeOf(groundRayNormal);
 }
 
+// Whether the ray straight down under the centre found walkable ground: a hit `distance` below the feet (Infinity: none
+// in range) with the normal `normal`.
+function walkableRay(distance: number, normal: Vector3): boolean {
+    return distance < Infinity && normal.y >= GROUNDED_ANGLE_Y_LEN;
+}
+
 // The height of the walkable ground the ray straight down under the centre finds, the feet being at height `y` and `distance` above
 // the hit, which has the normal `normal` (-Infinity: none in range, or not walkable).
 export function rayGroundHeight(y: number, distance: number, normal: Vector3): number {
-    return distance < Infinity && normal.y >= GROUNDED_ANGLE_Y_LEN ? y - distance : -Infinity;
+    return walkableRay(distance, normal) ? y - distance : -Infinity;
 }
 
 export function centreOnGround(): boolean {
-    return groundRayDistance !== Infinity && groundRayNormal.y >= GROUNDED_ANGLE_Y_LEN
+    return walkableRay(groundRayDistance, groundRayNormal)
         && groundRayDistance - Math.max(0, groundDistance) <= GROUND_SNAP_STEP_DROP;
 }
 

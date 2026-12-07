@@ -9,14 +9,10 @@ import { composeHorizontalReply, horizontalResyncMove, recordSentSlide, replyVel
 import { capSpeed, velocity } from '../src/index'
 import { alongFace, intoFace, nextSlope, noSlope, Slope } from '../src/slope'
 import { expectSlide, GlideProp, initialVState, resyncVertical, slideResync, verticalTick, VState } from '../src/vertical'
-import { DT, nextSlopeFacingX, on, Player } from './player'
+import { DT, face, nextSlopeFacingX, on, Player, rad } from './player'
 
 const G = -GRAVITY.y
 const R = 0.3 // the capsule's radius
-const rad = (deg: number) => deg * Math.PI / 180
-
-// A face `deg` degrees from the horizontal, facing up and +x.
-const face = (deg: number) => Vector3.create(Math.sin(rad(deg)), Math.cos(rad(deg)), 0)
 // The capsule cast's hit `gap` under the capsule, and the ray's hit `depth` under the bottom sphere's centre.
 const capsule = (deg: number, gap = 0.01): GroundHit => ({ length: R + gap, normal: face(deg) })
 const ray = (deg: number, depth: number): GroundHit => ({ length: depth, normal: face(deg) })
@@ -70,8 +66,7 @@ test('the capsule keeps the steep face it rested on near the foot of the face, w
   assert.ok(near(steepContactAngle(capsule(85), ray(0, 2.3), face(85)), 85), 'slid down to there')
   assert.ok(near(steepContactAngle(capsule(85), undefined, face(85)), 85), 'with nothing in reach under the centre')
   // the faces a hit on an edge gives as the capsule rolls over it, and another face
-  const turned = (deg: number) => Vector3.create(Math.sin(rad(deg)), Math.cos(rad(deg)), 0)
-  assert.equal(steepContactAngle(capsule(60), ray(0, 0.3), turned(62)), 0, 'the edge of a step, rolled over')
+  assert.equal(steepContactAngle(capsule(60), ray(0, 0.3), face(62)), 0, 'the edge of a step, rolled over')
   assert.equal(steepContactAngle(capsule(85), ray(0, 2.3), Vector3.create(-face(85).x, face(85).y, 0)), 0,
     'the face across a groove')
   assert.equal(steepContactAngle(capsule(85), ray(0, 2.3), Vector3.Zero()), 0, 'no face the tick before')
