@@ -164,9 +164,6 @@ livestream_manager = { path = "crates/livestream_manager" }
 media = { path = "crates/media" }
 perf_output = { path = "crates/perf_output" }
 intl_host = { path = "crates/intl_host" }
-# the rewrite of a deployed scene onto the interpreter guest's native core, which is also built
-# as a module of its own for the web
-scene_rewrite = { path = "../scene-runtime/scene_rewrite" }
 pipeline_test = { path = "crates/pipeline_test" }
 test_logging = { path = "crates/test_logging" }
 
