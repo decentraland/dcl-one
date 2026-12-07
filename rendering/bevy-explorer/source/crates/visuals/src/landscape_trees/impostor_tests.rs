@@ -602,9 +602,8 @@ fn gpu_app() -> App {
     app
 }
 
-/// The real landscape trees plugin finishes outside preview mode: its bake material plugin is
-/// built from the tree material's pipeline, so it has to be added after the material plugin.
-/// Needs a GPU, so `#[ignore]`d and skipped by CI:
+/// The real landscape trees plugin finishes outside preview mode, where boimp's bake plugin
+/// stands in for its render plugin so the scene impostors can bake. Needs a GPU, so `#[ignore]`d and skipped by CI:
 ///
 /// ```text
 /// cargo test -p visuals landscape_trees_plugin_finishes -- --ignored --nocapture
