@@ -244,7 +244,7 @@ server is always orchestrated, and a local run keeps the allocators' default tun
 |---|---|---|---|---|
 | `DCL_SCENE_V8_FLAGS` | Space-separated V8 flags the sidecar sets before V8 starts (`dcl_deno::init_runtime`). The default caps a scene isolate's semi-spaces at 1 MiB: V8 sizes the young generation for a browser tab, and an idle isolate commits it in full | `--max-semi-space-size=1` | every headless run, so a scene runs locally with the heap it has on a server | set the variable; empty = V8's own sizes |
 | Transparent huge pages | Off for the engine process (`PR_SET_THP_DISABLE`) and, inherited, the sidecar. On a node with THP `always`, both otherwise commit several times the memory they use | off | every headless run on Linux | none |
-| Engine allocator | glibc malloc in a linux-gnu build, mimalloc in the others, chosen at compile time. The sidecar is on mimalloc in every build | per build | every run of that build | none |
+| Engine allocator | glibc malloc in a linux-gnu build, mimalloc in the others, chosen at compile time. mimalloc held more of the engine's freed memory than glibc with two arenas and the trim. The sidecar is on mimalloc in every build | per build | every run of that build | none |
 | Malloc arenas | The engine's limit on glibc arenas (`M_ARENA_MAX`). glibc's own is 8 per core, and each arena keeps its own free memory | 2 | `--orchestrated`, linux-gnu | none |
 | Memory trim | The engine calls `malloc_trim`, which returns the freed memory glibc keeps in its arenas | every 10 s | `--orchestrated`, linux-gnu | none |
 | `MIMALLOC_PURGE_DELAY` | Milliseconds before the sidecar's mimalloc returns freed pages to the OS; mimalloc's own default is 10 | `0` | `--orchestrated` | set the variable |
