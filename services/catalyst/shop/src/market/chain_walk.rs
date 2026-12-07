@@ -246,6 +246,9 @@ pub struct IndexSettings {
     /// the mainnet pair or the Sepolia/Amoy pair.
     pub chain_id_ethereum: i64,
     pub chain_id_matic: i64,
+    /// `ACCOUNT_LISTINGS` (serve): what the index role does with the Account
+    /// on-sale rows (`account_listing::spawn_build`).
+    pub account_listings: super::account_listing::Switch,
 }
 
 impl Default for IndexSettings {
@@ -271,6 +274,7 @@ impl Default for IndexSettings {
             coupon_refresh_interval: Duration::from_secs(300),
             chain_id_ethereum: ChainNet::Ethereum.chain_id(),
             chain_id_matic: ChainNet::Matic.chain_id(),
+            account_listings: super::account_listing::Switch::default(),
         }
     }
 }

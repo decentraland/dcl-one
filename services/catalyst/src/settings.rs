@@ -160,6 +160,7 @@ pub(crate) fn market_settings(
             ),
             chain_id_ethereum: config.marketplace.marketplace_index_chain_id_ethereum,
             chain_id_matic: config.marketplace.marketplace_index_chain_id_matic,
+            account_listings: config.marketplace.account_listings.parse()?,
         })?)
         .with_portal(shop::market::chain_jobs::PortalSettings::parse(
             &config.marketplace.chain_logs_source,

@@ -3134,7 +3134,9 @@ ON CONFLICT (id) DO UPDATE
         // TRUNCATE fires no DELETE trigger. The trades are owed again, a
         // full fold leaves them owed, and the next digest pass settles them.
         let mut reset = pool.begin().await.unwrap();
-        sqlx::query("SET LOCAL shop.trade_listing_offline_reset = 'on'")
+        sqlx::raw_sql(
+                "SET LOCAL shop.trade_listing_offline_reset = 'on'; SET LOCAL shop.account_listing_offline_reset = 'on'",
+            )
             .execute(&mut *reset)
             .await
             .unwrap();
@@ -3369,7 +3371,9 @@ ON CONFLICT (id) DO UPDATE
                     let resetter = resetter.clone();
                     async move {
                         let mut tx = resetter.begin().await.unwrap();
-                        sqlx::query("SET LOCAL shop.trade_listing_offline_reset = 'on'")
+                        sqlx::raw_sql(
+                "SET LOCAL shop.trade_listing_offline_reset = 'on'; SET LOCAL shop.account_listing_offline_reset = 'on'",
+            )
                             .execute(&mut *tx)
                             .await
                             .unwrap();

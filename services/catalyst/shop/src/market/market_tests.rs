@@ -11877,6 +11877,7 @@ async fn owner_pages_include_only_current_unclaimed_land_before_pagination() {
         return;
     };
     let mut settings = Settings::for_tests();
+    settings.data_writes_enabled = true;
     settings.eth_network = "mainnet".into();
     settings.market.indexes.nft_enabled = true;
     let state = Arc::new(super::MarketplaceState::new(
@@ -11922,6 +11923,52 @@ async fn owner_pages_include_only_current_unclaimed_land_before_pagination() {
     // Rentals has walked to 38 but published through 30. The owner page
     // stays available and the event at 35 cannot change its published answer.
     run(rent(land, 2, 35, 0, WALLET_B, false)).await;
+    // The Account route includes a venue-listed parcel for its current
+    // lessor. Admission still depends on the global Rentals/LAND frontier.
+    super::trade_events::tests::publish_cursors(&db.pool).await;
+    run(format!("INSERT INTO shop.nft_order(network,contract_address,token_id,order_id,marketplace_address,
+                    status,seller,price,expires_at,created_at,updated_at,updated_block,updated_log)
+        VALUES ('ethereum','{land}',2,'venue-order','{VENUE}','open','{VENUE}',42,4102444800000,1,1,1,0)")).await;
+    republish_nft(&db.pool).await;
+    let account_url = format!("{owner_url}&isOnSale=true&first=24&skip=0");
+    let (status, exact) = get(app.clone(), &account_url).await;
+    assert_eq!(status, StatusCode::OK, "{exact}");
+    assert_eq!(exact["total"], 1, "{exact}");
+    assert_eq!(exact["data"][0]["nft"]["owner"], VENUE);
+    assert_eq!(exact["data"][0]["order"]["id"], "venue-order");
+    let generation = super::account_listing::build(&db.pool).await.unwrap();
+    super::account_listing::activate(&db.pool, generation)
+        .await
+        .unwrap();
+    let (status, fast) = get(app.clone(), &account_url).await;
+    assert_eq!(status, StatusCode::OK, "{fast}");
+    assert_eq!(fast, exact);
+    run(format!("INSERT INTO land_authz.token_right(token_address,token_id,owner,x,y,updated_block,updated_log)
+        VALUES ('{land}',7,'{VENUE}',0,7,31,0);
+        INSERT INTO land_authz.authz_event(token_address,token_id,kind,block_number,log_index,block_time,account)
+        VALUES ('{land}',7,'transfer',31,0,310,'{VENUE}')")).await;
+    let (status, unrelated_arrival) = get(app.clone(), &account_url).await;
+    assert_eq!(
+        status,
+        StatusCode::SERVICE_UNAVAILABLE,
+        "{unrelated_arrival}"
+    );
+    assert_eq!(unrelated_arrival["source"], "rentals-index");
+    run("UPDATE shop.chain_cursor SET folded_block=31 WHERE indexer='rentals'".into()).await;
+    let (status, caught_up) = get(app.clone(), &account_url).await;
+    assert_eq!(status, StatusCode::OK, "{caught_up}");
+    assert_eq!(caught_up, exact);
+    run(format!("INSERT INTO shop.nft_event(network,block_number,log_index,block_time,kind,emitter,contract_address,token_id)
+         VALUES ('ethereum',11,0,500,'order_successful','{VENUE}','{land}',2),
+                ('ethereum',13,0,400,'order_successful','{VENUE}','{land}',2)")).await;
+    let (status, sold) = get(app.clone(), &account_url).await;
+    assert_eq!(status, StatusCode::OK, "{sold}");
+    assert_eq!(sold["data"][0]["nft"]["soldAt"], 500_000);
+    run("DELETE FROM shop.nft_event WHERE network='ethereum' AND block_number=11".into()).await;
+    let (status, rewound) = get(app.clone(), &account_url).await;
+    assert_eq!(status, StatusCode::OK, "{rewound}");
+    assert_eq!(rewound["data"][0]["nft"]["soldAt"], 400_000);
+
     let mut tokens = std::collections::BTreeMap::new();
     for skip in 0..3 {
         let (code, result) = get(app.clone(), &format!("{owner_url}&first=1&skip={skip}")).await;
@@ -11969,6 +12016,9 @@ async fn owner_pages_include_only_current_unclaimed_land_before_pagination() {
     let (code, result) = get(app.clone(), &owner_url).await;
     assert_eq!(code, StatusCode::OK, "{result}");
     assert_eq!(result["total"], 2, "a claim removes the parcel");
+    let (status, after_claim) = get(app.clone(), &account_url).await;
+    assert_eq!(status, StatusCode::OK, "{after_claim}");
+    assert_eq!(after_claim["total"], 0);
     let transfer = |block: i64, log: i32, owner: &str| {
         format!(
         "INSERT INTO land_authz.authz_event(token_address,token_id,kind,block_number,log_index,block_time,account)
@@ -11999,6 +12049,9 @@ async fn owner_pages_include_only_current_unclaimed_land_before_pagination() {
          VALUES ('{land}',2,'transfer',36,1,360,'{VENUE}');
          UPDATE land_authz.token_right SET updated_block=36,updated_log=1 WHERE token_address='{land}' AND token_id=2"
     )).await;
+    let (status, lagged) = get(app.clone(), &account_url).await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{lagged}");
+    assert_eq!(lagged["source"], "rentals-index");
     for owner in [
         WALLET_A,
         WALLET_B,
@@ -12013,16 +12066,33 @@ async fn owner_pages_include_only_current_unclaimed_land_before_pagination() {
     )
     .await;
     // The latest rent for B preceded the new arrival, even with a rent
-    // earlier in the same block. A later log reestablishes custody.
+    // earlier in the same block. The arrival log itself qualifies.
     run(rent(land, 2, 36, 0, WALLET_B, false)).await;
     let url_b = format!("/v1/nfts?owner={WALLET_B}&category=parcel");
     let (code, result) = get(app.clone(), &url_b).await;
     assert_eq!(code, StatusCode::OK, "{result}");
     assert_eq!(result["total"], 0);
-    run(rent(land, 2, 36, 2, WALLET_B, false)).await;
+    run(rent(land, 2, 36, 1, WALLET_B, false)).await;
     let (code, result) = get(app.clone(), &url_b).await;
     assert_eq!(code, StatusCode::OK, "{result}");
     assert_eq!(result["total"], 1);
+    let account_b = format!("/v1/nfts?owner={WALLET_B}&isOnSale=true&first=24&skip=0");
+    let (status, reattributed) = get(app.clone(), &account_b).await;
+    assert_eq!(status, StatusCode::OK, "{reattributed}");
+    assert_eq!(reattributed["total"], 1);
+    assert_eq!(reattributed["data"][0]["nft"]["owner"], VENUE);
+    assert_eq!(reattributed["data"][0]["order"]["id"], "venue-order");
+    // Rewinding the rental fold hides the qualifying rent. Once the fold
+    // returns to the arrival height, the venue order belongs on B's page again.
+    run("UPDATE shop.chain_cursor SET folded_block=35 WHERE indexer='rentals'".into()).await;
+    let (status, rewound_rental) = get(app.clone(), &account_b).await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{rewound_rental}");
+    assert_eq!(rewound_rental["source"], "rentals-index");
+    run("UPDATE shop.chain_cursor SET folded_block=36 WHERE indexer='rentals'".into()).await;
+    let (status, restored) = get(app.clone(), &account_b).await;
+    assert_eq!(status, StatusCode::OK, "{restored}");
+    assert_eq!(restored, reattributed);
+    run("UPDATE shop.chain_cursor SET folded_block=40 WHERE indexer='rentals'".into()).await;
     run(format!("INSERT INTO shop.rental_event(network,rentals_address,kind,contract_address,token_id,block_number,log_index,block_time,tx_hash)
         VALUES ('ethereum','{VENUE}','claimed','{estate}',3,38,1,380,'0x04')")).await;
     let (code, result) = get(app.clone(), &format!("{owner_url}&category=estate")).await;
@@ -12051,6 +12121,46 @@ async fn owner_pages_include_only_current_unclaimed_land_before_pagination() {
     assert_eq!(result["source"], "rentals-index");
     let (code, result) = get(app.clone(), &format!("{owner_url}&category=wearable")).await;
     assert_eq!(code, StatusCode::OK, "{result}");
+    // One registry can also name a collection. Both source rows appear,
+    // but the post-page v3 order is consumed once, in response order.
+    let trade_market =
+        super::trade_events::marketplaces(super::chain_walk::ChainNet::Ethereum)[0].0;
+    run(format!("INSERT INTO shop.chain_cursor(indexer, network, start_block,last_block,folded_block,folded_at,full_history,chain_id)
+        VALUES ('rentals','ethereum',0,40,40,timezone('UTC',now()),true,1);
+        INSERT INTO shop.collections(network,contract_address,chain_id,name,creator,owner,urn,is_completed,is_approved,is_editable,created_at,updated_at,reviewed_at,mirrored_at)
+        VALUES ('ethereum','{land}',1,'collection','{WALLET_A}','{WALLET_A}','test:land',true,true,false,1,1,1,now());
+        INSERT INTO shop.items(network,contract_address,item_id,chain_id,item_type,urn,creator,rarity,total_supply,max_supply,available,price,name,category,created_at,updated_at,reviewed_at,mirrored_at)
+        VALUES ('ethereum','{land}',1,1,'wearable_v1','test:land:item','{WALLET_A}','rare',1,1,0,1,'item','hat',1,1,1,now());
+        INSERT INTO shop.nft(network,contract_address,token_id,owner,wearable_id,issued_id,minted_at,minted_block,transferred_at,transferred_block,transferred_log)
+        VALUES ('ethereum','{land}',20,'{WALLET_A}','item',20,200,20,200,20,0);
+        INSERT INTO land_authz.token_right(token_address,token_id,owner,x,y,updated_block,updated_log)
+        VALUES ('{land}',20,'{WALLET_A}',0,20,20,9);
+        INSERT INTO land_authz.authz_event(token_address,token_id,kind,block_number,log_index,block_time,account)
+        VALUES ('{land}',20,'transfer',20,9,200,'{WALLET_A}');
+        INSERT INTO shop.trades(id,network,chain_id,signature,hashed_signature,checks,signer,type,expires_at,effective_since,contract)
+        VALUES (md5('overlap')::uuid,'ETHEREUM',1,'overlap-sig','overlap-hash','{{}}','{WALLET_A}','public_nft_order','2100-01-01','2000-01-01','{trade_market}');
+        INSERT INTO shop.trade_assets(id,trade_id,direction,asset_type,contract_address,extra)
+        VALUES (md5('overlap-sent')::uuid,md5('overlap')::uuid,'sent',3,'{land}','0x'),
+               (md5('overlap-payment')::uuid,md5('overlap')::uuid,'received',1,'{CREATOR}','0x');
+        INSERT INTO shop.trade_assets_erc721(asset_id,token_id) VALUES (md5('overlap-sent')::uuid,'20');
+        INSERT INTO shop.trade_assets_erc20(asset_id,amount) VALUES (md5('overlap-payment')::uuid,11);
+        INSERT INTO shop.trade_chain_state(trade_id,network,status,folded_block)
+        VALUES (md5('overlap')::uuid,'ethereum','open',0)")).await;
+    republish_nft(&db.pool).await;
+    super::account_listing::deactivate(&db.pool).await.unwrap();
+    let (status, overlap) = get(app.clone(), &account_url).await;
+    assert_eq!(status, StatusCode::OK, "{overlap}");
+    assert_eq!(overlap["total"], 2, "{overlap}");
+    assert_eq!(overlap["data"][0]["nft"]["category"], "wearable");
+    assert_eq!(overlap["data"][1]["nft"]["category"], "parcel");
+    assert!(overlap["data"][0]["order"].is_object());
+    assert!(overlap["data"][1]["order"].is_null());
+    super::account_listing::activate(&db.pool, generation)
+        .await
+        .unwrap();
+    let (status, published) = get(app, &account_url).await;
+    assert_eq!(status, StatusCode::OK, "{published}");
+    assert_eq!(published, overlap);
     db.drop().await;
 }
 

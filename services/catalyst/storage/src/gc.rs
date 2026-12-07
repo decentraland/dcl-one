@@ -345,6 +345,10 @@ pub const NOT_STORE_KEYS: &[(&str, &str)] = &[
     ),
     ("shop.trades.hashed_signature", "an order digest"),
     (
+        "shop.account_listing_offer.hashed_signature",
+        "a copy of an order digest",
+    ),
+    (
         "shop.trade_listing_legs.hashed_signature",
         "a copy of an order digest",
     ),
