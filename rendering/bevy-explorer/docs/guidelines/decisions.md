@@ -1741,9 +1741,15 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   clips that open and close the glider, and other clients that play the animation hear them too.
   unity-explorer plays them for the local player only. The idle and moving loops are the scene's
   own audio sources, kept on the player around the glider: they fade with distance and pan with
-  the camera, as the one-shots at the avatar do, and follow the Scene volume. unity-explorer plays
-  them at the glider of every avatar on the avatar mixer; here they play for the local player only,
-  on purpose: other players hear the opening and closing sounds, and their gliders need no loops.
+  the camera, as the one-shots at the avatar do. unity-explorer plays them at the glider of every
+  avatar on the avatar mixer; here they play for the local player only, on purpose: other players
+  hear the opening and closing sounds, and their gliders need no loops.
+  - The loops follow the Scene volume and the one-shots the Avatar volume; unity-explorer puts all
+    four on the avatar mixer. The loops' level changes every tick, and an emitter on the Avatar bus
+    plays at the Avatar volume whatever its own volume, so the loops stay scene audio sources.
+  - unity-explorer silences the glider while an avatar modifier area hides the avatar. Here the
+    loops and the one-shots keep playing: the movement scene can't tell that an area hides the
+    avatar.
 - **A loading screen that stops moving for 2 minutes ends in Connection Error.** unity-explorer's
   `LoadingScreenTimeout` counts 2 minutes in all, and shows Connection Error only on the first
   entry; an in-world teleport that runs out ends its loading screen silently or falls back to the
