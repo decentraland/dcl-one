@@ -1486,6 +1486,20 @@ fn unified_trades_legs_sql(
         .map(|keys| format!(" AND {}", keys.legs_predicate()))
         .unwrap_or_default();
     let of = format!("{contracts}{items}");
+    // The legs of the networks whose legs are current. The item offers'
+    // decision names a leg's network as `lower(l.network)`, the leading
+    // expression of `trade_listing_legs_offer_item`, so that index serves
+    // its whole-table read too: on `network_key`, the planner ANDs that
+    // index with another legs index read across the network
+    // (`trade_listing_legs_sent_asset` on dcl.dev).
+    // The rows are the same: the drains write `network_key` as
+    // `lower(t.network)` ([`listing_legs_select_sql`]), and nothing else
+    // writes the legs.
+    let network = if time.item_decision() {
+        "lower(l.network)"
+    } else {
+        "l.network_key"
+    };
     let (eth, matic) = served_chains();
     format!(
         "SELECT t.id, t.type, t.signer, t.created_at, t.expires_at, t.network, t.chain_id, t.trade_contract, \
@@ -1499,7 +1513,7 @@ fn unified_trades_legs_sql(
                         l.amount_received, l.beneficiary, l.land_branch, l.nft_present, l.nft_owner, \
                         l.nft_transferred_block \
                  FROM shop.trade_listing_legs l \
-                 WHERE l.network_key IN (SELECT network FROM trade_listing_gate WHERE use_table) \
+                 WHERE {network} IN (SELECT network FROM trade_listing_gate WHERE use_table) \
                    AND NOT EXISTS (SELECT 1 FROM trade_listing_dirty_ids d \
                                    WHERE d.network = l.network_key AND d.trade_id = l.trade_id){of}) t \
            CROSS JOIN LATERAL (SELECT t.received_asset_type AS asset_type, t.received_contract AS contract_address) recv \

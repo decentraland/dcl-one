@@ -7317,8 +7317,10 @@ A read is one statement with three disjoint parts:
 Reads use the legs only with `TRADE_LISTING_LEGS_READS` on (`on`, `true`,
 `yes` or `1`, any case; read once at startup). It is off by default: the
 item-keyed feeds' plans over the three parts are not yet within their
-bounds. Off, every read takes today's live path; the drain keeps the legs
-either way.
+bounds, and part (A) still names a leg's network as `network_key`, which
+the item offers' decision had to restate as `lower(l.network)` ("The item
+offers", the accepted legs' index). Off, every read takes today's live
+path; the drain keeps the legs either way.
 
 Upgrade and rollback:
 - The object pass creates the three tables, the functions and the triggers
@@ -12096,7 +12098,7 @@ The grouped item reads (the catalogue grid, the home rails) verify every open tr
 - The trade's columns under the listing legs' names, so the read-time fragments apply to a stored row unchanged: both legs' ids, network and `network_key`, chain, type, signer, trade contract, created, expiry and `effective_since`, the mirror columns, the verdict's height (`verdict_block`), the received asset's type and amount, the token and, for an NFT order, the legs' copy of its `shop.nft` row (`nft_present`, `nft_owner`, `nft_transferred_block`).
 - The item key `(network_key, contract_address, item_id)` and every item column the read filters, sorts or returns: name, image, rarity, item type, category, body shapes, the emote columns, creator, availability, approval, store minter, price, created time and chain.
 - `generation` from the sequence `shop.item_offer_generation`, which never goes back. On a row: the publication that wrote it as it stands. On the state: the latest publication that changed a row, and `base_generation`, the publication that created the state row.
-- The state names the decision's `VERSION` (1), the SHA-256 of the full decision statement (`decision_sha256`, which inlines the watched deployments, the served chains, `ITEM_ID_SHIFT` and the unpriced sentinel), the served chains, and `cutoff`: an offer that expired at or before it was left out. `refreshed_at` is the last pass of that version's refresh, idle or not. A test pins the fingerprint beside `VERSION`, so a change to the statement or a constant it inlines fails until the version is bumped.
+- The state names the decision's `VERSION` (2), the SHA-256 of the full decision statement (`decision_sha256`, which inlines the watched deployments, the served chains, `ITEM_ID_SHIFT` and the unpriced sentinel), the served chains, and `cutoff`: an offer that expired at or before it was left out. `refreshed_at` is the last pass of that version's refresh, idle or not. A test pins the fingerprint beside `VERSION`, so a change to the statement or a constant it inlines fails until the version is bumped.
 - Size on dcl.dev (2026-12): about 5,000 rows, about 250 heap pages. The table has its own autovacuum settings (scale factors 0, thresholds 500), so the dead tuples of re-decided keys don't stretch the scan every read will make.
 
 **The decision.** The open-trade builder in the item decision mode (`catalog::item_offers_decision_cte`), over the listing legs' composition (legs, journaled trades live, stale networks live), at `cutoff`, the refresh's clock less 10 minutes:
@@ -12125,6 +12127,8 @@ The refresh maps every entry it consumes, uncapped. A `collection` entry costs i
 
 **The accepted legs' index.** `trade_listing_legs_offer_item` is `(lower(network), contract_address_sent, item_id, expires_at) INCLUDE (type, token_num)`, partial on the legs the decision accepts (`type = 'public_item_order' OR received_asset_type <> 1`): on dcl.dev 1,871 of 63,355 legs rows (3%), all item orders today. Its expiry is a key, so a read of a contract's or an item's open legs skips the expired ones inside the index, without a heap fetch: the legs keep every expired trade. A drain's write of any other legs row doesn't touch it. The object pass builds it `CONCURRENTLY` (`schema_migrate::CONCURRENT_INDEXES`).
 
+The decision names a leg's network as `lower(l.network)`, this index's leading expression, and not as `network_key`. The rows are the same: the drains write `network_key` as `lower(t.network)` (`catalog::listing_legs_select_sql`), and nothing else writes the legs. On `network_key`, which no index of the legs' reads leads with, the planner read a full build's accepted legs by ANDing this index (`expires_at` past the cutoff) with `trade_listing_legs_sent_asset` over the whole network: on dcl.dev 31,704 entries a network, 584 index pages from disk, and the full build took 337 ms cold, 72 ms warm (2026-12). On `lower(l.network)` it reads this index alone, by network and expiry, and none of `trade_listing_legs_sent_asset`. The feeds' legs arm (`unified_trades_legs_sql` outside the item decision) still names `network_key`, with the same hazard. Before `TRADE_LISTING_LEGS_READS` is turned on, it must name `lower(l.network)` too, with a check of its plans.
+
 **The refresh** is the fleet-wide leased job `item-offer-refresh`, every second, apart from the legs drains: a held lock or a slow decision delays only the offers. A failed pass rolls back and is counted (`catalyst_shop_item_offer_refresh_failures_total`), and the job retries after 1 s, doubling while passes keep failing up to every 10 s. Each pass runs in its own READ COMMITTED transaction, holding `shop.item_offer`'s advisory lock from consuming the journal to publishing, so two refreshes never interleave:
 1. It consumes the journal with one `DELETE … RETURNING`. It then stands down, rolling back, while a newer version owns the offers: the legs of either network are a newer predicate version drained within 10 minutes, or the state is a newer decision version refreshed within 10 minutes.
 2. It re-decides every key on a `rebuild`, a missing state or one of another version, fingerprint or served chains, or more than 1,000 mapped keys; otherwise only the keys the entries map to. A pass with nothing owed records itself in `refreshed_at`.
@@ -12138,6 +12142,8 @@ A full build is the decision over every key: on dcl.dev the comparable live grou
 **Known limit.** Every grouped read that serves from the offers will scan all of them: about 0.05 buffers per stored offer, 230 today. `catalyst_shop_item_offer_heap_pages` exports the heap's size and `catalyst_shop_item_offer_nft_offers` the stored NFT offers, each of which will cost a read up to four random touches of its token's checks. Revisit the design when the heap passes 2,000 pages, or the stored NFT offers pass 16 (0 today; about 25 would take the worst admitted read past a second cold). `CatalystItemOfferHeapLarge` and `CatalystItemOfferNftOffersHigh` alert on both.
 
 **Migration.** New objects only, in the object pass: the sequence, the three tables, the trigger functions, the triggers and the partial legs index. The legs' predicate version moves to 3, so each network's legs rebuild once after deploy; LAND's gate reads the same version, so the LAND page and the map read live until its legs and offers rebuild too. The first refresh after deploy builds every key. A version-2 legs drain still running during a rollout consumes without copying into this journal; it stands down while a version-3 drain has passed in the last 10 minutes.
+
+Version 2 of the decision reads the legs by `lower(l.network)` (above). Its statement and fingerprint change, so the first version-2 refresh builds every key once; a version-1 refresh still running during a rollout stands down while a version-2 refresh has run in the last 10 minutes.
 
 ### Fold-written projections and their publication
 
