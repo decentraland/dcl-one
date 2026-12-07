@@ -123,6 +123,49 @@ async fn node_readiness_uses_the_configured_services_on_a_real_replica() {
     std::fs::remove_dir_all(root).unwrap();
 }
 
+/// The Cast presenter keeps its sessions in one process's memory, so only the
+/// primary mounts its routes; an API replica has none.
+#[tokio::test]
+async fn only_the_primary_serves_the_cast_presenter() {
+    let Some(db) = OwnedDatabase::new("cast_primary", Schema::Full, 2).await else {
+        return;
+    };
+    let root = std::env::temp_dir().join(format!("catalyst-cast-{}", uuid::Uuid::new_v4()));
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(4))
+        .build()
+        .unwrap();
+    for primary in [true, false] {
+        let path = root.join(if primary { "primary" } else { "replica" });
+        std::fs::create_dir_all(&path).unwrap();
+        let (mut cmd, base) = serve_command(&db, &path);
+        cmd.env("SERVE_STANDALONE", "true")
+            .env("FLEET_JOBS_ENABLED", primary.to_string())
+            .env("JOB_LEASE_NAMESPACE", db.name());
+        let mut child = cmd.spawn().unwrap();
+        wait_for(&mut child, &client, &format!("{base}/health"), None).await;
+        let status = client
+            .post(format!("{base}/cast-presenter-service/presentations"))
+            .send()
+            .await
+            .unwrap()
+            .status();
+        if primary {
+            // The handler answers: this node has no Cast presenter configured.
+            assert_eq!(
+                status,
+                StatusCode::SERVICE_UNAVAILABLE,
+                "the primary has the route"
+            );
+        } else {
+            assert_eq!(status, StatusCode::NOT_FOUND, "a replica has no such route");
+        }
+        child.kill().await.unwrap();
+    }
+    db.drop().await;
+    std::fs::remove_dir_all(root).unwrap();
+}
+
 #[tokio::test]
 async fn api_standby_finishes_a_persisted_place_removal_after_primary_loss() {
     let broker = std::env::var("PULSE_NATS_SERVER_BIN")

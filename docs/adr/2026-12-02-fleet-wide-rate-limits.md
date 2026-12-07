@@ -90,9 +90,12 @@ node's budget.
   client address; the byte share never goes below one maximum-size upload, so
   the default byte budget, which is one such upload, is whole in every process.
   A process that is down takes its share with it until it returns.
-- The Cast presenter keeps its sessions in one process's memory. Its route runs
-  on the primary, as the archipelago socket does, so its presentation cap and its
-  one presentation per room hold for the node.
+- The Cast presenter keeps its sessions in one process's memory. Only the primary
+  mounts its route, as it does the archipelago socket, and the gateway sends
+  `/cast-presenter-service`, `/ws` and the connector hosts' `/ws` to the primary
+  (`GATEWAY_PRIMARY_UPSTREAMS`, one address),
+  so its presentation cap and its one presentation per room hold for the node.
+  Presentations stop while the primary is down.
 - The Social socket cap per account (8, the oldest displaced) and the
   subscription bucket of `/social-rpc/v1/stream` stay in each process, and the
   gateway sends one client address to one process for `/social-rpc`. For a client
@@ -168,7 +171,8 @@ window holds more distinct pointers than a cap (`max_size`). That needs a spend
 of several keys in one statement and a count over keys, which the shared bucket
 does not have yet.
 
-The process count setting divides the limits listed above. The Cast route
-follows as a separate change, and so does a budget for subgraph
+The process count setting divides the limits listed above. A budget for subgraph
+reads follows as a separate change: no limit on them exists to divide, and a new one needs a measured request
+rate.
 reads: no limit on them exists to divide, and a new one needs a measured request
 rate.

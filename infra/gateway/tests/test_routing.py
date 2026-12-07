@@ -189,6 +189,60 @@ class HostAliasTest(unittest.TestCase):
                 self.assertEqual(targets[match], "apis_by_client")
 
 
+class PrimaryUpstreamTest(unittest.TestCase):
+    PRIMARY_ONLY = ["/ws", "/ws/", "/cast-presenter-service", "/cast-presenter-service/",
+                    "/archipelago-ea-ws-connector/ws", "/archipelago-ea-ws-connector/ws/",
+                    "/archipelago-ea-stats/ws", "/archipelago-ea-stats/ws/"]
+
+    def targets(self, extra):
+        cfg = gateway.settings({"GATEWAY_RESOLVERS": "127.0.0.1", "GATEWAY_DOMAIN": "example.test", **extra})
+        config = gateway.render(TABLE, cfg, "/mime.types")
+        named = dict(re.findall(r"^location (?:= |\^~ )?(/\S*) \{\nproxy_pass http://(\w+);", config, re.M))
+        presentations = re.search(
+            r'^location ~ "\^/cast-presenter-service/presentations/\*\$" \{\nproxy_pass http://(\w+);',
+            config, re.M)[1]
+        return config, named, presentations
+
+    def test_connector_sockets_and_cast_reach_the_primary_when_one_is_named(self):
+        config, named, presentations = self.targets({"GATEWAY_PRIMARY_UPSTREAMS": "primary-api:5210"})
+        self.assertIn("upstream primary { zone primary 64k; server primary-api:5210 resolve", config)
+        for path in self.PRIMARY_ONLY:
+            with self.subTest(path=path):
+                self.assertEqual(named[path], "primary")
+        self.assertEqual(presentations, "primary")
+        # A realm host's Cast path arrives unprefixed and takes the same location.
+        uri, _ = nginx_map.route(config, "worlds-content-server.example.test",
+                                 "/cast-presenter-service/presentations/p/slides/s.png")
+        self.assertTrue(uri.startswith("/cast-presenter-service/"), uri)
+        # The connector hosts' socket arrives under their prefixes.
+        for host in ("archipelago-ea-ws-connector", "archipelago-ea-stats"):
+            uri, _ = nginx_map.route(config, host + ".example.test", "/ws")
+            self.assertEqual(uri, "/" + host + "/ws")
+        # Nothing else is pinned.
+        self.assertEqual({path for path, target in named.items() if target == "primary"},
+                         set(self.PRIMARY_ONLY))
+
+    def test_a_second_primary_is_refused(self):
+        with self.assertRaisesRegex(ValueError, "GATEWAY_PRIMARY_UPSTREAMS names one upstream"):
+            self.targets({"GATEWAY_PRIMARY_UPSTREAMS": "a:1 b:2"})
+
+    def test_several_api_servers_without_a_primary_warn(self):
+        def warning(extra):
+            return gateway.primary_warning(gateway.settings(
+                {"GATEWAY_RESOLVERS": "127.0.0.1", "GATEWAY_DOMAIN": "example.test", **extra}))
+        self.assertIn("GATEWAY_PRIMARY_UPSTREAMS is unset", warning({"GATEWAY_APIS_UPSTREAMS": "a:1 b:2"}))
+        self.assertIsNone(warning({"GATEWAY_APIS_UPSTREAMS": "a:1 b:2", "GATEWAY_PRIMARY_UPSTREAMS": "a:1"}))
+        self.assertIsNone(warning({}))
+
+    def test_without_a_primary_they_take_the_api_upstream(self):
+        config, named, presentations = self.targets({})
+        self.assertNotIn("upstream primary", config)
+        for path in self.PRIMARY_ONLY:
+            with self.subTest(path=path):
+                self.assertEqual(named[path], "apis")
+        self.assertEqual(presentations, "apis")
+
+
 class AccountHostTest(unittest.TestCase):
     def test_account_host_reaches_the_sites_confirmation_pages(self):
         root = Path(__file__).parents[3]
