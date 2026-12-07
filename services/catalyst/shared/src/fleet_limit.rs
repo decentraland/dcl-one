@@ -20,6 +20,10 @@
 //! waiting for a second one of the same pool; a caller that holds none and
 //! should not wait for the store refunds in a task of its own
 //! ([`FleetReceipt::refund_in_background`]).
+//!
+//! [`hold`] is the same store for an action that names several keys and may
+//! happen once per key per window: it holds all of them in one statement or
+//! none, and its caller keeps its own limit in front of it.
 
 use std::time::Duration;
 
@@ -358,6 +362,210 @@ enum Charge {
     },
 }
 
+/// The most keys one [`hold`] names. The statement costs about 17 µs a key
+/// (`DATABASE.md`, "Shared rate limit buckets"), so more keys than this
+/// would spend a visible part of [`STORE_DEADLINE`].
+pub const MAX_HOLD_KEYS: usize = 1000;
+
+/// One key of a [`hold`]: one action per `window` for `key` of `scope`.
+#[derive(Clone, Copy, Debug)]
+pub struct Window<'a> {
+    pub scope: &'a str,
+    pub key: &'a str,
+    pub window: Duration,
+}
+
+/// A key some earlier action still holds, and for how long.
+#[derive(Debug, PartialEq, Eq)]
+pub struct HeldKey {
+    pub scope: String,
+    pub key: String,
+    pub remaining: Duration,
+}
+
+/// What [`hold`] decided.
+#[derive(Debug)]
+pub enum Hold {
+    /// Every key is held for its window.
+    Held(HoldReceipt),
+    /// No key was taken. The keys an earlier action holds; empty when a
+    /// concurrent hold of one of them won.
+    Refused(Vec<HeldKey>),
+    /// The shared tier did not decide: the store failed or missed its
+    /// deadline, or the keys are more or longer than it holds. The caller's
+    /// own limit stands.
+    Local,
+}
+
+/// The keys of a successful [`hold`]. Dropping it keeps them held; a caller
+/// may release them once when the action is known not to have happened.
+#[must_use = "drop the receipt to keep the keys held, or release it once"]
+#[derive(Debug)]
+pub struct HoldReceipt {
+    label: &'static str,
+    deadline: Duration,
+    scopes: Vec<String>,
+    keys: Vec<String>,
+    windows: Vec<i64>,
+    at: NaiveDateTime,
+}
+
+impl HoldReceipt {
+    /// Frees the keys this hold still holds: a key held again since stays.
+    pub async fn release<'e>(self, store: impl PgExecutor<'e>) {
+        let release = sqlx::query(
+            "DELETE FROM ops.rate_limit_buckets b \
+             USING unnest($1::text[], $2::text[], $3::bigint[]) AS w(scope, key, window_micros) \
+             WHERE b.scope = w.scope AND b.key = w.key \
+               AND b.full_at = $4::timestamp + w.window_micros * interval '1 microsecond'",
+        )
+        .bind(&self.scopes)
+        .bind(&self.keys)
+        .bind(&self.windows)
+        .bind(self.at)
+        .execute(store);
+        match tokio::time::timeout(self.deadline, release).await {
+            Ok(Ok(_)) => {}
+            Ok(Err(error)) => {
+                tracing::warn!(scope = self.label, %error, "shared rate limit release failed");
+            }
+            Err(_) => {
+                tracing::warn!(
+                    scope = self.label,
+                    "shared rate limit release missed its deadline"
+                );
+            }
+        }
+    }
+
+    /// [`Self::release`] in a task, so the caller neither waits for the
+    /// store nor loses the release when its own future is dropped.
+    pub fn release_in_background(self, pool: &PgPool) {
+        let pool = pool.clone();
+        crate::task::spawn(async move { self.release(&pool).await });
+    }
+}
+
+/// Holds every key of `windows` for its window, or none of them: one action
+/// per key per window across the fleet, for an action that names several
+/// keys. One statement decides. A key is free when its row is absent or
+/// full again, the same row a [`FleetLimiter`] of capacity one keeps.
+///
+/// The caller applies its own limit first and gives the keys in the case
+/// the store should compare. `label` names the limit in the metrics and
+/// logs; the store waits at most `deadline`.
+pub async fn hold(
+    pool: &PgPool,
+    label: &'static str,
+    windows: &[Window<'_>],
+    deadline: Duration,
+) -> Hold {
+    let wanted: std::collections::BTreeMap<(&str, &str), i64> = windows
+        .iter()
+        .map(|w| {
+            let micros = i64::try_from(w.window.as_micros()).unwrap_or(i64::MAX);
+            ((w.scope, w.key), micros.max(1))
+        })
+        .collect();
+    let nameable = wanted.keys().all(|(scope, key)| {
+        !scope.is_empty() && scope.len() <= MAX_SCOPE_BYTES && key.len() <= MAX_KEY_BYTES
+    });
+    if wanted.is_empty() || wanted.len() > MAX_HOLD_KEYS || !nameable {
+        return Hold::Local;
+    }
+    let receipt = HoldReceipt {
+        label,
+        deadline,
+        scopes: wanted
+            .keys()
+            .map(|(scope, _)| (*scope).to_string())
+            .collect(),
+        keys: wanted.keys().map(|(_, key)| (*key).to_string()).collect(),
+        windows: wanted.values().copied().collect(),
+        at: NaiveDateTime::default(),
+    };
+    type Row = (
+        NaiveDateTime,
+        i64,
+        Vec<String>,
+        Vec<String>,
+        Vec<NaiveDateTime>,
+    );
+    // The rows go in in key order, so two holds that share keys wait for
+    // each other in one direction. A key that a concurrent hold took after
+    // this statement's snapshot is skipped by the conflict clause, which the
+    // count of written rows shows.
+    let spend = sqlx::query_as::<_, Row>(
+        "WITH clock AS (SELECT timezone('UTC', clock_timestamp()) AS at), \
+         want AS ( \
+           SELECT * FROM unnest($1::text[], $2::text[], $3::bigint[]) \
+             AS w(scope, key, window_micros) \
+         ), held AS ( \
+           SELECT b.scope, b.key, b.full_at FROM ops.rate_limit_buckets b \
+           JOIN want w ON w.scope = b.scope AND w.key = b.key \
+           WHERE b.full_at > (SELECT at FROM clock) \
+         ), spent AS ( \
+           INSERT INTO ops.rate_limit_buckets AS b (scope, key, full_at) \
+           SELECT w.scope, w.key, clock.at + w.window_micros * interval '1 microsecond' \
+           FROM want w, clock \
+           WHERE NOT EXISTS (SELECT 1 FROM held) \
+           ORDER BY w.scope, w.key \
+           ON CONFLICT (scope, key) DO UPDATE SET full_at = EXCLUDED.full_at \
+             WHERE b.full_at <= (SELECT at FROM clock) \
+           RETURNING b.key \
+         ) \
+         SELECT (SELECT at FROM clock), (SELECT count(*) FROM spent), \
+                ARRAY(SELECT scope FROM held ORDER BY scope, key), \
+                ARRAY(SELECT key FROM held ORDER BY scope, key), \
+                ARRAY(SELECT full_at FROM held ORDER BY scope, key)",
+    )
+    .bind(&receipt.scopes)
+    .bind(&receipt.keys)
+    .bind(&receipt.windows)
+    .fetch_one(pool);
+    let (at, spent, held_scopes, held_keys, held_until) = match tokio::time::timeout(
+        deadline, spend,
+    )
+    .await
+    {
+        Ok(Ok(row)) => row,
+        Ok(Err(error)) => {
+            tracing::warn!(scope = label, %error, "shared rate limit store failed; the process's own limit applies");
+            STORE_UNAVAILABLE_COUNTER.handle([label]).increment(1);
+            return Hold::Local;
+        }
+        Err(_) => {
+            tracing::warn!(
+                scope = label,
+                "shared rate limit store missed its deadline; the process's own limit applies"
+            );
+            STORE_UNAVAILABLE_COUNTER.handle([label]).increment(1);
+            return Hold::Local;
+        }
+    };
+    let receipt = HoldReceipt { at, ..receipt };
+    if usize::try_from(spent).ok() == Some(receipt.keys.len()) {
+        return Hold::Held(receipt);
+    }
+    SHARED_DENIALS_COUNTER.handle([label]).increment(1);
+    if held_keys.is_empty() {
+        // A concurrent hold won one of the keys; the rest were written.
+        receipt.release(pool).await;
+        return Hold::Refused(Vec::new());
+    }
+    let held = held_scopes
+        .into_iter()
+        .zip(held_keys)
+        .zip(held_until)
+        .map(|((scope, key), until)| HeldKey {
+            scope,
+            key,
+            remaining: (until - at).to_std().unwrap_or_default(),
+        })
+        .collect();
+    Hold::Refused(held)
+}
+
 /// Deletes up to a batch of buckets that are full again and answers how
 /// many. A full bucket and no row are the same bucket.
 pub async fn sweep(pool: &PgPool) -> Result<u64, sqlx::Error> {
@@ -616,6 +824,166 @@ mod tests {
         assert!(limiter.allow(&pool, &key).await);
         assert!(!limiter.allow(&pool, &key).await);
         assert_eq!(full_at(&pool, "test-long-key", &key).await, None);
+    }
+
+    fn windows<'a>(scope: &'a str, keys: &'a [String], window: Duration) -> Vec<Window<'a>> {
+        keys.iter()
+            .map(|key| Window { scope, key, window })
+            .collect()
+    }
+
+    const UNHURRIED: Duration = Duration::from_secs(30);
+
+    #[tokio::test]
+    async fn a_hold_takes_every_key_or_none() {
+        let Some(pool) = pool().await else { return };
+        let (a, b, c) = (key(), key(), key());
+        let minute = Duration::from_secs(60);
+
+        let first = [a.clone(), b.clone(), a.clone()];
+        let Hold::Held(receipt) = hold(
+            &pool,
+            "test.hold",
+            &windows("test.hold", &first, minute),
+            UNHURRIED,
+        )
+        .await
+        else {
+            panic!("free keys are held");
+        };
+        assert!(full_at(&pool, "test.hold", &a).await.is_some());
+
+        // One held key refuses the whole set and leaves the free key free.
+        let second = [b.clone(), c.clone()];
+        let Hold::Refused(held) = hold(
+            &pool,
+            "test.hold",
+            &windows("test.hold", &second, minute),
+            UNHURRIED,
+        )
+        .await
+        else {
+            panic!("a held key refuses");
+        };
+        assert_eq!(held.len(), 1);
+        assert_eq!((held[0].scope.as_str(), &held[0].key), ("test.hold", &b));
+        assert!(held[0].remaining > Duration::from_secs(50) && held[0].remaining <= minute);
+        assert_eq!(full_at(&pool, "test.hold", &c).await, None);
+
+        // Another scope's keys are its own.
+        let other = hold(
+            &pool,
+            "test.hold",
+            &windows("test.hold.other", &second, minute),
+            UNHURRIED,
+        )
+        .await;
+        assert!(matches!(other, Hold::Held(_)), "{other:?}");
+
+        receipt.release(&pool).await;
+        assert_eq!(full_at(&pool, "test.hold", &a).await, None);
+        let again = hold(
+            &pool,
+            "test.hold",
+            &windows("test.hold", &second, minute),
+            UNHURRIED,
+        )
+        .await;
+        assert!(matches!(again, Hold::Held(_)), "{again:?}");
+    }
+
+    #[tokio::test]
+    async fn a_hold_ends_with_its_window_and_a_release_spares_a_later_hold() {
+        let Some(pool) = pool().await else { return };
+        let keys = [key()];
+        let short = Duration::from_millis(300);
+        let Hold::Held(stale) = hold(
+            &pool,
+            "test.hold",
+            &windows("test.hold", &keys, short),
+            UNHURRIED,
+        )
+        .await
+        else {
+            panic!("a free key is held");
+        };
+        tokio::time::sleep(short + Duration::from_millis(50)).await;
+        let later = hold(
+            &pool,
+            "test.hold",
+            &windows("test.hold", &keys, Duration::from_secs(60)),
+            UNHURRIED,
+        )
+        .await;
+        assert!(matches!(later, Hold::Held(_)), "{later:?}");
+        stale.release(&pool).await;
+        assert!(
+            full_at(&pool, "test.hold", &keys[0]).await.is_some(),
+            "the first hold's release leaves the key the second holds"
+        );
+    }
+
+    #[tokio::test]
+    async fn concurrent_holds_of_overlapping_keys_admit_one() {
+        let Some(pool) = pool().await else { return };
+        let shared_key = key();
+        let minute = Duration::from_secs(60);
+        let attempts = (0..8).map(|_| {
+            let pool = pool.clone();
+            let keys = [key(), shared_key.clone(), key()];
+            async move {
+                let outcome = hold(
+                    &pool,
+                    "test.hold",
+                    &windows("test.hold", &keys, minute),
+                    UNHURRIED,
+                )
+                .await;
+                (keys, matches!(outcome, Hold::Held(_)))
+            }
+        });
+        let outcomes = futures::future::join_all(attempts).await;
+        assert_eq!(outcomes.iter().filter(|(_, held)| *held).count(), 1);
+        for (keys, held) in outcomes {
+            for own in [&keys[0], &keys[2]] {
+                assert_eq!(
+                    full_at(&pool, "test.hold", own).await.is_some(),
+                    held,
+                    "a refused hold keeps none of its own keys"
+                );
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_hold_the_store_cannot_take_is_left_to_the_caller() {
+        let Some(pool) = pool().await else { return };
+        let minute = Duration::from_secs(60);
+        let many: Vec<String> = (0..=MAX_HOLD_KEYS).map(|_| key()).collect();
+        let long = ["k".repeat(MAX_KEY_BYTES + 1)];
+        for keys in [&many[..], &long[..], &[]] {
+            let outcome = hold(
+                &pool,
+                "test.hold",
+                &windows("test.hold", keys, minute),
+                UNHURRIED,
+            )
+            .await;
+            assert!(matches!(outcome, Hold::Local), "{outcome:?}");
+        }
+        assert_eq!(full_at(&pool, "test.hold", &many[0]).await, None);
+
+        let closed = sqlx::postgres::PgPoolOptions::new()
+            .connect_lazy("postgres://nobody@127.0.0.1:1/none")
+            .unwrap();
+        let outcome = hold(
+            &closed,
+            "test.hold",
+            &windows("test.hold", &many[..1], minute),
+            Duration::from_millis(250),
+        )
+        .await;
+        assert!(matches!(outcome, Hold::Local), "{outcome:?}");
     }
 
     #[tokio::test]
