@@ -147,13 +147,11 @@ export function usePublishCollection(session: Session | null) {
       void queryClient.invalidateQueries(privateDomain('collections'))
       void queryClient.invalidateQueries({ queryKey: privateKey(address, 'credits-balance') })
       void queryClient.invalidateQueries({ queryKey: privateKey(address, 'mana-balance') })
-      // The site header's MANA balances, which a publish paid in MANA changes too.
-      void queryClient.invalidateQueries({ queryKey: [MANA_BALANCE_QUERY_KEY] })
       // Detached on purpose: the modal closes right away and the server catches up on its own.
       usePublishSyncStore.getState().start(collection.id)
       const { contractAddress } = collection
       consolidatePublishedCollection(collection.id, txHash, {
-        waitForTransaction: hash => waitForTransaction(chainId, hash),
+        waitForTransaction: minedThenRefreshMana(queryClient, hash => waitForTransaction(chainId, hash)),
         isCollectionDeployed: contractAddress ? () => isContractDeployed(chainId, contractAddress) : undefined,
         publishCollectionItems: collectionId => publishCollectionItems(address!, collectionId),
         // Not awaited: the forum's retries must not hold the sync's cleanup below.
@@ -203,6 +201,21 @@ export function usePublishCollection(session: Session | null) {
 }
 
 const CONSOLIDATION_TOAST_MS = 20_000
+
+/**
+ * The publish's wait for its transaction to be mined, after which the site header's MANA balances are read again: a
+ * publish paid in MANA moves them, and asking before it is mined would keep the old balance as fresh.
+ */
+export function minedThenRefreshMana(
+  queryClient: QueryClient,
+  wait: (txHash: string) => Promise<boolean>
+): (txHash: string) => Promise<boolean> {
+  return async txHash => {
+    const mined = await wait(txHash)
+    void queryClient.invalidateQueries({ queryKey: [MANA_BALANCE_QUERY_KEY] })
+    return mined
+  }
+}
 
 /** Opens the collection's first review request once it is published; never fails the publish. */
 export async function requestFirstReview(
