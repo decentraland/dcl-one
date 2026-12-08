@@ -287,6 +287,16 @@ pub fn encode_batch(msgs: &[CrdtMessage]) -> Vec<u8> {
 
 /// Decode a batch received from client `index` and keep only the messages the
 /// client is allowed to write.
+/// Maximum generation jump a client may make ahead of the next live generation
+/// for an entity number. Allows local create/delete cycles within a batch while
+/// preventing a single client from jumping straight to `u16::MAX - 1` and
+/// exhausting a recycled slot's generation space.
+pub const MAX_CLIENT_GENERATION_LEAD: u16 = 256;
+
+/// Decode a CRDT batch sent by a client whose assigned entity range is
+/// `[start, start + size)`, discarding any message whose entity number is
+/// outside that range or whose generation is `u16::MAX` (which would
+/// permanently brick the entity number once tombstoned).
 ///
 /// `start`/`size` describe a range of entity **NUMBERS** (see the module docs),
 /// so the filter compares `entity_number(id)`, not the packed id. Comparing the
@@ -299,7 +309,7 @@ pub fn decode_client_batch(body: &[u8], start: u32, size: u32) -> Vec<CrdtMessag
         .into_iter()
         .filter(|m| {
             let number = entity_number(m.entity()) as u32;
-            number >= start && number < end
+            number >= start && number < end && entity_generation(m.entity()) < u16::MAX
         })
         .collect()
 }
@@ -440,6 +450,35 @@ impl CrdtEngine {
     /// Highest generation recorded removed for this entity number, if any.
     pub fn removed_generation(&self, number: u16) -> Option<u16> {
         self.deleted.get(&number).copied()
+    }
+
+    /// Drop client messages that attempt to use `u16::MAX` or jump far ahead of
+    /// the next live generation for an entity number, preventing a single client
+    /// from exhausting a recycled slot's generation space.
+    pub fn filter_client_generations(&self, msgs: Vec<CrdtMessage>) -> Vec<CrdtMessage> {
+        let mut seen_deleted: BTreeMap<u16, u16> = BTreeMap::new();
+        let mut out = Vec::with_capacity(msgs.len());
+        for m in msgs {
+            let num = entity_number(m.entity());
+            let generation = entity_generation(m.entity());
+            if generation == u16::MAX {
+                continue;
+            }
+            let base_deleted = seen_deleted
+                .get(&num)
+                .copied()
+                .or_else(|| self.removed_generation(num));
+            let next_live = base_deleted.map_or(0, |r| r.saturating_add(1));
+            if generation > next_live.saturating_add(MAX_CLIENT_GENERATION_LEAD) {
+                continue;
+            }
+            if matches!(m, CrdtMessage::DeleteEntity { .. }) {
+                let entry = seen_deleted.entry(num).or_insert(generation);
+                *entry = (*entry).max(generation);
+            }
+            out.push(m);
+        }
+        out
     }
 
     pub fn apply(&mut self, msg: &CrdtMessage) -> ApplyResult {

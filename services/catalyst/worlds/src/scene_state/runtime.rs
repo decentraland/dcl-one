@@ -63,8 +63,10 @@ impl Default for ServerTransportConfig {
 
 impl ServerTransportConfig {
     /// First entity number a client range can start at.
-    fn client_base(&self) -> u64 {
-        self.reserved_local_entities as u64 + self.server_network_entities_limit as u64
+    pub fn client_base(&self) -> u32 {
+        let base =
+            u64::from(self.reserved_local_entities) + u64::from(self.server_network_entities_limit);
+        u32::try_from(base).unwrap_or(u32::MAX)
     }
 
     /// How many client slots have a range that fits entirely inside the
@@ -72,7 +74,7 @@ impl ServerTransportConfig {
     /// **126** (`(65536 - 1024) / 512`), i.e. indices `0..=125`; index 126 used
     /// to be handed `(65536, 512)`, which is off the end of the id space.
     pub fn max_client_slots(&self) -> u32 {
-        let base = self.client_base();
+        let base = u64::from(self.client_base());
         let limit = self.client_network_entities_limit as u64;
         if limit == 0 || base >= ENTITY_NUMBER_SPACE as u64 {
             return 0;
@@ -88,7 +90,8 @@ impl ServerTransportConfig {
         if index >= self.max_client_slots() {
             return None;
         }
-        let start = self.client_base() + index as u64 * self.client_network_entities_limit as u64;
+        let start = u64::from(self.client_base())
+            + index as u64 * self.client_network_entities_limit as u64;
 
         debug_assert!(
             start + self.client_network_entities_limit as u64 <= ENTITY_NUMBER_SPACE as u64
@@ -192,14 +195,29 @@ pub struct AuthorityGuard<'a> {
     /// Ranges assigned to *other* live clients. Used for the scene-graph check;
     /// empty for [`Authority::Server`], which is allowed to relay.
     pub foreign_ranges: &'a [(u32, u32)],
+    /// Start of the client entity band (`ServerTransportConfig::client_base`).
+    /// When set on [`Authority::Client`], transform parents in `[base, ..)` outside
+    /// the client's own range are rejected even if no other client occupies that
+    /// slot yet (preventing pre-grafting onto future or reconnecting clients).
+    pub client_band_start: Option<u32>,
 }
 
 impl AuthorityGuard<'_> {
     fn in_foreign_range(&self, entity_number: u32) -> bool {
-        self.foreign_ranges.iter().any(|(start, size)| {
+        if self.foreign_ranges.iter().any(|(start, size)| {
             let end = start.saturating_add(*size);
             entity_number >= *start && entity_number < end
-        })
+        }) {
+            return true;
+        }
+        if let (Authority::Client { start, size }, Some(base)) =
+            (self.authority, self.client_band_start)
+        {
+            let end = start.saturating_add(size);
+            let in_own = entity_number >= start && entity_number < end;
+            return entity_number >= base && !in_own;
+        }
+        false
     }
 
     /// Is `msg` within this author's authority?
@@ -661,6 +679,7 @@ impl SceneRuntime for RelayRuntime {
             authority: Authority::Client { start, size },
             floor: self.config.network_floor(),
             foreign_ranges: &foreign,
+            client_band_start: Some(self.config.client_base()),
         };
         let msgs = guard.filter(crate::scene_state::crdt::decode_client_batch(
             body, start, size,
@@ -668,7 +687,12 @@ impl SceneRuntime for RelayRuntime {
         if msgs.is_empty() {
             return Ok(vec![]);
         }
-        let accepted = self.engine.lock().apply_batch(&msgs);
+        let mut engine = self.engine.lock();
+        let msgs = engine.filter_client_generations(msgs);
+        if msgs.is_empty() {
+            return Ok(vec![]);
+        }
+        let accepted = engine.apply_batch(&msgs);
         if accepted.is_empty() {
             Ok(vec![])
         } else {
@@ -1160,7 +1184,7 @@ mod tests {
         let a = open(&rt);
         assert_eq!(rt.assigned.lock().get(&a).copied(), Some((1024, 512)));
 
-        for generation in [0u16, 1, 2, u16::MAX] {
+        for generation in [0u16, 1, 2, 10] {
             let packed = crate::scene_state::crdt::pack_entity(1100, generation);
             let body = encode_batch(&[CrdtMessage::Put {
                 entity: packed,
@@ -1188,6 +1212,87 @@ mod tests {
                 rt.on_client_crdt(a, &body).unwrap().is_empty(),
                 "entity number 1600 is not client a's, whatever the generation"
             );
+        }
+    }
+
+    #[test]
+    fn a_client_cannot_brick_a_slot_with_max_or_leaping_generation() {
+        let rt = RelayRuntime::new("localScene", ServerTransportConfig::default());
+        let a = open(&rt);
+        let brick = encode_batch(&[
+            CrdtMessage::DeleteEntity {
+                entity: crate::scene_state::crdt::pack_entity(1024, u16::MAX),
+            },
+            CrdtMessage::Put {
+                entity: crate::scene_state::crdt::pack_entity(1025, u16::MAX),
+                component_id: 7,
+                timestamp: 1,
+                data: vec![1],
+            },
+            CrdtMessage::DeleteEntity {
+                entity: crate::scene_state::crdt::pack_entity(
+                    1026,
+                    crate::scene_state::crdt::MAX_CLIENT_GENERATION_LEAD + 1,
+                ),
+            },
+        ]);
+        assert!(rt.on_client_crdt(a, &brick).unwrap().is_empty());
+        let _ = rt.on_client_close(a);
+
+        // Next player reusing slot 0 can still create entities normally.
+        let b = open(&rt);
+        assert_eq!(b, a);
+        let ok = encode_batch(&[
+            CrdtMessage::Put {
+                entity: 1024,
+                component_id: 7,
+                timestamp: 1,
+                data: vec![9],
+            },
+            CrdtMessage::Put {
+                entity: 1025,
+                component_id: 7,
+                timestamp: 1,
+                data: vec![9],
+            },
+            CrdtMessage::Put {
+                entity: 1026,
+                component_id: 7,
+                timestamp: 1,
+                data: vec![9],
+            },
+        ]);
+        assert_eq!(rt.on_client_crdt(b, &ok).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn client_cannot_pregraft_transform_onto_unoccupied_client_slot() {
+        let rt = RelayRuntime::new("localScene", ServerTransportConfig::default());
+        let a = open(&rt);
+        // Slot 1 [1536, 2048) is not yet occupied; client 0 must not pre-graft onto it.
+        let mut transform = vec![0u8; TRANSFORM_PAYLOAD_LEN];
+        transform[TRANSFORM_PARENT_OFFSET..TRANSFORM_PARENT_OFFSET + 4]
+            .copy_from_slice(&1536u32.to_le_bytes());
+        let graft = encode_batch(&[CrdtMessage::Put {
+            entity: 1024,
+            component_id: TRANSFORM_COMPONENT_ID,
+            timestamp: 1,
+            data: transform,
+        }]);
+        assert!(rt.on_client_crdt(a, &graft).unwrap().is_empty());
+
+        // Parenting to ROOT (0) or server band (600) remains allowed.
+        for allowed_parent in [0u32, 600u32, 1025u32] {
+            let mut tr = vec![0u8; TRANSFORM_PAYLOAD_LEN];
+            tr[TRANSFORM_PARENT_OFFSET..TRANSFORM_PARENT_OFFSET + 4]
+                .copy_from_slice(&allowed_parent.to_le_bytes());
+            let ok = encode_batch(&[CrdtMessage::Put {
+                entity: 1024,
+                component_id: TRANSFORM_COMPONENT_ID,
+                timestamp: allowed_parent + 1,
+                data: tr,
+            }]);
+            assert_eq!(rt.on_client_crdt(a, &ok).unwrap().len(), 1);
         }
     }
 

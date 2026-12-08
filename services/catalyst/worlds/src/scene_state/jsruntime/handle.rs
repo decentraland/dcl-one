@@ -8,7 +8,8 @@ use tokio_util::sync::CancellationToken;
 
 use crate::scene_state::crdt::{CrdtEngine, decode_batch};
 use crate::scene_state::runtime::{
-    ClientSlots, InboundBudget, RuntimeLimits, ServerTransportConfig,
+    Authority, AuthorityGuard, ClientSlots, InboundBudget, RENDERER_LOCAL_ENTITIES, RuntimeLimits,
+    ServerTransportConfig,
 };
 
 use super::fetch;
@@ -251,7 +252,24 @@ pub fn spawn(
     let snapshot = Arc::new(Mutex::new(Vec::new()));
 
     if !static_crdt.is_empty() {
-        let msgs = decode_batch(&static_crdt);
+        let decoded = decode_batch(&static_crdt);
+        let total = decoded.len();
+        let guard = AuthorityGuard {
+            authority: Authority::Server,
+            floor: RENDERER_LOCAL_ENTITIES,
+            foreign_ranges: &[],
+            client_band_start: None,
+        };
+        let msgs = guard.filter(decoded);
+        let dropped = total - msgs.len();
+        if dropped > 0 {
+            tracing::debug!(
+                scene = %scene_hash,
+                dropped,
+                floor = RENDERER_LOCAL_ENTITIES,
+                "static main.crdt targeted renderer-local entities; dropped"
+            );
+        }
         if !msgs.is_empty() {
             let mut eng = engine.lock();
             eng.apply_batch(&msgs);
@@ -1945,5 +1963,61 @@ mod tests {
         assert!(!handle.shared.running.load(Ordering::SeqCst));
         assert!(handle.watchdog.stopped.load(Ordering::SeqCst));
         assert!(close.is_cancelled(), "every client is asked to close");
+    }
+
+    #[test]
+    fn static_main_crdt_cannot_author_renderer_local_entities() {
+        let static_crdt = encode_batch(&[
+            CrdtMessage::Put {
+                entity: 0,
+                component_id: 1,
+                timestamp: 1,
+                data: b"root".to_vec(),
+            },
+            CrdtMessage::Put {
+                entity: 1,
+                component_id: 1,
+                timestamp: 1,
+                data: b"player".to_vec(),
+            },
+            CrdtMessage::Put {
+                entity: 405,
+                component_id: 1,
+                timestamp: 1,
+                data: b"foreign".to_vec(),
+            },
+            CrdtMessage::Put {
+                entity: 406,
+                component_id: 1000,
+                timestamp: 1,
+                data: b"boundary".to_vec(),
+            },
+            CrdtMessage::Put {
+                entity: 600,
+                component_id: 1000,
+                timestamp: 1,
+                data: b"static".to_vec(),
+            },
+        ]);
+        let handle = spawn(
+            "static-crdt-floor".into(),
+            String::new(),
+            "dcl-test".into(),
+            RuntimeLimits::default(),
+            static_crdt,
+            None,
+        );
+        let entities: Vec<u32> = decode_batch(&handle.shared.snapshot.lock())
+            .into_iter()
+            .filter_map(|m| match m {
+                CrdtMessage::Put { entity, .. } => Some(entity),
+                _ => None,
+            })
+            .collect();
+        assert!(!entities.contains(&0));
+        assert!(!entities.contains(&1));
+        assert!(!entities.contains(&405));
+        assert!(entities.contains(&406));
+        assert!(entities.contains(&600));
     }
 }

@@ -196,6 +196,8 @@ pub(super) fn op_signed_fetch(
     }
 }
 
+const MAX_GET_HEADERS_PER_TICK: usize = 32;
+
 fn signed_headers_for(
     scope: &mut v8::PinScope,
     args: &v8::FunctionCallbackArguments,
@@ -207,14 +209,23 @@ fn signed_headers_for(
         return Vec::new();
     }
     HostState::with(scope, |c| {
-        let h = c.borrow();
+        let mut h = c.borrow_mut();
+        if h.get_headers_this_tick >= MAX_GET_HEADERS_PER_TICK {
+            return Vec::new();
+        }
+        h.get_headers_this_tick += 1;
         let Some(ctx) = h.storage.as_ref() else {
             return Vec::new();
         };
         let Ok(url) = validate_scene_url(&req.url, ctx) else {
             return Vec::new();
         };
-        let Some(delegation) = ctx.delegation.lock().clone() else {
+        let Some(delegation) = ctx
+            .delegation
+            .lock()
+            .clone()
+            .filter(|d| !d.is_expired(chrono::Utc::now()))
+        else {
             return Vec::new();
         };
         build_signed_fetch_headers(&delegation, &req.method, &url).unwrap_or_default()

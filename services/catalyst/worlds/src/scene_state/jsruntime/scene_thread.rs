@@ -118,6 +118,8 @@ pub(super) struct HostState {
     pub(super) fetch_in_flight_max: usize,
 
     pub(super) fetch_max_body_bytes: usize,
+
+    pub(super) get_headers_this_tick: usize,
 }
 
 type SharedHandles = (
@@ -212,6 +214,7 @@ pub(super) fn run_scene_thread(
         next_fetch_id: 0,
         fetch_in_flight_max: limits.fetch_max_in_flight,
         fetch_max_body_bytes: limits.fetch_max_body_bytes,
+        get_headers_this_tick: 0,
     }));
     let host_ptr = host.as_ref() as *const RefCell<HostState> as *mut c_void;
     isolate.set_data(0, host_ptr);
@@ -318,6 +321,9 @@ pub(super) fn run_scene_thread(
         }
     }
 
+    const MAX_COMMANDS_PER_TICK: usize = 256;
+    const MAX_DRAIN_TIME: std::time::Duration = std::time::Duration::from_millis(10);
+
     let tick = std::time::Duration::from_micros(1_000_000 / 30);
     let mut last = std::time::Instant::now();
     let update_failure_cap = limits.js_update_failure_cap.max(1);
@@ -325,13 +331,23 @@ pub(super) fn run_scene_thread(
 
     loop {
         let mut shutdown = !shared.running.load(std::sync::atomic::Ordering::SeqCst);
+        let drain_start = std::time::Instant::now();
+        let mut drained = 0usize;
         while !shutdown {
+            if !shared.running.load(std::sync::atomic::Ordering::SeqCst) {
+                shutdown = true;
+                break;
+            }
+            if drained >= MAX_COMMANDS_PER_TICK || drain_start.elapsed() >= MAX_DRAIN_TIME {
+                break;
+            }
             match rx.try_recv() {
                 Ok(Command::Shutdown) => {
                     shutdown = true;
                     break;
                 }
                 Ok(Command::ClientOpen { index, start, size }) => {
+                    drained += 1;
                     let mut h = host.borrow_mut();
                     let budget = Arc::clone(&h.inbound_budget);
                     match h.clients.get_mut(&index) {
@@ -346,9 +362,14 @@ pub(super) fn run_scene_thread(
                     }
                 }
                 Ok(Command::ClientCrdt { index, body }) => {
+                    drained += 1;
                     let mut h = host.borrow_mut();
-                    let floor = h.config.lock().network_floor();
+                    let (floor, client_base) = {
+                        let cfg = h.config.lock();
+                        (cfg.network_floor(), cfg.client_base())
+                    };
                     let budget = Arc::clone(&h.inbound_budget);
+                    let engine = Arc::clone(&h.engine);
                     let reserved = body.len();
 
                     let Some((start, size)) = h
@@ -379,8 +400,14 @@ pub(super) fn run_scene_thread(
                             authority: Authority::Client { start, size },
                             floor,
                             foreign_ranges: &foreign,
+                            client_band_start: Some(client_base),
                         };
                         let msgs = guard.filter(decode_client_batch(&body, start, size));
+                        let msgs = if msgs.is_empty() {
+                            msgs
+                        } else {
+                            engine.lock().filter_client_generations(msgs)
+                        };
                         if msgs.is_empty() {
                             budget.release(index, reserved, 1);
                         } else {
@@ -429,6 +456,7 @@ pub(super) fn run_scene_thread(
                     }
                 }
                 Ok(Command::ClientClose { index }) => {
+                    drained += 1;
                     if let Some(c) = host.borrow_mut().clients.get_mut(&index) {
                         c.closing = true;
                     }
@@ -444,6 +472,16 @@ pub(super) fn run_scene_thread(
             break;
         }
 
+        host.borrow_mut().get_headers_this_tick = 0;
+
+        // Share one wall-clock budget across all JS phases of this tick so a
+        // scene cannot multiply `js_tick_budget_ms` across phases.
+        let tick_deadline = std::time::Instant::now() + std::time::Duration::from_millis(budget_ms);
+        let remaining_ms = |deadline: std::time::Instant| -> Option<u64> {
+            let rem = deadline.saturating_duration_since(std::time::Instant::now());
+            (!rem.is_zero()).then(|| crate::shared::casts::millis(rem).max(1))
+        };
+
         watchdog.arm(budget_ms);
         deliver_client_events(scope, context);
         watchdog.disarm();
@@ -452,7 +490,11 @@ pub(super) fn run_scene_thread(
             break;
         }
 
-        watchdog.arm(budget_ms);
+        let Some(rem) = remaining_ms(tick_deadline) else {
+            tracing::error!(scene = %scene_hash, "tick exceeded wall-clock budget after observer; aborting scene");
+            break;
+        };
+        watchdog.arm(rem);
         deliver_fetch_results(scope);
         watchdog.disarm();
         if watchdog.was_terminated() {
@@ -461,10 +503,14 @@ pub(super) fn run_scene_thread(
         }
 
         if has_on_update {
+            let Some(rem) = remaining_ms(tick_deadline) else {
+                tracing::error!(scene = %scene_hash, "tick exceeded wall-clock budget before onUpdate; aborting scene");
+                break;
+            };
             let now = std::time::Instant::now();
             let dt = (now - last).as_secs_f64();
             last = now;
-            watchdog.arm(budget_ms);
+            watchdog.arm(rem);
             let r = call_export(scope, context, "onUpdate", Some(dt));
             watchdog.disarm();
             if watchdog.was_terminated() {
@@ -486,7 +532,11 @@ pub(super) fn run_scene_thread(
                 );
             } else {
                 update_failures = 0;
-                watchdog.arm(budget_ms);
+                let Some(rem) = remaining_ms(tick_deadline) else {
+                    tracing::error!(scene = %scene_hash, "tick exceeded wall-clock budget before setImmediate; aborting scene");
+                    break;
+                };
+                watchdog.arm(rem);
                 drain_set_immediate(scope, context);
                 watchdog.disarm();
                 if watchdog.was_terminated() {
@@ -678,6 +728,7 @@ fn apply_as_server(scope: &mut v8::PinScope, bytes: &[u8]) -> ServerApply {
         authority: Authority::Server,
         floor,
         foreign_ranges: &[],
+        client_band_start: None,
     };
     let msgs = guard.filter(decoded);
     let dropped = total - msgs.len();
