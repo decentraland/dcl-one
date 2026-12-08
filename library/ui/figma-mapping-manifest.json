@@ -7401,6 +7401,131 @@
       ]
     },
     {
+      "setId": "16321:172",
+      "name": "FriendEntry",
+      "page": "",
+      "kind": "set",
+      "properties": {
+        "state": {
+          "type": "VARIANT",
+          "default": "default",
+          "options": [
+            "default",
+            "hover",
+            "loading"
+          ]
+        },
+        "type": {
+          "type": "VARIANT",
+          "default": "friend",
+          "options": [
+            "friend",
+            "request-sent",
+            "request-received",
+            "blocked"
+          ]
+        }
+      },
+      "variants": [
+        {
+          "id": "8711:17639",
+          "name": "type=friend, state=default",
+          "props": {
+            "state": "default",
+            "type": "friend"
+          }
+        },
+        {
+          "id": "8198:1846",
+          "name": "type=friend, state=hover",
+          "props": {
+            "state": "hover",
+            "type": "friend"
+          }
+        },
+        {
+          "id": "8198:1821",
+          "name": "type=friend, state=loading",
+          "props": {
+            "state": "loading",
+            "type": "friend"
+          }
+        },
+        {
+          "id": "8711:17320",
+          "name": "type=request-sent, state=default",
+          "props": {
+            "state": "default",
+            "type": "request-sent"
+          }
+        },
+        {
+          "id": "8711:17328",
+          "name": "type=request-sent, state=hover",
+          "props": {
+            "state": "hover",
+            "type": "request-sent"
+          }
+        },
+        {
+          "id": "8711:17306",
+          "name": "type=request-sent, state=loading",
+          "props": {
+            "state": "loading",
+            "type": "request-sent"
+          }
+        },
+        {
+          "id": "8711:17350",
+          "name": "type=request-received, state=hover",
+          "props": {
+            "state": "hover",
+            "type": "request-received"
+          }
+        },
+        {
+          "id": "8711:17534",
+          "name": "type=blocked, state=default",
+          "props": {
+            "state": "default",
+            "type": "blocked"
+          }
+        },
+        {
+          "id": "8711:17538",
+          "name": "type=blocked, state=hover",
+          "props": {
+            "state": "hover",
+            "type": "blocked"
+          }
+        },
+        {
+          "id": "8711:17474",
+          "name": "type=blocked, state=loading",
+          "props": {
+            "state": "loading",
+            "type": "blocked"
+          }
+        },
+        {
+          "id": "16321:161",
+          "name": "type=request-received, state=default",
+          "props": {
+            "state": "default",
+            "type": "request-received"
+          }
+        },
+        {
+          "id": "16321:169",
+          "name": "type=request-received, state=loading",
+          "props": {
+            "state": "loading",
+            "type": "request-received"
+          }
+        }
+      ]
+    },
+    {
       "setId": "16447:59129",
       "name": "Photo",
       "page": "",
@@ -10384,6 +10509,143 @@
       ]
     },
     {
+      "setId": "16727:57",
+      "name": "page-number",
+      "page": "",
+      "kind": "set",
+      "properties": {
+        "label#16727:0": {
+          "type": "TEXT",
+          "default": "1"
+        },
+        "product": {
+          "type": "VARIANT",
+          "default": "explorer",
+          "options": [
+            "explorer",
+            "web"
+          ]
+        },
+        "state": {
+          "type": "VARIANT",
+          "default": "default",
+          "options": [
+            "default",
+            "hover",
+            "selected"
+          ]
+        }
+      },
+      "variants": [
+        {
+          "id": "16727:51",
+          "name": "product=explorer, state=default",
+          "props": {
+            "product": "explorer",
+            "state": "default"
+          }
+        },
+        {
+          "id": "16727:53",
+          "name": "product=explorer, state=hover",
+          "props": {
+            "product": "explorer",
+            "state": "hover"
+          }
+        },
+        {
+          "id": "16727:55",
+          "name": "product=explorer, state=selected",
+          "props": {
+            "product": "explorer",
+            "state": "selected"
+          }
+        },
+        {
+          "id": "17862:292687",
+          "name": "product=web, state=default",
+          "props": {
+            "product": "web",
+            "state": "default"
+          }
+        },
+        {
+          "id": "17862:292689",
+          "name": "product=web, state=hover",
+          "props": {
+            "product": "web",
+            "state": "hover"
+          }
+        },
+        {
+          "id": "17862:292691",
+          "name": "product=web, state=selected",
+          "props": {
+            "product": "web",
+            "state": "selected"
+          }
+        }
+      ]
+    },
+    {
+      "setId": "16727:89",
+      "name": "pagination",
+      "page": "",
+      "kind": "set",
+      "properties": {
+        "product": {
+          "type": "VARIANT",
+          "default": "explorer",
+          "options": [
+            "explorer",
+            "web"
+          ]
+        },
+        "viewport": {
+          "type": "VARIANT",
+          "default": "desktop",
+          "options": [
+            "desktop",
+            "mobile"
+          ]
+        }
+      },
+      "variants": [
+        {
+          "id": "16727:58",
+          "name": "product=explorer, viewport=desktop",
+          "props": {
+            "product": "explorer",
+            "viewport": "desktop"
+          }
+        },
+        {
+          "id": "16727:81",
+          "name": "product=explorer, viewport=mobile",
+          "props": {
+            "product": "explorer",
+            "viewport": "mobile"
+          }
+        },
+        {
+          "id": "17862:292693",
+          "name": "product=web, viewport=desktop",
+          "props": {
+            "product": "web",
+            "viewport": "desktop"
+          }
+        },
+        {
+          "id": "17862:292723",
+          "name": "product=web, viewport=mobile",
+          "props": {
+            "product": "web",
+            "viewport": "mobile"
+          }
+        }
+      ]
+    },
+    {
       "setId": "16809:46167",
       "name": "searchbar-semi-transparent",
       "page": "",
@@ -11149,6 +11411,779 @@
           "name": "Property 1=Left",
           "props": {
             "Property 1": "Left"
+          }
+        }
+      ]
+    },
+    {
+      "setId": "17102:3656",
+      "name": "rarity-tag",
+      "page": "",
+      "kind": "set",
+      "properties": {
+        "count": {
+          "type": "VARIANT",
+          "default": "false",
+          "options": [
+            "false",
+            "true"
+          ]
+        },
+        "count-text#17102:56": {
+          "type": "TEXT",
+          "default": "35/1000"
+        },
+        "rarity": {
+          "type": "VARIANT",
+          "default": "base",
+          "options": [
+            "common",
+            "uncommon",
+            "rare",
+            "epic",
+            "legendary",
+            "exotic",
+            "mythic",
+            "unique",
+            "base"
+          ]
+        },
+        "style": {
+          "type": "VARIANT",
+          "default": "solid",
+          "options": [
+            "solid",
+            "semi-transparent"
+          ]
+        },
+        "viewport": {
+          "type": "VARIANT",
+          "default": "desktop",
+          "options": [
+            "desktop",
+            "mobile"
+          ]
+        }
+      },
+      "variants": [
+        {
+          "id": "17102:3486",
+          "name": "rarity=common, style=solid, count=false, viewport=desktop",
+          "props": {
+            "count": "false",
+            "rarity": "common",
+            "style": "solid",
+            "viewport": "desktop"
+          }
+        },
+        {
+          "id": "17102:3488",
+          "name": "rarity=uncommon, style=solid, count=false, viewport=desktop",
+          "props": {
+            "count": "false",
+            "rarity": "uncommon",
+            "style": "solid",
+            "viewport": "desktop"
+          }
+        },
+        {
+          "id": "17102:3490",
+          "name": "rarity=rare, style=solid, count=false, viewport=desktop",
+          "props": {
+            "count": "false",
+            "rarity": "rare",
+            "style": "solid",
+            "viewport": "desktop"
+          }
+        },
+        {
+          "id": "17102:3492",
+          "name": "rarity=epic, style=solid, count=false, viewport=desktop",
+          "props": {
+            "count": "false",
+            "rarity": "epic",
+            "style": "solid",
+            "viewport": "desktop"
+          }
+        },
+        {
+          "id": "17102:3494",
+          "name": "rarity=legendary, style=solid, count=false, viewport=desktop",
+          "props": {
+            "count": "false",
+            "rarity": "legendary",
+            "style": "solid",
+            "viewport": "desktop"
+          }
+        },
+        {
+          "id": "17102:3496",
+          "name": "rarity=exotic, style=solid, count=false, viewport=desktop",
+          "props": {
+            "count": "false",
+            "rarity": "exotic",
+            "style": "solid",
+            "viewport": "desktop"
+          }
+        },
+        {
+          "id": "17102:3498",
+          "name": "rarity=mythic, style=solid, count=false, viewport=desktop",
+          "props": {
+            "count": "false",
+            "rarity": "mythic",
+            "style": "solid",
+            "viewport": "desktop"
+          }
+        },
+        {
+          "id": "17102:3500",
+          "name": "rarity=unique, style=solid, count=false, viewport=desktop",
+          "props": {
+            "count": "false",
+            "rarity": "unique",
+            "style": "solid",
+            "viewport": "desktop"
+          }
+        },
+        {
+          "id": "17102:3502",
+          "name": "rarity=common, style=solid, count=true, viewport=desktop",
+          "props": {
+            "count": "true",
+            "rarity": "common",
+            "style": "solid",
+            "viewport": "desktop"
+          }
+        },
+        {
+          "id": "17102:3505",
+          "name": "rarity=uncommon, style=solid, count=true, viewport=desktop",
+          "props": {
+            "count": "true",
+            "rarity": "uncommon",
+            "style": "solid",
+            "viewport": "desktop"
+          }
+        },
+        {
+          "id": "17102:3508",
+          "name": "rarity=rare, style=solid, count=true, viewport=desktop",
+          "props": {
+            "count": "true",
+            "rarity": "rare",
+            "style": "solid",
+            "viewport": "desktop"
+          }
+        },
+        {
+          "id": "17102:3511",
+          "name": "rarity=epic, style=solid, count=true, viewport=desktop",
+          "props": {
+            "count": "true",
+            "rarity": "epic",
+            "style": "solid",
+            "viewport": "desktop"
+          }
+        },
+        {
+          "id": "17102:3514",
+          "name": "rarity=legendary, style=solid, count=true, viewport=desktop",
+          "props": {
+            "count": "true",
+            "rarity": "legendary",
+            "style": "solid",
+            "viewport": "desktop"
+          }
+        },
+        {
+          "id": "17102:3517",
+          "name": "rarity=exotic, style=solid, count=true, viewport=desktop",
+          "props": {
+            "count": "true",
+            "rarity": "exotic",
+            "style": "solid",
+            "viewport": "desktop"
+          }
+        },
+        {
+          "id": "17102:3520",
+          "name": "rarity=mythic, style=solid, count=true, viewport=desktop",
+          "props": {
+            "count": "true",
+            "rarity": "mythic",
+            "style": "solid",
+            "viewport": "desktop"
+          }
+        },
+        {
+          "id": "17102:3523",
+          "name": "rarity=unique, style=solid, count=true, viewport=desktop",
+          "props": {
+            "count": "true",
+            "rarity": "unique",
+            "style": "solid",
+            "viewport": "desktop"
+          }
+        },
+        {
+          "id": "17102:3526",
+          "name": "rarity=base, style=semi-transparent, count=false, viewport=desktop",
+          "props": {
+            "count": "false",
+            "rarity": "base",
+            "style": "semi-transparent",
+            "viewport": "desktop"
+          }
+        },
+        {
+          "id": "17102:3528",
+          "name": "rarity=common, style=semi-transparent, count=false, viewport=desktop",
+          "props": {
+            "count": "false",
+            "rarity": "common",
+            "style": "semi-transparent",
+            "viewport": "desktop"
+          }
+        },
+        {
+          "id": "17102:3530",
+          "name": "rarity=uncommon, style=semi-transparent, count=false, viewport=desktop",
+          "props": {
+            "count": "false",
+            "rarity": "uncommon",
+            "style": "semi-transparent",
+            "viewport": "desktop"
+          }
+        },
+        {
+          "id": "17102:3532",
+          "name": "rarity=rare, style=semi-transparent, count=false, viewport=desktop",
+          "props": {
+            "count": "false",
+            "rarity": "rare",
+            "style": "semi-transparent",
+            "viewport": "desktop"
+          }
+        },
+        {
+          "id": "17102:3534",
+          "name": "rarity=epic, style=semi-transparent, count=false, viewport=desktop",
+          "props": {
+            "count": "false",
+            "rarity": "epic",
+            "style": "semi-transparent",
+            "viewport": "desktop"
+          }
+        },
+        {
+          "id": "17102:3536",
+          "name": "rarity=legendary, style=semi-transparent, count=false, viewport=desktop",
+          "props": {
+            "count": "false",
+            "rarity": "legendary",
+            "style": "semi-transparent",
+            "viewport": "desktop"
+          }
+        },
+        {
+          "id": "17102:3538",
+          "name": "rarity=exotic, style=semi-transparent, count=false, viewport=desktop",
+          "props": {
+            "count": "false",
+            "rarity": "exotic",
+            "style": "semi-transparent",
+            "viewport": "desktop"
+          }
+        },
+        {
+          "id": "17102:3540",
+          "name": "rarity=mythic, style=semi-transparent, count=false, viewport=desktop",
+          "props": {
+            "count": "false",
+            "rarity": "mythic",
+            "style": "semi-transparent",
+            "viewport": "desktop"
+          }
+        },
+        {
+          "id": "17102:3542",
+          "name": "rarity=unique, style=semi-transparent, count=false, viewport=desktop",
+          "props": {
+            "count": "false",
+            "rarity": "unique",
+            "style": "semi-transparent",
+            "viewport": "desktop"
+          }
+        },
+        {
+          "id": "17102:3547",
+          "name": "rarity=common, style=semi-transparent, count=true, viewport=desktop",
+          "props": {
+            "count": "true",
+            "rarity": "common",
+            "style": "semi-transparent",
+            "viewport": "desktop"
+          }
+        },
+        {
+          "id": "17102:3550",
+          "name": "rarity=uncommon, style=semi-transparent, count=true, viewport=desktop",
+          "props": {
+            "count": "true",
+            "rarity": "uncommon",
+            "style": "semi-transparent",
+            "viewport": "desktop"
+          }
+        },
+        {
+          "id": "17102:3553",
+          "name": "rarity=rare, style=semi-transparent, count=true, viewport=desktop",
+          "props": {
+            "count": "true",
+            "rarity": "rare",
+            "style": "semi-transparent",
+            "viewport": "desktop"
+          }
+        },
+        {
+          "id": "17102:3556",
+          "name": "rarity=epic, style=semi-transparent, count=true, viewport=desktop",
+          "props": {
+            "count": "true",
+            "rarity": "epic",
+            "style": "semi-transparent",
+            "viewport": "desktop"
+          }
+        },
+        {
+          "id": "17102:3559",
+          "name": "rarity=legendary, style=semi-transparent, count=true, viewport=desktop",
+          "props": {
+            "count": "true",
+            "rarity": "legendary",
+            "style": "semi-transparent",
+            "viewport": "desktop"
+          }
+        },
+        {
+          "id": "17102:3562",
+          "name": "rarity=exotic, style=semi-transparent, count=true, viewport=desktop",
+          "props": {
+            "count": "true",
+            "rarity": "exotic",
+            "style": "semi-transparent",
+            "viewport": "desktop"
+          }
+        },
+        {
+          "id": "17102:3565",
+          "name": "rarity=mythic, style=semi-transparent, count=true, viewport=desktop",
+          "props": {
+            "count": "true",
+            "rarity": "mythic",
+            "style": "semi-transparent",
+            "viewport": "desktop"
+          }
+        },
+        {
+          "id": "17102:3568",
+          "name": "rarity=unique, style=semi-transparent, count=true, viewport=desktop",
+          "props": {
+            "count": "true",
+            "rarity": "unique",
+            "style": "semi-transparent",
+            "viewport": "desktop"
+          }
+        },
+        {
+          "id": "17102:3571",
+          "name": "rarity=common, style=solid, count=false, viewport=mobile",
+          "props": {
+            "count": "false",
+            "rarity": "common",
+            "style": "solid",
+            "viewport": "mobile"
+          }
+        },
+        {
+          "id": "17102:3573",
+          "name": "rarity=uncommon, style=solid, count=false, viewport=mobile",
+          "props": {
+            "count": "false",
+            "rarity": "uncommon",
+            "style": "solid",
+            "viewport": "mobile"
+          }
+        },
+        {
+          "id": "17102:3575",
+          "name": "rarity=rare, style=solid, count=false, viewport=mobile",
+          "props": {
+            "count": "false",
+            "rarity": "rare",
+            "style": "solid",
+            "viewport": "mobile"
+          }
+        },
+        {
+          "id": "17102:3577",
+          "name": "rarity=epic, style=solid, count=false, viewport=mobile",
+          "props": {
+            "count": "false",
+            "rarity": "epic",
+            "style": "solid",
+            "viewport": "mobile"
+          }
+        },
+        {
+          "id": "17102:3579",
+          "name": "rarity=legendary, style=solid, count=false, viewport=mobile",
+          "props": {
+            "count": "false",
+            "rarity": "legendary",
+            "style": "solid",
+            "viewport": "mobile"
+          }
+        },
+        {
+          "id": "17102:3581",
+          "name": "rarity=exotic, style=solid, count=false, viewport=mobile",
+          "props": {
+            "count": "false",
+            "rarity": "exotic",
+            "style": "solid",
+            "viewport": "mobile"
+          }
+        },
+        {
+          "id": "17102:3583",
+          "name": "rarity=mythic, style=solid, count=false, viewport=mobile",
+          "props": {
+            "count": "false",
+            "rarity": "mythic",
+            "style": "solid",
+            "viewport": "mobile"
+          }
+        },
+        {
+          "id": "17102:3585",
+          "name": "rarity=unique, style=solid, count=false, viewport=mobile",
+          "props": {
+            "count": "false",
+            "rarity": "unique",
+            "style": "solid",
+            "viewport": "mobile"
+          }
+        },
+        {
+          "id": "17102:3587",
+          "name": "rarity=common, style=solid, count=true, viewport=mobile",
+          "props": {
+            "count": "true",
+            "rarity": "common",
+            "style": "solid",
+            "viewport": "mobile"
+          }
+        },
+        {
+          "id": "17102:3590",
+          "name": "rarity=uncommon, style=solid, count=true, viewport=mobile",
+          "props": {
+            "count": "true",
+            "rarity": "uncommon",
+            "style": "solid",
+            "viewport": "mobile"
+          }
+        },
+        {
+          "id": "17102:3593",
+          "name": "rarity=rare, style=solid, count=true, viewport=mobile",
+          "props": {
+            "count": "true",
+            "rarity": "rare",
+            "style": "solid",
+            "viewport": "mobile"
+          }
+        },
+        {
+          "id": "17102:3596",
+          "name": "rarity=epic, style=solid, count=true, viewport=mobile",
+          "props": {
+            "count": "true",
+            "rarity": "epic",
+            "style": "solid",
+            "viewport": "mobile"
+          }
+        },
+        {
+          "id": "17102:3599",
+          "name": "rarity=legendary, style=solid, count=true, viewport=mobile",
+          "props": {
+            "count": "true",
+            "rarity": "legendary",
+            "style": "solid",
+            "viewport": "mobile"
+          }
+        },
+        {
+          "id": "17102:3602",
+          "name": "rarity=exotic, style=solid, count=true, viewport=mobile",
+          "props": {
+            "count": "true",
+            "rarity": "exotic",
+            "style": "solid",
+            "viewport": "mobile"
+          }
+        },
+        {
+          "id": "17102:3605",
+          "name": "rarity=mythic, style=solid, count=true, viewport=mobile",
+          "props": {
+            "count": "true",
+            "rarity": "mythic",
+            "style": "solid",
+            "viewport": "mobile"
+          }
+        },
+        {
+          "id": "17102:3608",
+          "name": "rarity=unique, style=solid, count=true, viewport=mobile",
+          "props": {
+            "count": "true",
+            "rarity": "unique",
+            "style": "solid",
+            "viewport": "mobile"
+          }
+        },
+        {
+          "id": "17102:3611",
+          "name": "rarity=base, style=semi-transparent, count=false, viewport=mobile",
+          "props": {
+            "count": "false",
+            "rarity": "base",
+            "style": "semi-transparent",
+            "viewport": "mobile"
+          }
+        },
+        {
+          "id": "17102:3613",
+          "name": "rarity=common, style=semi-transparent, count=false, viewport=mobile",
+          "props": {
+            "count": "false",
+            "rarity": "common",
+            "style": "semi-transparent",
+            "viewport": "mobile"
+          }
+        },
+        {
+          "id": "17102:3615",
+          "name": "rarity=uncommon, style=semi-transparent, count=false, viewport=mobile",
+          "props": {
+            "count": "false",
+            "rarity": "uncommon",
+            "style": "semi-transparent",
+            "viewport": "mobile"
+          }
+        },
+        {
+          "id": "17102:3617",
+          "name": "rarity=rare, style=semi-transparent, count=false, viewport=mobile",
+          "props": {
+            "count": "false",
+            "rarity": "rare",
+            "style": "semi-transparent",
+            "viewport": "mobile"
+          }
+        },
+        {
+          "id": "17102:3619",
+          "name": "rarity=epic, style=semi-transparent, count=false, viewport=mobile",
+          "props": {
+            "count": "false",
+            "rarity": "epic",
+            "style": "semi-transparent",
+            "viewport": "mobile"
+          }
+        },
+        {
+          "id": "17102:3621",
+          "name": "rarity=legendary, style=semi-transparent, count=false, viewport=mobile",
+          "props": {
+            "count": "false",
+            "rarity": "legendary",
+            "style": "semi-transparent",
+            "viewport": "mobile"
+          }
+        },
+        {
+          "id": "17102:3623",
+          "name": "rarity=exotic, style=semi-transparent, count=false, viewport=mobile",
+          "props": {
+            "count": "false",
+            "rarity": "exotic",
+            "style": "semi-transparent",
+            "viewport": "mobile"
+          }
+        },
+        {
+          "id": "17102:3625",
+          "name": "rarity=mythic, style=semi-transparent, count=false, viewport=mobile",
+          "props": {
+            "count": "false",
+            "rarity": "mythic",
+            "style": "semi-transparent",
+            "viewport": "mobile"
+          }
+        },
+        {
+          "id": "17102:3627",
+          "name": "rarity=unique, style=semi-transparent, count=false, viewport=mobile",
+          "props": {
+            "count": "false",
+            "rarity": "unique",
+            "style": "semi-transparent",
+            "viewport": "mobile"
+          }
+        },
+        {
+          "id": "17102:3632",
+          "name": "rarity=common, style=semi-transparent, count=true, viewport=mobile",
+          "props": {
+            "count": "true",
+            "rarity": "common",
+            "style": "semi-transparent",
+            "viewport": "mobile"
+          }
+        },
+        {
+          "id": "17102:3635",
+          "name": "rarity=uncommon, style=semi-transparent, count=true, viewport=mobile",
+          "props": {
+            "count": "true",
+            "rarity": "uncommon",
+            "style": "semi-transparent",
+            "viewport": "mobile"
+          }
+        },
+        {
+          "id": "17102:3638",
+          "name": "rarity=rare, style=semi-transparent, count=true, viewport=mobile",
+          "props": {
+            "count": "true",
+            "rarity": "rare",
+            "style": "semi-transparent",
+            "viewport": "mobile"
+          }
+        },
+        {
+          "id": "17102:3641",
+          "name": "rarity=epic, style=semi-transparent, count=true, viewport=mobile",
+          "props": {
+            "count": "true",
+            "rarity": "epic",
+            "style": "semi-transparent",
+            "viewport": "mobile"
+          }
+        },
+        {
+          "id": "17102:3644",
+          "name": "rarity=legendary, style=semi-transparent, count=true, viewport=mobile",
+          "props": {
+            "count": "true",
+            "rarity": "legendary",
+            "style": "semi-transparent",
+            "viewport": "mobile"
+          }
+        },
+        {
+          "id": "17102:3647",
+          "name": "rarity=exotic, style=semi-transparent, count=true, viewport=mobile",
+          "props": {
+            "count": "true",
+            "rarity": "exotic",
+            "style": "semi-transparent",
+            "viewport": "mobile"
+          }
+        },
+        {
+          "id": "17102:3650",
+          "name": "rarity=mythic, style=semi-transparent, count=true, viewport=mobile",
+          "props": {
+            "count": "true",
+            "rarity": "mythic",
+            "style": "semi-transparent",
+            "viewport": "mobile"
+          }
+        },
+        {
+          "id": "17102:3653",
+          "name": "rarity=unique, style=semi-transparent, count=true, viewport=mobile",
+          "props": {
+            "count": "true",
+            "rarity": "unique",
+            "style": "semi-transparent",
+            "viewport": "mobile"
+          }
+        },
+        {
+          "id": "17103:263",
+          "name": "rarity=base, style=solid, count=false, viewport=desktop",
+          "props": {
+            "count": "false",
+            "rarity": "base",
+            "style": "solid",
+            "viewport": "desktop"
+          }
+        },
+        {
+          "id": "17103:268",
+          "name": "rarity=base, style=solid, count=false, viewport=mobile",
+          "props": {
+            "count": "false",
+            "rarity": "base",
+            "style": "solid",
+            "viewport": "mobile"
+          }
+        },
+        {
+          "id": "17122:365",
+          "name": "rarity=base, style=solid, count=true, viewport=desktop",
+          "props": {
+            "count": "true",
+            "rarity": "base",
+            "style": "solid",
+            "viewport": "desktop"
+          }
+        },
+        {
+          "id": "17122:368",
+          "name": "rarity=base, style=semi-transparent, count=true, viewport=desktop",
+          "props": {
+            "count": "true",
+            "rarity": "base",
+            "style": "semi-transparent",
+            "viewport": "desktop"
+          }
+        },
+        {
+          "id": "17122:371",
+          "name": "rarity=base, style=solid, count=true, viewport=mobile",
+          "props": {
+            "count": "true",
+            "rarity": "base",
+            "style": "solid",
+            "viewport": "mobile"
+          }
+        },
+        {
+          "id": "17122:374",
+          "name": "rarity=base, style=semi-transparent, count=true, viewport=mobile",
+          "props": {
+            "count": "true",
+            "rarity": "base",
+            "style": "semi-transparent",
+            "viewport": "mobile"
           }
         }
       ]

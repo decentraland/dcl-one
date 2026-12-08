@@ -191,6 +191,8 @@ export { SubmitField } from './components/SubmitField/SubmitField'
 export type { SubmitFieldProps } from './components/SubmitField/SubmitField'
 export { SwapLabel } from './components/SwapLabel/SwapLabel'
 export type { SwapLabelProps } from './components/SwapLabel/SwapLabel'
+export { RarityTag } from './components/RarityTag/RarityTag'
+export type { RarityTagProps, RarityTagRarity } from './components/RarityTag/RarityTag'
 export { Tag } from './components/Tag/Tag'
 export type { TagProps, TagTone, TagVariant } from './components/Tag/Tag'
 
@@ -201,6 +203,7 @@ export type {
   FriendCTAStatus
 } from './components/FriendCTA/FriendCTA'
 
+export { FriendEntry, type FriendEntryProps } from './components/FriendEntry/FriendEntry'
 export { EventEntry, eventEntryBadge } from './components/EventEntry/EventEntry'
 export type { EventEntryProps } from './components/EventEntry/EventEntry'
 export { CloseButton } from './components/CloseButton/CloseButton'
