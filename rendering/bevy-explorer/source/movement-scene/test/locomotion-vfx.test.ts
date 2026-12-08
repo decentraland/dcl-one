@@ -8,11 +8,11 @@ import { Color4, Quaternion, Vector3 } from '@dcl/sdk/math'
 import { ModelState } from '../src/animation-parameters'
 import {
   ANKLE_HEIGHT, BurstEmitters, BurstPool, DUST, DUST_FRAMES, DUST_INTERVAL, DUST_SHEET, DUST_SIDES, DUST_TICK, dustSheet,
-  Emitter, FOOT_DUST, FootDust, Glide, GLIDER_WIND, GliderWind, JOG_DUST, LocomotionVfx, MovementEvents, RING,
-  RING_SIDES, ringSheet, RUN_DUST, slotsFor, STEP_LEAD, StepGait, Wind, WIND_PARTICLES,
+  Emitter, FOOT_DUST, FootDust, Glide, GLIDER_WIND, GliderWind, JOG_DUST, LEAD_FRAME, LocomotionVfx, MovementEvents, RING,
+  RING_SIDES, ringSheet, RUN_DUST, slotsFor, STEP_LEAD, StepGait, StepsAhead, Wind, WIND_PARTICLES,
 } from '../src/locomotion-vfx'
 import { CHARACTER_ANIMATOR, LOCOMOTION } from '../src/character-animator'
-import { AIR_JUMP_SOUND, Foot, Footstep, STEPS } from '../src/sounds'
+import { AIR_JUMP_SOUND, Foot, Footstep, SoundTick, STEPS } from '../src/sounds'
 import { AIR_JUMP_COOLDOWN, MAX_TICK_TIME } from '../src/constants'
 import { GlideProp } from '../src/glide-prop'
 import { noSlope, Slope } from '../src/slope'
@@ -233,13 +233,13 @@ test('dust puffs at most once a DUST_INTERVAL for jumps and for landings apart; 
   const ring = new Recorder()
   const feet = new Recorder()
   const vfx = new LocomotionVfx(dust, ring, feet, new WindRecorder())
-  vfx.update(1, { ...NONE, jump: true }, undefined, GROUND)
-  vfx.update(1.1, { ...NONE, landing: true }, undefined, GROUND) // a landing does not wait for the jump's puff
-  vfx.update(1.2, { ...NONE, jump: true }, undefined, GROUND) // too soon after the last jump puff
-  vfx.update(1.25, { ...NONE, jump: true }, undefined, GROUND)
-  vfx.update(1.3, { ...NONE, landing: true }, undefined, GROUND) // too soon after the last landing puff
-  vfx.update(1.3, { ...NONE, airJump: true }, undefined, GROUND)
-  vfx.update(1.31, { ...NONE, airJump: true }, undefined, GROUND)
+  vfx.update(1, { ...NONE, jump: true }, [], GROUND)
+  vfx.update(1.1, { ...NONE, landing: true }, [], GROUND) // a landing does not wait for the jump's puff
+  vfx.update(1.2, { ...NONE, jump: true }, [], GROUND) // too soon after the last jump puff
+  vfx.update(1.25, { ...NONE, jump: true }, [], GROUND)
+  vfx.update(1.3, { ...NONE, landing: true }, [], GROUND) // too soon after the last landing puff
+  vfx.update(1.3, { ...NONE, airJump: true }, [], GROUND)
+  vfx.update(1.31, { ...NONE, airJump: true }, [], GROUND)
   assert.deepEqual(dust.bursts, [1, 1.1, 1 + DUST_INTERVAL])
   assert.deepEqual(ring.bursts, [1.3, 1.31])
   assert.equal(dust.ticks, 7, 'the pools advance on every tick, with or without an event')
@@ -252,9 +252,9 @@ test('a puff the pool drops does not hold the next one back', () => {
   const dust = new Recorder()
   const vfx = new LocomotionVfx(dust, new Recorder(), new Recorder(), new WindRecorder())
   dust.accepting = false
-  vfx.update(1, { ...NONE, jump: true }, undefined, GROUND)
+  vfx.update(1, { ...NONE, jump: true }, [], GROUND)
   dust.accepting = true
-  vfx.update(1.1, { ...NONE, jump: true }, undefined, GROUND)
+  vfx.update(1.1, { ...NONE, jump: true }, [], GROUND)
   assert.deepEqual(dust.bursts, [1.1])
 })
 
@@ -538,11 +538,11 @@ test("a pool's emitters show the lump from their own sides in turn, so one puff 
 test('footstep dust puffs on each tick its step sounds, at any gap the sounds leave, and on no other', () => {
   const feet = new Recorder()
   const vfx = new LocomotionVfx(new Recorder(), new Recorder(), feet, new WindRecorder())
-  vfx.update(1, NONE, undefined, GROUND) // no step this tick
-  vfx.update(2, NONE, step(LOCOMOTION.walk, 'right'), GROUND)
-  vfx.update(2.1, NONE, step(LOCOMOTION.jog, 'left'), GROUND)
-  vfx.update(2.2, NONE, step(LOCOMOTION.run, 'left'), GROUND)
-  vfx.update(2.25, NONE, undefined, GROUND)
+  vfx.update(1, NONE, [], GROUND) // no step this tick
+  vfx.update(2, NONE, [step(LOCOMOTION.walk, 'right')], GROUND)
+  vfx.update(2.1, NONE, [step(LOCOMOTION.jog, 'left')], GROUND)
+  vfx.update(2.2, NONE, [step(LOCOMOTION.run, 'left')], GROUND)
+  vfx.update(2.25, NONE, [], GROUND)
   assert.deepEqual(feet.bursts, [2, 2.1, 2.2])
   assert.deepEqual(feet.gaits, ['walk', 'jog', 'run'], "each gait's puff on its step")
   assert.deepEqual(feet.feet, ['right', 'left', 'left'], 'at the foot the step names')
@@ -568,25 +568,31 @@ function stepDust(gait: ModelState['gait'], speed: number, dt: () => number, sec
 // Each step sound of `heard` paired with its puff: the same foot, on the sound's tick or before it by no more than
 // STEP_LEAD ticks of `longest` s and the tick the sound may hear its step late. A puff no sound pairs with comes only
 // in the first second, as the avatar starts to move, or in that time before the run ends, before its sound.
-function puffsForSounds(heard: ReturnType<typeof stepDust>['heard'], at: string, longest: number) {
+function puffsForSounds(heard: Heard[], at: string, longest: number) {
   const lead = (STEP_LEAD + 1) * longest + 1e-9
-  const puffs = heard.flatMap((h, i) => (h.dust !== undefined ? [i] : []))
+  const puffs = puffsOf(heard)
   const sounds = heard.flatMap((h, i) => (h.step !== undefined ? [i] : []))
-  const paired: number[] = []
+  const paired = new Set<number>()
   let next = 0
   for (const tick of sounds) {
     // the earliest unpaired puff at the sound's foot within the lead
-    while (next < puffs.length && heard[tick].clock - heard[puffs[next]].clock > lead) next++
-    const k = puffs.findIndex((p, j) => j >= next && p <= tick && heard[p].dust?.foot === heard[tick].step?.foot)
+    while (next < puffs.length && heard[tick].clock - heard[puffs[next].tick].clock > lead) next++
+    const k = puffs.findIndex((p, j) => j >= next && p.tick <= tick && p.foot === heard[tick].step?.foot)
     assert.ok(k >= 0, `${at}: the step sound on tick ${tick} (${heard[tick].step?.foot}) has no puff within ${lead.toFixed(3)} s before`)
-    paired.push(puffs[k])
+    paired.add(k)
     next = k + 1
   }
   const end = heard[heard.length - 1].clock
-  for (const p of puffs.filter((p) => !paired.includes(p))) {
-    assert.ok(heard[p].time <= 1 || end - heard[p].clock <= lead, `${at}: a puff on tick ${p} with no step sound`)
-  }
-  return { puffs: paired, sounds }
+  puffs.forEach(({ tick }, k) => {
+    if (paired.has(k)) return
+    assert.ok(heard[tick].time <= 1 || end - heard[tick].clock <= lead, `${at}: a puff on tick ${tick} with no step sound`)
+  })
+  return { puffs: [...paired].map((k) => puffs[k].tick), sounds }
+}
+
+// The footstep puffs of `heard` in their order: each one's tick, counted from 0, and its foot and gait.
+function puffsOf(heard: Heard[]): { tick: number; foot: Foot; src: string }[] {
+  return heard.flatMap((h, tick) => h.dust.map(({ foot, src }) => ({ tick, foot, src })))
 }
 
 // The walk's, the jog's and the run's step marks (sounds.ts): 0.5, 0.333 and 0.267 s apart. On uneven ticks the sounds
@@ -611,16 +617,16 @@ test("walking, jogging and running puff for every step sound, at its foot, on it
       assert.ok(heard.every((h) => (h.step !== undefined) === h.sounds.some((s) => STEP.test(s))),
         `${at}: the sounds hand a step on each tick that sounds one, and on no other`)
       const { puffs, sounds } = puffsForSounds(heard, at, ticks === '60 Hz' ? DT : TICK + JITTER)
-      const taken = heard.filter((h) => h.dust !== undefined)
-      assert.deepEqual(feet.bursts, taken.map((h) => h.clock), `${at}: the effects puff on the ticks they take a step`)
-      assert.deepEqual(feet.feet, taken.map((h) => h.dust?.foot), `${at}: at the foot of each step`)
+      const taken = puffsOf(heard)
+      assert.deepEqual(feet.bursts, taken.map((p) => heard[p.tick].clock), `${at}: the effects puff on the ticks they take a step`)
+      assert.deepEqual(feet.feet, taken.map((p) => p.foot), `${at}: at the foot of each step`)
       early += sounds.filter((tick, k) => puffs[k] < tick).length
       // after a second to reach the gait
       const steady = sounded.filter((h) => h.time > 1)
       assert.ok(steady.length >= 2 * 19 / length - 1, `${at}: ${steady.length} steps of a ${length} s cycle in 19 s`)
       assert.ok(steady.every((h) => h.played?.src === clip), `${at}: plays ${name(clip)}`)
       assert.ok(steady.every((h, i) => i === 0 || h.step?.foot !== steady[i - 1].step?.foot), `${at}: the feet take turns`)
-      const gaitsSteady = taken.flatMap((h, i) => (h.time > 1.5 ? [feet.gaits[i]] : []))
+      const gaitsSteady = taken.flatMap((p, i) => (heard[p.tick].time > 1.5 ? [feet.gaits[i]] : []))
       assert.ok(gaitsSteady.every((g) => g === gait), `${at}: the ${gait}'s puffs on the ${gait}'s steps`)
       if (ticks !== '60 Hz') closest = Math.min(closest, ...steady.slice(1).map((h, i) => h.time - steady[i].time))
     }
@@ -635,7 +641,7 @@ test("walking, jogging and running puff for every step sound, at its foot, on it
     const { heard } = stepDust(gait, speed, () => DT, 5)
     const at = `${gait} at ${speed} m/s`
     assert.ok(heard.every((h) => (h.step !== undefined) === h.sounds.some((s) => STEP.test(s))), at)
-    const puffs = heard.filter((h) => h.dust !== undefined && h.time > 1).map((h) => h.clock)
+    const puffs = puffsOf(heard).filter((p) => heard[p.tick].time > 1).map((p) => heard[p.tick].clock)
     const sounds = heard.filter((h) => h.step !== undefined && h.time > 1).length
     assert.ok(Math.abs(puffs.length - sounds) <= 1, `${at}: ${puffs.length} puffs for ${sounds} step sounds`)
     const closest = Math.min(...puffs.slice(1).map((c, i) => c - puffs[i]))
@@ -655,11 +661,111 @@ test('at a steady frame rate each step puffs STEP_LEAD ticks before its sound', 
   }
 })
 
+// A frame the engine takes long over, or a low frame rate: the lead counts the frames to come no longer than
+// LEAD_FRAME, a tick that reaches past two marks takes both, and a mark taken stays taken. A puff comes before its sound
+// by no more than that lead and the frame the sound's report covers, over which it may hear its step late.
+test('a frame of 100, 150 or 200 ms among frames at 60 Hz, and a steady 6 fps: a puff for each step sound, at its foot, in its order', () => {
+  const schedules: [string, () => number][] = [
+    // the long frame 3 s in, once the gait's clip plays steadily, at a few points of the step
+    ...[0.1, 0.15, 0.2].flatMap((long) => [0, 7, 14, 21].map((after): [string, () => number] => {
+      let i = 0
+      return [`a ${long * 1000} ms frame ${after} frames after 3 s`, () => (i++ === 180 + after ? long : DT)]
+    })),
+    ['6 fps', () => 1 / 6],
+  ]
+  for (const [gait, speed] of [['walk', 1.5], ['jog', 8], ['run', 10]] as const) {
+    for (const [ticks, dt] of schedules) {
+      const { heard } = stepDust(gait, speed, dt, 6)
+      const at = `${gait}, ${ticks}`
+      const puffs = puffsOf(heard)
+      const sounds = heard.flatMap((h, tick) => (h.step !== undefined ? [{ tick, foot: h.step.foot }] : []))
+      // the last step's puff may come before the end and its sound after it
+      assert.ok(puffs.length - sounds.length >= 0 && puffs.length - sounds.length <= 1,
+        `${at}: ${puffs.length} puffs for ${sounds.length} step sounds`)
+      assert.deepEqual(puffs.slice(0, sounds.length).map((p) => p.foot), sounds.map((s) => s.foot), `${at}: the feet of the sounds`)
+      sounds.forEach(({ tick }, k) => {
+        assert.ok(puffs[k].tick <= tick, `${at}: the puff of the step sounded on tick ${tick} after it`)
+        const early = heard[tick].clock - heard[puffs[k].tick].clock
+        const frame = heard[tick].clock - heard[tick - 1].clock
+        assert.ok(early <= STEP_LEAD * LEAD_FRAME + frame + 1e-9, `${at}: the step sounded on tick ${tick} puffed ${early.toFixed(3)} s before`)
+      })
+    }
+  }
+})
+
+// A tick of the scene as the dust's steps read it, at `time` on its clock: the Movement state plays `src` at its gait,
+// and the engine last reported `played` playing from `at` s into it.
+function soundTick(time: number, src: string, played: string, at: number, start?: number): SoundTick {
+  return {
+    time, pose: { state: 'Movement', scene: 'locomotion', speed: 1, loop: true, blend: 0, entered: false },
+    locomotion: { src, speed: 1, transitionSeconds: 0 }, start,
+    played: { src: played, speed: 1, playbackTime: at, duration: CHARACTER_ANIMATOR.clips[played].length },
+    gait: src === LOCOMOTION.run ? 'run' : src === LOCOMOTION.jog ? 'jog' : 'walk', moveBlend: 2, jumpingOrFalling: false, newJump: false, height: 0, glideProp: GlideProp.CLOSED,
+  }
+}
+
+// The walk's right foot is taken ahead and its clip changes before the sounds hear it: the step the jog's right foot
+// takes later, which the jog's least time held back from the dust, is another step, and puffs with its sound.
+test("a step taken on a clip the sounds leave unheard holds back no step of the clip after it on the same foot", () => {
+  const steps = new StepsAhead()
+  const { idle, walk, jog } = LOCOMOTION
+  // the walk starts from its start, its right foot's mark a frame on
+  assert.deepEqual(steps.update(soundTick(0, walk, idle, 0, 0), undefined), [])
+  assert.deepEqual(steps.update(soundTick(DT, walk, walk, DT), undefined), [step(walk, 'right')],
+    "the walk's right foot, taken ahead")
+  // the jog starts part way, its right foot's mark 0.2 s on
+  assert.deepEqual(steps.update(soundTick(2 * DT, jog, walk, 2 * DT, 0.5), undefined), [])
+  let time = 2 * DT
+  let at = 0.5
+  const taken: Footstep[] = []
+  const rightMark = CHARACTER_ANIMATOR.clips[jog].length + 3 / 60
+  while (at + DT < rightMark) {
+    time += DT
+    at += DT
+    taken.push(...steps.update(soundTick(time, jog, jog, at), undefined))
+  }
+  assert.deepEqual(taken, [], "the jog's least time holds its right foot back from the dust")
+  time += DT
+  at += DT
+  const heard = step(jog, 'right')
+  assert.deepEqual(steps.update(soundTick(time, jog, jog, at % CHARACTER_ANIMATOR.clips[jog].length), heard, time - (at - rightMark)),
+    [heard], 'the sounds hear it: it puffs with them')
+})
+
+// A run at 60 Hz, then a report a MAX_TICK_TIME frame on: the clip passed the right foot's mark, which the sounds hear,
+// and reaches the left foot's within the lead. Both puff on that tick, and neither again.
+test('a tick whose report reaches past two marks takes both, and takes neither again', () => {
+  const steps = new StepsAhead()
+  const { run } = LOCOMOTION
+  const length = CHARACTER_ANIMATOR.clips[run].length
+  const [right, left] = [length + 1 / 60, length + 17 / 60]
+  const puffs: Footstep[][] = []
+  let time = 0
+  let at = 0.4
+  // a report `frame` s on, the sounds hearing the `heard` step land `since` s before it
+  const tick = (frame: number, heard?: Footstep, since = 0) => {
+    time += frame
+    at += frame
+    puffs.push(steps.update(soundTick(time, run, run, at % length), heard, time - since))
+  }
+  steps.update(soundTick(time, run, run, at), undefined)
+  tick(DT)
+  tick(DT)
+  tick(MAX_TICK_TIME, step(run, 'right'), at + MAX_TICK_TIME - right)
+  assert.ok(at > right && at < left && at + STEP_LEAD * LEAD_FRAME >= left)
+  assert.deepEqual(puffs.pop(), [step(run, 'right'), step(run, 'left')])
+  // the sounds hear the left foot as the clip reaches its mark
+  while (at + DT < left) tick(DT)
+  tick(DT, step(run, 'left'), at + DT - left)
+  while (at + (STEP_LEAD + 1) * DT < length + right) tick(DT)
+  assert.deepEqual(puffs.flat(), [], 'the left foot heard, and the clip short of the next right foot')
+})
+
 // The effects of each tick as the scene's tick hands them: its time, events, step and glide.
 class TickRecorder {
-  ticks: { now: number; events: MovementEvents; step: Footstep | undefined; glide: Glide }[] = []
-  update(now: number, events: MovementEvents, step: Footstep | undefined, glide: Glide) {
-    this.ticks.push({ now, events, step, glide })
+  ticks: { now: number; events: MovementEvents; steps: readonly Footstep[]; glide: Glide }[] = []
+  update(now: number, events: MovementEvents, steps: readonly Footstep[], glide: Glide) {
+    this.ticks.push({ now, events, steps, glide })
   }
 }
 
@@ -671,9 +777,9 @@ test("each tick hands the effects the step the dust takes on that tick, at the s
   for (let i = 0; i < 4 * 60; i++) scene.tick(model({ gait: 'walk', horizontalSpeed: 1.5 }))
   assert.equal(vfx.ticks.length, scene.heard.length)
   assert.ok(scene.steps().length >= 4, `${scene.steps().length} steps in 4 s of walking`)
-  assert.equal(scene.heard.filter((h) => h.dust !== undefined).length, scene.steps().length, 'a step for each step sound')
+  assert.equal(puffsOf(scene.heard).length, scene.steps().length, 'a step for each step sound')
   scene.heard.forEach((h, i) => {
-    assert.equal(vfx.ticks[i].step, h.dust, `tick ${i}: the step the dust took`)
+    assert.deepEqual(vfx.ticks[i].steps, h.dust, `tick ${i}: the steps the dust took`)
     assert.equal(vfx.ticks[i].now, h.clock, `tick ${i}: at the sounds' clock`)
   })
 })
@@ -682,17 +788,17 @@ test("a footstep puff the foot's emitter drops does not hold the next step's bac
   const feet = new Recorder()
   const vfx = new LocomotionVfx(new Recorder(), new Recorder(), feet, new WindRecorder())
   feet.accepting = false
-  vfx.update(1, NONE, step(LOCOMOTION.run), GROUND)
+  vfx.update(1, NONE, [step(LOCOMOTION.run)], GROUND)
   feet.accepting = true
-  vfx.update(1.1, NONE, step(LOCOMOTION.run), GROUND)
+  vfx.update(1.1, NONE, [step(LOCOMOTION.run)], GROUND)
   assert.deepEqual(feet.bursts, [1.1])
 })
 
 test("the effects hand each tick's glide to the glider wind", () => {
   const wind = new WindRecorder()
   const vfx = new LocomotionVfx(new Recorder(), new Recorder(), new Recorder(), wind)
-  vfx.update(1, NONE, undefined, GROUND)
-  vfx.update(1.1, NONE, undefined, { gliding: true, horizontalSpeed: 6 })
+  vfx.update(1, NONE, [], GROUND)
+  vfx.update(1.1, NONE, [], { gliding: true, horizontalSpeed: 6 })
   assert.deepEqual(wind.updates, [[false, 0], [true, 6]])
 })
 

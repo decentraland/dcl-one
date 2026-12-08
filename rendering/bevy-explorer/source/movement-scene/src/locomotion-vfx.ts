@@ -1,7 +1,8 @@
 // The local player's locomotion effects: dust where a jump leaves the ground and where a fall lands, a ring where an
 // air jump starts, dust at the foot of each footstep, and the glider's wind. The dust and the ring play on the jumps,
-// air jumps, landings and steps the scene's sounds hear (sounds.ts). The scene draws them all with the SDK's
-// ParticleSystem, from a fixed set of emitters that cost nothing while they wait.
+// air jumps and landings the scene's sounds hear (sounds.ts), and the footstep dust on the steps they hear, each taken
+// up to a few frames sooner (StepsAhead). The scene draws them all with the SDK's ParticleSystem, from a fixed set of
+// emitters that cost nothing while they wait.
 import {
   AvatarAnchorPointType, AvatarAttach, engine, Entity, ParticleSystem, PBParticleSystem, PBParticleSystem_BlendMode,
   PBParticleSystem_PlaybackState, PBParticleSystem_SimulationSpace, Transform,
@@ -10,7 +11,7 @@ import { Color4, Quaternion, Vector3 } from '@dcl/sdk/math'
 import { LOCOMOTION } from './character-animator'
 import { AIR_JUMP_COOLDOWN, MAX_TICK_TIME } from './constants'
 import {
-  type AvatarSounds, type Foot, type Footstep, latestMarkCrossed, MARK_FEET, STEP_MARKS, STEP_MOVE_BLEND, STEPS, type SoundTick,
+  type AvatarSounds, type Foot, type Footstep, MARK_FEET, STEP_MARKS, STEP_MOVE_BLEND, STEPS, type SoundTick,
 } from './sounds'
 
 // s: the least time between two jump puffs, and between two landing puffs. The ring has none.
@@ -362,14 +363,14 @@ export class LocomotionVfx {
     private readonly wind: Wind,
   ) {}
 
-  // A tick at `now` s: its events, the step its sounds play (sounds.ts) and the glide.
-  update(now: number, events: MovementEvents, step: Footstep | undefined, glide: Glide) {
+  // A tick at `now` s: its events, the steps the footstep dust takes on it (StepsAhead) and the glide.
+  update(now: number, events: MovementEvents, steps: readonly Footstep[], glide: Glide) {
     this.dust.tick(now);
     this.ring.tick(now);
     this.feet.tick(now);
     this.wind.update(glide.gliding, glide.horizontalSpeed);
-    // every step the sounds hear puffs: their interval holds the steps apart
-    if (step !== undefined) this.feet.burst(now, stepGait(step.src), step.foot);
+    // every step taken puffs: StepsAhead holds them apart
+    for (const step of steps) this.feet.burst(now, stepGait(step.src), step.foot);
     if (events.jump && now - this.lastJumpDust >= DUST_INTERVAL && this.dust.burst(now)) {
       this.lastJumpDust = now;
     }
@@ -380,86 +381,125 @@ export class LocomotionVfx {
   }
 }
 
-// The footsteps the dust puffs for: the steps the sounds hear (sounds.ts), each taken STEP_LEAD frames sooner. A tick
-// reads the engine's report of a frame, and a burst it writes shows STEP_LEAD frames after that report, so a step heard
-// on the tick its clip crosses a mark would puff that long after the foot landed, a long way behind a running avatar. A
-// tick here takes the steps whose marks the clip reaches by the frame its burst shows on, at the pace it played since
-// the last report, so a burst shows about as the foot lands. It holds the steps apart as the sounds do: each gait's
-// least time between the marks, none in the air or in a creep. A step comes here up to STEP_LEAD ticks before its
-// sound, or with it: a step the sounds hear that was not taken before (a clip that changes under the step takes the
-// step of the clip it leaves, and holds the next one back) is taken on the tick its sound plays, unless a step was
-// taken less than half the gait's least time before.
+// The footsteps the dust puffs for: the steps the sounds hear (sounds.ts), each taken up to STEP_LEAD frames sooner. A
+// tick reads the engine's report of a frame, and a burst it writes shows STEP_LEAD frames after that report, so a step
+// heard on the tick its clip crosses a mark would puff that long after the foot landed, a long way behind a running
+// avatar. A tick here takes every step whose mark the clip reaches by the frame its burst shows on, at the pace it played
+// since the last report, so a burst shows about as the foot lands. The frames to come count as long as the last one, up
+// to LEAD_FRAME: a longer tick is a hitch or a frame rate too low to lead by, and a lead it stretched would take a step
+// long before its foot lands. It holds the steps apart as the sounds do: each gait's least time between the marks, none
+// in the air or in a creep. A step comes here up to STEP_LEAD ticks before its sound, or with it: a step the sounds hear
+// that was not taken for its mark (a clip that changes under the step takes the step of the clip it leaves, and holds
+// the next one back) is taken on the tick its sound plays, unless a step was taken less than half the gait's least time
+// before.
 export const STEP_LEAD = 2;
+// s: the longest frame the lead counts on
+export const LEAD_FRAME = 0.1;
+// A step taken: its clip, its foot and the time (s, the scene's clock) it lands.
+type Taken = Footstep & { time: number };
 export class StepsAhead {
   private src: string | undefined = undefined;
-  // s into the clip: the last report's playback time, and how far the marks are taken
+  // s into the clip: the last report's playback time, and how far past it the marks are taken
   private last = 0;
-  private reached = 0;
+  private taken = 0;
   // s, the scene's clock: the time the last step taken lands
   private stepTime = -Infinity;
-  // the foot of the last step taken that the sounds have not heard yet, and the clock when the last step was taken
-  private unheard: Foot | undefined = undefined;
+  // the steps taken that the sounds have not heard yet, oldest first, and the clock when the last step was taken
+  private unheard: Taken[] = [];
   private takenAt = -Infinity;
 
-  // The step to puff on a tick, with the step the sounds `heard` on it.
-  update(t: SoundTick, heard: Footstep | undefined): Footstep | undefined {
-    let late: Footstep | undefined = undefined;
+  // The steps to puff on a tick, with the step the sounds `heard` on it and the time (s) its foot landed.
+  update(t: SoundTick, heard: Footstep | undefined, heardTime = t.time): Footstep[] {
+    const steps: Footstep[] = [];
     if (heard !== undefined) {
-      if (this.unheard !== heard.foot && t.time - this.takenAt >= STEPS[t.gait].interval / 2) late = heard;
-      this.unheard = undefined;
+      // the step taken for the mark heard: of its clip and its foot, landing within half the gait's least time of it
+      const near = STEPS[t.gait].interval / 2;
+      const same = this.unheard.find((s) => s.src === heard.src && s.foot === heard.foot && Math.abs(s.time - heardTime) < near);
+      if (same === undefined && t.time - this.takenAt >= near) {
+        steps.push(heard);
+        this.takenAt = t.time;
+        this.stepTime = Math.max(this.stepTime, heardTime);
+      }
+      // the steps that land before the one heard will not be heard
+      const heardAt = same?.time ?? heardTime - near;
+      this.unheard = this.unheard.filter((s) => s.time > heardAt);
     }
-    const ahead = this.ahead(t);
-    if (ahead !== undefined) this.unheard = ahead.foot;
-    const step = ahead ?? late;
-    if (step !== undefined) this.takenAt = t.time;
-    return step;
+    for (const { src, foot, time } of this.ahead(t)) {
+      steps.push({ src, foot });
+      this.unheard.push({ src, foot, time });
+      this.takenAt = t.time;
+    }
+    return steps;
   }
 
-  private ahead(t: SoundTick): Footstep | undefined {
+  private ahead(t: SoundTick): Taken[] {
     const marks = t.pose.scene === 'locomotion' ? STEP_MARKS[t.locomotion.src] : undefined;
-    if (marks === undefined) return undefined;
+    if (marks === undefined) return [];
     const { locomotion: { src }, start = 0, played } = t;
-    if (played === undefined || played.src !== src) {
+    if (played === undefined || played.src !== src || this.src !== src) {
+      // a clip starts: its marks count from where it starts, and the steps taken on the clip it leaves go unheard
       this.src = src;
-      this.last = this.reached = start;
-      return undefined;
+      this.last = played?.src === src ? played.playbackTime : start;
+      this.taken = 0;
+      this.unheard = [];
+      return [];
     }
     const { playbackTime: cur, duration, speed } = played;
-    const same = this.src === src;
-    const last = same ? this.last : cur;
-    const from = same ? this.reached : cur;
-    this.src = src;
+    const last = this.last;
     this.last = cur;
     // the playback since the last report: forward, across the loop, or none when it went back
     const wrapped = cur < last && last - cur > duration / 2;
-    const advance = wrapped ? cur + duration - last : Math.max(cur - last, 0);
-    if (advance === 0) {
-      if (cur !== last) this.reached = cur;
-      return undefined;
+    const advance = wrapped ? cur + duration - last : cur - last;
+    if (advance <= 0) {
+      if (advance < 0) this.taken = 0;
+      return [];
     }
-    const ahead = (cur + STEP_LEAD * advance) % duration;
-    // a slower pace may reach less far than the last tick took the marks: they stay taken that far
-    if (!(ahead > from || from - ahead > duration / 2)) return undefined;
-    this.reached = ahead;
-    const crossed = latestMarkCrossed(from, ahead, duration, marks);
-    if (crossed === undefined) return undefined;
-    // the time the foot lands, from the report's: the playback to the mark at the clip's speed
-    const time = speed > 0 ? t.time + (STEP_LEAD * advance - crossed.since) / speed : t.time;
-    if (t.jumpingOrFalling || t.moveBlend <= STEP_MOVE_BLEND || time - this.stepTime < STEPS[t.gait].interval) return undefined;
-    this.stepTime = time;
-    return { src, foot: MARK_FEET[crossed.mark] };
+    const lead = STEP_LEAD * Math.min(advance, LEAD_FRAME * Math.max(speed, 0));
+    // from the last report's playback, how far the marks are taken and how far the clip reaches by the frame the bursts
+    // show on: a slower pace may reach less far than the last tick took the marks, and they stay taken that far
+    const from = this.taken;
+    const to = advance + lead;
+    if (to <= from) {
+      this.taken = from - advance;
+      return [];
+    }
+    this.taken = lead;
+    if (t.jumpingOrFalling || t.moveBlend <= STEP_MOVE_BLEND) return [];
+    const steps: Taken[] = [];
+    for (const { mark, at } of marksBetween(last + from, last + to, duration, marks)) {
+      // the time the foot lands, from the report's: the playback to the mark at the clip's speed
+      const time = speed > 0 ? t.time + (at - last - advance) / speed : t.time;
+      if (time - this.stepTime < STEPS[t.gait].interval) continue;
+      this.stepTime = time;
+      steps.push({ src, foot: MARK_FEET[mark], time });
+    }
+    return steps;
   }
 }
 
+// The marks (s into a looping clip of `duration` s) the clip crosses playing forward from `from` to `to`, both counted
+// from its start through as many loops as they span: each mark's index in `marks` and its time so counted, in order.
+function marksBetween(from: number, to: number, duration: number, marks: number[]): { mark: number; at: number }[] {
+  const crossed: { mark: number; at: number }[] = [];
+  if (!(duration > 0)) return crossed;
+  for (let loop = Math.floor(from / duration); loop * duration < to; loop++) {
+    marks.forEach((m, mark) => {
+      const at = loop * duration + m;
+      if (at > from && at <= to) crossed.push({ mark, at });
+    });
+  }
+  return crossed;
+}
+
 // A tick's sounds, then its effects, both at the sounds' clock: the dust and the ring take the jump, the air jump and
-// the landing the sounds heard on this tick, so they play with their sounds, and the footstep dust the step `steps`
+// the landing the sounds heard on this tick, so they play with their sounds, and the footstep dust the steps `steps`
 // takes. The clips the sounds play on the tick.
 export function soundsThenEffects(
   sounds: AvatarSounds, steps: StepsAhead, vfx: Pick<LocomotionVfx, 'update'>, t: SoundTick, glide: Glide,
 ): string[] {
   const clips = sounds.update(t);
   const events = { jump: sounds.heardJump, airJump: sounds.heardAirJump, landing: sounds.heardLanding };
-  vfx.update(t.time, events, steps.update(t, sounds.heardStep), glide);
+  vfx.update(t.time, events, steps.update(t, sounds.heardStep, sounds.stepTime), glide);
   return clips;
 }
 

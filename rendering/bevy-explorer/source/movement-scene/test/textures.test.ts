@@ -20,7 +20,7 @@ function lfsPointer(name: string, ci: boolean): string {
   return `${name} is a Git LFS pointer`
 }
 
-// The reference client's lump, from its mesh's file; undefined in a checkout without Git LFS, where `noMesh` says so.
+// The dust's lump, from its mesh's file; undefined in a checkout without Git LFS, where `noMesh` says so.
 const meshFile = readFileSync(join(process.cwd(), 'tools', 'dust-lump.fbx'))
 const noMesh = isLfsPointer(meshFile) ? lfsPointer('tools/dust-lump.fbx', CI) : undefined
 const mesh: Mesh | undefined = noMesh === undefined ? readMesh(meshFile) : undefined

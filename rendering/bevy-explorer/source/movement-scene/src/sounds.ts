@@ -89,8 +89,8 @@ export class AvatarSounds {
   // The playback time of the clip last tracked for footsteps, keyed by its src so a switch of clip resets it.
   private trackedSrc: string | undefined = undefined;
   private trackedTime = 0;
-  // The time of the last step heard.
-  private stepTime = -Infinity;
+  // s, the scene's clock: the time the foot of the last step heard landed.
+  stepTime = -Infinity;
   // The highest point since the avatar left the ground, for the landing's drop.
   private topHeight = -Infinity;
   private wasJumpingOrFalling = false;

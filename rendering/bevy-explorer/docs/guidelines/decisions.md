@@ -1586,8 +1586,8 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
     mesh's other sides. A billboard shows one picture from every side, and a sheet's frame follows
     a particle's age alone, so the lumps of one burst cannot differ. The scene bakes four sheets,
     the mesh from four sides a quarter turn apart, and each emitter of a pool plays its own; the
-    emitters take turns, so successive puffs, the two feet and a step's walk and run puffs show
-    different sides. The lumps of one burst show one side, as unity-explorer's do from one
+    emitters take turns, so successive puffs, the two feet and a step's walk, jog and run puffs
+    show different sides. The lumps of one burst show one side, as unity-explorer's do from one
     camera.
   - The ring's lumps hold whole for most of their life on sheets of their own and melt quickly at
     its end, where unity-explorer's shrink over lives drawn from 0.1 to 0.3 s: with one lifetime for
@@ -1612,12 +1612,14 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   - unity-explorer plays the particles on the clip's event in the frame it happens. The scene reads
     the engine's report of a frame and its burst shows two frames after that report, so it takes a
     step when the clip reaches the mark by then, up to two ticks before the step's sound; a puff
-    heard on the sound's tick would show a run's stride behind the foot. A step the sound hears that
-    the dust did not take, as a clip changes under it, puffs with its sound.
+    heard on the sound's tick would show a run's stride behind the foot. It counts the frames to
+    come no longer than 0.1 s, so a long frame or a low frame rate takes no step a stride early. A
+    step the sound hears that the dust did not take, as a clip changes under it, puffs with its
+    sound.
   - A walking step's puff throws two to four lumps of unlike sizes across a wide cone, so some rise
     to the shin and knee and some skim back; a jogging step's throws one to three and a running
-    step's two or three, low and back along the ground, faster, as the captured runs show. A jog's lumps are no larger than
-    a walk's and a run's are larger, as unity-explorer's are.
+    step's two or three, low and back along the ground, faster, as the captured runs show. A jog's
+    lumps are no larger than a walk's and a run's are larger, as unity-explorer's are.
   - The puff starts under the foot's bone, set down to the sole and not below the player's feet,
     where unity-explorer's starts at the ground a cast finds under the animated foot.
 - **The glider's wind is particles turned along their travel, not trails.** The SDK particle

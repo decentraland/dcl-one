@@ -13,11 +13,11 @@ export const STEP = /^avatar_footstep_(walk|light|run)\d\d\.wav$/
 
 // `clock`: the scene's clock the sounds read on the tick, that of the report in `played`.
 // `start`: the playback time the tick published for its clip, when it started the clip part way.
-// `step`: the footstep the sounds heard on the tick. `dust`, `events`: the footstep and the events the tick hands the
+// `step`: the footstep the sounds heard on the tick. `dust`, `events`: the footsteps and the events the tick hands the
 // effects.
 export type Heard = {
   time: number; clock: number; sounds: string[]; played: PlayedClip | undefined; state: string; start: number | undefined;
-  step: Footstep | undefined; dust: Footstep | undefined; events: MovementEvents;
+  step: Footstep | undefined; dust: Footstep[]; events: MovementEvents;
 }
 
 // The scene's animation, sounds and effects over ticks of 1/60 s, with the engine in the loop: each tick the
@@ -32,17 +32,17 @@ export class Scene {
   time = 0
   heard: Heard[] = []
 
-  // the events and the footstep the effects took on the last tick
+  // the events and the footsteps the effects took on the last tick
   private events: MovementEvents = { jump: false, airJump: false, landing: false }
-  private dust: Footstep | undefined = undefined
+  private dust: Footstep[] = []
   private readonly effects: Pick<LocomotionVfx, 'update'>
 
   constructor(vfx: Pick<LocomotionVfx, 'update'> = { update() {} }) {
     this.effects = {
-      update: (now, events, step, glide) => {
+      update: (now, events, steps, glide) => {
         this.events = events
-        this.dust = step
-        vfx.update(now, events, step, glide)
+        this.dust = [...steps]
+        vfx.update(now, events, steps, glide)
       },
     }
   }
