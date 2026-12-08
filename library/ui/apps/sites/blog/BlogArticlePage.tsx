@@ -49,6 +49,7 @@ export function BlogArticlePage({ post, shareUrl, related, categories }: BlogArt
           href={BLOG_HOME}
           label="Back to blog"
           arrow="start"
+          viewport="responsive"
         />
         <p className={styles.meta}>
           <BlogBadge category={post.category} />

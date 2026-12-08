@@ -327,7 +327,7 @@ export function ViewAllLink({
   label: string
   linkComponent: ComponentType<CollectibleLinkProps>
 }) {
-  return <TextArrow as={Link} to={href} label={label} />
+  return <TextArrow as={Link} to={href} label={label} viewport="responsive" />
 }
 
 /** A NAME as a row: the NAME tile, the name and its `.dcl.eth` suffix, and its actions. */
