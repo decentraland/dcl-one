@@ -1733,3 +1733,86 @@ fn a_system_scene_keeps_its_storage_by_realm_and_other_scenes_keep_theirs() {
         "https://realm/about:1:2"
     );
 }
+
+#[test]
+fn load_scene_json_starts_sdk7_main_js_in_parallel_with_main_crdt() {
+    use bevy::asset::io::memory::{Dir, MemoryAssetReader};
+    use ipfs::{IpfsIo, IpfsResource};
+
+    let mut app = App::new();
+    app.add_plugins((MinimalPlugins, AssetPlugin::default()))
+        .insert_resource(IpfsResource {
+            inner: std::sync::Arc::new(IpfsIo::new(
+                false,
+                Box::new(MemoryAssetReader {
+                    root: Dir::default(),
+                }),
+                None,
+                Default::default(),
+                4,
+                tokio::sync::mpsc::unbounded_channel().0,
+            )),
+        })
+        .init_asset::<EntityDefinition>()
+        .init_asset::<SerializedCrdtStore>()
+        .init_asset::<SceneJsFile>()
+        .add_systems(Update, load_scene_json);
+
+    let make_definition = |id: &str, runtime_version: Option<&str>| EntityDefinition {
+        id: id.to_owned(),
+        content: ipfs::ContentMap::from_content([
+            ("main.crdt".to_owned(), "hash_crdt".to_owned()),
+            ("bin/game.js".to_owned(), "hash_js".to_owned()),
+        ]),
+        metadata: Some(serde_json::json!({
+            "main": "bin/game.js",
+            "runtimeVersion": runtime_version,
+            "scene": { "base": "0,0", "parcels": ["0,0"] }
+        })),
+        ..Default::default()
+    };
+
+    let h_sdk7 = app
+        .world()
+        .resource::<AssetServer>()
+        .add(make_definition("scene_sdk7", Some("7")));
+    let h_sdk6 = app
+        .world()
+        .resource::<AssetServer>()
+        .add(make_definition("scene_sdk6", None));
+
+    let e_sdk7 = app
+        .world_mut()
+        .spawn((SceneLoading::SceneEntity, SceneEntityDefinitionHandle(h_sdk7)))
+        .id();
+    let e_sdk6 = app
+        .world_mut()
+        .spawn((SceneLoading::SceneEntity, SceneEntityDefinitionHandle(h_sdk6)))
+        .id();
+
+    // First update transfers `AssetServer::add` handles into `Assets<EntityDefinition>`.
+    app.update();
+    app.update();
+
+    match app.world().entity(e_sdk7).get::<SceneLoading>() {
+        Some(SceneLoading::MainCrdt { crdt, code }) => {
+            assert!(crdt.is_some(), "SDK7 scene should start loading main.crdt");
+            assert!(
+                code.is_some(),
+                "SDK7 scene should start loading meta.main in parallel with main.crdt"
+            );
+        }
+        other => panic!("expected MainCrdt state for SDK7 scene, got {other:?}"),
+    }
+
+    match app.world().entity(e_sdk6).get::<SceneLoading>() {
+        Some(SceneLoading::MainCrdt { crdt, code }) => {
+            assert!(crdt.is_some(), "SDK6 scene should start loading main.crdt");
+            assert!(
+                code.is_none(),
+                "SDK6 scene uses adapter and should not pre-load meta.main as SceneJsFile"
+            );
+        }
+        other => panic!("expected MainCrdt state for SDK6 scene, got {other:?}"),
+    }
+}

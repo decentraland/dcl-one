@@ -1592,12 +1592,24 @@ impl IpfsIo {
         let mut watcher = self.realm_config_receiver.clone();
 
         loop {
-            if self.realm_config_receiver.borrow().is_some() {
+            if watcher.borrow_and_update().is_some() {
                 return Ok(());
             }
 
             watcher.changed().await?;
         }
+    }
+
+    /// Waits on the realm-config watch channel until the realm configuration (and its endpoints)
+    /// has been resolved, or until `timeout` elapses. Returns `true` if the realm configuration is
+    /// present, `false` if the timeout expired or the channel closed.
+    pub async fn wait_for_realm_config(&self, timeout: Duration) -> bool {
+        if self.realm_config_receiver.borrow().is_some() {
+            return true;
+        }
+        async_std::future::timeout(timeout, self.connected())
+            .await
+            .is_ok_and(|res| res.is_ok())
     }
 
     pub fn add_collection(

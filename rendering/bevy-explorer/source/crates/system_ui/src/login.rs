@@ -350,21 +350,46 @@ fn parse_auth_identity(payload: &str) -> Result<(Address, EphemeralKey, Vec<Chai
 /// Fetch the profile, retrying on failure. Ok(None) means the user has no profile (or
 /// `default_on_error` was set); a persistent failure must otherwise fail the login rather
 /// than fall back to a default profile, or we would deploy the default over the user's
-/// existing server-side profile. Retries are patient because the realm may still be
-/// resolving when login runs (on web the page can fire `/login_identity` at boot), which
-/// reads as a fetch failure. Errors carry the PROFILE_FETCH_FAILED prefix so UIs can
-/// offer retrying with `default_on_error`.
+/// existing server-side profile. If the realm endpoints have not resolved yet at boot, we wait
+/// cleanly on `IpfsIo`'s realm-config watch channel (with a bounded timeout) instead of failing
+/// attempt 0 and sleeping a fixed 2 seconds. Errors carry the PROFILE_FETCH_FAILED prefix so UIs
+/// can offer retrying with `default_on_error`.
 async fn get_profile_with_retry(
     address: Address,
     ipfs: std::sync::Arc<IpfsIo>,
 ) -> Result<Option<UserProfile>, String> {
+    get_profile_with_retry_inner(
+        &ipfs,
+        default_on_error,
+        std::time::Duration::from_secs(5),
+        std::time::Duration::from_secs(2),
+        || get_remote_profile(address, ipfs.clone()),
+    )
+    .await
+}
+
+async fn get_profile_with_retry_inner<F, Fut>(
+    ipfs: &IpfsIo,
+    default_on_error: bool,
+    realm_wait_timeout: std::time::Duration,
+    retry_delay: std::time::Duration,
+    mut fetch: F,
+) -> Result<Option<UserProfile>, String>
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = Result<Option<UserProfile>, anyhow::Error>>,
+{
+    if ipfs.lambda_endpoint().is_none() {
+        ipfs.wait_for_realm_config(realm_wait_timeout).await;
+    }
+
     const ATTEMPTS: u32 = 5;
     let mut last_error = String::default();
     for attempt in 0..ATTEMPTS {
         if attempt > 0 {
-            async_std::task::sleep(std::time::Duration::from_secs(2)).await;
+            async_std::task::sleep(retry_delay).await;
         }
-        match get_remote_profile(address, ipfs.clone()).await {
+        match fetch().await {
             Ok(maybe_profile) => return Ok(maybe_profile),
             Err(e) => last_error = e.to_string(),
         }
@@ -1212,5 +1237,106 @@ mod tests {
             let index = guest_look_index(&address);
             assert!((1..=DEFAULT_LOOKS).contains(&index), "{index}");
         }
+    }
+
+    #[test]
+    fn get_profile_with_retry_waits_for_realm_watch_channel_without_sleeping() {
+        let ipfs = std::sync::Arc::new(IpfsIo::new(
+            false,
+            Box::new(bevy::asset::io::memory::MemoryAssetReader {
+                root: Default::default(),
+            }),
+            None,
+            Default::default(),
+            1,
+            tokio::sync::mpsc::unbounded_channel().0,
+        ));
+
+        let ipfs_bg = ipfs.clone();
+        let publisher = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(30));
+            ipfs_bg.set_realm_about(ipfs::ServerAbout {
+                content: None,
+                comms: None,
+                configurations: None,
+                lambdas: Some(ipfs::EndpointConfig {
+                    healthy: true,
+                    public_url: "https://example.test/lambdas".to_owned(),
+                }),
+            });
+        });
+
+        let attempts = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
+        let attempts_fetch = attempts.clone();
+        let ipfs_fetch = ipfs.clone();
+        let started = std::time::Instant::now();
+
+        let result = async_std::task::block_on(get_profile_with_retry_inner(
+            &ipfs,
+            false,
+            std::time::Duration::from_secs(2),
+            std::time::Duration::from_secs(5),
+            move || {
+                let attempts_fetch = attempts_fetch.clone();
+                let ipfs_fetch = ipfs_fetch.clone();
+                async move {
+                    attempts_fetch.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    if ipfs_fetch.lambda_endpoint().is_some() {
+                        Ok(None)
+                    } else {
+                        Err(anyhow::anyhow!("realm endpoints not ready"))
+                    }
+                }
+            },
+        ));
+
+        publisher.join().unwrap();
+        assert!(result.is_ok(), "expected Ok(None), got {result:?}");
+        assert_eq!(
+            attempts.load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "should succeed on first attempt once watch channel notifies"
+        );
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(1),
+            "should wake immediately instead of sleeping retry_delay (elapsed: {:?})",
+            started.elapsed()
+        );
+    }
+
+    #[test]
+    fn get_profile_with_retry_bounds_realm_wait_on_timeout() {
+        let ipfs = IpfsIo::new(
+            false,
+            Box::new(bevy::asset::io::memory::MemoryAssetReader {
+                root: Default::default(),
+            }),
+            None,
+            Default::default(),
+            1,
+            tokio::sync::mpsc::unbounded_channel().0,
+        );
+
+        let attempts = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
+        let attempts_fetch = attempts.clone();
+        let started = std::time::Instant::now();
+
+        let result = async_std::task::block_on(get_profile_with_retry_inner(
+            &ipfs,
+            false,
+            std::time::Duration::from_millis(30),
+            std::time::Duration::from_secs(5),
+            move || {
+                let attempts_fetch = attempts_fetch.clone();
+                async move {
+                    attempts_fetch.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    Ok(None)
+                }
+            },
+        ));
+
+        assert!(result.is_ok());
+        assert_eq!(attempts.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert!(started.elapsed() < std::time::Duration::from_secs(1));
     }
 }

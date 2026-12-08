@@ -151,6 +151,9 @@ pub enum SceneLoading {
     SceneEntity,
     MainCrdt {
         crdt: Option<Handle<SerializedCrdtStore>>,
+        /// Pre-started SDK7 `meta.main` (`bin/game.js`) handle so it loads in parallel with
+        /// `main.crdt` instead of waiting a full RTT for `main.crdt` first.
+        code: Option<Handle<SceneJsFile>>,
     },
     Javascript {
         global_updates: Option<tokio::sync::broadcast::Receiver<GlobalCrdtStateUpdate>>,
@@ -293,7 +296,26 @@ pub(crate) fn load_scene_json(
                 .load_content_file("main.crdt", &definition.id)
                 .unwrap()
         });
-        *state = SceneLoading::MainCrdt { crdt };
+        // Start loading SDK7 `meta.main` (`bin/game.js`) alongside `main.crdt` in the same frame
+        // so both fetch in parallel. Read the raw JSON fields directly to avoid cloning and
+        // parsing `SceneMeta` twice; full validation remains in `load_scene_javascript` so all
+        // existing failure paths and error messages remain unchanged.
+        let code = definition
+            .metadata
+            .as_ref()
+            .filter(|raw_meta| {
+                raw_meta
+                    .get("runtimeVersion")
+                    .and_then(serde_json::Value::as_str)
+                    == Some("7")
+            })
+            .and_then(|raw_meta| raw_meta.get("main").and_then(serde_json::Value::as_str))
+            .and_then(|main| {
+                ipfas
+                    .load_content_file::<SceneJsFile>(main, &definition.id)
+                    .ok()
+            });
+        *state = SceneLoading::MainCrdt { crdt, code };
     }
 }
 
@@ -331,7 +353,7 @@ pub(crate) fn load_scene_javascript(
             commands.entity(root).try_insert(SceneLoading::Failed);
         };
 
-        let SceneLoading::MainCrdt { ref crdt } = state else {
+        let SceneLoading::MainCrdt { ref crdt, ref code } = state else {
             panic!("wrong load state in load_scene_javascript")
         };
         if let Some(ref h_crdt) = crdt {
@@ -428,11 +450,15 @@ pub(crate) fn load_scene_javascript(
         };
 
         let h_code = if is_sdk7 {
-            match ipfas.load_content_file::<SceneJsFile>(&meta.main, &definition.id) {
-                Ok(h_code) => h_code,
-                Err(e) => {
-                    fail(&format!("couldn't load javascript: {e}"));
-                    continue;
+            if let Some(h_code) = code.clone() {
+                h_code
+            } else {
+                match ipfas.load_content_file::<SceneJsFile>(&meta.main, &definition.id) {
+                    Ok(h_code) => h_code,
+                    Err(e) => {
+                        fail(&format!("couldn't load javascript: {e}"));
+                        continue;
+                    }
                 }
             }
         } else {
