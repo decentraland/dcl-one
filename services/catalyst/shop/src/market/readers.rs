@@ -25,8 +25,9 @@ use super::{MarketplaceState, Source, unavailable};
 /// ([`TtlMap::get_or_fetch_shared`]), each request answering its own copy:
 /// the leader's status, version, headers and extensions, and its body's
 /// bytes, so the copies and the leader's own answer are what the leader's
-/// answer was. A body that is not read whole within [`SHARED_BODY_MAX`]
-/// (error envelopes are small) is not shared: the answer is the plain 500.
+/// answer was. A body that is not read whole, past [`SHARED_BODY_MAX`]
+/// (error envelopes are small) or cut off by its stream, is not shared: the
+/// answer is the plain 500.
 #[derive(Clone, Debug)]
 struct SharedResponse {
     parts: axum::http::response::Parts,
@@ -42,7 +43,12 @@ impl SharedResponse {
         match axum::body::to_bytes(body, SHARED_BODY_MAX).await {
             Ok(body) => Self { parts, body },
             Err(error) => {
-                tracing::error!(%error, status = %parts.status, "an error answer too large to share");
+                let error = error.into_inner();
+                if error.is::<http_body_util::LengthLimitError>() {
+                    tracing::error!(%error, status = %parts.status, "an error answer too large to share");
+                } else {
+                    tracing::error!(%error, status = %parts.status, "an error answer whose body could not be read");
+                }
                 Box::pin(Self::read(super::internal_server_error())).await
             }
         }
@@ -931,6 +937,34 @@ mod tests {
                 && logged.contains("status=502 Bad Gateway"),
             "{logged}"
         );
+    }
+
+    /// An error answer whose body stream fails is not shared either, and its
+    /// line says the body could not be read, not that it was too large.
+    #[tokio::test(flavor = "current_thread")]
+    async fn an_error_answer_whose_body_fails_is_the_plain_500_and_not_too_large() {
+        let logs = crate::market::tests::support::Logs::capture();
+        let chunks = [
+            Ok(bytes::Bytes::from_static(b"{\"error\":")),
+            Err(std::io::Error::other("connection reset")),
+        ];
+        let mut response =
+            axum::body::Body::from_stream(futures::stream::iter(chunks)).into_response();
+        *response.status_mut() = axum::http::StatusCode::BAD_GATEWAY;
+        let shared = SharedResponse::read(response).await;
+        assert_eq!(
+            on_the_wire(shared.into_response()).await,
+            on_the_wire(super::super::internal_server_error()).await
+        );
+        let logged = logs.take();
+        assert_eq!(logged.lines().count(), 1, "{logged}");
+        assert!(
+            logged.contains("an error answer whose body could not be read")
+                && logged.contains("connection reset")
+                && logged.contains("status=502 Bad Gateway"),
+            "{logged}"
+        );
+        assert!(!logged.contains("too large"), "{logged}");
     }
 
     #[test]
