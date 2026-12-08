@@ -1,5 +1,5 @@
 import { useQuery } from '@tanstack/react-query'
-import { fetchContent, getContentsStorageUrl, storageNeedsSigning } from '@/data/lib/creators/builder'
+import { BuilderServerError, fetchContent, getContentsStorageUrl, storageNeedsSigning } from '@/data/lib/creators/builder'
 import type { Item } from '@/data/lib/creators/items'
 import { createLimiter } from '@/data/lib/creators/limiter'
 import { privateKey } from '@/data/lib/creators/queryKeys'
@@ -8,13 +8,19 @@ import { useObjectURL } from './useObjectURL'
 
 const readDraftFile = createLimiter(4)
 
+function isClientError(error: Error): boolean {
+  return error instanceof BuilderServerError && error.status >= 400 && error.status < 500
+}
+
 /** The query of an item's stored file `hash`, read by the session `address` and kept under its account. */
 export function itemFileQuery(address: string | undefined, hash: string | null | undefined, enabled: boolean) {
   return {
     queryKey: privateKey(address, 'item-file', hash),
     queryFn: ({ signal }: { signal: AbortSignal }) => readDraftFile(() => fetchContent(hash!, signal), signal),
     enabled: enabled && !!hash,
-    staleTime: Infinity
+    staleTime: Infinity,
+    // A dropped connection or a busy node is worth asking again; a refusal or a missing file is not.
+    retry: (failures: number, error: Error) => failures < 2 && !isClientError(error)
   }
 }
 

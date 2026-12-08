@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { PreviewEmote, PreviewEmoteEventType, PreviewRenderer, PreviewUnityMode } from '@dcl/schemas'
+import { EmptyState } from '@dcl/one-ui'
 import { Env } from '@/data/lib/creators/config'
 import {
   WearablePreview,
@@ -156,8 +157,8 @@ function MountedPreview({
         }}
       />
       {error ? (
-        <div className={styles.error} role="alert" data-testid={`${testId}-error`}>
-          {error}
+        <div className={styles.error}>
+          <EmptyState variant="inline" tone="error" title={error} role="alert" data-testid={`${testId}-error`} />
         </div>
       ) : (
         (isLoading || isPending) && (

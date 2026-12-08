@@ -7,6 +7,7 @@ import type { ReactNode } from 'react'
 import type { Session } from '@/data/lib/creators/auth'
 import { ItemType, type Item } from '@/data/lib/creators/items'
 import { privateKey } from '@/data/lib/creators/queryKeys'
+import { BuilderServerError } from '@/data/lib/creators/builder'
 import { useWallet } from '../store/wallet'
 
 const api = vi.hoisted(() => ({ fetchContent: vi.fn() }))
@@ -97,12 +98,35 @@ describe('when the item is a draft', () => {
 
   it('should fail when a file cannot be read', async () => {
     api.fetchContent.mockImplementation(async (hash: string) => {
-      if (hash === 'baftex') throw new Error('404')
+      if (hash === 'baftex') throw new BuilderServerError('Not found', 404)
       return new Blob([hash])
     })
     const { result } = renderHook(() => useDraftPreviewFiles([item(false)]).hat, { wrapper })
     await waitFor(() => expect(result.current.isError).toBe(true))
     expect(result.current).toEqual({ files: undefined, isPending: false, isError: true })
+  })
+})
+
+describe('when a read fails', () => {
+  it('should ask again after a transient failure', async () => {
+    let failed = false
+    api.fetchContent.mockImplementation(async (hash: string) => {
+      if (hash === 'baftex' && !failed) {
+        failed = true
+        throw new BuilderServerError('Unavailable', 503)
+      }
+      return new Blob([hash])
+    })
+    const { result } = renderHook(() => useDraftPreviewFiles([item(false)]).hat, { wrapper })
+    await waitFor(() => expect(result.current.files).toBeDefined(), { timeout: 3000 })
+  })
+
+  it('should fail without reading when a path has no stored file', () => {
+    const draft = item(false)
+    delete (draft.contents as Record<string, string>)['female/tex.png']
+    const { result } = renderHook(() => useDraftPreviewFiles([draft]).hat, { wrapper })
+    expect(result.current.isError).toBe(true)
+    expect(api.fetchContent).not.toHaveBeenCalledWith('baftex', expect.anything())
   })
 })
 
@@ -118,7 +142,7 @@ describe('when several drafts are worn', () => {
   it('should fail only the draft whose file cannot be read', async () => {
     const other = { ...item(false), id: 'cap', contents: { ...item(false).contents, 'female/tex.png': 'bafbroken' } }
     api.fetchContent.mockImplementation(async (hash: string) => {
-      if (hash === 'bafbroken') throw new Error('404')
+      if (hash === 'bafbroken') throw new BuilderServerError('Not found', 404)
       return new Blob([hash])
     })
     const { result } = renderHook(() => useDraftPreviewFiles([item(false), other]), { wrapper })

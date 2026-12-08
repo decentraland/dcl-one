@@ -273,6 +273,20 @@ describe('buildPreviewOptions with a draft the node keeps private', () => {
     expect(options.base64s).toEqual([])
   })
 
+  it('sends a private emote draft as blobs too', () => {
+    const emoteDraft: Item = { ...emote, id: 'e1', isPublished: false, isApproved: false }
+    const files = Object.fromEntries(
+      emoteDraft.data.representations.flatMap(representation => representation.contents).map(path => [path, new Blob([path])])
+    )
+    const options = buildPreviewOptions(
+      { kind: 'items', items: [emoteDraft], unsaved: { itemId: emoteDraft.id, blobs: files } },
+      avatar,
+      PreviewEmote.IDLE
+    )
+    expect(options.base64s).toEqual([])
+    expect(options.blob && 'emoteDataADR74' in options.blob).toBe(true)
+  })
+
   it('keeps a published item on its storage URL', () => {
     const options = buildPreviewOptions({ kind: 'items', items: [wearable] }, avatar, PreviewEmote.IDLE)
     expect(atob(options.base64s![0])).toContain(storageUrl)
