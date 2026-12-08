@@ -622,27 +622,37 @@ async fn what_needs_no_render_is_closed_without_one() {
     );
 }
 
-/// A peer content server on loopback. Its entity files answer `HEAD` (axum
-/// answers it from the `GET` route): 200 for `held`, 503 for `down`, 404 for
-/// any other.
-async fn peer(held: Vec<String>, down: Vec<String>) -> String {
+/// A peer content server on loopback. Its entity files answer 200 for `held`,
+/// a redirect to a file that answers 200 for `moved`, 503 for `down` and 404
+/// for any other.
+async fn peer(held: Vec<String>, moved: Vec<String>, down: Vec<String>) -> String {
+    use axum::http::{StatusCode, header};
+    use axum::response::IntoResponse;
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
-    let app = axum::Router::new().route(
-        "/content/contents/{entity}",
-        axum::routing::get(
-            move |axum::extract::Path(entity): axum::extract::Path<String>| {
-                let status = if held.contains(&entity) {
-                    axum::http::StatusCode::OK
-                } else if down.contains(&entity) {
-                    axum::http::StatusCode::SERVICE_UNAVAILABLE
-                } else {
-                    axum::http::StatusCode::NOT_FOUND
-                };
-                async move { status }
-            },
-        ),
-    );
+    let app = axum::Router::new()
+        .route(
+            "/content/contents/{entity}",
+            axum::routing::get(
+                move |axum::extract::Path(entity): axum::extract::Path<String>| {
+                    let resp = if held.contains(&entity) {
+                        StatusCode::OK.into_response()
+                    } else if moved.contains(&entity) {
+                        let to = format!("/content/files/{entity}");
+                        (StatusCode::FOUND, [(header::LOCATION, to)]).into_response()
+                    } else if down.contains(&entity) {
+                        StatusCode::SERVICE_UNAVAILABLE.into_response()
+                    } else {
+                        StatusCode::NOT_FOUND.into_response()
+                    };
+                    async move { resp }
+                },
+            ),
+        )
+        .route(
+            "/content/files/{entity}",
+            axum::routing::get(|| async { StatusCode::OK }),
+        );
     tokio::spawn(async move {
         axum::serve(listener, app).await.unwrap();
     });
@@ -651,49 +661,60 @@ async fn peer(held: Vec<String>, down: Vec<String>) -> String {
 
 #[tokio::test]
 async fn with_an_origin_a_profile_the_sync_sources_hold_is_left_to_it() {
-    let (first, second, here, unsure, reused) = (
+    let (first, moved, second, here, partly, unsure, reused) = (
         entity("1"),
+        entity("m"),
         entity("2"),
         entity("h"),
+        entity("p"),
         entity("u"),
         entity("r"),
     );
-    // The first source does not answer for `second`, which the second holds,
-    // nor for `unsure`, which neither holds.
+    // The first source redirects `moved` to its file and does not answer for
+    // `second`, which the second holds, nor for `partly`, which the second
+    // does not hold. Neither answers for `unsure`.
     let sources = vec![
         peer(
             vec![first.clone(), reused.clone()],
-            vec![second.clone(), unsure.clone()],
+            vec![moved.clone()],
+            vec![second.clone(), partly.clone(), unsure.clone()],
         )
         .await,
-        peer(vec![second.clone()], Vec::new()).await,
+        peer(vec![second.clone()], Vec::new(), vec![unsure.clone()]).await,
     ];
-    let peers = Peers::new(crate::http::Outbound::for_tests(), sources);
+    // The sync client, as the worker's: it trusts these loopback sources.
+    let http = crate::content::sync::sources_http_client(&sources).unwrap();
+    let peers = Peers::new(http, sources);
     let Some(f) = fixture_with(Stub::default(), 8, Some(peers)).await else {
         return;
     };
     let shared = avatar();
     deploy(&f.pool, &first, Some(&avatar()), 1).await;
-    deploy(&f.pool, &second, Some(&avatar()), 2).await;
-    deploy(&f.pool, &unsure, Some(&avatar()), 3).await;
+    deploy(&f.pool, &moved, Some(&avatar()), 2).await;
+    deploy(&f.pool, &second, Some(&avatar()), 3).await;
+    deploy(&f.pool, &unsure, Some(&avatar()), 4).await;
+    // Deployed here: the second source's 404 is enough while the first does
+    // not answer.
+    deploy(&f.pool, &partly, Some(&avatar()), 5).await;
     // Deployed here, and drawn with the avatar a profile the origin draws
     // wears as well.
-    deploy(&f.pool, &here, Some(&shared), 4).await;
+    deploy(&f.pool, &here, Some(&shared), 6).await;
     drain(&f).await;
-    deploy(&f.pool, &reused, Some(&shared), 5).await;
+    deploy(&f.pool, &reused, Some(&shared), 7).await;
     // A reader's job too.
     ask(&f.pool, &reused).await;
     drain(&f).await;
 
     let rendered: HashSet<String> = f.stub.runs.lock().iter().flatten().cloned().collect();
-    assert_eq!(rendered, HashSet::from([here.clone()]));
+    assert_eq!(rendered, HashSet::from([here.clone(), partly.clone()]));
     assert_eq!(status(&f.pool, &here).await, "done");
-    for held in [&first, &second, &reused] {
+    assert_eq!(status(&f.pool, &partly).await, "done");
+    for held in [&first, &moved, &second, &reused] {
         assert_eq!(status(&f.pool, held).await, "skipped");
         assert!(f.cache.get(held, ImageKind::Face).await.is_none());
     }
-    // Neither held nor known not to be: back uncounted, as after a failed
-    // download, and not due at once.
+    // No source answered: back uncounted, as after a failed download, and
+    // not due at once.
     let (state, attempts, alone, error) = job(&f.pool, &unsure).await;
     assert_eq!((state.as_str(), attempts, alone), ("queued", 0, true));
     assert!(error.unwrap().contains("503"));

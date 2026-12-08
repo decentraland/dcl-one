@@ -22,7 +22,7 @@ use crate::social::profile_images::peers::Peers;
 use crate::social::profile_images::render::{AvatarRenderer, RenderSettings};
 use crate::social::profile_images::worker::{self, Worker, WorkerSettings};
 use crate::social::profile_images::{self, jobs};
-use crate::{config::Config, content, db, http, storage};
+use crate::{config::Config, content, db, storage};
 
 pub async fn run(mut config: Config) -> anyhow::Result<()> {
     config.node.init_tracing();
@@ -105,10 +105,8 @@ pub async fn run(mut config: Config) -> anyhow::Result<()> {
     if settings.origin_url.is_some() {
         match sync_sources(&config)? {
             Some(sources) => {
-                let http = http::Outbound::new(http::HttpClientCfg::serve(
-                    config.content.connections_max_idle,
-                ))
-                .context("building the HTTP client")?;
+                let http = content::sync::sync_http_client(&config)
+                    .context("building the sync HTTP client")?;
                 let peers = Peers::new(http, sources);
                 tracing::info!(
                     sources = ?peers.sources(),
