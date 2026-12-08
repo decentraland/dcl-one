@@ -142,6 +142,8 @@ struct HtmlMediaEntity {
     _commands: tokio::sync::mpsc::UnboundedSender<AVCommand>,
     video: tokio::sync::mpsc::Receiver<VideoData>,
     image: Handle<Image>,
+    /// Whether the page has copied a frame of this element into the image.
+    got_frame: bool,
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -151,6 +153,60 @@ struct SelectedHtmlMediaEntity(HtmlMediaEntity);
 #[cfg(target_arch = "wasm32")]
 #[derive(Event)]
 struct StartVideoOutputs;
+
+/// A track the automatic output switched away from. Its output keeps drawing into the shared
+/// image until the newly shown track draws its first frame, or [`HANDOVER_TIMEOUT_SECS`] pass,
+/// so a source switch never shows a cleared screen in between.
+#[cfg(target_arch = "wasm32")]
+#[derive(Component)]
+struct HandingOver {
+    since: f64,
+}
+
+/// Recovers the shown automatic track while it has drawn no frame (see [`video_recovery`]).
+#[cfg(target_arch = "wasm32")]
+#[derive(Component)]
+struct AutomaticVideoWatchdog {
+    since: f64,
+    attempts: u8,
+}
+
+/// How long a hidden track's output waits for the newly shown track's first frame.
+pub(crate) const HANDOVER_TIMEOUT_SECS: f64 = 3.0;
+/// How long the shown automatic track may go without its first frame before it is recovered.
+#[cfg(target_arch = "wasm32")]
+pub(crate) const FIRST_FRAME_TIMEOUT_SECS: f64 = 8.0;
+/// Recoveries tried for one showing of a track; a camera that is off draws no frame at all.
+pub(crate) const MAX_VIDEO_RECOVERIES: u8 = 3;
+
+/// Whether a hidden track's output can go.
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+pub(crate) fn handover_done(shown_has_frame: bool, elapsed: f64) -> bool {
+    shown_has_frame || elapsed >= HANDOVER_TIMEOUT_SECS
+}
+
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum VideoRecovery {
+    /// Adopt the track's video element again.
+    Reattach,
+    /// Subscribe to the track again, which builds a new video element.
+    Resubscribe,
+    GiveUp,
+}
+
+/// The next recovery of a shown track with no frame: a fresh element first, then a fresh
+/// subscription, which is also what a track with no output or no subscription needs.
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+pub(crate) fn video_recovery(attempts: u8, subscribed: bool, attached: bool) -> VideoRecovery {
+    if attempts >= MAX_VIDEO_RECOVERIES {
+        VideoRecovery::GiveUp
+    } else if attempts == 0 && subscribed && attached {
+        VideoRecovery::Reattach
+    } else {
+        VideoRecovery::Resubscribe
+    }
+}
 
 #[derive(Component)]
 pub struct Audio;
@@ -203,3 +259,36 @@ pub struct SubscribeToTrack;
 
 #[derive(Event)]
 pub struct UnsubscribeToTrack;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_hidden_output_waits_for_the_next_frame_or_the_timeout() {
+        assert!(!handover_done(false, 0.0));
+        assert!(!handover_done(false, HANDOVER_TIMEOUT_SECS - 0.1));
+        assert!(handover_done(true, 0.0));
+        assert!(handover_done(false, HANDOVER_TIMEOUT_SECS));
+    }
+
+    #[test]
+    fn a_stalled_video_is_reattached_then_resubscribed_then_left() {
+        assert_eq!(video_recovery(0, true, true), VideoRecovery::Reattach);
+        assert_eq!(video_recovery(1, true, true), VideoRecovery::Resubscribe);
+        assert_eq!(
+            video_recovery(MAX_VIDEO_RECOVERIES - 1, true, true),
+            VideoRecovery::Resubscribe
+        );
+        assert_eq!(
+            video_recovery(MAX_VIDEO_RECOVERIES, true, true),
+            VideoRecovery::GiveUp
+        );
+    }
+
+    #[test]
+    fn a_video_with_no_output_or_subscription_is_resubscribed_first() {
+        assert_eq!(video_recovery(0, true, false), VideoRecovery::Resubscribe);
+        assert_eq!(video_recovery(0, false, false), VideoRecovery::Resubscribe);
+    }
+}

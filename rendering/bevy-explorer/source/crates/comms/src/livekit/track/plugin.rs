@@ -34,7 +34,11 @@ use crate::livekit::{
 };
 #[cfg(target_arch = "wasm32")]
 use crate::livekit::{
-    track::{HtmlMediaEntity, SelectedHtmlMediaEntity, StartVideoOutputs},
+    track::{
+        handover_done, video_recovery, AutomaticVideoWatchdog, HandingOver, HtmlMediaEntity,
+        SelectedHtmlMediaEntity, StartVideoOutputs, VideoRecovery, FIRST_FRAME_TIMEOUT_SECS,
+        MAX_VIDEO_RECOVERIES,
+    },
     web::{RemoteTrack, TrackKind, TrackSource},
 };
 #[cfg(not(target_arch = "wasm32"))]
@@ -91,6 +95,12 @@ impl Plugin for LivekitTrackPlugin {
         app.add_observer(selected_transmitter_removed);
         app.add_observer(video_output_demanded::<AutomaticVideoShown>);
         app.add_observer(automatic_video_hidden);
+        app.add_observer(resubscribe_shown_video);
+        #[cfg(target_arch = "wasm32")]
+        {
+            app.add_observer(start_automatic_video_watchdog);
+            app.add_observer(stop_automatic_video_watchdog);
+        }
 
         app.add_observer(active_transmitter_added);
         app.add_observer(active_transmitter_removed);
@@ -104,7 +114,15 @@ impl Plugin for LivekitTrackPlugin {
             .get_resource::<common::structs::NoRenderApp>()
             .is_none()
         {
-            app.add_systems(Update, queue_frame_copy);
+            app.add_systems(
+                Update,
+                (
+                    queue_frame_copy,
+                    finish_automatic_handovers,
+                    recover_stalled_automatic_video,
+                )
+                    .chain(),
+            );
         }
 
         app.add_observer(on_active_audio_transmitter_add);
@@ -751,6 +769,7 @@ fn start_video_outputs(
             _commands: command_sender,
             video: video_receiver,
             image: output.image.clone(),
+            got_frame: false,
         }
     };
     let attach_automatic = automatic.filter(|_| shown && !has_automatic);
@@ -804,8 +823,12 @@ fn queue_frame_copy(
 ) {
     let mut update = |output: &mut HtmlMediaEntity| {
         while let Ok(data) = output.video.try_recv() {
-            let VideoData::Info(info) = data else {
-                continue;
+            let info = match data {
+                VideoData::Info(info) => info,
+                VideoData::Frame(..) => {
+                    output.got_frame = true;
+                    continue;
+                }
             };
             let Some(image) = images.get_mut(output.image.id()) else {
                 continue;
@@ -891,17 +914,177 @@ fn active_transmitter_removed(
 fn automatic_video_hidden(
     trigger: Trigger<OnRemove, AutomaticVideoShown>,
     mut commands: Commands,
-    tracks: Query<Has<SelectedVideoTransmitter>>,
+    tracks: Query<(Has<SelectedVideoTransmitter>, Has<ActiveTransmitter>)>,
+    #[cfg(target_arch = "wasm32")] outputs: Query<(), With<HtmlMediaEntity>>,
+    #[cfg(target_arch = "wasm32")] time: Res<Time>,
 ) {
     let entity = trigger.target();
+    let (selected, active) = tracks.get(entity).unwrap_or_default();
+    // Switched away from (no longer the active transmitter) rather than no longer shown by
+    // any screen: the output keeps the screen until the next source draws.
+    #[cfg(target_arch = "wasm32")]
+    if !active && outputs.contains(entity) {
+        info!("cast-switch: automatic video of {entity} hidden; it hands over to the next source");
+        commands.entity(entity).try_insert(HandingOver {
+            since: time.elapsed_secs_f64(),
+        });
+        return;
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    let _ = active;
     debug!("cast-switch: automatic video of {entity} hidden");
     #[cfg(target_arch = "wasm32")]
     commands.entity(entity).try_remove::<HtmlMediaEntity>();
-    if !tracks.get(entity).unwrap_or(false) {
+    if !selected {
         commands.entity(entity).queue_handled(
             entity_command::trigger(UnsubscribeToTrack),
             bevy::ecs::error::debug,
         );
+    }
+}
+
+/// Releases the outputs of hidden tracks once the shown track drew a frame (see
+/// [`HandingOver`]).
+#[cfg(target_arch = "wasm32")]
+fn finish_automatic_handovers(
+    mut commands: Commands,
+    handovers: Query<(
+        Entity,
+        &HandingOver,
+        Has<HtmlMediaEntity>,
+        Has<AutomaticVideoShown>,
+        Has<SelectedVideoTransmitter>,
+    )>,
+    shown: Query<&HtmlMediaEntity, With<AutomaticVideoShown>>,
+    time: Res<Time>,
+) {
+    if handovers.is_empty() {
+        return;
+    }
+    let shown_has_frame = shown.iter().any(|output| output.got_frame);
+    let now = time.elapsed_secs_f64();
+    for (entity, handover, has_output, reshown, selected) in &handovers {
+        // shown again before the handover ended: it keeps its output
+        if reshown || !has_output {
+            commands.entity(entity).try_remove::<HandingOver>();
+            continue;
+        }
+        let elapsed = now - handover.since;
+        if !handover_done(shown_has_frame, elapsed) {
+            continue;
+        }
+        info!(
+            "cast-switch: hidden track {entity} released its output after {elapsed:.1}s (next source drew a frame: {shown_has_frame})"
+        );
+        commands
+            .entity(entity)
+            .try_remove::<(HtmlMediaEntity, HandingOver)>();
+        if !selected {
+            commands.entity(entity).queue_handled(
+                entity_command::trigger(UnsubscribeToTrack),
+                bevy::ecs::error::debug,
+            );
+        }
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+fn start_automatic_video_watchdog(
+    trigger: Trigger<OnAdd, AutomaticVideoShown>,
+    mut commands: Commands,
+    time: Res<Time>,
+) {
+    commands
+        .entity(trigger.target())
+        .try_insert(AutomaticVideoWatchdog {
+            since: time.elapsed_secs_f64(),
+            attempts: 0,
+        });
+}
+
+#[cfg(target_arch = "wasm32")]
+fn stop_automatic_video_watchdog(
+    trigger: Trigger<OnRemove, AutomaticVideoShown>,
+    mut commands: Commands,
+) {
+    commands
+        .entity(trigger.target())
+        .try_remove::<AutomaticVideoWatchdog>();
+}
+
+/// A shown automatic track that drew no frame within [`FIRST_FRAME_TIMEOUT_SECS`] gets its
+/// element adopted again, then a new subscription, so the screen does not stay black until a
+/// reload. Once a frame was drawn it is left alone: a camera turned off sends no frames.
+#[cfg(target_arch = "wasm32")]
+fn recover_stalled_automatic_video(
+    mut commands: Commands,
+    mut tracks: Query<
+        (
+            Entity,
+            &LivekitTrack,
+            &mut AutomaticVideoWatchdog,
+            Option<&HtmlMediaEntity>,
+            Has<Subscribed>,
+        ),
+        (With<AutomaticVideoShown>, With<Video>),
+    >,
+    time: Res<Time>,
+) {
+    let now = time.elapsed_secs_f64();
+    for (entity, track, mut watchdog, output, subscribed) in &mut tracks {
+        if output.is_some_and(|output| output.got_frame)
+            || now - watchdog.since < FIRST_FRAME_TIMEOUT_SECS
+        {
+            continue;
+        }
+        let recovery = video_recovery(watchdog.attempts, subscribed, output.is_some());
+        if recovery == VideoRecovery::GiveUp {
+            if watchdog.attempts == MAX_VIDEO_RECOVERIES {
+                warn!(
+                    "cast-switch: video track {} ({entity}) drew no frame after {MAX_VIDEO_RECOVERIES} recoveries",
+                    track.sid()
+                );
+                watchdog.attempts += 1;
+            }
+            continue;
+        }
+        watchdog.attempts += 1;
+        watchdog.since = now;
+        warn!(
+            "cast-switch: video track {} ({entity}) drew no frame in {FIRST_FRAME_TIMEOUT_SECS}s (subscribed={subscribed}, attached={}); {recovery:?}",
+            track.sid(),
+            output.is_some()
+        );
+        commands.entity(entity).try_remove::<HtmlMediaEntity>();
+        match recovery {
+            VideoRecovery::Reattach => commands.entity(entity).trigger(StartVideoOutputs),
+            // still shown, so `resubscribe_shown_video` subscribes again once it lands
+            VideoRecovery::Resubscribe if subscribed => {
+                commands.entity(entity).trigger(UnsubscribeToTrack)
+            }
+            VideoRecovery::Resubscribe => commands.entity(entity).trigger(SubscribeToTrack),
+            VideoRecovery::GiveUp => unreachable!("handled above"),
+        };
+    }
+}
+
+/// A video track whose unsubscription lands while a screen still shows it (shown again while
+/// the unsubscription was in flight, or resubscribed by the watchdog) is subscribed again.
+fn resubscribe_shown_video(
+    trigger: Trigger<OnAdd, Unsubscribed>,
+    mut commands: Commands,
+    tracks: Query<
+        (),
+        (
+            With<Video>,
+            Or<(With<AutomaticVideoShown>, With<SelectedVideoTransmitter>)>,
+        ),
+    >,
+) {
+    let entity = trigger.target();
+    if tracks.contains(entity) {
+        info!("cast-switch: video track {entity} unsubscribed while shown; subscribing again");
+        commands.entity(entity).trigger(SubscribeToTrack);
     }
 }
 
