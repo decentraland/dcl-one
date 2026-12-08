@@ -234,6 +234,7 @@ def pre_push_steps(changed):
     if development:
         steps.append(Step('dev stack smoke', 'bash tooling/dev-smoke.sh', tools=('nix',)))
         steps += web_steps()
+        steps.append(Step('catalyst formatting', 'bash tooling/dev-fmt.sh --check', tools=('cargo',)))
         steps.append(Step('catalyst clippy', f'cd services/catalyst && {CATALYST_V8} && cargo clippy --locked '
                           '--workspace --all-targets -- -D warnings', tools=('cargo',)))
         steps.append(Step('catalyst clippy (ts)', f'cd services/catalyst && {CATALYST_V8} && cargo clippy --locked '
@@ -242,6 +243,8 @@ def pre_push_steps(changed):
         steps.append(Step('rust and sites e2e suites', 'bash tooling/dev-test.sh', tools=('nix',)))
     elif triggered('sdk.yml', changed):
         # the workspace clippy above covers it otherwise
+        steps.append(Step('scene cli formatting', 'bash tooling/dev-fmt.sh --check -p dcl-scene-cli',
+                          tools=('cargo',)))
         steps.append(Step('scene cli clippy', 'cd services/catalyst && cargo clippy --locked '
                           '-p dcl-scene-cli --all-targets -- -D warnings', tools=('cargo',)))
         steps.append(Step('scene cli unused dependencies', SCENE_CLI_MACHETE, tools=('nix',)))

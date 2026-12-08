@@ -6,26 +6,30 @@ import { formatCredits } from '../../../shop/checkout/lib/currency'
 import { formatMana, type ManaWei } from '../../../shop/model/money'
 import { t } from '../../../shop/discovery/intl'
 import { ShopManaMark } from './ShopManaMark'
+import creditsCoin from '../../assets/credits-coin.svg'
 import styles from './ShopCataloguePrice.module.css'
 
 // Existing cart, outfit and checkout styles still target the shared price hooks on these elements (`shop-price` on
 // every root, `shop-price__*` inside it).
 /**
  * A credit amount: the coin, the compact figure, and "N Credits" for screen readers. `className` adds the
- * caller's styles to the wrapper; `coinClassName` sizes the coin from CSS instead of the default 15px.
+ * caller's styles to the wrapper; `coinClassName` sizes the coin from CSS instead of the default 15px. `colour` draws
+ * the full-colour coin the cards use (shop/credits-coin) instead of the mark in the text colour.
  */
 export function ShopCatalogueCreditsAmount({
   credits,
   testId,
   strike = false,
   className,
-  coinClassName
+  coinClassName,
+  colour = false
 }: {
   credits: number
   testId?: string
   strike?: boolean
   className?: string
   coinClassName?: string
+  colour?: boolean
 }) {
   return (
     <span
@@ -33,7 +37,16 @@ export function ShopCatalogueCreditsAmount({
       data-testid={testId || undefined}
       title={t('assetCard.credits', { count: credits })}
     >
-      {strike ? null : (
+      {strike ? null : colour ? (
+        <img
+          src={creditsCoin}
+          alt=""
+          aria-hidden="true"
+          width={coinClassName ? undefined : 15}
+          height={coinClassName ? undefined : 15}
+          className={`${styles.mark} ${styles.coin} shop-price__mark ${coinClassName ?? ''}`.trim()}
+        />
+      ) : (
         <ShopCredits
           aria-hidden="true"
           size={coinClassName ? undefined : 15}

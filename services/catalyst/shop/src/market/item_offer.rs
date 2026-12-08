@@ -820,7 +820,8 @@ pub(crate) const DIRTY_ROWS: i64 = 16;
 /// stored NFT offers, and its item's open accepted legs.
 pub(crate) const MAP_ROWS: i64 = 8;
 
-const _: () = assert!(GATE_BUDGET <= JOURNAL_SCAN && JOURNAL_SCAN <= super::trade_listing::REBUILD_PAST);
+const _: () =
+    assert!(GATE_BUDGET <= JOURNAL_SCAN && JOURNAL_SCAN <= super::trade_listing::REBUILD_PAST);
 
 /// Whether the grouped item reads serve the offers: `ITEM_OFFER_READS`
 /// (`serve`; `off`; any case), read once at startup, so a change needs a
@@ -865,8 +866,61 @@ const READS: dcl_metrics::CounterFamily<1> = dcl_metrics::CounterFamily::new(
     &["path"],
 );
 
-/// The reads' metric family, declared in the server's registry.
-pub const READ_FAMILIES: &[dcl_metrics::Descriptor] = &[READS.descriptor];
+const WINNER_READS: dcl_metrics::CounterFamily<1> = dcl_metrics::CounterFamily::new(
+    "catalyst_shop_item_winners_reads_total",
+    "Items grid winners' reads by path: the stored item offers, or what sent them live.",
+    Some(dcl_metrics::Unit::Count),
+    &["path"],
+);
+
+/// The reads' metric families, declared in the server's registry: the
+/// grouped reads' and the items grid winners'.
+pub const READ_FAMILIES: &[dcl_metrics::Descriptor] = &[READS.descriptor, WINNER_READS.descriptor];
+
+/// The paths an items grid winners' read can take besides the offers: the
+/// gate's clauses ([`gate_sql`], the first nine of [`GATE_CLAUSES`]), the
+/// switch (`off`), and a MANA price filter (`mana_price`), which keeps an
+/// item by its open order whether or not it is sold out, when the offers
+/// hold no sold-out item's order. Never `legacy_secondary`: the items grid
+/// reads no legacy resale.
+const WINNER_PATHS: [&str; 11] = [
+    "state",
+    "trade_events",
+    "legs_state",
+    "over_journal",
+    "owed_rebuild",
+    "owed_collection",
+    "over_keys",
+    "over_rows",
+    "clock",
+    "off",
+    "mana_price",
+];
+
+/// Counts one items grid winners' read on `path`: `offers`, or what sent it
+/// live ([`WINNER_PATHS`]). Its own family, so the grouped reads' share of
+/// `offers` keeps its denominator.
+pub(super) fn count_winners_read(path: Option<&str>) {
+    WINNER_READS.handle([winners_read_label(path)]).increment(1);
+}
+
+/// The label of an items grid winners' read on `path`.
+fn winners_read_label(path: Option<&str>) -> &'static str {
+    match path {
+        None => "offers",
+        Some(reason) => WINNER_PATHS
+            .iter()
+            .copied()
+            .find(|clause| *clause == reason)
+            .unwrap_or("unknown"),
+    }
+}
+
+/// [`winners_read_label`], for the tests.
+#[cfg(test)]
+pub(crate) fn winners_read_label_for_tests(path: Option<&str>) -> &'static str {
+    winners_read_label(path)
+}
 
 /// Counts one grouped read on `path`: `offers`, or what sent it live
 /// ([`GATE_CLAUSES`]).

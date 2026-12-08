@@ -84,6 +84,8 @@ pub(super) fn credits_settings(config: &Config) -> anyhow::Result<shop::credits:
         public_url: config.node.public_url.clone(),
         daily_studio_deposit_limit_cents: config.shop.credits_daily_studio_deposit_limit_cents,
         studio_grant_max_cents: config.shop.credits_studio_grant_max_cents,
+        scene_rewards_enabled: config.shop.credits_scene_rewards_enabled,
+        scene_rewards_trusted_root: non_empty(&config.social.authoritative_server_address),
         usage_index_enabled: config.shop.credits_usage_index_enabled,
         usage_rpc_url: non_empty(&config.economy.rpc_endpoint_polygon),
         usage_chain_id: i64::try_from(config.economy.collections_chain_id)
@@ -99,6 +101,7 @@ pub(super) fn credits_settings(config: &Config) -> anyhow::Result<shop::credits:
         usage_replay_from_block: config.shop.credits_usage_replay_from_block,
         usage_stop_block: config.shop.credits_usage_stop_block,
         credit_ttl_seconds: config.shop.credits_ttl_seconds,
+        credit_publication_ttl_seconds: config.shop.credits_publication_ttl_seconds,
         credit_cap_headroom_pct: config.shop.credits_cap_headroom_pct,
         credit_buffer_bps: config.shop.credits_oracle_buffer_bps,
         credits_revoker_key: non_empty(&config.shop.credits_revoker_key),
