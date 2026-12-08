@@ -3,7 +3,7 @@ import "../../test-setup";
 import { describe, expect, it } from "vitest";
 
 import type { NftResult } from "@catalyst-api/market/NftResult";
-import { sceneViewHref, withOpenOrder } from "./LandBranch";
+import { boundsParam, sceneViewHref, withOpenOrder } from "./LandBranch";
 import { tradeManaPrice } from "./LandTradeBuy";
 import type { Trade } from "../../market/lib/trades";
 
@@ -64,7 +64,7 @@ describe("sceneViewHref", () => {
     expect(url.pathname).toBe("/play/");
     expect(url.searchParams.get("hud")).toBe("0");
     expect(url.searchParams.get("position")).toBe("-37,-108");
-    expect(url.searchParams.get("bounds")).toBe("-37,-108;-36,-108");
+    expect(url.searchParams.get("bounds")).toBe("-37,-108,-36,-108");
     // signed in: the Explorer reuses the stored sign-in, so the visitor's own avatar
     expect(url.searchParams.has("guest")).toBe(false);
   });
@@ -72,5 +72,59 @@ describe("sceneViewHref", () => {
   it("enters as a guest without a sign-in, and frames nothing without parcels", () => {
     expect(new URL(sceneViewHref([{ x: 1, y: 2 }], false)!, "https://example.test").searchParams.get("guest")).toBe("1");
     expect(sceneViewHref([], true)).toBeNull();
+  });
+
+  const square = (x0: number, y0: number, w: number, h: number) =>
+    Array.from({ length: w * h }, (_, i) => ({ x: x0 + (i % w), y: y0 + Math.floor(i / w) }));
+
+  it("keeps the link short for the largest estate the Explorer walls in", () => {
+    const href = sceneViewHref(square(-100, -60, 64, 64), true)!;
+    expect(new URL(href, "https://example.test").searchParams.get("bounds")).toBe("-100,-60,-37,3");
+    expect(href.length).toBeLessThan(120);
+  });
+
+  it("offers no Scene View for a LAND the Explorer would not wall in, or whose link is too long", () => {
+    // a parcel past the Explorer's 4096
+    expect(sceneViewHref(square(0, 0, 64, 64).concat({ x: 64, y: 0 }), true)).toBeNull();
+    // the same parcel twice is still one
+    expect(sceneViewHref(square(0, 0, 64, 64).concat({ x: 0, y: 0 }), true)).not.toBeNull();
+    // out of the Explorer's coordinate range
+    expect(sceneViewHref([{ x: 32_767, y: 0 }], true)).toBeNull();
+    expect(sceneViewHref([{ x: 0, y: -32_767 }], true)).toBeNull();
+    expect(sceneViewHref([{ x: 32_766, y: -32_766 }], true)).not.toBeNull();
+    // a scattered set: every parcel its own entry, past the link budget
+    const scattered = Array.from({ length: 600 }, (_, i) => ({ x: (i % 30) * 2 - 100, y: Math.floor(i / 30) * 2 - 100 }));
+    expect(sceneViewHref(scattered, true)).toBeNull();
+  });
+});
+
+describe("boundsParam", () => {
+  /** The parcels an entry list names, as the Explorer's parser reads it. */
+  const expand = (param: string) =>
+    new Set(
+      param.split(";").flatMap((entry) => {
+        const [x1, y1, x2 = x1, y2 = y1] = entry.split(",").map(Number) as [number, number, number?, number?];
+        const out: string[] = [];
+        for (let y = Math.min(y1, y2); y <= Math.max(y1, y2); y++) for (let x = Math.min(x1, x2!); x <= Math.max(x1, x2!); x++) out.push(`${x},${y}`);
+        return out;
+      }),
+    );
+
+  it("writes a lone parcel as a pair, a rectangle as its corners and other shapes as few rectangles", () => {
+    expect(boundsParam([{ x: 5, y: -3 }])).toBe("5,-3");
+    expect(boundsParam([{ x: 1, y: 1 }, { x: 0, y: 0 }, { x: 1, y: 0 }, { x: 0, y: 1 }])).toBe("0,0,1,1");
+    // an L: the bottom row, and the column above its left end
+    expect(boundsParam([{ x: 0, y: 0 }, { x: 1, y: 0 }, { x: 2, y: 0 }, { x: 0, y: 1 }, { x: 0, y: 2 }])).toBe("0,0,2,0;0,1,0,2");
+  });
+
+  it("names exactly the parcels it was given, whatever their shape and order", () => {
+    const shapes = [
+      [{ x: 0, y: 0 }, { x: 2, y: 0 }, { x: 0, y: 1 }, { x: 1, y: 1 }, { x: 2, y: 1 }, { x: 1, y: 3 }],
+      [{ x: -1, y: 5 }, { x: -2, y: 5 }, { x: -1, y: 6 }, { x: -1, y: 4 }, { x: -3, y: 6 }],
+      Array.from({ length: 40 }, (_, i) => ({ x: (i * 7) % 9, y: (i * 5) % 8 })),
+    ];
+    for (const parcels of shapes) {
+      expect(expand(boundsParam(parcels))).toEqual(new Set(parcels.map((p) => `${p.x},${p.y}`)));
+    }
   });
 });

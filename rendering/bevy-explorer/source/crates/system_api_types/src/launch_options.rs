@@ -198,10 +198,11 @@ pub struct ClientOptions {
     #[arg(long, help_heading = HOST)]
     pub hold_world: bool,
 
-    /// Keep the player on these parcels, `x,y;x,y;…` (a LAND or an estate): invisible walls stand
-    /// along the edges of the set. For a page that shows one LAND, such as the web Shop's scene
-    /// view; a link may set it, since it only holds the player back. Absent = no walls
-    #[arg(long, value_name = "x,y;…", allow_hyphen_values = true, help_heading = HOST)]
+    /// Keep the player on these parcels (a LAND or an estate): invisible walls stand along the
+    /// edges of the set. Entries separated by `;`, each a parcel `x,y` or the rectangle of parcels
+    /// between two corners `x1,y1,x2,y2`. For a page that shows one LAND, such as the web Shop's
+    /// scene view; a link may set it, since it only holds the player back. Absent = no walls
+    #[arg(long, value_name = "x,y;x1,y1,x2,y2;…", allow_hyphen_values = true, help_heading = HOST)]
     pub bounds: Option<String>,
 
     /// The host page's analytics session id (one per page load), so engine and page events
@@ -254,19 +255,51 @@ fn parse_crowd(value: &str) -> Result<usize, String> {
 
 /// The most parcels `--bounds` takes: the largest estates are a few hundred.
 pub const BOUNDS_MAX_PARCELS: usize = 4096;
+/// The furthest parcel coordinate `--bounds` takes, either way: a wall's edge (`x + 1`,
+/// `-(y + 1)`) then stays in the 16-bit range the engine's scene regions use.
+pub const BOUNDS_MAX_COORD: i32 = i16::MAX as i32 - 1;
 
-/// `--bounds`'s parcels, each once, in the order given: `x,y` pairs separated by `;`, with no
-/// empty entries and at most [`BOUNDS_MAX_PARCELS`] of them.
+/// `--bounds`'s parcels, each once, in the order given (a rectangle's row by row, from its
+/// lowest corner): entries separated by `;`, each `x,y` or `x1,y1,x2,y2`, with no empty entries,
+/// every coordinate within [`BOUNDS_MAX_COORD`] and at most [`BOUNDS_MAX_PARCELS`] parcels.
 pub fn parse_bounds(value: &str) -> Result<Vec<[i32; 2]>, String> {
     let mut parcels: Vec<[i32; 2]> = Vec::new();
+    let mut seen = std::collections::HashSet::new();
     for entry in value.split(';') {
-        let pair = entry
-            .trim()
-            .split_once(',')
-            .and_then(|(x, y)| Some([x.trim().parse::<i32>().ok()?, y.trim().parse::<i32>().ok()?]))
-            .ok_or_else(|| format!("expected parcels as x,y;x,y, got '{entry}'"))?;
-        if !parcels.contains(&pair) {
-            parcels.push(pair);
+        let numbers = entry
+            .split(',')
+            .map(|n| n.trim().parse::<i32>().ok())
+            .collect::<Option<Vec<_>>>()
+            .filter(|numbers| numbers.len() == 2 || numbers.len() == 4)
+            .ok_or_else(|| {
+                format!("expected parcels as x,y or rectangles as x1,y1,x2,y2, got '{entry}'")
+            })?;
+        if let Some(far) = numbers
+            .iter()
+            .find(|n| n.unsigned_abs() > BOUNDS_MAX_COORD as u32)
+        {
+            return Err(format!(
+                "expected coordinates within ±{BOUNDS_MAX_COORD}, got {far}"
+            ));
+        }
+        let (x1, y1) = (numbers[0], numbers[1]);
+        let (x2, y2) = if numbers.len() == 4 {
+            (numbers[2], numbers[3])
+        } else {
+            (x1, y1)
+        };
+        let (xs, ys) = (x1.min(x2)..=x1.max(x2), y1.min(y2)..=y1.max(y2));
+        // counted before it is walked, so a huge rectangle costs nothing
+        let area = (xs.end() - xs.start() + 1) as u64 * (ys.end() - ys.start() + 1) as u64;
+        if area > BOUNDS_MAX_PARCELS as u64 {
+            return Err(format!("expected at most {BOUNDS_MAX_PARCELS} parcels"));
+        }
+        for y in ys {
+            for x in xs.clone() {
+                if seen.insert([x, y]) {
+                    parcels.push([x, y]);
+                }
+            }
         }
         if parcels.len() > BOUNDS_MAX_PARCELS {
             return Err(format!("expected at most {BOUNDS_MAX_PARCELS} parcels"));
@@ -544,7 +577,7 @@ mod tests {
             vec![[-37, -108], [-36, -108]]
         );
         assert_eq!(parse_bounds("0,0").unwrap(), vec![[0, 0]]);
-        for bad in ["", "1", "1,", "1,2;", "a,b", "1,2,3", "1;2"] {
+        for bad in ["", "1", "1,", "1,2;", "a,b", "1,2,3", "1;2", "1,2,3,4,5"] {
             assert!(parse_bounds(bad).is_err(), "{bad}");
         }
         let many = (0..=BOUNDS_MAX_PARCELS as i32)
@@ -552,5 +585,39 @@ mod tests {
             .collect::<Vec<_>>()
             .join(";");
         assert!(parse_bounds(&many).is_err());
+    }
+
+    #[test]
+    fn bounds_take_rectangles_between_two_corners() {
+        // row by row from the lowest corner, whichever corner comes first
+        let square = vec![[1, 2], [2, 2], [1, 3], [2, 3]];
+        assert_eq!(parse_bounds("1,2,2,3").unwrap(), square);
+        assert_eq!(parse_bounds("2,3,1,2").unwrap(), square);
+        // with single parcels, each parcel once
+        assert_eq!(
+            parse_bounds("1,2,2,2;2,2;0,0").unwrap(),
+            vec![[1, 2], [2, 2], [0, 0]]
+        );
+        // an estate of 64 × 64 is one entry, and a parcel more is too many
+        assert_eq!(parse_bounds("0,0,63,63").unwrap().len(), BOUNDS_MAX_PARCELS);
+        assert!(parse_bounds("0,0,63,63;64,0").is_err());
+        assert!(parse_bounds("0,0,64,63").is_err());
+        // a rectangle as large as the coordinates allow is refused before it is walked
+        let max = BOUNDS_MAX_COORD;
+        assert!(parse_bounds(&format!("{},{},{max},{max}", -max, -max)).is_err());
+    }
+
+    #[test]
+    fn bounds_coordinates_stay_within_the_engines_range() {
+        let max = BOUNDS_MAX_COORD;
+        assert_eq!(
+            parse_bounds(&format!("{max},{max};{},{}", -max, -max)).unwrap(),
+            vec![[max, max], [-max, -max]]
+        );
+        for far in [max + 1, -(max + 1), i32::MAX, i32::MIN] {
+            assert!(parse_bounds(&format!("{far},0")).is_err(), "{far}");
+            assert!(parse_bounds(&format!("0,{far}")).is_err(), "{far}");
+            assert!(parse_bounds(&format!("0,0,{far},0")).is_err(), "{far}");
+        }
     }
 }

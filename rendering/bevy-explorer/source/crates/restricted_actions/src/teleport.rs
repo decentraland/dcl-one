@@ -8,7 +8,9 @@ use bevy::{
 use common::{
     rpc::{RpcCall, RpcCallEvent, RpcResultSender},
     runtime_analytics::{LoadingEvent, LoadingOrigin},
-    structs::{AvatarDynamicState, PermissionType, PrimaryUser, ReturnedToWorld, SpawnPoint},
+    structs::{
+        AvatarDynamicState, PermissionType, PlayerBounds, PrimaryUser, ReturnedToWorld, SpawnPoint,
+    },
 };
 use comms::global_crdt::ForeignPlayer;
 use ipfs::{ChangeRealmEvent, RealmInitialLocation};
@@ -226,6 +228,23 @@ fn end_landing(commands: &mut Commands, player: Entity, out_of_world: &OutOfWorl
     }
 }
 
+/// The parcel a position stands on.
+fn parcel_of(position: Vec3) -> IVec2 {
+    (position.xz() * Vec2::new(1.0, -1.0) / PARCEL_SIZE)
+        .floor()
+        .as_ivec2()
+}
+
+/// The height of the scene's ground under `position`, looking down from 1000 m; 0 without ground.
+fn ground_height(colliders: Option<&mut SceneColliderData>, position: Vec3) -> f32 {
+    let from = Vec3::new(position.x, 1000.0, position.z);
+    1000.0
+        - colliders
+            .and_then(|cd| cd.get_ground(from))
+            .map(|(h, _)| h)
+            .unwrap_or(1000.0)
+}
+
 pub(crate) fn handle_out_of_world(
     mut commands: Commands,
     mut scenes: Query<
@@ -242,6 +261,7 @@ pub(crate) fn handle_out_of_world(
     foreign_players: Query<&GlobalTransform, With<ForeignPlayer>>,
     wallet: Res<Wallet>,
     bans: comms::SceneBanGate,
+    bounds: Option<Res<PlayerBounds>>,
     mut returned: EventWriter<LoadingEvent>,
 ) {
     let Ok((player, mut t, out_of_world)) = player.single_mut() else {
@@ -255,9 +275,7 @@ pub(crate) fn handle_out_of_world(
         return;
     }
 
-    let parcel = (t.translation.xz() * Vec2::new(1.0, -1.0) / PARCEL_SIZE)
-        .floor()
-        .as_ivec2();
+    let parcel = parcel_of(t.translation);
 
     // the lookup a settling command (`/teleport --wait`) reads too, so both stop on the same parcels
     let hash = match pointers.admitted_hash(parcel, &bans) {
@@ -297,7 +315,7 @@ pub(crate) fn handle_out_of_world(
         return;
     };
 
-    let (maybe_context, maybe_loadstate, maybe_collider_data) = scenes.get_mut(*scene).unwrap();
+    let (maybe_context, maybe_loadstate, mut maybe_collider_data) = scenes.get_mut(*scene).unwrap();
 
     // A failed load is terminal, with or without a context: a scene whose main js could not be
     // fetched has one and never ticks past its spawn tick.
@@ -349,11 +367,7 @@ pub(crate) fn handle_out_of_world(
                 1000.0,
                 -rng.gen_range(0.0..PARCEL_SIZE),
             ) + base_position;
-            best_position.y = 1000.0
-                - maybe_collider_data
-                    .and_then(|mut cd| cd.get_ground(best_position))
-                    .map(|(h, _)| h)
-                    .unwrap_or(1000.0);
+            best_position.y = ground_height(maybe_collider_data.as_deref_mut(), best_position);
             let mut count = 100;
 
             // the spawn point this landing names, when the scene has it; without one, spawn
@@ -392,6 +406,21 @@ pub(crate) fn handle_out_of_world(
                     }
 
                     count -= 1;
+                }
+            }
+
+            // a run held to its parcels (`--bounds`) lands inside them: a spawn point outside them
+            // (a scene larger than the bounded LAND) gives way to the middle of the parcel asked for
+            if let Some(bounds) = bounds.as_deref() {
+                if !bounds.0.contains(&parcel_of(best_position)) && bounds.0.contains(&parcel) {
+                    let mut inside = Vec3::new(
+                        (parcel.x as f32 + 0.5) * PARCEL_SIZE,
+                        0.0,
+                        -(parcel.y as f32 + 0.5) * PARCEL_SIZE,
+                    );
+                    inside.y = ground_height(maybe_collider_data.as_deref_mut(), inside);
+                    debug!("{best_position} is outside the bounds, landing at {inside}");
+                    best_position = inside;
                 }
             }
 
@@ -543,22 +572,35 @@ mod tests {
         spawn_point: Option<&str>,
         scene: Option<(Option<SceneLoading>, Vec<SpawnPoint>)>,
     ) -> (World, Entity) {
+        landing_on(IVec2::ZERO, &[IVec2::ZERO], spawn_point, scene)
+    }
+
+    /// As `landing`, with the player out of world on `parcel` and the scene (based on its first
+    /// parcel) covering `scene_parcels`.
+    fn landing_on(
+        parcel: IVec2,
+        scene_parcels: &[IVec2],
+        spawn_point: Option<&str>,
+        scene: Option<(Option<SceneLoading>, Vec<SpawnPoint>)>,
+    ) -> (World, Entity) {
         let mut world = World::new();
         let mut pointers = ScenePointers::default();
         pointers.set_realm(IVec2::splat(-1), IVec2::splat(1));
         let mut live_scenes = LiveScenes::default();
         match scene {
             None => {
-                pointers.insert(IVec2::ZERO, PointerResult::Nothing);
+                pointers.insert(parcel, PointerResult::Nothing);
             }
             Some((loading, spawn_points)) => {
-                pointers.insert(
-                    IVec2::ZERO,
-                    PointerResult::Exists {
-                        hash: "scene".to_owned(),
-                        urn: None,
-                    },
-                );
+                for scene_parcel in scene_parcels {
+                    pointers.insert(
+                        *scene_parcel,
+                        PointerResult::Exists {
+                            hash: "scene".to_owned(),
+                            urn: None,
+                        },
+                    );
+                }
                 let mut context = RendererSceneContext::new(
                     SceneId::DUMMY,
                     "scene".to_owned(),
@@ -566,8 +608,8 @@ mod tests {
                     false,
                     0,
                     String::new(),
-                    IVec2::ZERO,
-                    HashSet::from_iter([IVec2::ZERO]),
+                    scene_parcels[0],
+                    HashSet::from_iter(scene_parcels.iter().copied()),
                     vec![],
                     Default::default(),
                     spawn_points,
@@ -602,7 +644,11 @@ mod tests {
                 OutOfWorld {
                     spawn_point: spawn_point.map(str::to_owned),
                 },
-                Transform::from_xyz(8.0, 0.0, -8.0),
+                Transform::from_xyz(
+                    (parcel.x as f32 + 0.5) * PARCEL_SIZE,
+                    0.0,
+                    -(parcel.y as f32 + 0.5) * PARCEL_SIZE,
+                ),
             ))
             .id();
         (world, player)
@@ -665,6 +711,56 @@ mod tests {
         // without a name, the scene's default ones
         assert_eq!(default_spawn_points(&spawn_points).len(), 1);
         assert_eq!(default_spawn_points(&spawn_points[1..]).len(), 3);
+    }
+
+    #[test]
+    fn a_bounded_run_lands_inside_its_parcels_when_the_spawn_point_is_outside_them() {
+        // a scene on parcels A (0,0, its base) and B (1,0) whose default spawn point is in A, and
+        // a run held to B: the landing asked for B stays on B, at its middle
+        let a_and_b = [IVec2::ZERO, IVec2::X];
+        let (mut world, player) =
+            landing_on(IVec2::X, &a_and_b, None, Some((None, two_spawn_points())));
+        world.insert_resource(PlayerBounds(vec![IVec2::X]));
+
+        world.run_system_once(handle_out_of_world).unwrap();
+
+        assert!(!world.entity(player).contains::<OutOfWorld>());
+        assert_eq!(
+            world.entity(player).get::<Transform>().unwrap().translation,
+            Vec3::new(24.0, 0.0, -8.0)
+        );
+        assert_eq!(returned(&world), vec![ReturnedToWorld::SceneReady]);
+    }
+
+    #[test]
+    fn a_bounded_run_keeps_a_spawn_point_inside_its_parcels() {
+        let a_and_b = [IVec2::ZERO, IVec2::X];
+        for bounds in [vec![IVec2::ZERO], a_and_b.to_vec()] {
+            let (mut world, player) = landing_on(
+                IVec2::ZERO,
+                &a_and_b,
+                None,
+                Some((None, two_spawn_points())),
+            );
+            world.insert_resource(PlayerBounds(bounds.clone()));
+
+            world.run_system_once(handle_out_of_world).unwrap();
+
+            assert_eq!(
+                world.entity(player).get::<Transform>().unwrap().translation,
+                Vec3::new(1.0, 0.0, -1.0),
+                "{bounds:?}"
+            );
+        }
+        // and a run asked for B whose spawn point is in A keeps it when A is in the bounds too
+        let (mut world, player) =
+            landing_on(IVec2::X, &a_and_b, None, Some((None, two_spawn_points())));
+        world.insert_resource(PlayerBounds(a_and_b.to_vec()));
+        world.run_system_once(handle_out_of_world).unwrap();
+        assert_eq!(
+            world.entity(player).get::<Transform>().unwrap().translation,
+            Vec3::new(1.0, 0.0, -1.0)
+        );
     }
 
     #[test]
