@@ -1,5 +1,5 @@
 -- Seeds the badge processor's five cursors at the import boundary, so the
--- processor's first pass starts where the legacy processor stopped instead
+-- processor's first pass starts where the upstream processor stopped instead
 -- of at each source's head (MAPPING.md, "Processor cutover"). Run it on the
 -- target with the processor off:
 --
@@ -9,7 +9,7 @@
 --     "$TARGET_DATABASE_URL" -f tooling/migration/sources/badges/cutover.sql
 --
 -- `deployments_position` and `client_events_position` are what
--- cutover_positions.sql printed when the legacy processor stopped;
+-- cutover_positions.sql printed when the upstream processor stopped;
 -- `last_covered_block` is the last Polygon block whose sales the legacy
 -- processor counted. The sales cursors are seeded as fully processed through
 -- that block, as the sales job records a published block.
@@ -25,15 +25,15 @@
 \set ON_ERROR_STOP on
 \if :{?deployments_position}
 \else
-DO $missing$ BEGIN RAISE EXCEPTION 'badges/cutover: pass -v deployments_position=<id> (cutover_positions.sql, run when the legacy processor stopped)'; END $missing$;
+DO $missing$ BEGIN RAISE EXCEPTION 'badges/cutover: pass -v deployments_position=<id> (cutover_positions.sql, run when the upstream processor stopped)'; END $missing$;
 \endif
 \if :{?client_events_position}
 \else
-DO $missing$ BEGIN RAISE EXCEPTION 'badges/cutover: pass -v client_events_position=<seq> (cutover_positions.sql, run when the legacy processor stopped)'; END $missing$;
+DO $missing$ BEGIN RAISE EXCEPTION 'badges/cutover: pass -v client_events_position=<seq> (cutover_positions.sql, run when the upstream processor stopped)'; END $missing$;
 \endif
 \if :{?last_covered_block}
 \else
-DO $missing$ BEGIN RAISE EXCEPTION 'badges/cutover: pass -v last_covered_block=<block>, the last Polygon block whose sales the legacy processor counted'; END $missing$;
+DO $missing$ BEGIN RAISE EXCEPTION 'badges/cutover: pass -v last_covered_block=<block>, the last Polygon block whose sales the upstream processor counted'; END $missing$;
 \endif
 BEGIN;
 SET LOCAL lock_timeout = '10s';

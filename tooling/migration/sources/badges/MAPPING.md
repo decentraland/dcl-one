@@ -24,15 +24,15 @@ missing) instead of importing without them; an empty batch is a no-op.
 
 The node's badge processor (`BADGES_PROCESSOR_ENABLED`, off by default) keeps
 one cursor per input in `social.badge_cursors`. A cursor it creates itself
-starts at its source's head, so activity between the legacy processor's stop
+starts at its source's head, so activity between the upstream processor's stop
 and the enable would never be evaluated. `cutover.sql` seeds all five at the
 import boundary instead:
 
 | Cursor | Seeded at |
 | --- | --- |
-| `deployments` | the last `content.deployments.id` when the legacy processor stopped |
-| `client_events` | the last `social.client_events.seq` when the legacy processor stopped |
-| `sales:sale_event:matic`, `sales:trade_event:matic`, `sales:nft_event:matic` | the last Polygon block whose sales the legacy processor counted, as fully processed |
+| `deployments` | the last `content.deployments.id` when the upstream processor stopped |
+| `client_events` | the last `social.client_events.seq` when the upstream processor stopped |
+| `sales:sale_event:matic`, `sales:trade_event:matic`, `sales:nft_event:matic` | the last Polygon block whose sales the upstream processor counted, as fully processed |
 
 dcl.dev rehearses this order before production
 ([#3118](https://github.com/decentraland/dcl-one/issues/3118)). Throughout,
@@ -48,17 +48,19 @@ keep `BADGES_PROCESSOR_ENABLED=false` on every node until step 7.
    (`shop.collection_projection.owned_at` set for `matic`; its `collections`
    cursor bound to 137, not quarantined or diverged, with a published fold
    the projection stands at and no pending collections), and the marketplace
-   mirrors stay off; otherwise the items mirror must run
+   mirrors need not be enabled; otherwise the items mirror must run
    (`MARKETPLACE_MIRRORS_ENABLED`) and have a complete pass on `matic`.
    `cutover.sql` checks the same rule and refuses while it fails. Also
    check that the node's content sync has caught up with the network, so
-   deployments the legacy processor already saw are below the captured
+   deployments the upstream processor already saw are below the captured
    position rather than counted again after it.
-2. **Stop the legacy processor** after it drains its queue. Note the last
+2. **Stop the upstream processor** after it drains its queue. Note the last
    Polygon block whose sales it counted as `LAST_COVERED_BLOCK`. When unsure,
-   take an earlier block: a sale counted on both sides is counted once (the
-   imported progress keeps each purchase's transaction hash), while a block
-   skipped is lost.
+   take a block a little earlier: a sale counted on both sides is counted
+   once, since the imported progress keeps each purchase's transaction hash,
+   while a block skipped is lost. The exception is a legacy marketplace
+   order indexed without its transaction hash, which the node keys by its
+   chain position and would count again; keep the margin to a few blocks.
 3. **Capture the id positions** on the target immediately:
 
    ```sh
@@ -69,7 +71,9 @@ keep `BADGES_PROCESSOR_ENABLED=false` on every node until step 7.
    It prints `deployments_position` and `client_events_position`. It holds
    new deployments and client events for the moment of the read so that no
    lower id can still commit after it; on a lock timeout, run it again.
-4. **Import the catalogue and user progress** from the stopped legacy
+   Capturing here rather than at step 5 keeps the activity that arrives
+   during the import above the boundary, for the processor to count.
+4. **Import the catalogue and user progress** from the stopped upstream
    database, then the badge art:
 
    ```sh
@@ -101,7 +105,8 @@ keep `BADGES_PROCESSOR_ENABLED=false` on every node until step 7.
    `/livekit-webhook` (the gateway routes it to
    `/comms-gatekeeper/livekit-webhook`), signed with the API key whose secret
    the gatekeeper holds. Presence badges count only webhooks the node
-   receives. Check that a signed participant join and leave are answered
+   receives, and every process with `SOCIAL_WRITES_ENABLED` applies them
+   whether or not the processor runs. Check that a signed participant join and leave are answered
    with success.
 7. **Enable the processor** on the production primary only:
    `BADGES_PROCESSOR_ENABLED=true` with `SOCIAL_WRITES_ENABLED=true` and

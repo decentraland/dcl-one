@@ -909,6 +909,38 @@ class BadgeArt(unittest.TestCase):
         self.assertFalse((self.tmp / 'art/a').exists())
 
 
+class BadgeCutoverRule(unittest.TestCase):
+    """cutover.sql repeats names and bounds the badge processor holds in Rust; a drift would seed a cursor no job
+    reads (the job then starts at the head) or check a different readiness than the sales job's."""
+
+    def test_the_badge_cutover_should_seed_the_cursors_and_check_the_indexes_the_processor_reads(self):
+        jobs = ROOT / 'services/catalyst/social/src/badges/jobs'
+        sources = {re.search(r'pub const SOURCE: &str = "([^"]+)"', (jobs / f'{name}.rs').read_text()).group(1)
+                   for name in ('deployments', 'client_events')}
+        sales = (jobs / 'sales.rs').read_text()
+        logs = re.search(r'fn source\(self\).*?\n    }\n', sales, re.S).group(0)
+        indexers = re.search(r'fn indexer\(self\).*?\n    }\n', sales, re.S).group(0)
+        sources |= set(re.findall(r'=> "([^"]+)"', logs))
+        script = (migrate.SOURCES / 'badges' / 'cutover.sql').read_text()
+        self.assertEqual(len(sources), 5)
+        for name in sources:
+            self.assertIn(f"'{name}'", script)
+        for indexer in re.findall(r'=> "([^"]+)"', indexers):
+            self.assertIn(f"('{indexer}')", script)
+
+    def test_the_badge_cutover_should_use_the_publish_markers_bounds_and_chain(self):
+        catalogue = (ROOT / 'services/catalyst/chain-index/src/catalogue.rs').read_text()
+        window = int(re.search(r'READY_WINDOW: ChronoDuration = ChronoDuration::minutes\((\d+)\)', catalogue).group(1))
+        skew = int(re.search(r'MAX_CLOCK_SKEW: ChronoDuration = ChronoDuration::minutes\((\d+)\)', catalogue).group(1))
+        chain = re.search(r'const POLYGON_CHAIN: i64 = (\d+);',
+                          (ROOT / 'services/catalyst/social/src/badges/jobs/mod.rs').read_text()).group(1)
+        script = (migrate.SOURCES / 'badges' / 'cutover.sql').read_text()
+        self.assertIn(f"interval '{window * 60} seconds'", script)
+        self.assertIn(f"interval '{skew * 60} seconds'", script)
+        self.assertIn(f'c.chain_id = {chain}', script)
+        self.assertIn(f'IS DISTINCT FROM {chain}', script)
+
+
 class CommunityThumbnails(unittest.TestCase):
     ID = '0b0e2c3a-1111-4222-8333-444455556666'
     URL = f'https://cdn.example/social/communities/{ID}/raw-thumbnail.png'
@@ -2288,9 +2320,6 @@ class AgainstPostgres(CommsMigrationCases, SocialMigrationCases, WorldsMigration
         self.assertEqual(code, 1, out)
         self.assertEqual(self.count(tgt, 'social.user_badge_progress'), 0)
 
-    BADGE_CURSORS = ['client_events', 'deployments', 'sales:nft_event:matic', 'sales:sale_event:matic',
-                     'sales:trade_event:matic']
-
     def badge_activity(self, db, key):
         self.sql(db, f"""
             INSERT INTO content.deployments (deployer_address, version, entity_type, entity_id, entity_timestamp,
@@ -2429,21 +2458,6 @@ class AgainstPostgres(CommsMigrationCases, SocialMigrationCases, WorldsMigration
         self.badge_cutover(db, 2, 2, 95)
         self.assertIn('deployments\t2\t0', self.badge_cursors(db))
         self.assertEqual(self.count(db, 'social.badge_cursor_gaps'), 0)
-
-    def test_the_badge_cutover_should_seed_the_cursors_and_indexes_the_processor_reads(self):
-        jobs = ROOT / 'services/catalyst/social/src/badges/jobs'
-        sources = {re.search(r'pub const SOURCE: &str = "([^"]+)"', (jobs / f'{name}.rs').read_text()).group(1)
-                   for name in ('deployments', 'client_events')}
-        sales = (jobs / 'sales.rs').read_text()
-        logs = re.search(r'fn source\(self\).*?\n    }\n', sales, re.S).group(0)
-        indexers = re.search(r'fn indexer\(self\).*?\n    }\n', sales, re.S).group(0)
-        sources |= set(re.findall(r'=> "([^"]+)"', logs))
-        script = (migrate.SOURCES / 'badges' / 'cutover.sql').read_text()
-        self.assertEqual(sources, set(self.BADGE_CURSORS))
-        for name in sources:
-            self.assertIn(f"'{name}'", script)
-        for indexer in re.findall(r'=> "([^"]+)"', indexers):
-            self.assertIn(f"('{indexer}')", script)
 
     def test_when_mirroring_badge_art_it_should_copy_every_texture_the_catalog_names(self):
         _, tgt = self.badges_dbs()

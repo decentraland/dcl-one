@@ -1,4 +1,4 @@
--- The node's id-source heads at the moment the legacy badge processor
+-- The node's id-source heads at the moment the upstream badge processor
 -- stops: the `deployments_position` and `client_events_position` that
 -- cutover.sql seeds (MAPPING.md, "Processor cutover"). SHARE waits for the
 -- inserts already running and holds new ones until the read commits, so no

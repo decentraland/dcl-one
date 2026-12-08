@@ -6735,7 +6735,7 @@ the cursor row `FOR UPDATE`, the batch's progress writes through
 back and the next tick reads the same rows; a row an evaluator cannot read is
 logged and passed. Invariants: a cursor never moves past a row it did not
 pass; its first pass records the source's head and replays no history; a
-recount's first pass writes no notification. At the cutover from the legacy
+recount's first pass writes no notification. At the cutover from the upstream
 processor, `tooling/migration/sources/badges/cutover.sql` creates the
 `deployments`, `client_events` and three sales cursors at the import boundary
 before the processor first runs, only ever moving an existing one forward
