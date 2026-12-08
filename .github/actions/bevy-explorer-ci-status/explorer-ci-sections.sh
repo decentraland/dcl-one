@@ -40,37 +40,17 @@ set -euo pipefail
 : "${JOBS_FILE:?JOBS_FILE is required}"
 : "${ARTIFACTS_FILE:?ARTIFACTS_FILE is required}"
 OUT_DIR="${OUT_DIR:-.}"
-# The preview link's launch options, one per line: every service on dcl.dev, as its own /play page hands them to the engine.
-PREVIEW_HOST='https://dcl.dev'
-PREVIEW_SOCKET='wss://dcl.dev'
+# The preview link's launch options, one per line: `gateway` names dcl.dev's one host, the rest are what it does not carry.
+PREVIEW_HOST='dcl.dev'
 PREVIEW_PARAMS=(
   "position=0,-2"
-  "abgenCdn=https://abgen-cdn.decentraland.org"
-  "archipelagoStats=$PREVIEW_HOST/archipelago-ea-stats"
-  "assetsCdn=$PREVIEW_HOST/assets-cdn"
-  "autotranslate=$PREVIEW_HOST/autotranslate-server"
-  "badges=$PREVIEW_HOST/badges"
-  "builderApi=$PREVIEW_HOST/builder-api"
-  "cameraReel=$PREVIEW_HOST/camera-reel-service"
-  "catalyst=$PREVIEW_HOST"
-  "commsGatekeeper=$PREVIEW_HOST/comms-gatekeeper"
-  "dclLists=$PREVIEW_HOST/dcl-lists"
-  "ethereumRpc=$PREVIEW_SOCKET/rpc"
-  "events=$PREVIEW_HOST/events"
-  "featureFlags=https://feature-flags.decentraland.org"
-  "imposterSource=$PREVIEW_HOST/bvimposters"
-  "mapApi=$PREVIEW_HOST/api"
-  "marketplaceApi=$PREVIEW_HOST/marketplace-api"
-  "notifications=$PREVIEW_HOST/notifications"
-  "opensea=$PREVIEW_HOST/opensea"
-  "places=$PREVIEW_HOST/places"
-  "previewGatekeeper=$PREVIEW_HOST/comms-gatekeeper"
+  "gateway=https://$PREVIEW_HOST"
+  "ethereumRpc=wss://$PREVIEW_HOST/rpc"
+  "socialRpc=wss://$PREVIEW_HOST/social-rpc"
+  "reels=https://$PREVIEW_HOST/reels"
+  "imposterSource=https://$PREVIEW_HOST/bvimposters"
   "pulseServer=dcl-one-poc-rt.decentraland.zone"
-  "realmProvider=$PREVIEW_HOST/realm-provider-ea"
-  "reels=$PREVIEW_HOST/reels"
-  "socialApi=$PREVIEW_HOST/social-api"
-  "socialRpc=$PREVIEW_SOCKET/social-rpc"
-  "worldsServer=$PREVIEW_HOST/worlds-content-server"
+  "featureFlags=https://feature-flags.decentraland.org"
 )
 DEFAULT_PREVIEW_QUERY=$(printf '%s\n' "${PREVIEW_PARAMS[@]}" | jq -rRs '
   [split("\n")[] | select(. != "") | capture("^(?<name>[^=]+)=(?<value>.*)$") | "\(.name)=\(.value | @uri)"]
