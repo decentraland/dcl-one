@@ -82,6 +82,40 @@ describe('DateRangePicker', () => {
     })
   })
 
+  describe('when the value spans far ahead and openOn names an earlier day', () => {
+    it('should open on that day and its month instead of the end of the value', () => {
+      render(
+        <DateRangePicker
+          value={{ start: '2026-10-06', end: '2027-10-06' }}
+          openOn="2026-10-06"
+          locale="en-US"
+          min="2026-10-06"
+          max="2027-10-06"
+          onApply={vi.fn()}
+          onCancel={vi.fn()}
+        />
+      )
+      expect(screen.getAllByText(/^[A-Z][a-z]+ 202[67]$/).map((heading) => heading.textContent)).toEqual(['October 2026', 'November 2026'])
+      expect(screen.getByRole('button', { name: 'Tuesday, October 6, 2026' })).toHaveAttribute('tabindex', '0')
+    })
+  })
+
+  describe('when openOn is not given', () => {
+    it('should open on the end of the value', () => {
+      render(
+        <DateRangePicker
+          value={{ start: '2026-10-06', end: '2027-10-06' }}
+          locale="en-US"
+          min="2026-10-06"
+          max="2027-10-06"
+          onApply={vi.fn()}
+          onCancel={vi.fn()}
+        />
+      )
+      expect(screen.getAllByText(/^[A-Z][a-z]+ 202[67]$/).map((heading) => heading.textContent)).toEqual(['September 2027', 'October 2027'])
+    })
+  })
+
   describe('when a day has the keyboard focus', () => {
     let user: UserEvent
     const apply = vi.fn()

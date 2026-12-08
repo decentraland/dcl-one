@@ -198,6 +198,7 @@ export {
 } from './profile/collectibles'
 export { ReelsEmpty, ReelsGallery, ReelsPage } from './reels/ReelsPage'
 export { Carousel, type CarouselLabels } from './shared/Carousel'
+export { useShareMenu } from './shared/useShareMenu'
 export {
   CommunityDeciding,
   CommunityFrame,
