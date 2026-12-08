@@ -24,11 +24,13 @@ every other asset is loaded, in two steps:
      its scene (`PbVideoEvent`), and it plays under its own cap (`av::MAX_ENGINE_VIDEOS`,
      nearest first), so an NFT never takes the slot of a scene's own screen
      (`AppConfig::max_videos`). Its file is not downloaded to draw it: the player reads it.
-   - An animation shows the image loader's still while a second asset type on the same URL, an
-     `NftAnimation` from the `nftanim` loader, decodes its frames on the async compute pool. The
-     asset server keeps one load per URL, shares its handle with every frame showing it and
-     drops it with the last one; the reader shares the download with the still's and caches it.
-     The frames image is the asset's labeled `frame`, which every frame showing it draws.
+   - An animation loads a second asset type on the same URL, an `NftAnimation` from the
+     `nftanim` loader, which decodes its frames on the async compute pool. The asset server
+     keeps one load per URL, shares its handle with every frame showing it and drops it with the
+     last one. The frames image is the asset's labeled `frame`, which every frame showing it
+     draws. An animated WebP shows the image loader's still until then, and the reader shares
+     the download with the still's and caches it. A GIF loads no still, as the image loader
+     reads no GIF: the frame stays black until its animation's first frame draws it.
 
 The animation decode (the `image` crate's GIF and WebP decoders, on desktop and on the web
 alike):
@@ -82,11 +84,11 @@ alike):
   the request slots.
 - Web playback needs the media host to allow cross-origin reads (`<video crossOrigin=anonymous>`,
   and the reader's fetch for the bytes and the animation), as still NFT images already do.
-- A GIF draws nothing until its frames are decoded, as the image loader reads no GIF; a still GIF
-  then shows its one frame.
+- A GIF draws black until its frames are decoded; a still GIF then shows its one frame.
 - Still images load through the image loader with no size limit of their own.
-- A load that has started runs to its end even when its last frame goes: the asset server
-  doesn't cancel it.
+- A load ends when its last frame goes: dropping the last handle cancels it, on desktop and on
+  the web, so a decode still queued never runs. A decode already running on the async compute
+  pool finishes its work, and its result is dropped.
 - Every video NFT gets a player, as every scene video does; the cap decides which play, not
   how many decoders are open.
 - The runtime debug panel's NFT frames section (`/nft_media`) counts frames by media kind, the

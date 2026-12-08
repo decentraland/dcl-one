@@ -110,7 +110,9 @@ impl AnimatedFrames {
 pub(crate) enum NftMediaKind {
     /// An image the image loader draws.
     Still,
-    /// A GIF, or a WebP with the animation flag.
+    /// A GIF. The image loader reads none, so only its animation draws it.
+    Gif,
+    /// A WebP with the animation flag. The image loader draws its first frame.
     Animated,
     /// An MP4 (an ISO media `ftyp` box) or a WebM (an EBML header).
     Video,
@@ -118,10 +120,9 @@ pub(crate) enum NftMediaKind {
 
 impl NftMediaKind {
     pub(crate) fn sniff(prefix: &[u8]) -> Self {
-        if prefix.starts_with(b"GIF87a")
-            || prefix.starts_with(b"GIF89a")
-            || webp_is_animated(prefix)
-        {
+        if prefix.starts_with(b"GIF87a") || prefix.starts_with(b"GIF89a") {
+            Self::Gif
+        } else if webp_is_animated(prefix) {
             Self::Animated
         } else if prefix.get(4..8) == Some(b"ftyp") || prefix.starts_with(&[0x1a, 0x45, 0xdf, 0xa3])
         {
@@ -567,9 +568,9 @@ mod tests {
     fn the_first_bytes_tell_a_still_an_animation_and_a_video() {
         let prefix =
             |bytes: &[u8]| NftMediaKind::sniff(&bytes[..bytes.len().min(MEDIA_PREFIX_BYTES)]);
-        assert_eq!(prefix(&gif(2, 4, 100)), NftMediaKind::Animated);
+        assert_eq!(prefix(&gif(2, 4, 100)), NftMediaKind::Gif);
         // a single-frame GIF is told by its frames, not its first bytes
-        assert_eq!(prefix(&gif(1, 4, 100)), NftMediaKind::Animated);
+        assert_eq!(prefix(&gif(1, 4, 100)), NftMediaKind::Gif);
         assert_eq!(prefix(animated_webp()), NftMediaKind::Animated);
         assert_eq!(prefix(still_webp()), NftMediaKind::Still);
         assert_eq!(

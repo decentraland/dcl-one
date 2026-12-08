@@ -286,7 +286,8 @@ pub(crate) struct NftMediaLoading {
     image_url: String,
 }
 
-/// An NFT drawn as a still image from its `image_url`.
+/// An NFT not drawing an animation: its `image_url` drawn as a still image, or nothing while a
+/// GIF's frames decode.
 #[derive(Component)]
 pub(crate) struct NftStill;
 
@@ -371,16 +372,22 @@ fn apply_nft_media(
         entity.remove::<NftMediaLoading>();
 
         let (texture, base_color) = match kind {
-            NftMediaKind::Still | NftMediaKind::Animated => {
-                let still_path = IpfsPath::new_from_url(&loading.image_url, "image");
-                let h_image: Handle<Image> = asset_server.load(PathBuf::from(&still_path));
-                entity.try_insert((NftStill, NftResize(h_image.clone())));
-                if kind == NftMediaKind::Animated {
+            NftMediaKind::Still | NftMediaKind::Animated | NftMediaKind::Gif => {
+                entity.try_insert(NftStill);
+                if kind != NftMediaKind::Still {
                     let path =
                         IpfsPath::new_from_url(&loading.image_url, media::ANIMATION_EXTENSION);
                     entity.try_insert(ShowsAnimation(asset_server.load(PathBuf::from(&path))));
                 }
-                (Some(h_image), Color::WHITE)
+                // the image loader reads no GIF: its animation's first frame is its still
+                if kind == NftMediaKind::Gif {
+                    (None, Color::BLACK)
+                } else {
+                    let still_path = IpfsPath::new_from_url(&loading.image_url, "image");
+                    let h_image: Handle<Image> = asset_server.load(PathBuf::from(&still_path));
+                    entity.try_insert(NftResize(h_image.clone()));
+                    (Some(h_image), Color::WHITE)
+                }
             }
             NftMediaKind::Video => {
                 // an NFT plays looped at full volume; the player keeps it silent outside its scene
@@ -441,6 +448,8 @@ fn show_animations(
             continue;
         };
         if let Some(material) = materials.get_mut(material.id()) {
+            // a GIF waits drawn black
+            material.base.base_color = Color::WHITE;
             material.base.base_color_texture = Some(animation.image.clone());
         }
         commands
@@ -758,6 +767,20 @@ mod tests {
     }
 
     #[test]
+    fn a_gif_loads_only_its_frames_and_draws_black_until_they_decode() {
+        let mut app = app();
+        let nft = nft_of_kind(&mut app, Some(NftMediaKind::Gif));
+        app.world_mut().run_system_cached(apply_nft_media).unwrap();
+
+        let entity = app.world().entity(nft);
+        assert!(entity.contains::<NftStill>() && entity.contains::<ShowsAnimation>());
+        assert!(!entity.contains::<NftResize>());
+        let material = material(&app, nft);
+        assert_eq!(material.base.base_color, Color::BLACK);
+        assert!(material.base.base_color_texture.is_none());
+    }
+
+    #[test]
     fn a_video_draws_black_and_plays_on_an_engine_player() {
         let mut app = app();
         let nft = nft_of_kind(&mut app, Some(NftMediaKind::Video));
@@ -793,32 +816,33 @@ mod tests {
     }
 
     #[test]
-    fn a_decoded_animation_replaces_the_still() {
-        let mut app = app();
-        let nft = nft_of_kind(&mut app, Some(NftMediaKind::Animated));
-        app.world_mut().run_system_cached(apply_nft_media).unwrap();
-        let animation = add_animation(&mut app);
-        app.world_mut()
-            .entity_mut(nft)
-            .insert(ShowsAnimation(animation.clone()));
-        app.world_mut().run_system_cached(show_animations).unwrap();
+    fn a_decoded_animation_replaces_the_still_or_the_gifs_black() {
+        for kind in [NftMediaKind::Animated, NftMediaKind::Gif] {
+            let mut app = app();
+            let nft = nft_of_kind(&mut app, Some(kind));
+            app.world_mut().run_system_cached(apply_nft_media).unwrap();
+            let animation = add_animation(&mut app);
+            app.world_mut()
+                .entity_mut(nft)
+                .insert(ShowsAnimation(animation.clone()));
+            app.world_mut().run_system_cached(show_animations).unwrap();
 
-        let image = app
-            .world()
-            .resource::<Assets<NftAnimation>>()
-            .get(animation.id())
-            .unwrap()
-            .image
-            .id();
-        assert_eq!(
-            material(&app, nft)
-                .base
-                .base_color_texture
-                .as_ref()
-                .map(Handle::id),
-            Some(image)
-        );
-        assert!(!app.world().entity(nft).contains::<NftStill>());
+            let image = app
+                .world()
+                .resource::<Assets<NftAnimation>>()
+                .get(animation.id())
+                .unwrap()
+                .image
+                .id();
+            let material = material(&app, nft);
+            assert_eq!(
+                material.base.base_color_texture.as_ref().map(Handle::id),
+                Some(image)
+            );
+            assert_eq!(material.base.base_color, Color::WHITE);
+            let entity = app.world().entity(nft);
+            assert!(!entity.contains::<NftStill>() && entity.contains::<NftResize>());
+        }
     }
 
     #[test]

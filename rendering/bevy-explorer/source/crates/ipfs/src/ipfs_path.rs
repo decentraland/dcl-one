@@ -803,7 +803,10 @@ impl IpfsPath {
 
     /// The number of first bytes an [`IpfsKey::Prefix`] load takes.
     pub fn prefix_len(&self) -> Option<usize> {
-        self.get(&IpfsKey::Prefix)?.parse().ok().filter(|len| *len > 0)
+        self.get(&IpfsKey::Prefix)?
+            .parse()
+            .ok()
+            .filter(|len| *len > 0)
     }
 
     /// An image a colliders-part glTF references: answered with [`COLLIDER_TEXTURE_PNG`], never
