@@ -2946,36 +2946,28 @@ after the catch-up. The dev deployment's apis pod, 2026-12-07:
 queue (at most 500 entries and 1,000 pointers) through the primary key and the
 GIN pointer index.
 
-Measured on dev, read-only, as EXPLAIN ANALYZE of the chain read, the same id
-sets for each column, execution ms custom / generic. The column "chain of
-active rows" is the first design. The chain now takes rows of any status, and
-leaves out the ones older than the oldest active row it found.
+Measured on dev, read-only, as EXPLAIN ANALYZE of the chain read, execution
+ms custom / generic:
 
-| Chunk | Keys | Chain of active rows | The chain read as shipped |
-| --- | ---: | ---: | ---: |
-| 500 recent profiles | 500 | 428 / 414 | 471–480 / 474–485 |
-| Recent scenes up to the key cap | 996 | 541 / 537–543 | 625–629 / 623 |
-| 500 recent superseded scenes | 1,010 | 558–568 / 583–586 | 688–697 / 755–779 |
-| 500 recent active scenes (four chunks' worth of keys) | 3,999 | 2,287–2,290 / 2,342–2,407 | 2,549–2,662 / 2,611–2,679 |
-| 50 largest scenes (ten chunks' worth) | 10,013 | 6,298–6,530 / 6,203–6,225 | 6,586–7,009 / 6,640–6,947 |
+| Chunk | Keys | Chain read |
+| --- | ---: | ---: |
+| 500 recent profiles | 500 | 471–480 / 474–485 |
+| Recent scenes up to the key cap | 996 | 625–629 / 623 |
+| 500 recent superseded scenes | 1,010 | 688–697 / 755–779 |
+| 500 recent active scenes (four chunks' worth of keys) | 3,999 | 2,549–2,662 / 2,611–2,679 |
+| 50 largest scenes (ten chunks' worth) | 10,013 | 6,586–7,009 / 6,640–6,947 |
 
 - Nearly all the time is the GIN scan of the chunk's pointers: about 0.55 ms
   a key for scenes and 0.8 for profiles.
 - No plan reads `content.deployments` by a sequential scan.
 - No set found a row to supersede, so each chunk was the read alone,
   without a lock.
-- The window over a pointer's superseded versions is what the shipped read
-  adds. Leaving out the rows older than the oldest active row cut a profile
-  chunk's window from 13,894 rows to 1,117.
+- The read takes a pointer's rows of any status (the rule, DATABASE.md "The
+  deleter queue"), from the oldest active row it found: that bound cut a
+  profile chunk's window from 13,894 rows to 1,117.
 - History per (type, pointer) on dev:
   - profiles: 1.02 rows on average, 806 at most;
   - scenes: 1.33 on average, 21 at p99, 84 at most.
-
-The chain of active rows was dropped: it depends on the order chunks run in.
-Once the newer of two rows on a pointer is superseded on another
-pointer, the older one finds no active successor and stays active. A test
-pins the case. On dev, no active row has a newer row on a shared pointer
-under either rule, so the change supersedes nothing there today.
 
 **Catch-up.** The drain sleeps as long as each chunk took, so it works at
 most half the wall time. The 60 s tick applies once the queue is empty.

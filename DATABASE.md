@@ -1600,12 +1600,15 @@ loop walks the active rows by `id` up to `W0`:
 
 The triggers are the database's, so during a rolling deploy rows written by
 an older binary are queued like any other. After a rollback to a binary
-without the drain, that binary's every-start pass resolves the rows and
-nothing drains the queue; the next binary with the drain works through what
-it holds. The stuck-queue alert is silent while nobody drains, because only
-the draining process sets its gauges: after such a rollback, or while a
-leader never finishes its bootstrap (the sync status then stays
-`Bootstrapping`).
+without the drain, nothing drains the queue, and only that binary's sync
+leader resolves rows: its whole-table pass still runs at every start. Its
+processes without sync (`SYNC_ENABLED=false`, `--serve-unsynced`) run no
+pass at all: their once-per-version repair skips, because
+`deleter_repair_version` is 3 and that binary's repair version is 2. The
+next binary with the drain works through what the queue holds. The
+stuck-queue alert is silent while nobody drains, because only the draining
+process sets its gauges: after such a rollback, or while a leader never
+finishes its bootstrap (the sync status then stays `Bootstrapping`).
 
 `content_deleter_pending_rows` and `content_deleter_pending_oldest_age_seconds`
 report the queue, and `content_deleter_superseded_total` reports the rows it
