@@ -470,7 +470,9 @@ impl Cache {
 
     /// A page read through the caller's catalogue read, which only the
     /// fetching request keeps
-    /// ([`crate::shared::cache::TtlMap::get_or_fetch_holding`]).
+    /// ([`crate::shared::cache::TtlMap::get_or_fetch_holding_shared`]); a
+    /// failed read's answer reaches every request that waited on it
+    /// ([`super::readers::SharedResponse`]).
     async fn page_or_fetch_holding<F>(
         &self,
         key: CatalogPageKey,
@@ -484,7 +486,12 @@ impl Cache {
             let read = held.as_mut().expect("a request holds its read");
             return fetch(read).await.map(Some);
         }
-        self.pages.get_or_fetch_holding(key, held, fetch).await
+        self.pages
+            .get_or_fetch_holding_shared(key, held, async |read: &mut CatalogueRead| {
+                super::readers::SharedResponse::of(fetch(read).await).await
+            })
+            .await
+            .map_err(IntoResponse::into_response)
     }
 
     async fn picks_or_fetch<F, Fut>(
@@ -509,7 +516,7 @@ impl Cache {
         }
         let refreshed = tokio::time::timeout(
             Duration::from_secs(5),
-            self.picks.get_or_fetch_if(
+            self.picks.get_or_fetch_shared_if(
                 ids.clone(),
                 |(revision, _)| {
                     *revision

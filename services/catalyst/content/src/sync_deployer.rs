@@ -40,7 +40,7 @@
 //! to a week, and never retries a refusal.
 
 use crate::failed_deployments_store::LiveFailedDeploymentsStore;
-use crate::shared::casts::{ApproxF64, f64_to_i64};
+use crate::shared::casts::ApproxF64;
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -742,8 +742,12 @@ impl LiveSyncDeployer {
             #[cfg(any(test, feature = "test-support"))]
             SyncValidation::AuthChainOnly => {
                 let parsed = parse_entity_for_deploy(entity_data, entity_id, auth_chain)?;
-                verify_peer_entity_chain(entity_id, auth_chain, f64_to_i64(parsed.entity_timestamp))
-                    .await
+                verify_peer_entity_chain(
+                    entity_id,
+                    auth_chain,
+                    crate::shared::casts::f64_to_i64(parsed.entity_timestamp),
+                )
+                .await
             }
         }
     }

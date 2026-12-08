@@ -1600,12 +1600,15 @@ loop walks the active rows by `id` up to `W0`:
 
 The triggers are the database's, so during a rolling deploy rows written by
 an older binary are queued like any other. After a rollback to a binary
-without the drain, that binary's every-start pass resolves the rows and
-nothing drains the queue; the next binary with the drain works through what
-it holds. The stuck-queue alert is silent while nobody drains, because only
-the draining process sets its gauges: after such a rollback, or while a
-leader never finishes its bootstrap (the sync status then stays
-`Bootstrapping`).
+without the drain, nothing drains the queue, and only that binary's sync
+leader resolves rows: its whole-table pass still runs at every start. Its
+processes without sync (`SYNC_ENABLED=false`, `--serve-unsynced`) run no
+pass at all: their once-per-version repair skips, because
+`deleter_repair_version` is 3 and that binary's repair version is 2. The
+next binary with the drain works through what the queue holds. The
+stuck-queue alert is silent while nobody drains, because only the draining
+process sets its gauges: after such a rollback, or while a leader never
+finishes its bootstrap (the sync status then stays `Bootstrapping`).
 
 `content_deleter_pending_rows` and `content_deleter_pending_oldest_age_seconds`
 report the queue, and `content_deleter_superseded_total` reports the rows it
@@ -1707,6 +1710,25 @@ it is closed and replaced, as one that failed the ping was.
   `dcl_read_statements_cancelled_total` (METRICS.md). A route that degrades a
   failed read keeps its answer, and the cut still counts: a `/v1/indexes`
   field read as null, an index read as not ready, the lambdas profile's 404.
+- **A failed cached read fails its waiters too.** A read the market memoizes
+  (`cache::TtlMap`, the `_shared` forms) runs once for the requests that ask
+  for it meanwhile. When it fails, each of them takes that failure instead of
+  running the read again in turn, which under a stalled table answered
+  request k after about k bounds. A request that arrives after the read
+  ended runs it anew: no failure is kept. If a cut ended the read, each
+  waiter is cut too: it answers the bound's 503 and counts once, under the
+  leader's statement with `reason="shared"`. A `Response` failure reaches
+  the waiters as a copy of the leader's (`readers::SharedResponse`), up to
+  64 KiB of body; a larger one is answered as the plain 500.
+- **Trade-off: a read runs under its leader's time.** A leader near its
+  deadline reads under a short bound, down to the 100 ms floor, and the
+  waiters that arrived with more time left take its cut early. Running the
+  read again for them is the serial retry above. The `shared` warn lines
+  name the leader (`shared_from`), whose own line carries its `bound_ms`, so
+  a short leader failing its waiters can be seen.
+- **The unshared forms stay** where a failure is the caller's own answer
+  rather than a failed read of the key, and outside the market's read
+  routes: there a waiter still runs the read again.
 - **`pg_stat_statements` gains two utility statements with top call counts:**
   the hook's `set_config` pair, and the `RESET`.
 
@@ -11962,10 +11984,11 @@ asserts this plan):
 - It selects `kind`, which no covering index holds.
 - The scan filters on the row's own columns only, below `OFFSET 0`. The offer probe applies above it. With the probe costed inside the scan, the planner chose a scan of the whole page index instead. Such a scan reads one page at a time: on the dev database, 2,567 cold reads took 1.05 s.
 
-On the dev database the table has 2,904 pages and 73,703 rows on sale. The
-statement takes 124–134 ms warm at every window up to 1,000. Its rows (6.4 MB)
-pass `work_mem` (4 MB) and go to a temporary file. A cold sequential scan of
-the table read its 2,904 pages in 252 ms. See
+On the dev database, before the legacy price was added, the table had 2,904
+pages and 73,703 rows on sale. The statement took 124–134 ms warm at every
+window up to 1,000. Its rows (6.4 MB) pass `work_mem` (4 MB) and go to a
+temporary file. A cold sequential scan of the table read its 2,904 pages in
+252 ms. See
 [On-sale page of every seller](METRICS.md#on-sale-page-of-every-seller-2026-12-07).
 
 **When to revisit.** Cold, the statement costs about 130 µs per table page:
@@ -11973,17 +11996,26 @@ the table read its 2,904 pages in 252 ms. See
 of a cold call is about 0.33 s: the scalars, the hydration of the keys, the
 handler's other reads and the response. That is what a cold Account call
 took with its page statement at 1 ms. So the request reaches 1 s cold at
-about 5,000 pages (40 MB), 1.7 times today's size. Watch the table's
-`relpages` and the cold first call of `/v1/nfts?isOnSale=true`. The
-catalogue's legacy-listing probe (V1 legacy listings, under
-[Collections index](#collections-index)) scans the same table, so the same
-trigger covers it; its signal is the cold first call of the emote catalogue
-sorted by cheapest. The legacy price and creation time
-widen each row by about 8%, so once the older rows are reshaped the table
-holds about 3,050–3,150 pages, not 2,904. Past that,
-an index in page order over the owned rows would let the page stop at its
-window, but the total would still count every row on sale. As with any new
-index, plan every reader of the table with and without it first.
+about 5,000 pages (40 MB). Watch the table's `relpages` and the cold first
+call of `/v1/nfts?isOnSale=true`. The catalogue's legacy-listing probe (V1
+legacy listings, under [Collections index](#collections-index)) scans the same
+table, so the same trigger covers it; its signal is the cold first call of
+the emote catalogue sorted by cheapest.
+
+The baseline is the table after the reshape: 3,585 pages on the dev database
+(2026-12-08), so the trigger sits at 1.4 times its size. The legacy price and
+creation time widen each row by about 8%, which alone would give about
+3,050–3,150 pages. The rest is free space: the reshape's updates were almost
+all outside HOT (6,961 HOT among 227,313 updates, the day's ordinary writes
+included), and later writes reuse that space, but the table does not give it
+back. The page statement still reads the table with its sequential scan,
+about one hit per table page, in the same time as before. See
+[After the reshape](METRICS.md#after-the-reshape-2026-12-08).
+
+Past the trigger, an index in page order over the owned rows would let the
+page stop at its window, but the total would still count every row on sale.
+As with any new index, plan every reader of the table with and without it
+first.
 
 **The writer.** Row triggers on the sources record the keys a transaction
 touched in `shop.account_listing_capture`. A deferred trigger runs once per

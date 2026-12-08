@@ -1710,12 +1710,12 @@ pub async fn mana_usd_rate(state: &MarketplaceState) -> Result<ManaUsdRate, Resp
         });
     }
     let v = cached(state, Ttl::S60, "economy:mana_usd".into(), || async {
-        let row = crate::mana::quote::newest_spot(&state.pool)
-            .await
-            .map_err(|e| {
-                crate::db::read_scope::observe(&e);
-                e.to_string()
-            })?;
+        let row = crate::db::read_scope::named(
+            "economy.mana_usd",
+            crate::mana::quote::newest_spot(&state.pool),
+        )
+        .await
+        .map_err(|e| e.to_string())?;
         Ok(match row {
             Some((rate, taken_at)) => json!({ "rate": rate, "taken_at": taken_at }),
             None => json!({}),

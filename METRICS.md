@@ -1,18 +1,37 @@
 # Measured query workloads
 
+## Shared failures of cached reads (2026-12-07)
+
+The market read routes memoize some reads (`cache::TtlMap`): one request runs the read and the requests that arrive meanwhile wait for it. When that read failed, each waiter used to run it again, one after another, so under a stalled table request k answered at about k × the 10 s statement bound. Now the waiters of a failed read take its failure (DATABASE.md, "Read request statement bound").
+
+**Before,** in a local census with every table held under `ACCESS EXCLUSIVE` and every read route called at once: the catalogue routes that wait on the MANA/USD rate read answered one after another.
+
+| Route | Answered at |
+| --- | ---: |
+| `/v3/catalog/unified` | 10.0 s |
+| `/v3/catalog/items` | 20.0 s |
+| `/v3/catalog/related` | 30.0 s |
+| `/v3/catalog/trending` | 40.0 s |
+| `/v3/catalog/suggested` | 50.0 s |
+| `/v3/catalog/suggest` | over 60 s (the census's limit) |
+
+**After,** in the test `a_stalled_shared_read_answers_every_waiter_within_one_bound` (`economy.price_snapshots` held, two requests to each of those six routes at once): all twelve answer the bound's 503 within the bound plus 3 s, about 11 s for the whole test. The cut counter has 1 `statement_bound` (the request that ran the read) and 11 `shared`.
+
+**To measure after the deploy:** `sum by (route, reason) (rate(dcl_read_statements_cancelled_total[1h]))`. `shared` should only appear in the same 5 minutes as a `statement_bound` under the same `statement`. In the `shared` warn lines, look for leaders (`shared_from`) whose own line shows `bound_ms` near the 100 ms floor: that is the trade-off DATABASE.md describes.
+
 ## Read route statement bound (2026-12-07)
 
 Every statement a market read route runs is bounded at min(10 s, the time the request has left), on every connection the route takes (DATABASE.md, "Read request statement bound").
 
 **Series.**
 
-- `dcl_read_statements_cancelled_total{route, statement, reason}` counts **read requests with at least one cancelled statement** (SQLSTATE 57014).
-  - A request cut twice counts once, under its first cancelled statement. That keeps it comparable with the requests counted below.
+- `dcl_read_statements_cancelled_total{route, statement, reason}` counts **read requests with at least one cancelled statement** (SQLSTATE 57014), **or answered with another request's cut read**.
+  - A request cut twice counts once, under its first cut, whichever kind. That keeps it comparable with the requests counted below.
   - `route` is the matched template, as in `dcl_http_requests_total`.
-  - `statement` is a fixed name, or `unnamed`. The names: `profiles.tokens_v2`, `profiles.tokens_v1`, `names.owned`, `names.owned_many`, `names.owned_for_profiles`, `names.holders`, `nfts.total`, `nfts.page`, `catalogue.gate`, `publications.current`, `indexes.status` (the reads of `/v1/indexes`).
-  - `reason` is `statement_bound`.
+  - `statement` is a fixed name, or `unnamed`. The names: `profiles.tokens_v2`, `profiles.tokens_v1`, `names.owned`, `names.owned_many`, `names.owned_for_profiles`, `names.holders`, `nfts.total`, `nfts.page`, `catalogue.gate`, `publications.current`, `indexes.status` (the reads of `/v1/indexes`), `economy.mana_usd` (the MANA/USD rate the catalogue routes price with), `owned.copies` (the wearable and emote copies a wallet holds, which the owned-items routes read), `trades.pass` (the trades mirror's last complete pass, checked before a route reads `shop.trades`).
+  - `reason` is `statement_bound` when the request's own statement was cancelled. It is `shared` when the request waited on a cached read another request led and a cut ended that read; `statement` is then the leading request's.
 - `dcl_read_requests_total{route}` counts the requests served inside a read scope: the denominator of the cut ratio. It holds the same population as the counter above. `dcl_http_requests_total` also counts write POSTs on templates a GET shares.
-- One warn line per counted request: `read statement cancelled`, with `route`, `statement`, `reason`, `elapsed_ms` (since the request started), `bound_ms` (the session bound the request's last acquire set) and `request_id`. No SQL and no parameters.
+- One warn line per counted request: `read statement cancelled`, with `route`, `statement`, `reason`, `elapsed_ms` (since the request started), `bound_ms` (the session bound the request's last acquire set) and `request_id`. A `shared` line has `shared_from`, the leading request's id, in place of `bound_ms`. No SQL and no parameters.
 - Read responses echo `x-request-id`: the client's when it is 1 to 64 letters, digits and dashes, else `cf-ray`, else a generated id.
 
 **Before,** on the dev deployment's `pg_stat_statements` (reset 2026-10-19, read 2026-12-07 14:27Z, role `catalyst`). These are the statements read routes ran past about 5 s:
@@ -711,6 +730,57 @@ seller, expiry and creation time, and the reverse: 1,226 Ethereum and 71,650
 Polygon orders, no difference either way. No token had two live orders.
 Every Account collection row whose legacy expiry was still ahead (183
 Ethereum, 71,650 Polygon) had its seller's live open `shop.nft_order` row.
+
+### After the reshape (2026-12-08)
+
+This is the dev database once the build job had reshaped the rows written before the legacy price existed. The
+shape is recorded (`rows_version` 1), no key is left to reshape, and all 72,868 legacy rows carry a price and a
+creation time.
+
+**The reshape.** 73 pages of up to 1,024 keys:
+- the page statements took 123 ms each, 9.0 s in all;
+- each page's commit phase recomputed its keys in about 1.5 s;
+- about 2.4 minutes in all, estimated from `pg_stat_statements`. The catalogue read the legacy book until it ended.
+
+**Sizes.** "Before" is 2026-12-07, after the Account rows existed and before the legacy price. "After" is 2026-12-08,
+after the reshape and an autovacuum.
+
+| Relation | Before (pages) | After (pages) |
+| --- | ---: | ---: |
+| `shop.account_listing_token` | 2,904 | 3,585 (28 MB) |
+| `account_listing_token_page` | 2,610 | 3,547 |
+| `account_listing_token_pkey` | 2,494 | 3,317 |
+| `account_listing_token_total` | 2,358 | 3,389 |
+| `account_listing_token_wide` | 4,391 | 6,308 |
+| `account_listing_token_key` | not measured | 3,715 |
+| `account_listing_token_item` | not measured | 326 |
+
+The wider rows alone would give about 3,050–3,150 table pages. The rest is free space left by the reshape:
+- Its updates were almost all outside HOT, so each one added a version to the table and an entry to every index.
+- `pg_stat_user_tables` counts 227,313 updates with 6,961 HOT (3%). The counts are cumulative and include the day's
+  ordinary writes, so they bound the reshape's share from above. They do not show how many rows the reshape rewrote.
+- After the autovacuum, 127 rows were dead.
+- Later writes reuse the free space, but the files keep their size.
+
+**The reads, measured again.** `pg_stat_statements` times are server-side, with the pages in shared buffers. End-to-end
+times are from a client outside the cluster.
+
+| Read | Before | After |
+| --- | --- | --- |
+| On-sale page of every seller (`first=24`), statement | 94.1 ms, 2,907 hits, 0 reads, 808 temp blocks | 93.3 ms (91.7–94.6), 3,585 hits, 0 reads, 808 temp blocks |
+| The same, end to end, three calls | 0.65 / 0.54 / 0.57 s | 0.36 / 0.29 / 0.27 s |
+| Catalogue legacy-listing probe, six shapes (`first=24`) | 110–146 ms, 8,620 buffers | 107–145 ms, 9,311 buffers, 0 reads, no temp |
+| The same, end to end, first and repeat call | | 0.31–0.57 s first, 0.15–0.44 s repeat |
+
+The page still reads the table with its sequential scan: about one hit per table page. Its time did not change. The
+end-to-end difference is outside the statement (the route and the network), not an effect of the reshape. The probe's
+buffers grew with the relations above.
+
+**Fallbacks.** The serving process scraped was up from 08:30Z to 10:23Z on 2026-12-08, about 7 hours after the
+reshape ended. It answered 13 catalogue and 29 `/v1/nfts` requests, and `catalyst_account_listing_exact_reads_total`
+had no series at all. The counter appears on its first increment, so in that window no read of any reason, `signers`
+included, fell back to the exact reader. The processes that served from 01:31Z to 08:30Z took their counters with
+them, so earlier counts are not available.
 
 ### LAND "all" page (2026-12-04)
 
@@ -2895,36 +2965,28 @@ after the catch-up. The dev deployment's apis pod, 2026-12-07:
 queue (at most 500 entries and 1,000 pointers) through the primary key and the
 GIN pointer index.
 
-Measured on dev, read-only, as EXPLAIN ANALYZE of the chain read, the same id
-sets for each column, execution ms custom / generic. The column "chain of
-active rows" is the first design. The chain now takes rows of any status, and
-leaves out the ones older than the oldest active row it found.
+Measured on dev, read-only, as EXPLAIN ANALYZE of the chain read, execution
+ms custom / generic:
 
-| Chunk | Keys | Chain of active rows | The chain read as shipped |
-| --- | ---: | ---: | ---: |
-| 500 recent profiles | 500 | 428 / 414 | 471–480 / 474–485 |
-| Recent scenes up to the key cap | 996 | 541 / 537–543 | 625–629 / 623 |
-| 500 recent superseded scenes | 1,010 | 558–568 / 583–586 | 688–697 / 755–779 |
-| 500 recent active scenes (four chunks' worth of keys) | 3,999 | 2,287–2,290 / 2,342–2,407 | 2,549–2,662 / 2,611–2,679 |
-| 50 largest scenes (ten chunks' worth) | 10,013 | 6,298–6,530 / 6,203–6,225 | 6,586–7,009 / 6,640–6,947 |
+| Chunk | Keys | Chain read |
+| --- | ---: | ---: |
+| 500 recent profiles | 500 | 471–480 / 474–485 |
+| Recent scenes up to the key cap | 996 | 625–629 / 623 |
+| 500 recent superseded scenes | 1,010 | 688–697 / 755–779 |
+| 500 recent active scenes (four chunks' worth of keys) | 3,999 | 2,549–2,662 / 2,611–2,679 |
+| 50 largest scenes (ten chunks' worth) | 10,013 | 6,586–7,009 / 6,640–6,947 |
 
 - Nearly all the time is the GIN scan of the chunk's pointers: about 0.55 ms
   a key for scenes and 0.8 for profiles.
 - No plan reads `content.deployments` by a sequential scan.
 - No set found a row to supersede, so each chunk was the read alone,
   without a lock.
-- The window over a pointer's superseded versions is what the shipped read
-  adds. Leaving out the rows older than the oldest active row cut a profile
-  chunk's window from 13,894 rows to 1,117.
+- The read takes a pointer's rows of any status (the rule, DATABASE.md "The
+  deleter queue"), from the oldest active row it found: that bound cut a
+  profile chunk's window from 13,894 rows to 1,117.
 - History per (type, pointer) on dev:
   - profiles: 1.02 rows on average, 806 at most;
   - scenes: 1.33 on average, 21 at p99, 84 at most.
-
-The chain of active rows was dropped: it depends on the order chunks run in.
-Once the newer of two rows on a pointer is superseded on another
-pointer, the older one finds no active successor and stays active. A test
-pins the case. On dev, no active row has a newer row on a shared pointer
-under either rule, so the change supersedes nothing there today.
 
 **Catch-up.** The drain sleeps as long as each chunk took, so it works at
 most half the wall time. The 60 s tick applies once the queue is empty.
@@ -2953,8 +3015,10 @@ inserted row. That is about 2,000 rows a day, deleted by the drain.
   left active;
 - `content_deleter_pending_rows` and
   `content_deleter_pending_oldest_age_seconds`: the queue, as read by the
-  process draining it before and after every pass. They are `NaN` in a
-  process that does not drain.
+  process draining it before and after every pass, and once per tick during
+  a pass that runs longer (the repair of older rows runs for about 45 minutes
+  on dev, and before this the gauges kept their value from before the pass
+  for all of it). They are `NaN` in a process that does not drain.
 
 **Job progress** (`deleter-drain`):
 - each chunk shows "queue: last chunk R rows, D dirty keys, E extra keys,
@@ -2964,24 +3028,29 @@ inserted row. That is about 2,000 rows a day, deleted by the drain.
 - a process without a sync worker shows "skipped: a sync leader holds the
   sync lease", or "drained while no sync leader held the sync lease".
 
-**Alert.** The queue's oldest entry is more than 10 minutes old, and no chunk
-was read for 10 minutes. The age alone would fire while a bootstrapping node
-works through its queue. The alert is silent while no process drains, because
-the gauges are `NaN` then: a leader that never finishes its bootstrap (the
-sync status stays `Bootstrapping`), or a rollback to a binary without the
-drain.
+**Alert.** The queue's oldest entry is more than 10 minutes old, and no queue
+chunk was read for 10 minutes. The age alone would fire while a bootstrapping
+node works through its queue. Only `source="queue"` counts: the repair's
+chunks run between queue chunks, so counting them would keep the alert silent
+for a stuck queue during a repair. The alert is silent while no process
+drains, because the gauges are `NaN` then: a leader that never finishes its
+bootstrap (the sync status stays `Bootstrapping`), or a rollback to a binary
+without the drain.
 
 ```yaml
 - alert: ContentDeleterQueueStuck
   expr: |
     (content_deleter_pending_oldest_age_seconds{job="catalyst-serve"} > 600)
     unless on(instance)
-    (sum by (instance) (increase(content_deleter_checked_total{job="catalyst-serve"}[10m])) > 0)
+    (sum by (instance) (increase(content_deleter_checked_total{job="catalyst-serve", source="queue"}[10m])) > 0)
   for: 10m
   labels: {severity: warning}
   annotations:
-    summary: 'The deleter queue on {{ $labels.instance }} has an entry over 10 minutes old and no chunk was read for 10 minutes'
+    summary: 'The deleter queue on {{ $labels.instance }} has an entry over 10 minutes old and no queue chunk was read for 10 minutes'
 ```
+
+No deployment loads this rule yet: it is written here for whoever wires the
+nodes' alerting.
 
 **After the deploy, on dev:**
 - The migrate log creates both triggers (`trigger created`) and reports how
@@ -3008,6 +3077,24 @@ drain.
   scan on `content.deployments`, and the chain read's mean is under 0.8 s.
 - The slow first calls after a deploy no longer line up with a whole-table
   pass.
+
+**The gauges during a long pass (2026-12-08).** On dev, the deploy above ran
+the repair of older rows as one pass of about 45 minutes (1.9M ids at
+40–50k ids a minute). From its start, `content_deleter_pending_rows` read 7 and
+`content_deleter_pending_oldest_age_seconds` 53.4, the values from before the
+pass, while the table held 0: queue chunks still ran between the repair's,
+but nothing exported the gauges until the pass ended. The alert's `unless`
+counted the repair's chunks, so a stuck queue could not fire it either. Now
+the pass exports the gauges once per tick and the alert counts queue chunks
+only. The refresh shows only during a long pass. Dev's repair is done by the
+time this deploys, so the check waits for production's first repair (or any
+database whose marker is below 3), or a long catch-up pass, such as a node
+bootstrapping from empty that drains its queue:
+- the pending gauges change during the pass, with at most a tick, one chunk,
+  its pause and the queue read between two exports, and follow
+  `SELECT count(*) FROM content.deleter_pending`;
+- during a repair, `content_deleter_pending_oldest_age_seconds` stays near 0
+  while the queue drains between repair chunks.
 
 ## Items grid winners from the stored offers (2026-12-07)
 
