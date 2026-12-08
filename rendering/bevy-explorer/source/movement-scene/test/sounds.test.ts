@@ -31,21 +31,23 @@ type Heard = { time: number; clock: number; sounds: string[]; played: PlayedClip
 // layer and the sounds update as index.ts updates them, reading the engine's report, and the engine then plays the
 // published clip for a frame. `lag`: the ticks by which the engine's report reaches the scene late. At 0 a tick reads
 // the report of the frame the last tick published for; at 1, the one before, so the tick after a switch of clip still
-// reads the old clip, as the engine reports it.
+// reads the old clip, as the engine reports it. The scene's clock lags with the report: index.ts sums the
+// previousStepTime of the report it reads.
 class Scene {
   readonly parameters = new AnimationParameters(() => 0)
   readonly animator = new Animator(CHARACTER_ANIMATOR)
   readonly sounds = new AvatarSounds()
-  // the report the next tick reads
+  // the report the next tick reads, and the scene's clock at its frame
   played: PlayedClip | undefined = undefined
-  // the clip the engine plays, and its reports the scene has yet to read, oldest first
+  private clock = 0
+  // the clip the engine plays, and its reports the scene has yet to read with the time of each, oldest first
   private playing: PlayedClip | undefined = undefined
-  private readonly reports: (PlayedClip | undefined)[]
+  private readonly reports: { played: PlayedClip | undefined; clock: number }[]
   time = 0
   heard: Heard[] = []
 
   constructor(lag = 0) {
-    this.reports = Array.from({ length: lag }, () => undefined)
+    this.reports = Array.from({ length: lag }, () => ({ played: undefined, clock: 0 }))
   }
 
   tick(m: ModelState, height = 0, dt = DT) {
@@ -56,20 +58,22 @@ class Scene {
     // the start the scene publishes for the clip, as index.ts does
     const start = src !== undefined && pose.entered && pose.seek !== undefined ? pose.seek * CHARACTER_ANIMATOR.clips[src].length
       : pose.scene === 'locomotion' ? tick.locomotion.playbackTime : undefined
-    // the sounds' clock is that of the engine's report they read, as the scene's is: the time before this tick (with
-    // no report lag)
+    // the sounds' clock is that of the engine's report they read, as the scene's is: with no report lag, the time
+    // before this tick
     const sounds = this.sounds.update({
-      time: this.time - dt, pose, locomotion: tick.locomotion, start, played: this.played, gait: tick.gait,
+      time: this.clock, pose, locomotion: tick.locomotion, start, played: this.played, gait: tick.gait,
       moveBlend: this.parameters.moveBlend, jumpingOrFalling: tick.jumpingOrFalling, newJump: tick.newJump, height,
       glideProp: m.glideProp,
     })
     this.heard.push({
-      time: this.time, clock: this.time - dt, sounds: sounds.map(name), played: this.played, state: pose.state, start,
+      time: this.time, clock: this.clock, sounds: sounds.map(name), played: this.played, state: pose.state, start,
     })
     const speed = pose.scene === 'locomotion' ? tick.locomotion.speed : pose.speed
     this.playing = src === undefined ? undefined : this.play(src, speed, start, dt)
-    this.reports.push(this.playing)
-    this.played = this.reports.shift()
+    this.reports.push({ played: this.playing, clock: this.time })
+    const next = this.reports.shift()!
+    this.played = next.played
+    this.clock = next.clock
   }
 
   // The engine's frame of `dt` s on the published clip: from the start published for it, else on from where the
