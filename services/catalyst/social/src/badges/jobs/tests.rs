@@ -1673,6 +1673,201 @@ async fn a_priced_relay_purchase_credits_the_forwarded_to_wallet() {
     assert_eq!(progress(&pool, credits_manager, "fashionista").await, None);
 }
 
+/// The nft index walks `contract` from block 0.
+async fn nft_watch(pool: &PgPool, contract: &str) {
+    sqlx::query(
+        "INSERT INTO shop.nft_contract (network, contract_address, walked_from_block) VALUES ('matic', $1, 0)",
+    )
+    .bind(contract)
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
+/// The `transactions_emotes_purchase` hashes credited to `address`.
+async fn emote_purchases(pool: &PgPool, address: &str) -> Vec<String> {
+    progress(pool, address, "emotionista")
+        .await
+        .map(|p| {
+            p.1["transactions_emotes_purchase"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|t| t["transactionHash"].as_str().unwrap().to_string())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn tx(c: char) -> String {
+    format!("0x{}", c.to_string().repeat(64))
+}
+
+/// A relay named as a mint's beneficiary or as the bidder of an accepted bid
+/// counts for the wallet it forwards the token to in the purchase's block,
+/// and for nobody when it keeps it. A relay purchase holds the cursor until
+/// the nft index has published its block over a contract it walks; a
+/// purchase by a wallet is credited without waiting for that index.
+#[tokio::test]
+async fn relayed_mints_and_bids_credit_the_forwarded_to_wallet() {
+    let Some(pool) = private_pool("badges_sales_relayed_mints").await else {
+        return;
+    };
+    let p = pass(&pool);
+    chain_ready(&pool, "sales", 100).await;
+    sales::batch(&p, Log::Sale).await.unwrap();
+    let c = contract();
+    item(&pool, &c, 1, "emote_v1", fresh_address().as_str()).await;
+    let relay = "0x8b3a40ca1b6f5cafc99d112a4d02e897d1fd8cc5";
+    let (wallet, minted_for, bid_for) = (fresh_address(), fresh_address(), fresh_address());
+    priced_sale(&pool, 101, "mint", &c, wallet.as_str(), Some(10), '1').await;
+    // forwarded in the purchase's block
+    priced_sale(&pool, 102, "mint", &c, relay, Some(10), '2').await;
+    forward(&pool, 102, 1, &c, 1, relay, minted_for.as_str()).await;
+    // held: forwarded only in a later block
+    priced_sale(&pool, 103, "mint", &c, relay, Some(10), '3').await;
+    priced_sale(&pool, 104, "bid_accepted", &c, relay, Some(10), '4').await;
+    forward(&pool, 104, 1, &c, 1, relay, bid_for.as_str()).await;
+    forward(&pool, 105, 0, &c, 1, relay, minted_for.as_str()).await;
+    // held: never forwarded
+    priced_sale(&pool, 106, "bid_accepted", &c, relay, Some(10), '6').await;
+    chain_ready(&pool, "sales", 106).await;
+
+    assert_eq!(
+        sales::batch(&p, Log::Sale).await.unwrap(),
+        (1, false),
+        "the wallet's mint counts, the relay's waits for the nft index"
+    );
+    assert_eq!(cursor(&pool, Log::Sale.source()).await, Some((101, 0)));
+    assert_eq!(emote_purchases(&pool, wallet.as_str()).await, [tx('1')]);
+    chain_ready(&pool, "nft", 106).await;
+    assert_eq!(
+        sales::batch(&p, Log::Sale).await.unwrap().0,
+        0,
+        "the nft index does not walk the contract yet"
+    );
+    // the walk took the contract in later and still owes its backfill
+    sqlx::query(
+        "INSERT INTO shop.nft_contract (network, contract_address, walked_from_block, backfill_from_block) \
+         VALUES ('matic', $1, 200, 0)",
+    )
+    .bind(&c)
+    .execute(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        sales::batch(&p, Log::Sale).await.unwrap().0,
+        0,
+        "the contract's backfill is owed"
+    );
+    sqlx::query(
+        "UPDATE shop.nft_contract SET backfilled_to_block = 199 WHERE contract_address = $1",
+    )
+    .bind(&c)
+    .execute(&pool)
+    .await
+    .unwrap();
+    assert_eq!(sales::batch(&p, Log::Sale).await.unwrap(), (4, false));
+    assert_eq!(cursor(&pool, Log::Sale.source()).await, Some((106, 0)));
+    assert_eq!(emote_purchases(&pool, minted_for.as_str()).await, [tx('2')]);
+    assert_eq!(emote_purchases(&pool, bid_for.as_str()).await, [tx('4')]);
+    assert_eq!(progress(&pool, relay, "emotionista").await, None);
+}
+
+/// A relay that buys a trade's good, as its beneficiary or as the caller of a
+/// listing, counts for the wallet it forwards the token to in the trade's
+/// block (a collection item good: any token of the item), and for nobody
+/// when it keeps it.
+#[tokio::test]
+async fn relayed_trades_credit_the_forwarded_to_wallet() {
+    let Some(pool) = private_pool("badges_sales_relayed_trades").await else {
+        return;
+    };
+    let p = pass(&pool);
+    chain_ready(&pool, "trade_events", 100).await;
+    sales::batch(&p, Log::Trade).await.unwrap();
+    let c = contract();
+    item(&pool, &c, 1, "emote_v1", fresh_address().as_str()).await;
+    let relay = "0xed038688ecf1193f8d9717eb3930f0bf0d745cb4";
+    let (seller, item_for, token_for, wallet) = (
+        fresh_address(),
+        fresh_address(),
+        fresh_address(),
+        fresh_address(),
+    );
+    let mana = json!([{"assetType": 1, "contractAddress": "0xmana", "value": "5"}]);
+    let good =
+        |kind: i64, value: &str| json!([{"assetType": kind, "contractAddress": c, "value": value}]);
+    let token = "105312291668557186697918027683670432318895095400549111254310977537";
+    // a collection item listing the relay calls, forwarded in the block
+    trade_row(
+        &pool,
+        101,
+        relay,
+        seller.as_str(),
+        json!({"sent": good(4, "1"), "received": mana}),
+        'a',
+    )
+    .await;
+    forward(&pool, 101, 1, &c, 1, relay, item_for.as_str()).await;
+    // held: forwarded only in a later block
+    trade_row(
+        &pool,
+        102,
+        relay,
+        seller.as_str(),
+        json!({"sent": good(4, "1"), "received": mana}),
+        'b',
+    )
+    .await;
+    forward(&pool, 103, 0, &c, 1, relay, item_for.as_str()).await;
+    // an ERC721 good with the relay as its beneficiary, forwarded in the block
+    trade_row(
+        &pool,
+        104,
+        wallet.as_str(),
+        seller.as_str(),
+        json!({"sent": [{"assetType": 3, "contractAddress": c, "value": token, "beneficiary": relay}],
+               "received": mana}),
+        'c',
+    )
+    .await;
+    forward(&pool, 104, 1, &c, 1, relay, token_for.as_str()).await;
+    // held: an ERC721 good the relay never forwards
+    trade_row(
+        &pool,
+        105,
+        relay,
+        seller.as_str(),
+        json!({"sent": good(3, token), "received": mana}),
+        'd',
+    )
+    .await;
+    // a wallet's purchase
+    trade_row(
+        &pool,
+        106,
+        wallet.as_str(),
+        seller.as_str(),
+        json!({"sent": good(4, "1"), "received": mana}),
+        'e',
+    )
+    .await;
+    chain_ready(&pool, "trade_events", 106).await;
+    assert_eq!(
+        sales::batch(&p, Log::Trade).await.unwrap().0,
+        0,
+        "the nft index has not published the trades' blocks"
+    );
+    chain_ready(&pool, "nft", 106).await;
+    nft_watch(&pool, &c).await;
+    assert_eq!(sales::batch(&p, Log::Trade).await.unwrap(), (5, false));
+    assert_eq!(emote_purchases(&pool, item_for.as_str()).await, [tx('a')]);
+    assert_eq!(emote_purchases(&pool, token_for.as_str()).await, [tx('c')]);
+    assert_eq!(emote_purchases(&pool, wallet.as_str()).await, [tx('e')]);
+    assert_eq!(progress(&pool, relay, "emotionista").await, None);
+}
+
 async fn mirror_ready(pool: &PgPool, mirror: &str) {
     sqlx::query(
         "INSERT INTO shop.mirror_state (mirror, network, source_url, last_complete_pass_at) \

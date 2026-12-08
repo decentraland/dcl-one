@@ -6942,12 +6942,24 @@ default, and social writes are), each a reader of tables other areas own, with o
   (one payment makes every good of the trade count). A free sale credits
   nobody and never waits for its item: it is passed at once, like a sale
   too old for a badge; progress already earned is kept. An off-chain good counts for
-  its `beneficiary` in `trade_event.assets`; a legacy order bought by a fiat
-  or cross-chain relay, a fee-taking order router or a CreditsManager counts
-  for the recipient of the relay's own first `transfer` of the token after
-  the order in the same block (older transfer rows keep no transaction hash), and
-  for nobody while a relay holds it (one `nft_event_token_idx` probe per
-  such order). Step
+  its `beneficiary` in `trade_event.assets`. A mint, an accepted bid, a
+  trade's good or a legacy order bought by a fiat or cross-chain relay, a
+  fee-taking order router or a CreditsManager (the beneficiary, the bidder,
+  the good's buyer or the order's buyer is one of them) counts for the
+  recipient of the relay's own first `shop.nft_event` `transfer` of the
+  token after the purchase in the same block (older transfer rows keep no
+  transaction hash), and for nobody while a relay holds it. The token is
+  the sale's or order's `token_id`, an ERC721 good's `value`, or any token
+  of a collection item good's item. Each paid relay purchase is one probe
+  of `nft_event_token_idx` (a single token, or the token range of the item
+  for a collection item good) and, for a sale or a trade, one primary key
+  read of `shop.nft_contract`, all in the page's snapshot. A relay purchase
+  that would earn a badge holds its log's cursor until the nft index's
+  publish marker covers its block and, for a sale or a trade, until a
+  `shop.nft_contract` row walks the contract at that block (`walked_from_block`
+  at or below it, or a completed backfill from at or below it), so an
+  unindexed forward is never taken for a kept token; a sale or a trade by
+  any other wallet never waits for the nft index. Step
   `0040_shop_nft_event_tx_hash` adds `tx_hash` as a nullable column without
   a default (catalog only, no row rewritten); it takes ACCESS EXCLUSIVE on
   `shop.nft_event`, held until `migrate` commits, so the nft index's writes
