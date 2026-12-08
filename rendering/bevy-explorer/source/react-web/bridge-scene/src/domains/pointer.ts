@@ -11,7 +11,7 @@ import type { Info } from '@explorer-core/engine/generated'
 const TARGET_UI = 1 // HoverTargetType.UI — ignore hovers over engine UI
 
 /**
- * Whether a pointer entry gets a prompt: a press that wants feedback and has a text to show.
+ * Whether a pointer entry gets a prompt: a press that wants feedback and whose hover text is not empty.
  * A scene sets an empty hover text on an entry that should show nothing, such as a pickup spot
  * with nothing on it yet; an entry with no hover text reads 'Interact'.
  */

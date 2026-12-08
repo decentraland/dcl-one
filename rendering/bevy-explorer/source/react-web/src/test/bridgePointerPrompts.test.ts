@@ -85,17 +85,23 @@ describe('prompts of the entity under the cursor (bridge)', () => {
     expect(hovered(b.sent)).toEqual([{ button: 1, text: 'Craft', enabled: true, tooFarReason: undefined }])
   })
 
-  it('shows the prompt again when the scene gives the entry a text', () => {
-    const b = bridge()
-    hover([entry({ hoverText: '' })])
-    hover([entry({ hoverText: 'Take' })])
-    expect(hovered(b.sent)).toMatchObject([{ button: IA_POINTER, text: 'Take', enabled: true }])
-  })
-
   it('reads "Interact" for an entry with no hover text', () => {
     const b = bridge()
     hover([entry({ hoverText: null })])
     expect(hovered(b.sent)).toMatchObject([{ text: 'Interact' }])
+  })
+
+  it('reads "Interact" on the primary button for an entry with no event info', () => {
+    const b = bridge()
+    hover([{ ...entry({}), eventInfo: null }])
+    expect(hovered(b.sent)).toEqual([{ button: 1, text: 'Interact', enabled: true, tooFarReason: undefined }])
+  })
+
+  // Only the empty string asks for no prompt: any other text is shown as the scene wrote it.
+  it('keeps the prompt of an entry whose hover text is only spaces', () => {
+    const b = bridge()
+    hover([entry({ hoverText: '  ' })])
+    expect(hovered(b.sent)).toMatchObject([{ button: IA_POINTER, text: '  ', enabled: true }])
   })
 })
 
@@ -106,6 +112,13 @@ describe('prompts of the entities in range (bridge)', () => {
     b.frame()
     // the page starts with no tips, so there is nothing to tell it
     expect(b.sent.filter((m) => m.kind === 'proximity')).toEqual([])
+  })
+
+  it('sends a tip reading "Interact" for an entry with no event info', () => {
+    const b = bridge()
+    near(7, [{ ...entry({}), eventInfo: null }])
+    b.frame()
+    expect(tips(b.sent)).toEqual([{ id: 7, x: 500, y: 250, actions: [{ button: 1, text: 'Interact', enabled: true }] }])
   })
 
   it('leaves the empty entry out of a tip that has other entries', () => {
