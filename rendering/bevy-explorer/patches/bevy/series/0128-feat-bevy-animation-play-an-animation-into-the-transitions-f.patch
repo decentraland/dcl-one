@@ -1,0 +1,86 @@
+From 0000000000000000000000000000000000000000
+Subject: feat(bevy_animation): play an animation into the transitions from a share of the pose
+Date: 2026-12-08T11:25:06+00:00
+
+---
+diff --git a/crates/bevy_animation/src/transition.rs b/crates/bevy_animation/src/transition.rs
+index 94aa573bcb380ad266c35f24ac099d7db0d84de6..116f17512f4ee2686834893ebd8614abed79c282 100644
+--- a/crates/bevy_animation/src/transition.rs
++++ b/crates/bevy_animation/src/transition.rs
+@@ -136,6 +136,27 @@ impl AnimationTransitions {
+         player.start(new_animation)
+     }
+ 
++    /// Plays a new animation as [`AnimationTransitions::play`] does, but it
++    /// takes at least `share` of the pose at once and rises from there at the
++    /// transition's rate, 1 / `transition_duration` per second. The animations
++    /// under it share what it leaves in the proportions they had.
++    ///
++    /// This suits an animation that was blended outside the transitions with
++    /// that share and comes back to them, so the pose doesn't jump.
++    pub fn play_from<'p>(
++        &mut self,
++        player: &'p mut AnimationPlayer,
++        new_animation: AnimationNodeIndex,
++        transition_duration: Duration,
++        share: f32,
++    ) -> &'p mut ActiveAnimation {
++        let active_animation = self.play(player, new_animation, transition_duration);
++        if let Some(main) = self.layers.last_mut() {
++            main.share = main.share.max(share).min(1.0);
++        }
++        active_animation
++    }
++
+     /// Obtain the currently playing main animation.
+     pub fn get_main_animation(&self) -> Option<AnimationNodeIndex> {
+         self.layers.last().map(|layer| layer.animation)
+@@ -233,6 +254,20 @@ mod tests {
+             );
+         }
+ 
++        fn play_from(&mut self, animation: usize, transition_secs: f32, share: f32) {
++            let mut query = self
++                .world
++                .query::<(&mut AnimationTransitions, &mut AnimationPlayer)>();
++            let (mut transitions, mut player) =
++                query.get_mut(&mut self.world, self.entity).unwrap();
++            transitions.play_from(
++                &mut player,
++                AnimationNodeIndex::new(animation),
++                Duration::from_secs_f32(transition_secs),
++                share,
++            );
++        }
++
+         fn player(&mut self) -> &mut AnimationPlayer {
+             self.world
+                 .get_mut::<AnimationPlayer>(self.entity)
+@@ -310,6 +345,27 @@ mod tests {
+         rig.assert_weights([Some(1.0), None, None]);
+     }
+ 
++    #[test]
++    fn playing_from_a_share_fades_in_from_it() {
++        let mut rig = Rig::new();
++        rig.play_from(1, 1.0, 0.5);
++        rig.advance(0.25);
++        rig.assert_weights([Some(0.25), Some(0.75), None]);
++        rig.advance(0.25);
++        rig.assert_weights([None, Some(1.0), None]);
++    }
++
++    #[test]
++    fn playing_from_a_lower_share_keeps_the_one_it_has() {
++        let mut rig = Rig::new();
++        rig.play(1, 1.0);
++        rig.advance(0.5);
++        // 0 is fading out with half the pose
++        rig.play_from(0, 1.0, 0.25);
++        rig.advance(0.25);
++        rig.assert_weights([Some(0.75), Some(0.25), None]);
++    }
++
+     #[test]
+     fn paused_main_animation_leaves_the_blend_at_once() {
+         let mut rig = Rig::new();
