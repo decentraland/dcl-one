@@ -3,40 +3,26 @@ import { useCallback, useEffect, useRef, useState, type FocusEvent, type Keyboar
 import styles from "./Carousel.module.css";
 import { useMediaQuery } from "@dcl/one-ui";
 
-// The sizes, thresholds and the two breakpoints are the reference's own (decentraland.org:
-// src/components/Carousel/Carousel.tsx), so the slider measures as it does there.
-/** A drag longer than this many px moves one slide. */
 const SWIPE_THRESHOLD = 50;
-/** A pointer that moved more than this many px was a drag: its click does not follow a link. */
 const DRAG_CLICK_THRESHOLD = 5;
-/** On a phone the slide leaves 16 px on each side; the gap between slides is that same sum. */
 const MOBILE_PADDING = 32;
 const DESKTOP_GAP = 24;
 const TABLET_GAP = 16;
-/** Between the breakpoints a slide takes this share of the viewport, so its neighbours show. */
 const TABLET_SLIDE_SHARE = 0.7;
-/** How long a step slides. */
 const SLIDE_MS = 400;
 /** A step that got no transitionend ends this long after its slide: the browser sends none for a transition it cancelled or never ran. */
 const SLIDE_END_SLACK_MS = 100;
 
 type CarouselProps<T> = {
-  /** The name of the carousel region. */
   label: string;
   items: readonly T[];
   renderItem: (item: T) => ReactNode;
   keyOf: (item: T) => string;
-  /** Autoplay interval in ms; 0 turns it off. */
   autoplayDelay?: number;
-  /** Desktop slide width in px. */
   slideWidth?: number;
   alignItems?: "stretch" | "center";
 };
 
-/**
- * An endless slider: the items three times over, the middle copy real, snapping back into it after
- * a step lands on a copy (decentraland.org: src/components/Carousel).
- */
 export function Carousel<T>({ label, items, renderItem, keyOf, autoplayDelay = 4000, slideWidth: desktopWidth = 750, alignItems = "stretch" }: CarouselProps<T>) {
   const isDesktop = useMediaQuery("(min-width: 991px)");
   const isMobile = useMediaQuery("(max-width: 599px)");
@@ -46,13 +32,10 @@ export function Carousel<T>({ label, items, renderItem, keyOf, autoplayDelay = 4
 
   const [pos, setPos] = useState(total);
   const [animated, setAnimated] = useState(true);
-  // The first measured position is taken without a transition: hydration renders the unmeasured one first, and
-  // a transition from it would have the browser rasterize the will-change track mid-animation, off its pixels.
+  // The first measured position is taken without a transition, so the will-change track is not rasterized mid-animation.
   const [settled, setSettled] = useState(false);
   const [dragOffset, setDragOffset] = useState(0);
   const [viewportWidth, setViewportWidth] = useState(0);
-  // A step with a control or a swipe ends autoplay for the life of the page; the pointer over the carousel or
-  // focus inside it holds autoplay while it lasts.
   const [stopped, setStopped] = useState(false);
   const heldRef = useRef({ hover: false, focus: false });
 
@@ -78,10 +61,8 @@ export function Carousel<T>({ label, items, renderItem, keyOf, autoplayDelay = 4
   const translateX = viewportWidth / 2 - slideWidth / 2 - pos * (slideWidth + gap) + dragOffset;
   const realIndex = ((pos % total) + total) % total;
 
-  // A step slides only once the track is measured and the visitor accepts motion.
   const slidesMove = settled && !reduceMotion;
 
-  /** A step is over: the controls answer again, and a position on a copy goes to the middle copy with no slide. */
   const land = useCallback(() => {
     clearTimeout(landRef.current);
     movingRef.current = false;
@@ -101,7 +82,6 @@ export function Carousel<T>({ label, items, renderItem, keyOf, autoplayDelay = 4
   const moveTo = useCallback((to: (p: number) => number) => {
     if (movingRef.current) return;
     if (!slidesMove) {
-      // No transition runs, so no transitionend comes: the position lands in the middle copy at once.
       setPos((p) => {
         const next = to(p);
         return next >= 2 * total ? next - total : next < total ? next + total : next;
@@ -111,8 +91,7 @@ export function Carousel<T>({ label, items, renderItem, keyOf, autoplayDelay = 4
     movingRef.current = true;
     setAnimated(true);
     setPos(to);
-    // The step ends at its transitionend. A press on the track cancels the transition, and a tab the browser
-    // does not draw runs none: then this clock ends the step.
+    // The step ends at its transitionend; a press or an undrawn tab runs none, so this clock ends it.
     clearTimeout(landRef.current);
     landRef.current = setTimeout(land, SLIDE_MS + SLIDE_END_SLACK_MS);
   }, [land, slidesMove, total]);
@@ -131,7 +110,6 @@ export function Carousel<T>({ label, items, renderItem, keyOf, autoplayDelay = 4
     startAutoplay();
   }, [startAutoplay]);
 
-  /** A step the visitor asked for. */
   const control = useCallback((move: () => void) => {
     setStopped(true);
     clearInterval(autoRef.current);
@@ -179,7 +157,6 @@ export function Carousel<T>({ label, items, renderItem, keyOf, autoplayDelay = 4
     dragRef.current = 0;
     draggingRef.current = true;
     wasDragRef.current = false;
-    // The press takes the transition off the track, so a step it interrupts ends here.
     if (movingRef.current) land();
     setAnimated(false);
     clearInterval(autoRef.current);
@@ -229,7 +206,6 @@ export function Carousel<T>({ label, items, renderItem, keyOf, autoplayDelay = 4
         if (!e.currentTarget.contains(e.relatedTarget)) hold("focus", false);
       }}
       onKeyDown={(e: KeyboardEvent) => {
-        // The arrow keys belong to a slide's own controls (its tabs) while focus is in a slide.
         if ((e.key !== "ArrowLeft" && e.key !== "ArrowRight") || (e.target as Element).closest(`.${styles.track}`)) return;
         e.preventDefault();
         control(() => step(e.key === "ArrowLeft" ? -1 : 1));
@@ -269,7 +245,6 @@ export function Carousel<T>({ label, items, renderItem, keyOf, autoplayDelay = 4
             key={`${keyOf(item)}-${i}`}
             className={[styles.slide, i === pos ? styles.active : i === pos - 1 ? styles.prev : i === pos + 1 ? styles.next : ""].join(" ")}
             style={{ width: slideWidth || undefined, transition: animated && slidesMove ? undefined : "none" }}
-            // Only the slide in the middle takes focus and is read: the copies and the neighbours hold the same links.
             aria-hidden={i === pos ? undefined : true}
             inert={i === pos ? undefined : true}
           >

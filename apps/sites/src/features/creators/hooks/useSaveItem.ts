@@ -13,27 +13,17 @@ import { invalidateCollectionItems } from './usePublishCollection'
 
 export type SaveItemVariables = Partial<BuiltItem> & {
   item: Item
-  /** A raw PNG to become the item's thumbnail; hashed here, with the catalyst image alongside. */
   thumbnail?: Blob
-  /** The rarity changed without a new thumbnail: the catalyst image is rebuilt from the stored one. */
   imageStale?: boolean
-  /** The video hash before the edit, so a failed upload of a new video can restore it. */
   previousVideo?: string
-  /** The item as stored before the edit, so that a change of category that moves its size limit is checked too. */
   previous?: Item
-  /** A save the app made on its own: it has its own event, so it is not counted as the user's `Save item`. */
   background?: boolean
 }
 
-/** A rarity change that could not refresh the catalyst image, because the stored thumbnail could not be loaded. */
 export function wasImageRefreshSkipped(variables: SaveItemVariables, built: BuiltItem): boolean {
   return !!variables.imageStale && !variables.thumbnail && !built.blobs[IMAGE_PATH]
 }
 
-/**
- * The item's stored thumbnail, or null when it has none or storage fails: a rarity change then saves without
- * refreshing the catalyst image rather than failing the whole save, and the failure is reported.
- */
 export async function fetchStoredThumbnail(item: Item): Promise<Blob | null> {
   const hash = item.contents[item.thumbnail]
   if (!hash) return null
@@ -45,7 +35,6 @@ export async function fetchStoredThumbnail(item: Item): Promise<Blob | null> {
   }
 }
 
-/** What the save sends: a new thumbnail wins; a rarity change alone rebuilds the catalyst image. */
 export async function buildSaveItem({ item, blobs, thumbnail, imageStale }: SaveItemVariables): Promise<BuiltItem> {
   if (thumbnail) return withThumbnail(item, thumbnail)
   const stored = imageStale ? await fetchStoredThumbnail(item) : null
@@ -53,11 +42,6 @@ export async function buildSaveItem({ item, blobs, thumbnail, imageStale }: Save
   return { item, blobs: blobs ?? {} }
 }
 
-/**
- * Saves an item together with any files the edit produced (thumbnail, video, replaced model). A save that changes the
- * item's files or its size limit and would leave it over that limit, thumbnail and rarity image included, is refused
- * with an ItemFileError (`size_exceeded`) before anything is sent; other edits save an oversized item as it is.
- */
 export function useSaveItem(address: string | undefined) {
   const queryClient = useQueryClient()
   const { t } = useTranslation()

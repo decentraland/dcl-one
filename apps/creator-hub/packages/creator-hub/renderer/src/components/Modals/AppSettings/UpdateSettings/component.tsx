@@ -17,7 +17,6 @@ interface UpdateButtonProps {
   text: string;
   disabled?: boolean;
   busy?: boolean;
-  /** `progress` is the disabled button that shows the download. */
   look: 'primary' | 'neutral' | 'progress';
 }
 
@@ -58,8 +57,6 @@ export const UpdateSettings: React.FC<{ className?: string; autoCheck?: boolean 
     dispatch(checkForUpdates({ autoDownload: false }));
   }, [dispatch]);
 
-  // Entering from the logo menu's "Check for Updates" runs the check immediately,
-  // so the user lands on this tab with the result already on its way.
   useEffect(() => {
     if (autoCheck) handleCheckForUpdates();
   }, [autoCheck, handleCheckForUpdates]);

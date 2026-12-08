@@ -35,7 +35,6 @@ type Props = {
   children: ReactNode;
 };
 
-/** The Manage detail page frame: navbar, container and content column. */
 export function DetailPage({ children }: { children: ReactNode }) {
   return (
     <main className={styles.page}>
@@ -47,7 +46,6 @@ export function DetailPage({ children }: { children: ReactNode }) {
   );
 }
 
-/** The detail page's not-found state, with the way back to Manage. */
 export function DetailMissing({ message, description }: { message: string; description?: string }) {
   const navigate = useNavigate();
   return (
@@ -106,7 +104,6 @@ function PeopleRow({ people }: { people: HeaderPeople }) {
   );
 }
 
-/** A Manage detail page: title, back, header row, CANCEL / SAVE for the open tab's draft, menu and tabs; asks before leaving unsaved edits. */
 export function DetailShell({ title, basePath, people, menu, tabs, activeTab, children }: Props) {
   const navigate = useNavigate();
   const titleId = useId();

@@ -17,17 +17,14 @@ interface Channel {
 }
 
 export interface SpawnGizmoBridgeOptions {
-  /** Called with the dragged scene-local position when the agent commits a drag. */
   onCommit: (position: BusVec3) => void;
   /** Called when a viewport click hits a spawn point's avatar / camera-target
    * marker (#2), so the caller selects that spawn point / target. */
   onPick?: (index: number, target: 'position' | 'cameraTarget') => void;
-  /** Test seam: the channel to use. Defaults to a real BroadcastChannel. */
   channel?: Channel;
 }
 
 export interface SpawnGizmoBridge {
-  /** Show the handle at a scene-local position, or hide it (null). */
   show(position: BusVec3 | null): void;
   disconnect(): void;
 }

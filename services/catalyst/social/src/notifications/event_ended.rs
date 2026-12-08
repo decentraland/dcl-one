@@ -80,8 +80,6 @@ pub(super) async fn run_once(pool: &PgPool, now: NaiveDateTime) -> anyhow::Resul
     )
     .fetch_one(&mut *tx)
     .await?;
-    // Recover the recent outage window using the existing approved finish index.
-    // Attendance is read only for the bounded set of unrecorded occurrences.
     let since = activated_at.max(now - chrono::Duration::days(30));
     let rows: Vec<Ended> = sqlx::query_as(ENDED_SQL)
         .bind(since)
@@ -90,7 +88,6 @@ pub(super) async fn run_once(pool: &PgPool, now: NaiveDateTime) -> anyhow::Resul
         .fetch_all(&mut *tx)
         .await?;
     for row in &rows {
-        // `Event/cron.ts:176-182`
         tracing::info!(
             event_id = %row.event_id,
             total_attendees = row.attendees,
@@ -201,7 +198,6 @@ mod tests {
         .unwrap();
         assert_eq!(run_once(&pool, ended).await.unwrap(), 1);
         assert_eq!(run_once(&pool, ended).await.unwrap(), 0);
-        // Repeated scans cannot contribute an occurrence twice.
         assert_eq!(run_once(&pool, ended).await.unwrap(), 0);
         sqlx::query(
             "UPDATE explore.event_attendance_local SET action='cancel' WHERE signer='0xgoing'",
@@ -350,7 +346,6 @@ mod tests {
             )
             .await
             .unwrap();
-            // This fixture represents a series created before its six recorded occurrences.
             sqlx::query("UPDATE explore.event SET raw=jsonb_set(jsonb_set(raw,'{_metrics_schedule_after}',to_jsonb($2::text)),'{created_at}',to_jsonb($2::text)) WHERE id=$1")
                 .bind(&event_id).bind((start-Duration::days(1)).and_utc().to_rfc3339())
                 .execute(&pool).await.unwrap();
@@ -400,7 +395,6 @@ mod tests {
             let leaked:i64=sqlx::query_scalar("SELECT count(*) FROM social.event_notification_intents WHERE event_id=$1 AND event ? '_metrics_schedule_after'")
                 .bind(&event_id).fetch_one(&pool).await.unwrap();
             assert_eq!(leaked, 0);
-            // Keep the second loop's recovery clock independent of this future scan.
             sqlx::query("DELETE FROM explore.event WHERE id=$1")
                 .bind(&event_id)
                 .execute(&pool)
@@ -543,9 +537,6 @@ mod tests {
             let start = now - Duration::days(pending_days) - Duration::minutes(30);
             let (id, community, state) = created_series_with_approval(&pool, start, false).await;
             assert_eq!(run_once(&pool, now).await.unwrap(), 0);
-            // A content edit exercises store_locked, the approval goes through
-            // moderate; both use the same row-locked eligibility reset. The admin
-            // bearer takes them as separate bodies (`admin.ts:131-308`).
             if pending_days == 0 {
                 edit_series(state.clone(), &id, json!({"name":"Approved live"})).await;
             }
@@ -589,8 +580,6 @@ mod tests {
             let (id, community, state) =
                 created_series(&pool, now - Duration::days(3) - Duration::minutes(30)).await;
             edit_series(state.clone(), &id, json!({"approved":false})).await;
-            // Model a review interval spanning earlier occurrences without moving the
-            // current ongoing occurrence or altering its identity.
             sqlx::query("UPDATE explore.event SET raw=jsonb_set(raw,'{_metrics_schedule_after}',to_jsonb($2::text)) WHERE id=$1")
             .bind(&id).bind((now-Duration::days(4)).and_utc().to_rfc3339()).execute(&pool).await.unwrap();
             assert_eq!(run_once(&pool, now).await.unwrap(), 0);
@@ -669,8 +658,6 @@ mod tests {
         for elapsed in [Duration::minutes(30), Duration::hours(2)] {
             let start = now - elapsed;
             let (id, community, state) = created_series(&pool, start).await;
-            // Represent an existing series created before its first occurrence;
-            // the first case is live and the second awaits a deferred scan.
             sqlx::query("UPDATE explore.event SET raw=jsonb_set(jsonb_set(raw,'{_metrics_schedule_after}',to_jsonb($2::text)),'{created_at}',to_jsonb($2::text)) WHERE id=$1")
                 .bind(&id).bind((start-Duration::days(1)).and_utc().to_rfc3339()).execute(&pool).await.unwrap();
             edit_series(state.clone(), &id, json!({"recurrent_count":41})).await;
@@ -690,8 +677,6 @@ mod tests {
 
     #[tokio::test]
     async fn metric_query_prefilters_expired_series_and_counts_attendance_only_after_page_limit() {
-        // The plan depends on every row in explore.event, so no other test's
-        // events may share its table.
         let Some(database) = crate::db::scratch::OwnedDatabase::new(
             "endedplan",
             crate::db::scratch::Schema::Full,
@@ -719,7 +704,6 @@ mod tests {
             .execute(&pool)
             .await
             .unwrap();
-        // The only interpolated SQL is the static audited production statement.
         let plan: serde_json::Value = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
             "EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) {ENDED_SQL}"
         )))

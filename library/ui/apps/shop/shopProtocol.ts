@@ -19,7 +19,6 @@ export { ADDRESS, MAX_PURCHASE_UNITS, sameItem, UINT, unitsOf, type ShopLine }
 export const SHOP_PROTOCOL = 1
 export const SHOP_NAME_JOURNAL_DAMAGED = 'shop.nameJournalDamaged'
 
-/** The methods the shell answers (`shellRequest`). */
 export const SHOP_METHODS = {
   capabilities: 'shop.capabilities',
   balance: 'shop.balance',
@@ -27,9 +26,7 @@ export const SHOP_METHODS = {
   buyName: 'shop.buyName',
   nameStatus: 'shop.nameStatus',
   status: 'shop.status',
-  /** `{ v, operation }`: a mixed checkout's part left the cart, on a durable marker (its `cartReceipt`). */
   cartApplied: 'shop.cartApplied',
-  /** `{ v, operation }`: the buyer settled a mixed checkout's part by hand from the cart (its `cartReceipt`). */
   cartResolved: 'shop.cartResolved'
 } as const
 
@@ -51,13 +48,10 @@ export const SHOP_BUSY = 'shop.busy'
  */
 export const LEGACY_SHOP_BUSY_MESSAGE = 'a purchase is already open'
 
-/** That answer, as the shell throws it. */
 export const shopBusy = (): ShellError => new ShellError(SHOP_BUSY, LEGACY_SHOP_BUSY_MESSAGE)
 
-/** The message the shell posts as an operation moves on. */
 export const SHOP_EVENT = 'bevy-shell:shop'
 
-/** The web Shop's own wallet kinds: a browser wallet, or an in-app (managed) one (its host checks they match). */
 export type ShopWalletKind = 'web3' | 'managed'
 
 /**
@@ -69,16 +63,12 @@ export type ShopWalletKind = 'web3' | 'managed'
 export type ShopNamesMode = 'simulation' | 'live'
 export const NAMES_MODES: readonly ShopNamesMode[] = ['simulation', 'live']
 
-/** What the signed-in session can pay with here. `reason` says why it can't buy, when it can't. */
 export interface ShopCapabilities {
   v: typeof SHOP_PROTOCOL
-  /** The login's account (lowercase), null signed out. */
   buyer: string | null
   wallet: ShopWalletKind | null
   credits: boolean
-  /** How the shell buys a NAME here (shop.buyName); absent where it doesn't. */
   namesMode?: ShopNamesMode
-  /** Ethereum mainnet direct wallet registration, advertised only for a qualified sender. */
   nameEthereumMana?: true
   reason?: 'signedOut' | 'guest' | 'noWallet'
   /**
@@ -119,7 +109,6 @@ export interface ShopBalanceParams {
   mana?: boolean
 }
 
-/** What MANA a `shop.balance` request asks for (ShopBalanceParams): `header`, `none`, or `legacy` (no params). */
 export function balanceManaAsk(params: unknown): 'header' | 'none' | 'legacy' {
   const mana = typeof params === 'object' && params !== null ? (params as ShopBalanceParams).mana : undefined
   return mana === true ? 'header' : mana === false ? 'none' : 'legacy'
@@ -127,7 +116,6 @@ export function balanceManaAsk(params: unknown): 'header' | 'none' | 'legacy' {
 
 export interface ShopBalance {
   v: typeof SHOP_PROTOCOL
-  /** Whole credits. */
   credits: number
   /**
    * The MANA the buyer holds on the chain the Shop settles on, in wei as a decimal string, for a buyer shown paying
@@ -144,18 +132,14 @@ export interface ShopBalance {
  */
 export interface ShopManaBalance {
   v: typeof SHOP_PROTOCOL
-  /** On the chain the Shop settles on. */
   mana?: string
-  /** On Ethereum (a NAME's and a LAND's currency). */
   ethereumMana?: string
 }
 
 export interface ShopBuyRequest {
   v: typeof SHOP_PROTOCOL
-  /** Each item once, in the order to show them; at most MAX_PURCHASE_UNITS units in all. */
   items: ShopLine[]
   method: 'credits'
-  /** Bought from the cart: its operations say so, for the app to take what they bought out of it. */
   cart?: true
   /**
    * This HUD takes a mixed checkout's parts by their `cartReceipt` (sent only to a shell whose capabilities say
@@ -167,23 +151,17 @@ export interface ShopBuyRequest {
    * capabilities say `cartStamp`: it buys only while the cart is still at it.
    */
   cartStamp?: string
-  /** How BUY was pressed, so the dialog rings its first focus only for the keyboard. Cosmetic. */
   input?: 'pointer' | 'keyboard'
 }
 
-/** The testnet Credits rehearsal or direct Ethereum MANA registration. */
 export type ShopBuyNameRequest = {
   v: typeof SHOP_PROTOCOL
-  /** 2 to 15 ASCII letters or digits, as typed. */
   name: string
-  /** How CLAIM NAME was pressed. Cosmetic. */
   input?: 'pointer' | 'keyboard'
 } & ({ method: 'credits'; mode: 'simulation' } | {
   method: 'mana'
   mode: 'live'
-  /** An existing live operation to reopen by its ID (the HUD's check of an ended checkout it allowed on the web). */
   operation?: string
-  /** The HUD's ID for this CLAIM NAME: a Credits pick in the review it opens carries it back, however late. */
   claim?: string
 })
 
@@ -201,7 +179,6 @@ export const isTerminal = (state: ShopOperationState): state is ShopTerminalStat
 interface ShopOperationBase {
   v: typeof SHOP_PROTOCOL
   operation: string
-  /** Whose purchase it is (lowercase), as the shell holds it; null before anyone signed in. */
   buyer: string | null
   state: ShopOperationState
   txHash?: string | null
@@ -222,28 +199,19 @@ export interface ShopCartReceipt {
   auto: boolean
 }
 
-/** Items bought with Credits. */
 export interface ShopItemOperation extends ShopOperationBase {
-  /** What it buys: at least one. A request's items that settle in separate transactions are separate operations. */
   items: ShopLine[]
-  /** Bought from the cart. */
   cart?: true
-  /** A mixed checkout's part, bought: how it leaves the cart (ShopCartReceipt). Never beside `cart`. */
   cartReceipt?: ShopCartReceipt
-  /** The buyer left its success dialog for the Backpack. */
   next?: 'backpack'
   name?: undefined
   mode?: undefined
 }
 
-/** A NAME, bought (or, in `simulation`, rehearsed) with Credits. */
 export interface ShopNameOperation extends ShopOperationBase {
-  /** None: a NAME's operation buys no items. */
   items: []
   name: string
-  /** `label`: an ended mainnet checkout, still followed, holds only its own NAME. */
   hold?: 'label'
-  /** `web`: on a `label` hold, the buyer allowed buying that NAME on the web meanwhile. */
   retry?: 'web'
   mode: ShopNamesMode
   /**
@@ -253,7 +221,6 @@ export interface ShopNameOperation extends ShopOperationBase {
    * buys a NAME with Credits.
    */
   next?: 'assignName' | 'previewName' | 'credits'
-  /** With `next: 'credits'`: the HUD's claim (shop.buyName's `claim`) whose review ended for Credits. */
   claim?: string
   cart?: undefined
 }
@@ -262,15 +229,12 @@ export type ShopOperation = ShopItemOperation | ShopNameOperation
 
 export type ShopOperationEvent = ShopOperation & { type: typeof SHOP_EVENT }
 
-/** A NAME exactly as registered: 2 to 15 ASCII letters or digits, nothing around them. */
 export const NAME = new RegExp(`^[A-Za-z0-9]{${NAME_MIN_LENGTH},${NAME_MAX_LENGTH}}$`)
-
 
 function object(value: unknown): Record<string, unknown> | null {
   return value != null && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, unknown>) : null
 }
 
-/** One `{ contract, itemId, quantity }`, or null; the contract lowercased. */
 function parseLine(value: unknown): ShopLine | null {
   const line = object(value)
   if (!line || Object.keys(line).some((k) => k !== 'contract' && k !== 'itemId' && k !== 'quantity')) return null
@@ -280,7 +244,6 @@ function parseLine(value: unknown): ShopLine | null {
   return { contract: contract.toLowerCase(), itemId, quantity }
 }
 
-/** A list of lines: at least one, each item once, at most MAX_PURCHASE_UNITS units in all; or null. */
 export function parseLines(value: unknown): ShopLine[] | null {
   if (!Array.isArray(value) || value.length === 0 || value.length > MAX_PURCHASE_UNITS) return null
   const lines: ShopLine[] = []
@@ -292,7 +255,6 @@ export function parseLines(value: unknown): ShopLine[] | null {
   return lines.reduce((n, l) => n + l.quantity, 0) <= MAX_PURCHASE_UNITS ? lines : null
 }
 
-/** The HUD's buy request, or a thrown error naming what is wrong with it. Unknown fields are refused. */
 export function parseBuyRequest(params: unknown): ShopBuyRequest {
   const p = object(params)
   if (!p) throw new Error('bad shop.buy request')
@@ -318,8 +280,6 @@ export function parseBuyRequest(params: unknown): ShopBuyRequest {
   }
 }
 
-/** A cart's stamp as a buy request carries it: a random id. */
-
 const isNamesMode = (value: unknown): value is ShopNamesMode => (NAMES_MODES as readonly unknown[]).includes(value)
 
 /**
@@ -344,7 +304,6 @@ export function parseBuyNameRequest(params: unknown): ShopBuyNameRequest {
   throw new Error('unsupported shop.buyName method or mode')
 }
 
-/** `{ v, operation }` for shop.cartApplied and shop.cartResolved: the operation id, or a thrown error. */
 export function parseCartAck(params: unknown): string {
   const p = object(params)
   if (!p || Object.keys(p).some((k) => k !== 'v' && k !== 'operation')) throw new Error('bad cart acknowledgement')
@@ -352,10 +311,8 @@ export function parseCartAck(params: unknown): string {
   return parseOperationRef({ operation: p.operation })
 }
 
-/** An operation id as shop.status and the acknowledgements take one. */
 const OPERATION_REF = /^[0-9a-f-]{8,64}$/
 
-/** Whether two lists name the same items at the same quantities, in any order. */
 const sameLines = (a: readonly ShopLine[], b: readonly ShopLine[]): boolean =>
   a.length === b.length && a.every((l) => b.some((m) => m.contract === l.contract && m.itemId === l.itemId && m.quantity === l.quantity))
 
@@ -378,7 +335,6 @@ function parseCartReceipt(
   return { buyer: enclosing.buyer, operation: enclosing.operation, items, boughtAt: r.boughtAt, acked: r.acked, auto: r.auto }
 }
 
-/** `{ operation }` for shop.status. */
 export function parseOperationRef(params: unknown): string {
   const p = object(params)
   const id = p?.operation

@@ -6,7 +6,6 @@ import { config } from './config'
 import { isDecentralandHost } from './config/env'
 import { getBaseWearableName, type BaseWearable } from './avatar'
 
-/** The catalyst peer: the environment's on a Decentraland host, else the node serving the page. */
 export const peerUrl = (host = typeof window === 'undefined' ? '' : window.location.host) =>
   isDecentralandHost(host) ? config.get('PEER_URL') : catalystUrl()
 
@@ -28,7 +27,6 @@ export const erc721BaseUri = (host = typeof window === 'undefined' ? '' : window
 
 const contentUrl = () => `${peerUrl()}/content`
 
-/** The active entities deployed under the given pointers (item URNs). Pointers with no entity are simply absent. */
 export async function fetchEntitiesByPointers(pointers: string[]): Promise<Entity[]> {
   if (pointers.length === 0) return []
   const response = await fetch(`${contentUrl()}/entities/active`, {
@@ -43,7 +41,6 @@ export async function fetchEntitiesByPointers(pointers: string[]): Promise<Entit
   return (await response.json()) as Entity[]
 }
 
-/** One deployed file by hash. */
 export async function fetchCatalystContent(hash: string): Promise<Blob> {
   const response = await fetch(`${contentUrl()}/contents/${hash}`)
   if (!response.ok) {
@@ -53,7 +50,6 @@ export async function fetchCatalystContent(hash: string): Promise<Blob> {
   return response.blob()
 }
 
-/** The hashes among `hashes` the content server already stores, which a deployment doesn't need to upload. */
 export async function fetchAvailableContent(hashes: string[]): Promise<Set<string>> {
   if (hashes.length === 0) return new Set()
   const query = hashes.map(hash => `cid=${encodeURIComponent(hash)}`).join('&')
@@ -66,7 +62,6 @@ export async function fetchAvailableContent(hashes: string[]): Promise<Set<strin
   return new Set(results.filter(result => result.available).map(result => result.cid))
 }
 
-/** Deploys an entity: POST /content/entities with the multipart body of `buildDeploymentForm`. */
 export async function deployEntity(form: FormData): Promise<void> {
   const response = await fetch(`${contentUrl()}/entities`, { method: 'POST', body: form })
   if (!response.ok) {
@@ -88,10 +83,6 @@ type CatalystWearable = {
   }
 }
 
-/**
- * The base-avatars catalog the preview mannequin is dressed from (legacy handleFetchBaseWearables):
- * wearables that hide or replace anything are dropped, they would fight with the item being edited.
- */
 export async function fetchBaseWearables(): Promise<BaseWearable[]> {
   const response = await fetch(
     `${peerUrl()}/lambdas/collections/wearables?collectionId=${BASE_AVATARS_COLLECTION}`

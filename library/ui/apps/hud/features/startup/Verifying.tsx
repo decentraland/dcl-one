@@ -1,5 +1,3 @@
-// "Verifying your account...": the sign-in and the account are being loaded. Cancel goes back to the
-// first screen (the stored sign-in kept); it gives up on its own after a while (useEngineSession).
 import { Button, Spinner } from '@dcl/one-ui'
 import styles from './Verifying.module.css'
 

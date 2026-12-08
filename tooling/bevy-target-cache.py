@@ -59,16 +59,15 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE = ROOT / 'rendering/bevy-explorer/source'
-# The tracked sources of the path dependencies Cargo judges by file time (tooling/bevy-mtimes.py).
 VENDORED = ('rendering/bevy-explorer/vendor', 'library/vendor/rusty_enet',
             'rendering/bevy-explorer/source/vendor/basisu', 'rendering/bevy-explorer/scene-runtime/scene_rewrite')
 # The sources compiled into workspace crates (tooling/bevy-mtimes.py).
 MEMBERS = ('rendering/bevy-explorer/source', 'library/protocol/proto', 'library/explorer-core/features/shop/commerceWire.json')
 SOURCE_FILES = ('Cargo.lock', 'Cargo.toml', '.cargo/config.toml')
-# What build scripts record with rerun-if-env-changed and the tool steps export (CC and CXX by
-# install-clang.sh, PKG_CONFIG_PATH by install-tools.sh, CEF_PATH by the CEF export, LIBCLANG_PATH
-# and FFMPEG_DIR on Windows), plus the flags Cargo hashes into every unit. A tool step that
-# exports a new variable for build scripts adds it here.
+# Build-script env (rerun-if-env-changed) and tool-step exports (CC, CXX,
+# PKG_CONFIG_PATH, CEF_PATH, LIBCLANG_PATH, FFMPEG_DIR), plus the flags Cargo
+# hashes into every unit. A tool step that exports a new variable for build
+# scripts adds it here.
 TRACKED_ENV = ('CC', 'CXX', 'AR', 'CFLAGS', 'CXXFLAGS', 'CMAKE', 'PKG_CONFIG_PATH', 'LIBCLANG_PATH', 'FFMPEG_DIR',
                'CEF_PATH', 'RUSTFLAGS', 'CARGO_BUILD_RUSTFLAGS')
 KEEP_IN_PROFILE = ('build', 'deps', '.fingerprint')
@@ -78,28 +77,23 @@ UNIT_HASH = re.compile(r'-([0-9a-f]{16})(?=\.|$)')
 V8_LIBRARIES = ('librusty_v8.a', 'rusty_v8.lib')
 V8_SEARCH = re.compile(r'^cargo::?rustc-link-search=(?:native=)?(.+?)\s*$', re.M)
 
-
 def digest(*parts):
     hasher = hashlib.sha256()
     for part in parts:
         hasher.update(part.encode('utf-8') + b'\0')
     return hasher.hexdigest()[:16]
 
-
 def rustc(env):
     return subprocess.check_output([env.get('RUSTC', 'rustc'), '-vV'], text=True)
 
-
 def tools(env):
     return json.dumps({name: env[name] for name in TRACKED_ENV if name in env}, sort_keys=True)
-
 
 def workspace(source=SOURCE):
     """The manifests of the workspace members."""
     metadata = json.loads(subprocess.check_output(
         ['cargo', 'metadata', '--no-deps', '--format-version', '1'], cwd=source, text=True))
     return sorted(Path(package['manifest_path']) for package in metadata['packages'])
-
 
 def sources(manifests, root, source):
     parts = [subprocess.check_output(['git', 'rev-parse', f'HEAD:{tree}'], cwd=root, text=True).strip()
@@ -111,11 +105,9 @@ def sources(manifests, root, source):
             parts.append(f'{Path(os.path.relpath(path, root)).as_posix()}:{hashlib.sha256(path.read_bytes()).hexdigest()}')
     return digest(*parts)
 
-
 def members(root):
     return digest(*(subprocess.check_output(['git', 'rev-parse', f'HEAD:{tree}'], cwd=root, text=True).strip()
                     for tree in MEMBERS))
-
 
 def key(lane, env, root, source):
     """The exact key and its fallbacks: any members, then any sources, then any tools, of the same compiler on the same lane."""
@@ -125,7 +117,6 @@ def key(lane, env, root, source):
     dependencies = f'{with_tools}{sources(workspace(source), root, source)}'
     return f'{dependencies}-{members(root)}', [dependencies, with_tools, compiler]
 
-
 def remove(path, removed):
     if path.is_dir() and not path.is_symlink():
         shutil.rmtree(path)
@@ -133,17 +124,13 @@ def remove(path, removed):
         path.unlink()
     removed.append(path)
 
-
 def is_profile(directory):
-    # A link is never walked: whatever it points at lies outside the target.
     return directory.is_dir() and not directory.is_symlink() and any((directory / name).is_dir() for name in KEEP_IN_PROFILE)
-
 
 def prune_profile(profile, removed):
     for entry in profile.iterdir():
         if entry.name not in KEEP_IN_PROFILE and entry.name != 'gn_out':
             remove(entry, removed)
-
 
 def prune_target(target, removed):
     """Profiles lie in target/<profile> and target/<triple>/<profile>; the rest is reports and scratch."""
@@ -154,7 +141,6 @@ def prune_target(target, removed):
             prune_target(entry, removed)
         elif entry.name not in KEEP_IN_TARGET:
             remove(entry, removed)
-
 
 def messages(target):
     for path in sorted((target / MESSAGES).glob('*.jsonl')):
@@ -167,16 +153,13 @@ def messages(target):
             if isinstance(message, dict):
                 yield message
 
-
 def unit_hashes(path):
     return {found for name in (path.name, path.parent.name) for found in UNIT_HASH.findall(name)}
-
 
 def uplifted(path):
     """The hash of deps/<crate>-<hash>, the unit Cargo copied or linked to a file it reports only at the profile's top level.
 
     Every candidate stays when the file is gone or none matches it."""
-    # Target names hold no dot, so the suffix is everything after the first: .exe, .so, .dll.lib, .wasm.
     stem, dot, extension = path.name.partition('.')
     suffix, crate = dot + extension, stem.replace('-', '_')
     # An unhashed namesake is the unit itself (MSVC exe, path cdylib); hashed ones beside an MSVC exe are its test harnesses.
@@ -194,7 +177,6 @@ def uplifted(path):
     same = {unit for unit, entry in candidates.items() if os.path.samefile(entry, path)}
     return same or {unit for unit, entry in candidates.items() if filecmp.cmp(entry, path, shallow=False)} or set(candidates)
 
-
 def live_units(target):
     """The hashes of every unit the job's Cargo calls named, built or fresh, or None when they named none."""
     live = set()
@@ -207,14 +189,12 @@ def live_units(target):
             live |= unit_hashes(Path(message['out_dir']))
     return live or None
 
-
 def profiles(target):
     for entry in target.iterdir():
         if is_profile(entry):
             yield entry
         elif entry.is_dir() and not entry.is_symlink():
             yield from (child for child in entry.iterdir() if is_profile(child))
-
 
 def prune_generations(target, live, removed):
     """Remove the deps and build entries of units outside `live`, and the fingerprints with their hashes; returns bytes freed and failures."""
@@ -245,7 +225,6 @@ def prune_generations(target, live, removed):
             drop(entry)
     return freed, failed
 
-
 def v8_library_problem(profile, outputs):
     """Why <profile>/gn_out cannot serve these v8 build script outputs, or None when it can."""
     obj = profile / 'gn_out' / 'obj'
@@ -258,11 +237,9 @@ def v8_library_problem(profile, outputs):
         return 'the build script output links from another directory'
     return None
 
-
 def v8_entries(folder):
     """v8's entries in a profile folder; a linked folder is never walked."""
     return sorted(folder.glob('v8-*')) if folder.is_dir() and not folder.is_symlink() else []
-
 
 def guard_v8(target):
     """Remove gn_out and v8's build records from each profile whose v8 build script output gn_out cannot serve; one line per such profile."""
@@ -290,7 +267,6 @@ def guard_v8(target):
             lines.append(f'::warning::could not repair the v8 build records in {profile}: {error}')
     return lines
 
-
 def size(directory):
     """Bytes of the files below directory. A symbolic link is not followed; an entry that cannot be read counts as 0."""
     total = 0
@@ -301,7 +277,6 @@ def size(directory):
             except OSError:
                 pass
     return total
-
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -344,7 +319,6 @@ def main():
                   f'({freed / 2**20:.0f} MB)')
         print(f'{len(removed)} entries pruned; {size(target) / 2**20:.0f} MB left in {args.target}')
     return 0
-
 
 if __name__ == '__main__':
     sys.exit(main())

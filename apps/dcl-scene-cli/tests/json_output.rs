@@ -119,8 +119,6 @@ fn export_static_reports_the_urns_and_entities_as_upstream_does() {
     );
     assert_eq!(doc["aboutFile"], Value::Null, "no realm was asked for");
 
-    // The content files of each entity: the path in the scene and the hash,
-    // which is the name of the file at the destination.
     let content = doc["contentFiles"].as_array().unwrap();
     assert_eq!(content.len(), 1, "one list for each entity: {doc}");
     let listed: Vec<(&str, &str)> = content[0]
@@ -148,7 +146,6 @@ fn export_static_reports_the_urns_and_entities_as_upstream_does() {
     }
     assert_eq!(doc.as_object().unwrap().len(), 6, "{doc}");
 
-    // Without --json the text is on stdout and no document is.
     let text = run(&[
         "export-static",
         "--dir",
@@ -162,8 +159,6 @@ fn export_static_reports_the_urns_and_entities_as_upstream_does() {
         &stored["timestamp"].to_string(),
     ]);
     assert!(text.status.success());
-    // The destination is in the scene folder, so the second export names each
-    // file there that it does not pack; the three result lines follow.
     let stdout: String = String::from_utf8_lossy(&text.stdout)
         .split_inclusive('\n')
         .filter(|line| !line.ends_with(" skipped: it lives inside the destination\n"))
@@ -261,8 +256,6 @@ fn template_zip(f: &Fixture, name: &str, package_json: &str) -> PathBuf {
 #[test]
 fn init_from_a_template_lists_the_packages_the_vendored_sdk_lacks() {
     let f = Fixture::new("init-template");
-    // One package the vendored SDK carries, two it does not, and one that
-    // the two sections name with different ranges.
     let zip = template_zip(
         &f,
         "template",
@@ -299,8 +292,6 @@ fn init_from_a_template_lists_the_packages_the_vendored_sdk_lacks() {
     );
     assert_eq!(doc.as_object().unwrap().len(), 3, "{doc}");
 
-    // Without --json the text names the packages, as before, and stdout
-    // holds no document.
     let text = f.0.join("text");
     let out = run(&[
         "init",
@@ -319,7 +310,6 @@ fn init_from_a_template_lists_the_packages_the_vendored_sdk_lacks() {
     );
     assert!(!stdout.contains('{'), "{stdout}");
 
-    // --skip-install installs nothing, so there is no list to give.
     let skipped = f.0.join("skipped");
     let out = run(&[
         "init",
@@ -334,7 +324,6 @@ fn init_from_a_template_lists_the_packages_the_vendored_sdk_lacks() {
     assert_eq!(doc["missingDependencies"], Value::Null, "{doc}");
     assert_eq!(doc["missingPackages"], Value::Null, "{doc}");
 
-    // A project that asks only for packages the vendored SDK carries.
     let zip = template_zip(
         &f,
         "template-full",
@@ -376,7 +365,6 @@ fn init_missing_only_lists_the_packages_it_installed_and_kept() {
         "--missing-only",
         "--json",
     ];
-    // --dry-run reports the same lists and writes nothing.
     let dry = [&args[..], &["--dry-run"]].concat();
     let report = document(&run(&dry));
     assert_eq!(report["dryRun"], true, "{report}");
@@ -422,7 +410,6 @@ fn init_missing_only_lists_the_packages_it_installed_and_kept() {
         )
     );
 
-    // The second run installs nothing and keeps them all.
     let doc = document(&run(&args));
     assert_eq!(doc["installed"], serde_json::json!([]), "{doc}");
     assert_eq!(
@@ -436,10 +423,6 @@ fn init_missing_only_lists_the_packages_it_installed_and_kept() {
         "{doc}"
     );
 
-    // "Outdated", then "update": the dry run still reports the older SDK
-    // with the two versions; `init --node-modules-only` replaces it, because
-    // the folder has the vendored stand-in `@dcl/inspector`; the next dry run
-    // reports the two versions as equal.
     let sdk = |doc: &Value| {
         let kept = doc["kept"].as_array().unwrap();
         kept.iter()
@@ -462,7 +445,6 @@ fn init_missing_only_lists_the_packages_it_installed_and_kept() {
     assert_eq!(sdk(&report)["version"], archive_version, "{report}");
     assert_eq!(sdk(&report)["archiveVersion"], archive_version, "{report}");
 
-    // --dry-run belongs to --missing-only.
     let out = run(&["init", "--dir", &dir, "--node-modules-only", "--dry-run"]);
     assert_eq!(out.status.code(), Some(2), "a usage error");
 }
@@ -480,7 +462,6 @@ fn init_node_modules_only_gives_the_document_of_the_full_install() {
     let dir = f.0.display().to_string();
     let args = ["init", "--dir", &dir, "--node-modules-only", "--json"];
 
-    // The install of another tool (no record) is kept: no package is written.
     let doc = document(&run(&args));
     assert_eq!(doc["installed"], serde_json::json!([]), "{doc}");
     assert_eq!(doc["kept"], serde_json::json!([]), "{doc}");
@@ -490,7 +471,6 @@ fn init_node_modules_only_gives_the_document_of_the_full_install() {
     );
     assert_eq!(std::fs::read_dir(&modules).unwrap().count(), 1);
 
-    // No node_modules: each vendored package is written.
     std::fs::remove_dir_all(&modules).unwrap();
     let out = run(&args);
     let doc = document(&out);
@@ -517,31 +497,26 @@ fn init_node_modules_only_gives_the_document_of_the_full_install() {
     assert_eq!(installed.len(), 11, "{doc}");
     assert!(installed.is_sorted(), "{doc}");
 
-    // Each package of the archive is now a kept package of `--missing-only`.
     let report = document(&run(&[&args[..], &["--missing-only", "--dry-run"]].concat()));
     assert_eq!(report["installed"], serde_json::json!([]), "{report}");
     let kept = report["kept"].as_array().unwrap();
     let kept = Vec::from_iter(kept.iter().map(|p| p["name"].as_str().unwrap()));
     assert_eq!(kept, installed, "{report}");
 
-    // The second run writes nothing.
     let doc = document(&run(&args));
     assert_eq!(doc["installed"], serde_json::json!([]), "{doc}");
     assert_eq!(doc["kept"], serde_json::json!([]), "{doc}");
 
-    // Another SDK in a folder that has a record: the packages are written.
     std::fs::write(modules.join("@dcl/sdk/package.json"), OWN).unwrap();
     let doc = document(&run(&args));
     assert_eq!(doc["installed"].as_array().unwrap().len(), 11, "{doc}");
 
-    // An empty record: the document says so, and the packages are written.
     std::fs::write(modules.join(".dcl-one-archive"), "").unwrap();
     let doc = document(&run(&args));
     assert_eq!(doc["stoppedExtraction"], true, "{doc}");
     assert_eq!(doc["installed"].as_array().unwrap().len(), 11, "{doc}");
     assert_eq!(document(&run(&args))["stoppedExtraction"], false);
 
-    // Without --json: the text line and no document.
     let text = run(&args[..4]);
     assert!(text.status.success(), "{text:?}");
     let stdout = String::from_utf8_lossy(&text.stdout);

@@ -1,15 +1,3 @@
-// Read-only reader for a scene's on-disk graph, for the AI assistant's scene tools.
-//
-// The Inspector's in-memory engine owns the scene and autosaves it to
-// `assets/scene/main.composite` within ~100 ms of any change, so reading that file
-// gives an effectively-live, read-only view without touching the engine or the
-// renderer. The composite shape is:
-//
-//   { version, components: [ { name, data: { "<entityId>": { json: <value> }, ... } } ] }
-//
-// Every component keys its data by entity id (a numeric string); authored entities
-// start at 512 (0 = scene root, 1/2 are reserved). Component names are namespaced
-// (`core::Transform`, `core-schema::Name`, `inspector::…`, `asset-packs::…`).
 import fs from 'fs/promises';
 import path from 'path';
 
@@ -43,8 +31,6 @@ interface Composite {
 
 const COMPOSITE_REL = path.join('assets', 'scene', 'main.composite');
 
-// Internal bookkeeping components that add noise to a roster rather than describing
-// what an entity *is*. Everything else (core::*, asset-packs::*, custom) is shown.
 const HIDDEN_COMPONENTS = new Set([
   'composite::root',
   'core-schema::Network-Entity',
@@ -59,9 +45,6 @@ export function compositePath(projectDir: string): string {
   return path.join(projectDir, COMPOSITE_REL);
 }
 
-// Parse the scene composite from disk. Throws a readable error if it's missing or not
-// valid JSON — the tool layer turns that into an MCP error result. Async so the read doesn't
-// block the Electron main process on a large scene.
 export async function readComposite(projectDir: string): Promise<Composite> {
   const file = compositePath(projectDir);
   let raw: string;
@@ -77,7 +60,6 @@ export async function readComposite(projectDir: string): Promise<Composite> {
   }
 }
 
-// Short name without the namespace prefix, for display (`core::Transform` → `Transform`).
 function shortName(component: string): string {
   const idx = component.lastIndexOf('::');
   return idx >= 0 ? component.slice(idx + 2) : component;
@@ -92,7 +74,6 @@ function asVec3(v: unknown): Vec3 | undefined {
   return undefined;
 }
 
-// One-word classification for a roster row, from the components present.
 function kindOf(components: Set<string>): string {
   for (const c of components) if (c.startsWith('asset-packs::')) return 'smart-item';
   if (components.has('core::GltfContainer')) return 'model';
@@ -110,8 +91,6 @@ interface EntityAccum {
   gltf?: string;
 }
 
-// Index the composite by entity id, collecting each entity's components and the few
-// values a roster cares about.
 function indexEntities(composite: Composite): Map<number, EntityAccum> {
   const byId = new Map<number, EntityAccum>();
   const get = (id: number): EntityAccum => {
@@ -144,13 +123,11 @@ function indexEntities(composite: Composite): Map<number, EntityAccum> {
   return byId;
 }
 
-// The addressable-entity roster: every named entity, most useful fields only. Callers
-// cap the row count; the total is reported separately so truncation is never silent.
 export function buildRoster(composite: Composite): { entities: RosterEntity[]; total: number } {
   const byId = indexEntities(composite);
   const rows: RosterEntity[] = [];
   for (const [id, e] of byId) {
-    if (e.name === undefined) continue; // nameless entities aren't addressable
+    if (e.name === undefined) continue;
     const t = e.transform;
     rows.push({
       id,
@@ -172,8 +149,6 @@ export function buildRoster(composite: Composite): { entities: RosterEntity[]; t
   return { entities: rows, total: rows.length };
 }
 
-// Every component's value for one entity, resolved by numeric id or by Name
-// (case-insensitive). Returns null when nothing matches.
 export function entityDetail(
   composite: Composite,
   entityRef: string,
@@ -203,9 +178,6 @@ export function entityDetail(
   return { id: targetId, name: byId.get(targetId)?.name, components };
 }
 
-// Project-level metadata for the assistant: scene name/parcels/spawn from scene.json,
-// plus the SDK version and dependencies from package.json. Best-effort — a missing or
-// malformed file just omits its fields rather than failing the whole tool.
 export async function projectInfo(projectDir: string): Promise<Record<string, unknown>> {
   const info: Record<string, unknown> = { path: projectDir };
   try {

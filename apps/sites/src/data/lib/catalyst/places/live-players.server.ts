@@ -3,7 +3,6 @@ import type { Place } from "../schema";
 import { LiveDataSchema, WCS_LIVE_DATA_PATH, wcsBase } from "../wcs";
 import { HOT_SCENES_PATH, HotScene, hotSceneRows } from "./hot-scenes";
 
-/** The count needs no title: a scene without one still has its players. */
 const SceneCount = HotScene.pick({ baseCoords: true, usersTotalCount: true });
 
 /** Players in a place now, as decentraland.org gates its live view: a hot scene counts only
@@ -12,7 +11,6 @@ const SceneCount = HotScene.pick({ baseCoords: true, usersTotalCount: true });
 export async function loadLivePlayers(place: Place, opts: { signal?: AbortSignal } = {}): Promise<number | null> {
   try {
     if (place.world) {
-      // As decentraland.org counts them: the live data's own count, whatever its observation time.
       const live = LiveDataSchema.parse(await getJSON<unknown>(WCS_LIVE_DATA_PATH, { base: wcsBase(), signal: opts.signal }));
       const name = place.world_name?.toLowerCase();
       return live.data.perWorld.find((w) => w.worldName.toLowerCase() === name)?.users ?? 0;
@@ -27,7 +25,6 @@ export async function loadLivePlayers(place: Place, opts: { signal?: AbortSignal
   }
 }
 
-/** decentraland.org never mounts the live viewer on a phone; the request's user agent says which one this is. */
 export function isMobileRequest(request: Request): boolean {
   return /Mobi|Android|iPhone|iPad|iPod/i.test(request.headers.get("user-agent") ?? "");
 }

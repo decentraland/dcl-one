@@ -23,7 +23,6 @@ import { isForwarded, markForwarded } from '@explorer-core/lib/canvasForward'
 import type { BindingsState } from '../session/useEngineSession'
 import styles from './KeyBindingsTab.module.css'
 
-// [wire action, friendly label]
 const GAMEPLAY_ACTIONS: [ActionWire, string][] = [
   [{ Scene: 'IaForward' }, 'Move Forward'],
   [{ Scene: 'IaBackward' }, 'Move Backward'],
@@ -114,10 +113,6 @@ const ALL_LISTED = GROUPS.flatMap(([, actions]) => actions)
 
 type Direction = 'Up' | 'Down' | 'Left' | 'Right'
 
-// Opposite-action pairs within the engine's directional families. An analog capture on one
-// member also binds its partner to the opposite direction of the same axis (see
-// applyCapture) — pairs only, never the whole 4-way set, so one stick can be split across
-// families (vertical for look, horizontal for movement).
 const OPPOSITE_PAIRS: [ActionWire, ActionWire][] = [
   [{ Scene: 'IaForward' }, { Scene: 'IaBackward' }],
   [{ Scene: 'IaLeft' }, { Scene: 'IaRight' }],
@@ -140,8 +135,6 @@ const isPair = (a: ActionWire, b: ActionWire): boolean =>
     (p) => (sameAction(p[0], a) && sameAction(p[1], b)) || (sameAction(p[1], a) && sameAction(p[0], b))
   )
 
-// The camera-direction 4-set renders as one full-width box on its own row (still two
-// independent opposite pairs for analog capture — the box is purely visual).
 const CAMERA_QUAD = ['CameraUp', 'CameraDown', 'CameraLeft', 'CameraRight']
 
 const isQuad = (actions: [ActionWire, string][], i: number): boolean =>
@@ -150,7 +143,6 @@ const isQuad = (actions: [ActionWire, string][], i: number): boolean =>
     return a != null && 'System' in a && a.System === name
   })
 
-/** Group a section's rows so ADJACENT opposite-pair members render boxed as one unit. */
 function chunkPairs(actions: [ActionWire, string][]): [ActionWire, string][][] {
   const chunks: [ActionWire, string][][] = []
   for (let i = 0; i < actions.length; i++) {
@@ -169,7 +161,6 @@ function chunkPairs(actions: [ActionWire, string][]): [ActionWire, string][][] {
 
 const ANALOG_WIRE = /^(MouseMove|MouseWheel|GamepadLeft|GamepadRight|GamepadLeftTrigger|GamepadRightTrigger) (Up|Down|Left|Right)$/
 
-/** The table with `action`'s bindings replaced (appended if the action had no row). */
 function withBinding(table: BindingEntry[], action: ActionWire, inputs: InputIdentifierWire[]): BindingEntry[] {
   if (!table.some(([a]) => sameAction(a, action))) return [...table, [action, inputs]]
   return table.map(([a, b]) => (sameAction(a, action) ? [a, inputs] : [a, b]))
@@ -178,15 +169,6 @@ function withBinding(table: BindingEntry[], action: ActionWire, inputs: InputIde
 const boundTo = (table: BindingEntry[], action: ActionWire): InputIdentifierWire[] =>
   table.find(([a]) => sameAction(a, action))?.[1] ?? []
 
-/**
- * Apply a captured input to the table. A plain key/button replaces chip `index` of the one
- * action. An ANALOG capture (stick/wheel/trigger direction) on an opposite-pair member
- * binds the PUSHED direction to the captured action and the opposite direction to its
- * partner — so the push orients the axis: stick-up captured on Camera Up is normal look,
- * stick-up captured on Camera Down is inverted. Both pair members drop any previous binding
- * on the same axis first; bindings on other axes (e.g. wheel AND stick on scroll) and the
- * pair's perpendicular siblings are left alone.
- */
 export function applyCapture(
   table: BindingEntry[],
   action: ActionWire,
@@ -201,7 +183,6 @@ export function applyCapture(
   if (analog == null || pair == null) {
     const bound = [...boundTo(table, action)]
     bound[index] = captured
-    // The same input twice on one action adds nothing — collapse duplicates.
     return withBinding(table, action, [...new Set(bound)])
   }
   const [axis, dir] = [analog[1], analog[2] as Direction]
@@ -215,9 +196,6 @@ export function applyCapture(
 // other actions is intentional — e.g. the wheel defaults deliberately overlap camera zoom.
 const isScrollAction = (a: ActionWire): boolean => 'System' in a && a.System.startsWith('Scroll')
 
-/** The wheel's scroll role is FIXED (engine-enforced): HUD and scene scrollables use native
- *  wheel scrolling, which can't follow rebinds, so MouseWheel entries on Scroll rows can be
- *  neither removed nor replaced. */
 const isFixedBinding = (action: ActionWire, input: InputIdentifierWire): boolean =>
   isScrollAction(action) && input.startsWith('MouseWheel ')
 
@@ -235,7 +213,6 @@ function buildConflictIndex(table: BindingEntry[]): ConflictIndex {
   const byInput: ConflictIndex = new Map()
   for (const [action, label] of ALL_LISTED) {
     if (isScrollAction(action)) continue
-    // The set: an input that an action has two times gives one entry.
     for (const input of new Set(bindingsForAction(snap, action))) {
       let list = byInput.get(input)
       if (!list) {
@@ -270,7 +247,6 @@ function BindingRow({
 }: {
   action: ActionWire
   label: string
-  /** Rebind slot `index` (index === bound.length appends). */
   onRebind: (action: ActionWire, label: string, index: number) => void
   onRemove: (action: ActionWire, index: number) => void
 }): React.JSX.Element {
@@ -355,7 +331,6 @@ function CaptureModal({
   label,
   onMouse
 }: {
-  /** Label of the input that aborts the capture (absent when nothing does). */
   cancelHint?: string
   label: string
   onMouse: (input: InputIdentifierWire) => void
@@ -411,11 +386,6 @@ function CaptureModal({
   )
 }
 
-/** The inputs that ABORT a capture instead of binding: whatever Cancel is bound to (key,
- *  gamepad button — any type), or Escape while Cancel is unbound so the modal always stays
- *  escapable (the overlay suppresses clicks, so there is no backdrop dismiss). Empty when
- *  capturing for the Cancel action itself: everything must stay capturable there, or a
- *  cleared Escape could never be re-bound. */
 function captureCancelInputs(action: ActionWire): InputIdentifierWire[] {
   if (sameAction(action, { System: 'Cancel' })) return []
   const bound = bindingsForAction(getBindingsSnapshot(), { System: 'Cancel' })
@@ -437,7 +407,6 @@ export function KeyBindingsTab({ bindings }: { bindings: BindingsState }): React
       cancel()
       close()
       if (cancels.includes(captured)) return
-      // Read the freshest table (the store may have updated while the modal was up).
       bindings.set(applyCapture(getBindingsSnapshot().bindings, action, index, captured))
     }
     const close = openPopup(
@@ -449,7 +418,6 @@ export function KeyBindingsTab({ bindings }: { bindings: BindingsState }): React
         />
       ),
       {
-        // closed some other way (resetPopups) → drop the pending capture's result
         onClose: () => {
           if (!done) {
             done = true

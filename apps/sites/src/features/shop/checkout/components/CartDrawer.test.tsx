@@ -46,7 +46,6 @@ function setup() {
 
 const dialog = () => screen.getByRole("dialog", { name: "Shopping cart" });
 
-/** Stands in for the browser's modal dialog methods, which jsdom lacks, until the test ends. */
 function nativeDialog(methods: Pick<HTMLDialogElement, "showModal" | "close">) {
   const proto = HTMLDialogElement.prototype;
   const before = { showModal: Object.getOwnPropertyDescriptor(proto, "showModal"), close: Object.getOwnPropertyDescriptor(proto, "close") };
@@ -94,7 +93,6 @@ describe("the cart drawer, as upstream's CartPopover", () => {
     fireEvent.click(within(dialog()).getByRole("button", { name: "Increase quantity of Rainbow Hat" }));
     expect(within(dialog()).getByRole("heading", { name: "Shopping Cart (3)" })).toBeTruthy();
     expect(within(dialog()).getByText("Total: 3 items")).toBeTruthy();
-    // A token is unique: only the mint has a stepper.
     expect(within(dialog()).getAllByRole("button", { name: /^Increase quantity/ })).toHaveLength(1);
     fireEvent.click(within(dialog()).getByRole("button", { name: "Decrease quantity of Rainbow Hat" }));
     expect(within(dialog()).getByRole("heading", { name: "Shopping Cart (2)" })).toBeTruthy();
@@ -128,8 +126,7 @@ describe("the cart drawer, as upstream's CartPopover", () => {
   });
 
   it("is a native modal dialog, closed by its own close() before it leaves the document, so the browser gives focus back", () => {
-    // jsdom has no modal dialogs: these stand in for the browser's, which move focus in, keep it inside and give it
-    // back on close (Esc, focus and scroll: CartDrawer.browser.test.ts).
+    // jsdom has no modal dialogs: these stand in for the browser's focus and Esc handling (CartDrawer.browser.test.ts).
     let modal = false;
     let closedInDocument = false;
     nativeDialog({
@@ -169,7 +166,6 @@ describe("the cart drawer, as upstream's CartPopover", () => {
     act(() => go!("/shop/overview"));
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(drawer.getSnapshot().open).toBe(false);
-    // Opened again on the new page, it stays open there.
     act(() => drawer.open());
     expect(dialog()).toBeTruthy();
   });
@@ -298,7 +294,6 @@ describe("adding from the item page", () => {
 
 describe("Go to cart's preload", () => {
   const preload = () => document.querySelector('link[rel="modulepreload"]');
-  // jsdom runs no CSS animations: each test says what the panel's getAnimations() answers.
   const animations = (list: Animation[]) =>
     Object.defineProperty(HTMLElement.prototype, "getAnimations", { configurable: true, value: () => list });
   afterEach(() => void Reflect.deleteProperty(HTMLElement.prototype, "getAnimations"));
@@ -315,7 +310,6 @@ describe("Go to cart's preload", () => {
     return drawer;
   }
 
-  /** The panel's slide-in as the browser runs it: an animation that finishes when `end` is called. */
   function slide() {
     let end: () => void = () => {};
     const finished = new Promise<void>((resolve) => {

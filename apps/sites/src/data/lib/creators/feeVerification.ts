@@ -24,29 +24,21 @@ export class PublicationFeeMismatchError extends Error {
 
 export type RarityPriceReader = (rarityName: string, chainId: number) => Promise<bigint>
 
-/** RaritiesWithOracle.getRarityByName(name).price: the MANA a single item of that rarity costs right now. */
 export async function fetchOnChainRarityPrice(rarityName: string, chainId: number): Promise<bigint> {
   const contract = getContract(ContractName.RaritiesWithOracle, chainId)
   const rarity = await readContract<{ price: bigint }>(contract, 'getRarityByName', [rarityName])
   return rarity.price
 }
 
-/** `amountWei` plus the same tolerance, rounded up: what an approval must cover so the publish cannot revert on drift. */
 export function withFeeTolerance(amountWei: bigint): bigint {
   return (amountWei * (10_000n + FEE_TOLERANCE_BPS) + 9_999n) / 10_000n
 }
 
-/** Whether `quoted` sits within the oracle tolerance of `onChain`. */
 export function isWithinFeeTolerance(quoted: bigint, onChain: bigint): boolean {
   const difference = quoted > onChain ? quoted - onChain : onChain - quoted
   return difference * 10_000n <= onChain * FEE_TOLERANCE_BPS
 }
 
-/**
- * Throws PublicationFeeMismatchError when the quoted total is not what the contract would charge for
- * these items: one on-chain read per distinct rarity, summed by item count. Answers that on-chain total,
- * which is what the contract will actually pull.
- */
 export async function verifyPublicationFee(
   fee: PublicationFee,
   items: Pick<Item, 'rarity'>[],

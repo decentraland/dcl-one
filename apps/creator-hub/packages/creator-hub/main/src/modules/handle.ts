@@ -27,9 +27,8 @@ function shortenDataUrl(value: unknown) {
 }
 
 /**
- * Renders IPC arguments for the log. Credential-shaped values and contact details are
- * masked and data URLs shortened, because these lines land in the electron log on disk,
- * which issue reports attach.
+ * Renders IPC arguments for the log: credential-shaped values and contact details are masked and data URLs shortened,
+ * since the electron log on disk is attached to issue reports.
  */
 export function formatArgs(args: unknown[]): string {
   return args

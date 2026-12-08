@@ -1,5 +1,4 @@
-// TextArea (design/TextArea): the shared InputExplorerNames in its HUD look, over several lines, with the kit's
-// uncontrolled mode and its character counter.
+// TextArea in its HUD look: the shared InputExplorerNames over several lines, uncontrolled, with a character counter.
 import { describe, it, expect, vi } from 'vitest'
 import { fireEvent, render, screen } from '@testing-library/react'
 import { TextArea } from '../design'

@@ -74,14 +74,12 @@ export function PublishToWorld(props: Props) {
   const dispatch = useDispatch();
   const names = useSelector(state => state.ens.data);
   const [name, setName] = useState<string>('');
-  /** The owner's or a world-wide collaborator's own pick on the switch; null keeps the default. */
   const [multiSceneChoice, setMultiSceneChoice] = useState<boolean | null>(null);
   const worldSettings = useSelector(managementSelectors.getWorldSettings);
   const worldPermissions = useSelector(state =>
     managementSelectors.getParcelsStateForAddress(state, wallet || ''),
   );
   const [step, setStep] = useState<Step>(Step.SELECTION);
-  /** Step the confirmation was reached from, so going back returns to it. */
   const [confirmOrigin, setConfirmOrigin] = useState<Step>(Step.LOCATION);
   /**
    * Parcels of the deployment awaiting confirmation. Kept apart from the store project: the
@@ -90,12 +88,6 @@ export function PublishToWorld(props: Props) {
    */
   const [pendingScene, setPendingScene] = useState<SceneParcels | null>(null);
 
-  /**
-   * The NAME list has four outcomes and they are not interchangeable. Deriving everything
-   * from `names` being empty made "still loading", "the subgraph failed" and "you own no
-   * NAMEs" render the same screen — so a slow load looked like an empty account, and a
-   * `.zone` subgraph outage looked like one too. `status` is what tells them apart.
-   */
   const namesStatus = useSelector(state => state.ens.status);
   const hasNames = Object.keys(names).length > 0;
   const isLoadingNames = !hasNames && (namesStatus === 'idle' || namesStatus === 'loading');
@@ -170,16 +162,12 @@ export function PublishToWorld(props: Props) {
       worldSettings.scenesStatus === 'failed' ||
       (!isOwner && worldPermissions?.status === 'failed'));
 
-  // Single vs multi scene is decided from the scenes and the permissions, so the next step
-  // waits for both instead of deciding (and warning) on what is still loading.
   const worldLoading =
     !!name &&
     (worldSettings.status === 'loading' ||
       worldSettings.scenesStatus === 'loading' ||
       (!isOwner && worldPermissions?.status === 'loading'));
 
-  // Every choice made across the steps (world name, then location), so the publish can
-  // put all of them in the scene.json it deploys rather than only the last step's.
   const chosenUpdates = useRef<Partial<Project>>({});
 
   const handleUpdateProject = useCallback(
@@ -196,7 +184,6 @@ export function PublishToWorld(props: Props) {
     async (projectUpdates?: Partial<Project>) => {
       if (projectUpdates) await handleUpdateProject(projectUpdates);
       const { worldConfiguration, scene } = chosenUpdates.current;
-      // The deploy step reports a failed publish from the store (publishError).
       publishScene({
         targetContent: WORLDS_CONTENT_SERVER,
         sceneUpdates: {
@@ -233,8 +220,6 @@ export function PublishToWorld(props: Props) {
   );
 
   useEffect(() => {
-    // Initialize the name and world settings when the project is loaded
-    // We use handleChangeName to also fetch the world settings, scenes and permissions
     if (project?.worldConfiguration?.name && names[project.worldConfiguration.name]) {
       handleChangeName(project.worldConfiguration.name);
     }
@@ -349,7 +334,6 @@ function SelectWorld({
   const names = useSelector(state => state.ens.data);
   const descriptionId = useId();
   const multiSceneLabelId = useId();
-  // A list opened with the pointer shows no active row until a key is pressed.
   const [menuKeys, setMenuKeys] = useState(false);
   const menuClassName = menuKeys
     ? 'SelectWorld-SelectMenu'
@@ -413,7 +397,6 @@ function SelectWorld({
     if (isMultiSceneEnabled && worldSettings.scenes.length > 0) {
       onSelectLocation({ worldConfiguration });
     } else {
-      // In single scene mode, ensure the project base parcel is 0,0.
       const scene: SceneParcels = {
         base: coordsToId(0, 0),
         parcels: calculateParcels(project, { x: 0, y: 0 }).map(parcel =>
@@ -634,7 +617,6 @@ function SelectWorld({
 }
 
 const ENS_PROVIDERS = [ENSProvider.DCL, ENSProvider.ENS];
-// The value of the claim row of the name select. A World name has no colon.
 const CLAIM_NAME_VALUE = ':claim';
 
 const selectArrow = (
@@ -702,8 +684,6 @@ function SelectLocation({
 
   function getInitialPlacement(): Coordinate | null {
     if (project.scene.base) {
-      // If project has a base parcel, check if the user has permission to deploy into it
-      // before setting the initial placement.
       const [x, y] = parseCoords(project.scene.base);
       if (
         hasWorldWidePermissions ||
@@ -724,19 +704,17 @@ function SelectLocation({
     if (placement) {
       return placement;
     } else if (worldPermissions?.parcels.length) {
-      // If the user has parcel-specific permissions, center the atlas on the first parcel available.
       const [x, y] = parseCoords(worldPermissions.parcels[0]);
       return { x, y };
     }
     return null;
-  }, []); // Just calculate the initial center once when the component mounts.
+  }, []);
 
   const sceneParcelsSet = useMemo(
     () => new Set(worldScenes.flatMap(scene => scene.parcels ?? [])),
     [worldScenes],
   );
 
-  // Memoize the project parcels centered around the hover position only if not placed
   const hoverProjectParcels = useMemo(
     () =>
       new Set(
@@ -755,7 +733,6 @@ function SelectLocation({
     [project, placement],
   );
 
-  /** World scenes list with the placement parcel added. */
   const newWorldScenes: AtlasScene[] = useMemo(() => {
     if (!placement) return worldScenes;
     return [...worldScenes, { parcels: Array.from(placedProjectParcels) }];
@@ -783,12 +760,11 @@ function SelectLocation({
     return Array.from(placedProjectParcels).some(parcel => sceneParcelsSet.has(parcel));
   }, [placedProjectParcels, sceneParcelsSet]);
 
-  /** Parcels where the user has or not deployment permission if they are collaborators. */
   const permissionsLayer = useCallback(
     (x: number, y: number) =>
       hasWorldWidePermissions || worldPermissions?.parcels.includes(coordsToId(x, y))
-        ? null // Available parcel color is applied by default.
-        : { color: WorldAtlasColors.noPermissionParcel, scale: 1.1 }, // Darken the parcel to make it "not available".
+        ? null
+        : { color: WorldAtlasColors.noPermissionParcel, scale: 1.1 },
     [hasWorldWidePermissions, worldPermissions],
   );
 
@@ -837,8 +813,6 @@ function SelectLocation({
       base: coordsToId(placement.x, placement.y),
       parcels: Array.from(placedProjectParcels),
     };
-    // Multi-scene mode: only an overlap can break the Place continuity, and an overlap already
-    // goes through the confirmation.
     if (isOverlappingScenes) {
       onShowConfirmation({ scene });
     } else {
@@ -1022,8 +996,6 @@ function ConfirmOverwrite({
   );
 }
 
-/** Shown while the NAME list is still being fetched, so a slow load is not mistaken for an
- *  account that owns nothing. */
 function LoadingNames() {
   return (
     <div
@@ -1041,8 +1013,6 @@ function LoadingNames() {
   );
 }
 
-/** Shown when the NAME lookup failed (typically a subgraph outage). Without this the user
- *  saw "you have no Worlds" and had no way to retry. */
 function NamesError({ onRetry }: { onRetry: () => void }) {
   return (
     <div

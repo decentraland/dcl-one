@@ -14,31 +14,23 @@ export type PopoverCloseReason = 'escape' | 'outside';
 
 export type PopoverProps = Omit<HTMLAttributes<HTMLDivElement>, 'children'> & {
   open: boolean;
-  /** The element the surface is placed next to, or a box for a free position. */
   anchor: OverlayAnchor;
   onClose?: (reason: PopoverCloseReason) => void;
   placement?: OverlayPlacement;
-  /** Distance from the anchor, in pixels. */
   offset?: number;
-  /** Shift along the anchor edge, in pixels. */
   crossOffset?: number;
   flip?: boolean;
-  /** The surface is at least as wide as the anchor. */
   matchAnchorWidth?: boolean;
-  /** Move focus to the surface when it opens. */
   autoFocus?: boolean;
-  /** When the surface closes with focus inside it, focus goes back to where it was before. */
   returnFocus?: boolean;
   closeOnEscape?: boolean;
   closeOnOutside?: boolean;
   /**
-   * A clear layer with no paint covers the page under the surface. A press on it closes the surface, does not
-   * move focus and reaches no control of the page. The page behind does not scroll, unless `lockScroll` is false.
+   * Clear layer under the surface: a press on it closes the surface and reaches no control. The page behind does not
+   * scroll unless `lockScroll` is false.
    */
   modal?: boolean;
-  /** Stop the page behind from scrolling while the surface is open. The default is the value of `modal`. */
   lockScroll?: boolean;
-  /** No background, border, radius or shadow: the content draws its own surface. */
   bare?: boolean;
   children?: ReactNode;
 };
@@ -48,7 +40,6 @@ function assignRef<T>(ref: Ref<T> | undefined, value: T | null) {
   else if (ref) (ref as { current: T | null }).current = value;
 }
 
-/** A floating surface in a portal on `document.body`, placed next to an anchor. It has no role of its own. */
 const Popover = forwardRef<HTMLDivElement, PopoverProps>(function Popover(
   {
     open,
@@ -89,7 +80,6 @@ const Popover = forwardRef<HTMLDivElement, PopoverProps>(function Popover(
     anchor,
     modal,
     onEscape: closeOnEscape && onClose ? () => onClose('escape') : undefined,
-    // A modal surface gets its outside presses from its own layer under it.
     onOutside: !modal && closeOnOutside && onClose ? () => onClose('outside') : undefined,
   });
 

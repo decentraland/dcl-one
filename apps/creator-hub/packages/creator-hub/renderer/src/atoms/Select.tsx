@@ -7,48 +7,36 @@ import styles from './Select.module.css';
 export type SelectOptionProps = {
   value: string;
   disabled?: boolean;
-  /** Text that typing matches when the children are not plain text. */
   label?: string;
   className?: string;
   children?: ReactNode;
 };
 
-/** One choice of a `Select`. The `Select` reads its props and draws the option. */
 export function SelectOption(_props: SelectOptionProps): ReactElement | null {
   return null;
 }
 
 type SelectCommonProps = {
-  /** Shown when no option is selected. */
   placeholder?: ReactNode;
   disabled?: boolean;
   error?: boolean;
   size?: 'small' | 'medium';
-  /** `plain` has no border, background or padding: the caller styles it through `className`. */
   variant?: 'outlined' | 'plain';
   fullWidth?: boolean;
-  /** Replaces the caret. */
   icon?: ReactNode;
-  /** Content between the value and the caret, outside the trigger. */
   endAdornment?: ReactNode;
-  /** Controlled popup state. */
   open?: boolean;
   onOpenChange?: (open: boolean) => void;
   placement?: OverlayPlacement;
-  /** A backdrop with no paint takes the press outside the open list: it closes the list and reaches no other control. */
   modal?: boolean;
-  /** Stop the page behind from scrolling while the list is open. The default is the value of `modal`. */
   lockScroll?: boolean;
   id?: string;
-  /** Adds a hidden input, so the value goes with a native form. */
   name?: string;
   className?: string;
-  /** Class of the popup: carries the token scope into the portal. */
   menuClassName?: string;
   'aria-label'?: string;
   'aria-labelledby'?: string;
   'aria-describedby'?: string;
-  /** `SelectOption` elements. Any other child is drawn in the popup as it is. */
   children?: ReactNode;
 };
 
@@ -65,7 +53,6 @@ type SelectMultipleProps<V extends string> = {
   value: readonly V[];
   onChange?: (value: V[]) => void;
   renderValue?: (value: V[]) => ReactNode;
-  /** A choice over this count is ignored. */
   maxSelected?: number;
 };
 
@@ -83,7 +70,6 @@ const textOf = (option: SelectOptionProps) =>
     ? String(option.children)
     : option.value);
 
-/** A single or multiple choice from a popup list. Focus stays on the trigger; the list follows the keys. */
 export function Select<V extends string = string>(props: SelectProps<V>) {
   const {
     placeholder,
@@ -139,7 +125,6 @@ export function Select<V extends string = string>(props: SelectProps<V>) {
     setOpen(true);
   };
 
-  // A popup opened by the parent starts at the selected option, like one opened from the trigger.
   useEffect(() => {
     if (open) setActive(current => (current < 0 ? firstSelected() : current));
     else setActive(-1);
@@ -302,7 +287,6 @@ export function Select<V extends string = string>(props: SelectProps<V>) {
         aria-multiselectable={props.multiple || undefined}
         aria-label={ariaLabel}
         aria-labelledby={ariaLabelledBy}
-        // Focus stays on the trigger, which owns the keys.
         onMouseDown={event => event.preventDefault()}
       >
         {nodes.map(node => {

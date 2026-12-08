@@ -1,6 +1,4 @@
-/* The design's shop-results-bar (New Shop 2026): the count in body/sm text/secondary, the active filters as
-   filter-chips space/8 apart, "Clear all" in body/sm-strong System/Blue Light 1, then the 240px search (show-search)
-   and Sort by (dropdown-secondary), space/12 apart, space/16 over the grid. */
+/* Results bar: count, filter chips space/8 apart, "Clear all", then the 240px search and Sort by, space/12 apart. */
 @layer dcl.components {
   .root {
     display: flex;
@@ -35,7 +33,6 @@
     outline: 2px solid var(--dcl-system-blue-light-1);
     outline-offset: 2px;
   }
-  /* space/12 after the last chip: the chips' space/8 and 4px more. */
   .clear {
     composes: text626f64792f736d2d7374726f6e67 from '../../foundations/typography/text-styles.module.css';
     margin-inline-start: var(--dcl-space-4);
@@ -58,7 +55,6 @@
     margin-left: auto;
   }
 
-  /* Sort by (dropdown-secondary) hugs its label and value. */
   .sort {
     flex: none;
     max-width: 100%;

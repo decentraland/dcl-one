@@ -6,17 +6,14 @@ export type ClickTarget = "card" | "reason";
 export type PagedAction = "next" | "prev" | "dot";
 export type SuggestionSurface = "home" | "pdp" | "cart" | "favorites";
 
-/** How many rows each reason accounts for, in the rail as shown. */
 export function reasonCounts(items: Array<{ reason: { kind: SuggestionReasonKind } }>): Record<string, number> {
   const counts: Partial<Record<SuggestionReasonKind, number>> = {};
   for (const item of items) counts[item.reason.kind] = (counts[item.reason.kind] ?? 0) + 1;
   return counts;
 }
 
-/** An empty personalised rail is worse than none. */
 export const MIN_SUGGESTED_ROWS = 4;
 
-/** Why the personal rail is absent (the first reason in decision order), or null when it shows. */
 export function suggestedHiddenReason(input: {
   enabled: boolean;
   hasSignal: boolean;

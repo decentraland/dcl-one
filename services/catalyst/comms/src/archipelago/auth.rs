@@ -223,7 +223,6 @@ mod tests {
     use crate::auth::verify_auth_chain_async;
 
     impl ChallengeStore {
-        // Existing chain fixtures use named storage keys; production sockets retain the issued handle.
         async fn verify_stored(
             &self,
             key: &str,
@@ -830,7 +829,6 @@ mod tests {
             chain.insert(1, delegation.clone());
             chain
         };
-        // An unrelated domain may still retain its successful delegation verdict.
         verify_auth_chain_async(&make_chain("earlier"), "earlier", None, Some(&cache))
             .await
             .unwrap();
@@ -1160,7 +1158,6 @@ mod tests {
             ..cfg()
         });
         let challenge = offered(&store, &numbered(1));
-        // Issued a second ago rather than slept on: strictly before the zero-TTL cutoff.
         for issued in store.pending.lock().by_challenge.values_mut() {
             issued.issued_at -= chrono::Duration::seconds(1);
         }

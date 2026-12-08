@@ -12,7 +12,6 @@ afterEach(async () => {
   app = undefined
 })
 
-// A draft that was saved once: the server has derived its salt and contract address.
 const draft = collection({
   name: 'Summer Drop',
   salt: keccak256(toHex('summer-drop')),
@@ -25,7 +24,6 @@ const items = [
 
 const statusOf = (a: App) => a.page.$eval(byTestId('collection-status'), el => el.getAttribute('data-status'))
 
-/** Walks the wizard from the detail page's publish button to the success modal, paying with `method`. */
 async function publishThroughWizard({ page }: App, method: 'mana' | 'credits' = 'mana') {
   await clickTestId(page, 'publish-collection')
 
@@ -86,13 +84,11 @@ describe('publish a collection', () => {
       item_count: 2
     })
     const publish = app.transactions.find(tx => tx.fn === 'createCollection')
-    // The salt the server derived on the save right before publishing.
     expect(publish?.args?.salt).toBe(app.builder.collections.get(draft.id)?.salt)
     expect(publish?.args?.name).toBe('Summer Drop')
     expect(publish?.args?.items).toHaveLength(2)
     expect(app.writes).toContain(`POST /builder-api/v1/collections/${draft.id}/tos`)
 
-    // Once mined, the server learns about the publication and the first review request opens.
     await clickTestId(page, 'publish-success-done')
     await page.waitForSelector('[data-testid="collection-status"][data-status="under_review"]', {
       state: 'attached',
@@ -114,7 +110,6 @@ describe('publish a collection', () => {
     })
     const { page } = app
     await waitForEnabled(page, 'publish-collection', 30_000)
-    // Two items at 1 USD (10 credits) each.
     await publishThroughWizard(app, 'credits')
 
     await app.waitForEvent('bd_publish_collection_submitted', {
@@ -123,15 +118,12 @@ describe('publish a collection', () => {
       credits_amount: 20
     })
     expect(app.writes).toContain('POST /credits/credits/authorize-publication')
-    // The credits manager runs the publish itself: no createCollection is sent from the wallet.
     expect(app.transactions.map(tx => tx.fn)).toEqual(['useCredits'])
     const [payment] = app.transactions
     expect(payment.to).toBe(CREDITS_MANAGER)
-    // Its external call is the publish itself: createCollection on the collection manager.
     const { externalCall } = payment.args!.args as { externalCall: { target: string; selector: string; data: string } }
     expect(externalCall.target.toLowerCase()).toBe(COLLECTION_MANAGER)
     expect(externalCall.selector).toBe(CREATE_COLLECTION_SELECTOR)
-    // The call's arguments travel apart from its selector.
     const publish = decodeTransaction({ ...payment, data: externalCall.selector + externalCall.data.slice(2) })
     expect(publish.args?.name).toBe('Summer Drop')
 
@@ -153,7 +145,6 @@ describe('publish a collection', () => {
     await publishThroughWizard(app)
     await clickTestId(page, 'publish-success-done')
 
-    // The revert leaves the collection locked but publishable again.
     await app.waitForEvent('bd_publish_collection_reverted', { collection_id: draft.id, used_credits: false })
     await page.waitForSelector('[data-testid="publish-collection"][data-retry="true"]:not([aria-disabled])', {
       state: 'attached',

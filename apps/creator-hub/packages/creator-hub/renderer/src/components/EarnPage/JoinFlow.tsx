@@ -50,10 +50,6 @@ const reasonLines = (reasons: string[]) => [
   ),
 ];
 
-/**
- * A status step: one dialog, named by its title, with the glow behind the content. Escape calls
- * `onDismiss` wherever focus is; a press on the backdrop does nothing.
- */
 function StatusShell({
   labelledBy,
   describedBy,
@@ -85,7 +81,6 @@ function StatusShell({
   );
 }
 
-/** The padding and the glow of a status step, inside its dialog. */
 function StatusFrame({ busy, children }: { busy?: boolean; children: React.ReactNode }) {
   return (
     <div
@@ -115,10 +110,6 @@ function Close({ onClick }: { onClick: () => void }) {
   );
 }
 
-/**
- * Why the wallet can't join, one line per reason, with GOT IT.
- * @param props.onClose - called from GOT IT and Escape.
- */
 export function IneligibleModal({ reasons, onClose }: { reasons: string[]; onClose: () => void }) {
   const titleId = useId();
   const reasonId = useId();
@@ -232,10 +223,6 @@ function CheckFailedModal({ onRetry, onClose }: { onRetry: () => void; onClose: 
   );
 }
 
-/**
- * The join flow: eligibility check, terms, contact info, welcome.
- * @param props.onExit - called once, with how the flow ended.
- */
 export function JoinFlow({ onExit }: { onExit: (outcome: JoinOutcome) => void }) {
   const dispatch = useDispatch();
   const titleId = useId();
@@ -247,8 +234,8 @@ export function JoinFlow({ onExit }: { onExit: (outcome: JoinOutcome) => void })
   onExitRef.current = onExit;
   const checkRef = useRef<{ abort: () => void } | null>(null);
   /*
-   * Set once the flow has called `onExit`. Close and Cancel stay live while the enrollment is
-   * saved, and an answer that lands after them must not call `onExit` a second time.
+   * Set once the flow has called `onExit`. Close and Cancel stay live while enrollment saves; a late answer must not call
+   * `onExit` again.
    */
   const exitedRef = useRef(false);
   const exit = useCallback((outcome: JoinOutcome) => {

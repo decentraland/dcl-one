@@ -3,11 +3,6 @@ import { describe, it, expect, beforeEach } from 'vitest';
 import type { HoverHint } from './hover-hint-bridge';
 import { createHoverHintBridge } from './hover-hint-bridge';
 
-/**
- * The hover-hint bridge turns agent `hover` BroadcastChannel messages into a DOM
- * prompt over the viewport, reading the hint from the host's `resolve`. Driven
- * with a fake channel + a real (happy-dom) container.
- */
 describe('createHoverHintBridge', () => {
   let container: HTMLElement;
   let fakeChannel: { onmessage: ((ev: { data: unknown }) => void) | null; close(): void };
@@ -19,9 +14,6 @@ describe('createHoverHintBridge', () => {
     fakeChannel.onmessage?.({ data: { to: 'page', msg: { kind: 'hover', entity } } });
   const hint = () => container.querySelector('.BevyHoverHint') as HTMLElement | null;
   const badge = () => hint()?.querySelector('.BevyHoverHint-key') as HTMLElement | null;
-  // Assert on the rendered `display`, NOT on `.hidden`: both elements carry an
-  // inline `display`, which outranks the UA's `[hidden]{display:none}` — a
-  // `.hidden` assertion passes while the prompt is still painted on screen.
   const isShown = (el: HTMLElement | null | undefined) => el != null && el.style.display !== 'none';
 
   beforeEach(() => {

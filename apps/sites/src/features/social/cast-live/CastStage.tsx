@@ -5,7 +5,6 @@ import { pickWatcherStage, streamerStage } from "./stage";
 
 const NONE: StageTrack[] = [];
 
-/** The session's tracks, re-read on every room event. */
 export function useCastTracks(session: CastSession | null): StageTrack[] {
   const cache = useRef<{ session: CastSession | null; version: number; tracks: StageTrack[] }>({
     session: null,
@@ -69,7 +68,6 @@ function TrackAudio({ track, muted }: { track: StageTrack; muted: boolean }) {
   return <audio ref={ref} autoPlay muted={muted} />;
 }
 
-/** Everyone else's audio in the room; the page's own microphone is never played back. */
 function RoomAudio({ tracks, muted }: { tracks: StageTrack[]; muted: boolean }) {
   return (
     <>
@@ -82,7 +80,6 @@ function RoomAudio({ tracks, muted }: { tracks: StageTrack[]; muted: boolean }) 
   );
 }
 
-/** A watcher's view: the one track `pickWatcherStage` names, and the room's audio. */
 export function WatcherStage({ tracks, muted }: { tracks: StageTrack[]; muted: boolean }) {
   const shown = pickWatcherStage(tracks);
   return (
@@ -93,7 +90,6 @@ export function WatcherStage({ tracks, muted }: { tracks: StageTrack[]; muted: b
   );
 }
 
-/** A streamer's view of what it publishes, and the room's audio. */
 export function StreamerStage({ tracks, muted }: { tracks: StageTrack[]; muted: boolean }) {
   return (
     <>

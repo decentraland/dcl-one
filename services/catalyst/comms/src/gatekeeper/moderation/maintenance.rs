@@ -36,7 +36,6 @@ async fn cleanup_until(
     cancel: &CancellationToken,
 ) -> Result<(), ApiError> {
     let mut tx = state.pool.begin().await?;
-    // Serialize safety cleanup for this event.
     let Some(mut event): Option<RemovedPlace> =
         sqlx::query_as("SELECT * FROM explore.place_removal_pending WHERE event_id=$1 FOR UPDATE")
             .bind(event.event_id)
@@ -74,9 +73,8 @@ async fn cleanup_until(
             )
             .await?;
         }
-        // A removed world ends the key of each of its scenes, by its key as
-        // `WorldName` spells it. A name no world can have names no scene room:
-        // the key under its catalogue place still ends, and the cleanup commits.
+        // A removed world ends the key of each of its scenes, as `WorldName` spells it. A name no world can
+        // have names no scene room; the catalogue place's key still ends and the cleanup commits.
         let world = event.world.then(|| {
             let name = event.world_name.as_deref().unwrap_or_default();
             name.trim().to_lowercase()
@@ -87,9 +85,8 @@ async fn cleanup_until(
         if ingress && !state.livekit.configured {
             return Err(ApiError::http(503, "LiveKit ingress unavailable"));
         }
-        // Bans are on the `<world>:<base>` keys of a world's scenes, or on a
-        // Genesis base parcel, where they end with the last enabled place
-        // based there. A ban made after the removal stays.
+        // Bans sit on the `<world>:<base>` keys of a world's scenes, or on a Genesis base parcel, where they
+        // end with the last enabled place there. A ban made after the removal stays.
         let (bans, key) = if event.world {
             (
                 "left(place_id, length($2) + 1) = $2 || ':' \
@@ -121,9 +118,8 @@ async fn cleanup_until(
                 .bind(event.event_id).bind(event.removed_at).bind(&admin_keys)
                 .execute(&mut *tx).await?;
         }
-        // Include exact retired namespaces saved before catalogue removal.
-        // A shared Genesis base keeps its live grant, but its affected admin
-        // remains eligible for notification regardless of whether revocation is appropriate.
+        // Include exact retired namespaces saved before catalogue removal. A shared Genesis base keeps its
+        // live grant; its affected admin stays eligible for notice either way.
         sqlx::query("UPDATE social.scene_admins SET active=false,removed_at=$2 WHERE active AND added_at <= $2 AND (($3 AND place_id=ANY($4::text[])) OR (NOT $3 AND place_id=$1 AND NOT EXISTS (SELECT 1 FROM explore.place WHERE disabled IS FALSE AND world IS FALSE AND base_position=$1)))")
             .bind(&event.base_position).bind(event.removed_at).bind(event.world).bind(&admin_keys)
             .execute(&mut *tx).await?;
@@ -140,10 +136,8 @@ async fn cleanup_until(
         return Ok(());
     }
     if !event.recipients_resolved {
-        // External calls occur only after the safety transaction has committed.
-        // The grants this removal ended keep its `removed_at`, so the retained
-        // rule (`Scope::Removal`) still finds them; the trigger freezes Genesis
-        // admins (they need no granter check) and the exact world scene places.
+        // External calls run only after the safety transaction commits. Grants this removal ended keep
+        // their `removed_at`, so `Scope::Removal` still finds them; the trigger freezes Genesis admins and the exact world scene places.
         let grants = if event.world {
             let saved: Option<Value> = sqlx::query_scalar(
                 "SELECT admin_grants FROM explore.place_removal_pending WHERE event_id=$1",
@@ -218,7 +212,6 @@ async fn cleanup_until(
         let changed=sqlx::query("UPDATE explore.place_removal_pending SET recipient_cursor=$3 WHERE event_id=$1 AND recipient_cursor=$2 AND recipients_resolved")
             .bind(event.event_id).bind(index).bind(index+1).execute(&state.pool).await?;
         if changed.rows_affected() == 0 {
-            // A peer advanced the immutable recipient list or acknowledged the event.
             return Ok(());
         }
     }
@@ -392,9 +385,8 @@ async fn room_metadata_fields(
     ])))
 }
 
-// Retired world rooms have no current role authority. Only reconcile their
-// ban projection, using the resolver's exact-world retained mapping. Re-read
-// durable bans each pass: an earlier unban must not erase a later reban.
+// Retired world rooms have no role authority: only their ban projection is reconciled, via the
+// resolver's exact-world retained mapping. Durable bans are re-read each pass.
 async fn retired_room_ban_fields(
     state: &CommsState,
     room: &str,
@@ -455,7 +447,6 @@ pub(crate) async fn initialize_room(
     expected_sid: Option<&str>,
     joined: Option<(&super::super::webhook::durable::WebhookSession, &str)>,
 ) -> Result<Option<String>, ApiError> {
-    // A registered lobby owns logical moderation; other lobbies have no scope.
     let registered_lobby = matches!(
         crate::rooms::parse_room(room),
         Some(crate::rooms::ParsedRoom::WorldLobby(_))
@@ -829,7 +820,6 @@ mod tests {
 
     #[tokio::test]
     async fn a_cancelled_pass_cleans_no_removal_and_leaves_it_due() {
-        // A database of its own: the pass takes every pending removal.
         let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
             return;
         };
@@ -863,7 +853,6 @@ mod tests {
     async fn failed_revocation_sweep_does_not_block_cleanup_or_independent_metadata_inventory() {
         use axum::{Json, Router, extract::State, response::IntoResponse, routing::post};
         use std::sync::atomic::AtomicUsize;
-        // The drain takes every pending removal in this database.
         let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
             return;
         };
@@ -930,10 +919,8 @@ mod tests {
             )),
             ..Default::default()
         });
-        // A missing/ambiguous deployment cannot become a metadata identity
-        // merely because only one competing tuple happens to have a Place.
-        // Closing the pool makes the required identity-before-enrichment
-        // boundary observable without a PostgreSQL test guard.
+        // A missing or ambiguous deployment must not become a metadata identity just because one competing
+        // tuple has a Place. Closing the pool makes the identity-before-enrichment boundary observable.
         state.pool.close().await;
         assert!(
             metadata_scene_context(&state, "w1:g:metadata.dcl.ethscene-a")
@@ -1131,7 +1118,6 @@ mod tests {
                 .unwrap();
             sqlx::query("INSERT INTO worlds.world_scenes (world_name, entity_id, deployment_auth_chain, entity, deployer, parcels, size) VALUES ($1, $2, '[]'::json, '{}'::jsonb, '0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', $3, 1)").bind(world.key()).bind(entity).bind(vec![parcel]).execute(&pool).await.unwrap();
         }
-        // One world Place can have its base at a different sibling scene.
         sqlx::query("INSERT INTO explore.place (id, base_position, raw) VALUES ($1, '0,0', $2)").bind(first.key()).bind(json!({"world":true,"world_name":first.key(),"owner":"0xcccccccccccccccccccccccccccccccccccccccc","positions":["0,0"]})).execute(&pool).await.unwrap();
         let base = Parcel::parse("5,6").unwrap();
         let parcels: ParcelSet = [base].into_iter().collect();
@@ -1442,7 +1428,6 @@ mod tests {
             !active,
             "unknown external authority must not prevent revocation"
         );
-        // The grant row can change before notification authority recovers.
         sqlx::query("UPDATE social.scene_admins SET active=true,removed_at=NULL,added_at=$2 WHERE place_id='0,0' AND admin_address=$1")
             .bind(admin).bind(event.removed_at+chrono::Duration::seconds(1)).execute(&pool).await.unwrap();
         Arc::get_mut(&mut state).unwrap().policy = Arc::new(StubPolicy {
@@ -1613,8 +1598,6 @@ mod tests {
             .execute(&pool)
             .await
             .unwrap();
-        // The owner granted `admin`; `unauthorized` was granted by a wallet
-        // without the world-wide authority, so it is never told.
         for (value, granter) in [(admin, owner), (unauthorized, stranger)] {
             sqlx::query("INSERT INTO social.scene_admins(place_id,admin_address,added_by,added_at) VALUES ($1,$2,$3,timezone('UTC',clock_timestamp())-interval '1 second')")
                 .bind(&key).bind(value).bind(granter).execute(&pool).await.unwrap();
@@ -1641,8 +1624,6 @@ mod tests {
             frozen.as_array().unwrap().contains(&json!([admin, owner])),
             "the event froze the original pair: {frozen}"
         );
-        // Before maintenance: the scene retires and a wallet without authority
-        // re-grants `admin`, overwriting the row's granter and time.
         sqlx::query(
             "UPDATE explore.world_scene_place SET active=false, entity_id=NULL WHERE identity=$1",
         )
@@ -1867,7 +1848,6 @@ mod tests {
             sqlx::query("INSERT INTO explore.world_scene_place(world_name,identity,entity_id,parcels) VALUES ($1,$2,$3,ARRAY[$4])")
                 .bind(name).bind(ids[index]).bind(entity).bind(if index==0 {"10,20"} else {"30,40"}).execute(&pool).await.unwrap();
         }
-        // Ancient inactive identities must never be mistaken for this removal.
         sqlx::query("INSERT INTO explore.world_scene_place(world_name,identity,entity_id,parcels,active) VALUES ($1,$2,NULL,ARRAY['10,20'],false)")
             .bind(name).bind(ids[2]).execute(&pool).await.unwrap();
         for (index, id) in ids.iter().enumerate() {
@@ -1905,7 +1885,6 @@ mod tests {
                 ids[..2].iter().map(ToString::to_string).collect()
             );
         }
-        // Identity-first import must retain the snapshot until a real scene returns.
         sqlx::query("INSERT INTO explore.world_scene_place(world_name,identity,entity_id,parcels) VALUES ($1,$2,'replacement',ARRAY['50,60'])")
             .bind(name).bind(uuid::Uuid::new_v4()).execute(&pool).await.unwrap();
         sqlx::query("UPDATE explore.place SET disabled=true WHERE id='retired-place'")
@@ -1961,7 +1940,6 @@ mod tests {
                 );
             }
         }
-        // The unrelated ancient grant remains active and receives no notice.
         let ancient_active: bool =
             sqlx::query_scalar("SELECT active FROM social.scene_admins WHERE place_id=$1")
                 .bind(ids[2].to_string())
@@ -2042,7 +2020,6 @@ mod tests {
                 .unwrap()
             }
         };
-        // An import (places' place.load.sql) inserting an already-disabled place.
         let imported = format!("imported-{tag}");
         sqlx::query("INSERT INTO social.scene_admins (place_id,admin_address,added_by,added_at) VALUES ('0,0','0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb','0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb',timezone('UTC',now())-interval '1 hour')")
             .execute(&pool).await.unwrap();
@@ -2058,7 +2035,6 @@ mod tests {
             !notify(imported.clone()).await,
             "an imported historical removal is silent"
         );
-        // An upgraded catalogue: an enabled place with no state row, disabled later.
         let upgraded = format!("upgraded-{tag}");
         sqlx::query("INSERT INTO explore.place (id,base_position,raw) VALUES ($1,'5,5',$2)")
             .bind(&upgraded)
@@ -2077,7 +2053,6 @@ mod tests {
             .await
             .unwrap();
         assert!(notify(upgraded).await, "a live disable notifies");
-        // A disabled local row newly overriding an enabled catalogue row.
         let overridden = format!("overridden-{tag}");
         sqlx::query("INSERT INTO explore.place (id,base_position,raw) VALUES ($1,'6,6',$2)")
             .bind(&overridden)
@@ -2130,7 +2105,6 @@ mod tests {
         .execute(&pool)
         .await
         .unwrap();
-        // Reproduce first feed activation against an already populated catalogue.
         sqlx::query("DELETE FROM explore.place_removal_pending WHERE place_id=$1")
             .bind(&place)
             .execute(&pool)
@@ -2145,7 +2119,6 @@ mod tests {
             if statement.starts_with("INSERT INTO explore.place_removal_pending")
                 || statement.starts_with("INSERT INTO explore.place_removal_state")
             {
-                // Statements come only from this binary's embedded schema.
                 sqlx::raw_sql(sqlx::AssertSqlSafe(statement))
                     .execute(&pool)
                     .await
@@ -2220,7 +2193,6 @@ mod tests {
             return;
         };
         let (mut state, directory, event) = setup(pool.clone()).await;
-        // Notification authority comes from LAND, independently of captured catalogue metadata.
         let land_owner = "0xcccccccccccccccccccccccccccccccccccccccc";
         state.policy = Arc::new(StubPolicy {
             land: Ok(Some(Arc::new(Some(crate::access::LandOperators {
@@ -2233,7 +2205,6 @@ mod tests {
             ..Default::default()
         });
         let wallet = "0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
-        // A scene admin on the base parcel, whose grant this cleanup revokes.
         let admin = "0xdddddddddddddddddddddddddddddddddddddddd";
         grant_before(&pool, &event, admin).await;
         sqlx::query("INSERT INTO social.scene_bans (place_id, banned_address, banned_by, banned_at) VALUES ($1, $2, $2, $3)").bind(&event.place_id).bind(wallet).bind(event.removed_at - chrono::Duration::seconds(1)).execute(&pool).await.unwrap();
@@ -2399,7 +2370,6 @@ mod tests {
             .unwrap();
         let event: RemovedPlace = sqlx::query_as("SELECT event_id, place_id, owner_address, world, world_name, base_position, positions, removed_at, cleaned_at, admin_keys, recipients, recipients_resolved, recipient_cursor, notify FROM explore.place_removal_pending WHERE place_id = $1").bind(&world).fetch_one(&pool).await.unwrap();
         assert!(event.world);
-        // Bans of the world's scenes end; a later ban and another world's stay.
         for (key, at) in [
             (
                 format!("{world}:0,0"),
@@ -2417,7 +2387,6 @@ mod tests {
             sqlx::query("INSERT INTO social.scene_bans (place_id, banned_address, banned_by, banned_at) VALUES ($1, $2, $2, $3)")
                 .bind(key).bind(admin.as_str()).bind(at).execute(&pool).await.unwrap();
         }
-        // Each scene's key ends; another world's key stays.
         let parsed = WorldName::parse(&world).unwrap();
         let other = WorldName::parse(&format!("x{world}")).unwrap();
         let scene_room = |world: &WorldName, scene: &str| {
@@ -2438,14 +2407,12 @@ mod tests {
                 .fetch_one(&pool).await.unwrap();
             keys.push(id);
         }
-        // A grant made after the removal, before a late cleanup: it stays.
         let later = Address::parse("0xcccccccccccccccccccccccccccccccccccccccc").unwrap();
         state
             .moderation
             .add_admin(&grant, &later, &admin, None)
             .await
             .unwrap();
-        // The owner is unknown to the stub: the cleanup commits, the notice waits.
         let _ = cleanup(&state, &RemovedPlaces::new(pool.clone()), &event).await;
         let active =
             "SELECT active FROM social.scene_admins WHERE place_id = $1 ORDER BY admin_address";
@@ -2496,7 +2463,6 @@ mod tests {
             .bind(&event.place_id).bind(uuid::Uuid::new_v4().to_string()).bind(room)
             .bind(event.removed_at - chrono::Duration::seconds(1))
             .fetch_one(&pool).await.unwrap();
-        // Only the notice may fail; the cleanup commits first.
         let _ = cleanup(&Arc::new(state), &RemovedPlaces::new(pool.clone()), &event).await;
         let cleaned: bool = sqlx::query_scalar(
             "SELECT cleaned_at IS NOT NULL FROM explore.place_removal_pending WHERE event_id = $1",
@@ -2581,7 +2547,6 @@ mod tests {
                 .fetch_one(&pool)
                 .await
                 .unwrap();
-        // The scene leaves before the retry.
         sqlx::query("UPDATE explore.world_scene_place SET active = false, entity_id = NULL WHERE identity = $1")
             .bind(identity).execute(&pool).await.unwrap();
         directory.fail.store(false, Ordering::SeqCst);
@@ -2716,7 +2681,6 @@ mod tests {
                 .await
                 .unwrap()
         );
-        // Re-add and a repeated older cutoff keep the sealed logical lifetime.
         state
             .moderation
             .add_admin("readded-scene", &old, &old, Some(room))

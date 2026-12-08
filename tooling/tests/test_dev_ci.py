@@ -15,10 +15,8 @@ SPEC = importlib.util.spec_from_file_location('dev_ci', Path(__file__).parents[1
 dev = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(dev)
 
-
 class DevCiTest(unittest.TestCase):
     def setUp(self):
-        # The tooling job runs these tests; they must not write its outputs or summary.
         environment = patch.dict(os.environ)
         environment.start()
         self.addCleanup(environment.stop)
@@ -101,7 +99,6 @@ class DevCiTest(unittest.TestCase):
                 self.assertTrue(self.macos(path))
 
     def test_pull_requests_run_macos_only_with_the_label(self):
-        # Push and dispatch keep macOS; the plan no longer selects it.
         workflow = (dev.ROOT / '.github/workflows/development.yml').read_text()
         self.assertNotIn('needs.changes.outputs.macos', workflow)
         self.assertEqual(workflow.count(
@@ -109,7 +106,6 @@ class DevCiTest(unittest.TestCase):
             " && '[\"ubuntu-26.04\"]' || '[\"ubuntu-26.04\", \"macos-15\"]'"), 3)
 
     def test_main_runs_are_not_cancelled_by_the_next_push(self):
-        # PRs test source on Linux only; finished main runs are its macOS check.
         workflow = (dev.ROOT / '.github/workflows/development.yml').read_text()
         self.assertIn("cancel-in-progress: ${{ github.event_name == 'pull_request' }}", workflow)
 
@@ -136,7 +132,6 @@ class DevCiTest(unittest.TestCase):
         for path in ('.github/workflows/bevy-explorer-benchmark-dispatch.yml', 'infra/gateway/smoke.py', '.github/workflows/closed-pr-cache.yml'):
             with self.subTest(path=path):
                 self.assertEqual(dev.watched_changes([path], self.dev), [path])
-        # No change and an unfiltered workflow: nothing to skip on, so everything runs.
         self.assertFalse(dev.plan('local', 'HEAD', 'HEAD')[2])
         with patch.object(self.dev, 'workflow_paths', return_value=None):
             self.assertEqual(dev.watched_changes(['docs/a.md'], self.dev), [])
@@ -184,7 +179,6 @@ class DevCiTest(unittest.TestCase):
         workflow = (dev.ROOT / '.github/workflows/development.yml').read_text()
         on = workflow.split('\non:\n', 1)[1].split('\npermissions:', 1)[0]
         pull_request = on.split('  pull_request:', 1)[1]
-        # A path filter here would leave a required check waiting for ever on a docs-only pull request.
         self.assertNotIn('paths:', pull_request)
         gate = workflow.split('\n  gate:\n', 1)[1]
         self.assertIn('name: CI gate', gate)
@@ -196,7 +190,6 @@ class DevCiTest(unittest.TestCase):
             body = workflow.split(f'\n  {job}:\n', 1)[1].split('\n  ', 1)[0] + workflow.split(f'\n  {job}:\n', 1)[1][:600]
             with self.subTest(job=job):
                 self.assertIn("needs.changes.outputs.run != 'false'", body)
-                # Only the Rust jobs read the Rust answer: the others run on every watched change.
                 self.assertEqual("needs.changes.outputs.rust != 'false'" in body.split('\n    steps:', 1)[0], job in ('rust', 'clippy'))
         self.assertIn('      rust: ${{ steps.plan.outputs.rust }}\n', workflow)
 
@@ -241,7 +234,6 @@ class DevCiTest(unittest.TestCase):
                         ['apps/bevy-explorer/e2e/play.spec.ts', '.github/workflows/bevy-explorer-ci.yml'],
                         ['apps/creator-hub/package.json', 'library/explorer-core/lib/hudAutomation.ts'],
                         ['tooling/bevy-ci.py', 'tooling/tests/test_bevy_ci.py', 'library/uix/a.ts'],
-                        # A crate the Rust job does not compile, and names the scene CLI gives scene folders.
                         ['apps/sites/src-native/Cargo.toml', 'apps/sites/src-native/src/lib.rs'],
                         ['README.md', 'docs/a.md', '.claude/skills/implement-figma-design/SKILL.md'],
                         ['.github/workflows/closed-pr-cache.yml']):
@@ -263,24 +255,20 @@ class DevCiTest(unittest.TestCase):
         self.assertEqual(dev.needs_rust([], 'HEAD', self.dev), (True, 'No changed files to compare'))
 
     def test_every_rust_input_is_a_path_the_workflow_watches(self):
-        # The Rust job needs both answers of the plan. An input outside the workflow's paths gives run=false,
-        # and the tests that read it do not run. Documentation is the workflow's own exclusion.
+        # The Rust job needs both plan answers: an input outside the workflow's paths gives run=false, and the Rust tests do not run.
         tracked = subprocess.check_output(['git', 'ls-files', '-z'], cwd=dev.ROOT, text=True).split('\0')
         tracked = [path for path in tracked if path]
         for pattern in dev.RUST_INPUTS:
             inputs = self.dev.non_documentation(self.dev.matching_paths(tracked, (pattern,)))
             with self.subTest(pattern=pattern):
-                # A pattern that names no tracked file cannot be checked, and selects nothing.
                 self.assertTrue(inputs)
                 self.assertEqual(sorted(set(inputs) - set(dev.watched_changes(inputs, self.dev))), [])
 
     def test_files_that_rust_sources_name_run_the_rust_tests(self):
         references = self.scanned_once()
-        # The event poster default that the backend embeds.
         self.assertIn('apps/sites/public/assets/event-default.webp', references)
         for reference in references:
             with self.subTest(reference=reference):
-                # One name alone counts only when a path is built on it.
                 self.assertTrue('/' in reference or self.covered(reference))
                 self.assertFalse(reference.startswith(dev.SCENE_PROJECT))
                 self.assertTrue(self.rust(reference))
@@ -310,7 +298,6 @@ class DevCiTest(unittest.TestCase):
 
     def test_the_rust_inputs_cover_what_the_rust_job_reads(self):
         root = dev.ROOT
-        # Every crate a listed manifest depends on by path.
         tracked = subprocess.check_output(['git', 'ls-files', '-z', '*Cargo.toml'], cwd=root, text=True).split('\0')
         manifests = self.dev.matching_paths([path for path in tracked if path], dev.RUST_INPUTS)
         self.assertIn('services/catalyst/Cargo.toml', manifests)
@@ -336,8 +323,7 @@ class DevCiTest(unittest.TestCase):
         self.assertFalse(self.covered('rendering/bevy-explorer/source'))
 
     def test_one_name_joined_to_a_path_is_a_rust_input_or_a_scene_folder(self):
-        # The scan reads one name alone as a word. A Rust source that joins a top-level folder of this
-        # repository to a path must find that folder in RUST_INPUTS; the rest are scene project names.
+        # The scan reads one name alone as a word; a Rust source joining a top-level folder to a path must find it in RUST_INPUTS.
         top = subprocess.check_output(['git', 'ls-tree', '--name-only', 'HEAD'], cwd=dev.ROOT, text=True).split()
         names = '|'.join(re.escape(name) for name in top)
         found = subprocess.run(['git', 'grep', '-I', '-h', '-o', '-E', rf'join\("({names})/?"\)', 'HEAD', '--',
@@ -375,7 +361,6 @@ class DevCiTest(unittest.TestCase):
         self.assertEqual(self.notice(changed), ['::notice::A Cargo manifest changed. Add the ci:macos label to run '
                                                 'the Rust tests on macOS before the merge.'])
         self.assertEqual(self.notice(changed, label='false'), self.notice(changed))
-        # The label is set, main runs macOS, nothing runs, or the Rust tests are skipped.
         self.assertEqual(self.notice(changed, label='true'), [])
         os.environ.pop('CI_MACOS_LABEL')
         self.assertEqual(self.notice(changed, event='push'), [])
@@ -406,7 +391,6 @@ class DevCiTest(unittest.TestCase):
         # A failed step must leave no answer.
         with tempfile.TemporaryDirectory() as directory, self.assertRaises(OSError):
             self.run_main(Path(directory))
-
 
 class FrontendSelectionTest(unittest.TestCase):
     def setUp(self):
@@ -455,13 +439,11 @@ class FrontendSelectionTest(unittest.TestCase):
                    'const SKILLS: &str = ".claude/skills";\n')
         self.write('library/protocol/src/lib.rs', '// See library/ui/apps/hud/Hud.tsx.\n')
         self.write('.claude/skills/a/SKILL.md', 'a skill of this repository')
-        # Not Rust sources: other files do not select the Rust tests.
         self.write('services/catalyst/tests/fixtures/notes.md', 'apps/sites/src/data/a.ts')
         self.write('tooling/dev.py', 'apps/sites')
         head = self.commit()
         self.assertEqual(dev.rust_source_references(head), {
             'apps/sites/public/assets/poster.webp', 'apps/sites/src/atoms', 'library/ui/apps/hud/Hud.tsx',
-            # A sentence end is kept both ways.
             'library/ui/apps/hud/Hud.tsx.'})
         ci = dev.load_ci_local()
         for path, rust in (('apps/sites/public/assets/poster.webp', True), ('apps/sites/src/atoms/button.css', True),
@@ -479,7 +461,6 @@ class FrontendSelectionTest(unittest.TestCase):
                 ("let root = 'apps/creator-hub';", 'apps/creator-hub', 'apps/sites'),
                 ('let root = format!("{root}/library/ui/`");', 'library/ui', 'library/uix'),
                 ('let path = format!("{root}/apps/{name}");', 'apps', 'docs'),
-                # One name alone is a word.
                 ('let kind = "library"; let notes = dir.join("docs"); // the apps folder', None, 'docs')):
             with self.subTest(source=source):
                 self.write('services/catalyst/src/web.rs', source)
@@ -597,8 +578,7 @@ class FrontendSelectionTest(unittest.TestCase):
         self.git('checkout', '-q', '--detach', pr_head)
         self.git('merge', '-q', '--no-edit', actual_base)
         tested_merge = self.git('rev-parse', 'HEAD')
-        # The base's frontend edit is already in the tested merge, so only the
-        # backend PR changes remain when comparing the correct two trees.
+        # The base's frontend edit is already in the tested merge, so only the backend PR changes remain when comparing the two trees.
         self.assertFalse(self.selected(tested_merge, actual_base))
         self.assertTrue(self.selected(pr_head, actual_base))
 
@@ -711,7 +691,6 @@ class FrontendSelectionTest(unittest.TestCase):
         before = self.commit()
         self.write(self.backend, 'changed')
         self.assertTrue(self.selected(self.commit(), before))
-
 
 if __name__ == '__main__':
     unittest.main()

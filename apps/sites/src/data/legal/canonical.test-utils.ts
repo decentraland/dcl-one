@@ -1,15 +1,6 @@
-// The semantic tree the legal fixtures were captured as (apps/sites/src/data/legal/fixtures), from a
-// rendered DOM. The same algorithm captured the pinned source and production; it is the comparison
-// both the tests and the browser checks run against our render.
-//
-// - Region: the nearest ancestor of the h1 that holds the documents sidebar (its /brand link).
-// - Each element keeps tag, id, href, target, rel, aria-current and lang, and its children in order;
-//   svg, script, style, noscript and template are skipped (the sidebar icons are decorative).
-// - Text: only U+0020, U+0009, U+000A and U+000D collapse to one U+0020, as a line lays out: one
-//   space across inline boundaries (kept between inline elements), none at a block's start or end.
-//   Every other code point (NBSP, curly quotes, dashes) stays as it is.
-// - Canonical: generic containers (div, span, section, aside, nav, article, main, header) are
-//   flattened; an id or lang on one becomes an {anchor} or {lang} marker in its place.
+// The semantic tree the legal fixtures were captured as, from a rendered DOM. The same algorithm captured the pinned source and production, so tests and browser checks compare against it.
+// Region: the nearest h1 ancestor holding the documents sidebar. Elements keep tag, id, href, target, rel, aria-current, lang and ordered children; svg, script, style, noscript and template are skipped.
+// Text: only U+0020, U+0009, U+000A and U+000D collapse to one space, as a line lays out; other code points stay. Generic containers are flattened; an id or lang becomes an {anchor} or {lang} marker.
 
 export type CanonicalNode =
   | { text: string }
@@ -57,7 +48,6 @@ export function legalRegion(root: ParentNode): Element | null {
   return null;
 }
 
-// Elements that flow inside a line; every other element starts a block.
 const INLINE = new Set([
   "a",
   "strong",
@@ -99,7 +89,6 @@ function raw(el: Element, attrNames: readonly Attr[] = ATTRS): RawNode {
 
 const isInline = (node: RawNode) => "text" in node || INLINE.has(node.tag);
 
-/** The text leaves of an inline run, in order, through inline elements. */
 function leaves(
   run: RawNode[],
   out: { text: string }[] = [],
@@ -111,10 +100,6 @@ function leaves(
   return out;
 }
 
-/**
- * Collapses spaces as a browser lays out a line: one space across inline boundaries, none at the
- * start or end of a block (or next to a block child). Spaces between inline elements are kept.
- */
 function trimBlocks(node: RawNode): RawNode {
   if ("text" in node) return node;
   const children = node.children.map(trimBlocks);
@@ -176,7 +161,6 @@ function mergeText(list: CanonicalNode[]): CanonicalNode[] {
   return out;
 }
 
-/** The canonical tree of a rendered legal region. */
 export function canonicalTree(
   region: Element,
   attrNames: readonly Attr[] = ATTRS,
@@ -184,7 +168,6 @@ export function canonicalTree(
   return mergeText(canon(trimBlocks(raw(region, attrNames)), attrNames));
 }
 
-/** The canonical tree of the legal region under `root`. */
 export function canonicalLegalTree(root: ParentNode): CanonicalNode[] {
   const region = legalRegion(root);
   if (!region)
@@ -192,11 +175,7 @@ export function canonicalLegalTree(root: ParentNode): CanonicalNode[] {
   return mergeText(canon(trimBlocks(raw(region))));
 }
 
-/**
- * Our render marks the active sidebar entry with aria-current="page", which source does not (its
- * active entry is a style only). Removes that one mark, and fails if any other node carries one, so
- * the rest of the tree compares exactly.
- */
+/** Removes the aria-current="page" mark our render adds to the active sidebar entry (the source has none), and fails on any other. */
 export function withoutCurrentMarks(
   tree: CanonicalNode[],
   activeHref: string,
@@ -222,10 +201,7 @@ export function withoutCurrentMarks(
   return out;
 }
 
-/**
- * In a locale other than English our region carries lang="en" (source has no such mark). Removes
- * that marker, which must lead the region, and fails on a lang anywhere else.
- */
+/** Removes the lang="en" our region carries outside English (the source has none); it must lead the region, and fails on a lang anywhere else. */
 export function withoutRegionLang(
   tree: CanonicalNode[],
   lang: string,

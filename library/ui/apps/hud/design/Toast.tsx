@@ -15,23 +15,16 @@ import { Button, Toast } from '@dcl/one-ui'
 export interface ToastAction {
   label: string
   onClick: () => void
-  /** Accessible name when the label alone is ambiguous out of context (default: the label). */
   ariaLabel?: string
 }
 
 export interface ToastOptions {
-  /** Leading visual, e.g. an Avatar. */
   icon?: ReactNode
   tone?: 'default' | 'error'
-  /** ms before it goes away (default 5000); null keeps it until it is dismissed or replaced. */
   duration?: number | null
-  /** Showing a toast under a key already shown replaces that toast in place. */
   key?: string
-  /** One button after the text; clicking it dismisses the toast and runs `onClick`. */
   action?: ToastAction
-  /** A Dismiss button. */
   dismissible?: boolean
-  /** The text is still changing (a progress count): assistive tech waits for the settled text. */
   busy?: boolean
 }
 
@@ -69,7 +62,6 @@ export function showToast(content: ReactNode, options: ToastOptions = {}): void 
   if (duration != null) timers.set(id, setTimeout(() => remove(id), duration))
 }
 
-/** Take down the toast shown under `key`, if any. */
 export function dismissToast(key: string): void {
   const item = items.find((t) => t.key === key)
   if (item != null) remove(item.id)

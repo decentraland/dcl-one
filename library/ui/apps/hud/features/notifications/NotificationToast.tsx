@@ -1,8 +1,3 @@
-// New-notification toast: the notifications the bridge's poll reports, shown one at a time for
-// TOAST_MS each in arrival order, like unity-explorer's NewNotificationController. Imperative like
-// design/Toast: queueNotificationToasts() from the session, <NotificationToastHost/> mounted once.
-// Clicking a toast opens where it leads (a friend request, a passport) or the notifications panel.
-// A gift's toast takes its turn in the same queue and is drawn as the gift pill, at the top centre.
 
 import { EventEntry, eventEntryBadge } from '@dcl/one-ui'
 import { useSyncExternalStore } from 'react'
@@ -30,7 +25,6 @@ function showNext(): void {
   emit()
 }
 
-/** Queue toasts in the order given (oldest first). */
 export function queueNotificationToasts(list: AppNotification[]): void {
   if (list.length === 0) return
   queue = [...queue, ...list]
@@ -38,7 +32,6 @@ export function queueNotificationToasts(list: AppNotification[]): void {
   else emit()
 }
 
-/** Drop the toast on screen and everything waiting (logout). */
 export function clearNotificationToasts(): void {
   clearTimeout(timer)
   queue = []

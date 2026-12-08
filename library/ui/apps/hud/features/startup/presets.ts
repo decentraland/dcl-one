@@ -20,7 +20,6 @@ export interface Preset {
 const MALE = 'urn:decentraland:off-chain:base-avatars:BaseMale'
 const FEMALE = 'urn:decentraland:off-chain:base-avatars:BaseFemale'
 
-/** Body type A (male) and B (female), four slots each. */
 export const PRESETS: Record<BodyType, Preset[]> = {
   a: [
   {

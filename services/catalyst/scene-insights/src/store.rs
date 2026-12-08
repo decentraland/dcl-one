@@ -176,7 +176,6 @@ impl Store {
             ("max_result_bytes".into(), MAX_RESULT_BYTES.to_string()),
         ];
         if query.quiet {
-            // Only a failure is written to the store's query log.
             params.push((
                 "log_queries_min_type".into(),
                 "EXCEPTION_BEFORE_START".into(),

@@ -60,11 +60,6 @@ export function getGenesisCitySceneSizeLimit(parcelCount: number) {
   return parcelCount * MAX_POINTER_SIZE_BYTES;
 }
 
-/**
- * Picks the parcels to ask the world limits for: one shared parcel per replaced scene, which
- * credits back the same scenes as the whole list, or one of the scene's own when none is replaced.
- * Keeps the request small, as the server caps how many parcels it takes.
- */
 export function getWorldLimitsParcels(parcels: string[], replacedScenesParcels: string[][]) {
   const sceneParcels = new Set(parcels);
   const picked = new Set<string>();
@@ -76,22 +71,15 @@ export function getWorldLimitsParcels(parcels: string[], replacedScenesParcels: 
   return [...picked];
 }
 
-/**
- * Resolves the size the worlds server will accept for the whole scene, or `null` when it cannot be
- * known (a server without the limits endpoint, or a failed request), in which case the server
- * stays the only gate.
- */
 export async function fetchWorldSceneSizeLimit(
   worldName: string,
   parcels: string[],
   { replacesWorld = false }: { replacesWorld?: boolean } = {},
 ): Promise<number | null> {
   const worlds = new Worlds();
-  // Publish waits for both requests, so one deadline bounds them together.
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), WORLD_LIMITS_TIMEOUT_MS);
   try {
-    // The world is emptied before deploying: without parcels the server credits back all of it.
     if (replacesWorld) {
       const limits = await worlds.fetchWorldLimits(worldName, [], controller.signal);
       return limits?.maxSceneSizeInBytes ?? null;
@@ -129,10 +117,6 @@ export async function discardBody(resp: Response) {
   await resp.body?.cancel().catch(() => undefined);
 }
 
-/**
- * Reports to Sentry a deployment the local CLI reported as failed, and returns its error, keeping
- * only the catalyst's own message when the CLI wraps a whole catalyst response.
- */
 export function reportDeployRequestError(message: string, extra: Record<string, unknown>): Error {
   let error = message;
   if (/Response was/.test(error)) {
@@ -185,22 +169,10 @@ export const maxRetries = minutes(60) / retryDelayInMs; // Total number of retri
  */
 export const maxUnansweredPolls = minutes(10) / retryDelayInMs;
 
-/**
- * Validates a status string against known values.
- *
- * @param status - The status string to validate.
- * @returns A valid `Status` or `failed` if invalid.
- */
 export function validateStatus(status: string): Status {
   return STATUS_VALUES.includes(status as Status) ? (status as Status) : 'failed';
 }
 
-/**
- * Derives an overall deployment status from different statuses.
- *
- * @param statuses - The deployment statuses.
- * @returns An overall `Status`.
- */
 export function deriveOverallStatus(statuses: Record<string, string>): Status {
   const _statuses: Set<Status> = new Set(Object.values(statuses) as Status[]);
   if (_statuses.has('failed')) return 'failed';
@@ -209,15 +181,6 @@ export function deriveOverallStatus(statuses: Record<string, string>): Status {
   return 'idle';
 }
 
-/**
- * Cleans up a `DeploymentStatus` object by resetting any 'pending' statuses to 'idle'.
- *
- * This function ensures that any deployment step stuck in a 'pending' state is treated
- * as 'idle' to indicate that it hasn't started or needs to be retried.
- *
- * @param status - The `DeploymentStatus` object containing the current statuses of deployment steps.
- * @returns A new `DeploymentStatus` object where all 'pending' statuses are replaced with 'idle'.
- */
 export function cleanPendingsFromDeploymentStatus(
   status: DeploymentComponentsStatus,
 ): DeploymentComponentsStatus {
@@ -229,7 +192,6 @@ export function cleanPendingsFromDeploymentStatus(
   ) as DeploymentComponentsStatus;
 }
 
-/** The asset-bundle registry sent no answer: the request failed, timed out or got a 5xx. */
 export class RegistryUnansweredError extends Error {
   constructor(
     public registry: string,
@@ -311,19 +273,6 @@ export async function fetchDeploymentStatus(
   };
 }
 
-/**
- * Periodically checks the deployment status and updates the caller with changes.
- * Retries the status check up to a maximum number of attempts or until the deployment succeeds.
- *
- * @param maxRetries - The maximum number of retries before considering the deployment a failure.
- * @param retryDelayInMs - The delay in milliseconds between consecutive retries.
- * @param fetchStatus - A promise function that resolves to a DeploymentStatus triggered on every retry.
- * @param onChange - A callback function triggered whenever the deployment status changes.
- * @param abort - A function that returns `true` if the status check should be aborted.
- * @param initialStatus - The initial deployment status to start with (defaults to 'idle' for every step).
- * @returns A promise resolving to the deployment status.
- * @throws {DeploymentError} Throws an error if the maximum retries are reached without success.
- */
 export async function checkDeploymentStatus(
   maxRetries: number,
   retryDelayInMs: number,
@@ -354,8 +303,6 @@ export async function checkDeploymentStatus(
     } catch (e: any) {
       unanswered = e instanceof RegistryUnansweredError ? unanswered + 1 : 0;
       if (unanswered >= maxUnansweredPolls) {
-        // The registry has been silent for at least 10 minutes: report it rather than keep
-        // the dialog waiting on it for the rest of the hour.
         throw new DeploymentError('REGISTRY_UNREACHABLE', currentStatus, e);
       }
       error = new DeploymentError('FETCH_STATUS', currentStatus, e);
@@ -364,7 +311,6 @@ export async function checkDeploymentStatus(
 
     retries++;
 
-    // return if all components of the deployment are successful
     const allSuccessful = Object.values(currentStatus).every($ => $ === 'complete');
     if (allSuccessful) {
       console.log('Deployment success!');
@@ -379,7 +325,6 @@ export async function checkDeploymentStatus(
     }
   }
 
-  // if maximum retries are reached, log the error and throw
   const maxRetriesError = new DeploymentError('MAX_RETRIES', currentStatus, error);
   console.error(maxRetriesError);
   throw maxRetriesError;

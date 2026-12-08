@@ -359,7 +359,6 @@ mod tests {
         let tag = uuid::Uuid::new_v4();
         let coordinate = 1_800_000 + (tag.as_u128() % 100_000) as i32;
         let ids = [format!("allowed-{tag}"), format!("denied-{tag}")];
-        // Synthetic binder rows isolate selected-source policy and metadata rendering.
         for (i, id) in ids.iter().enumerate() {
             let pointer = format!("{},0", coordinate + i32::try_from(i).unwrap());
             let metadata = format!(

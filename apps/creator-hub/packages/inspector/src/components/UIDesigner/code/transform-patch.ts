@@ -8,7 +8,6 @@ interface AstElement {
   [k: string]: any;
 }
 
-/** Where one flattened-PB patch key lives in the ergonomic `uiTransform` object (its key, plus a member for per-edge/corner groups); null for keys that never reach source. */
 export function flattenedToErgonomicPath(key: string): { group: string; member?: string } | null {
   if (key === 'parent' || key === 'rightOf') return null;
   const base = key.endsWith('Unit') ? key.slice(0, -4) : key;
@@ -29,12 +28,10 @@ export function flattenedToErgonomicPath(key: string): { group: string; member?:
   return { group: base };
 }
 
-/** Map one flattened-PB patch key to the ergonomic uiTransform key it lives in. */
 export function flattenedToErgonomicKey(key: string): string | null {
   return flattenedToErgonomicPath(key)?.group ?? null;
 }
 
-/** The ergonomic uiTransform keys that hold a per-edge / per-corner object, addressed by a nested key. */
 export const NESTED_TRANSFORM_GROUPS = new Set([
   'position',
   'margin',
@@ -50,7 +47,6 @@ const BORDER_SUFFIX: Record<string, string> = {
   borderColor: 'Color',
 };
 
-/** Inverse of flattenedToErgonomicPath for a nested member: the flattened PB key a group member addresses, or null. */
 export function ergonomicToFlattenedKey(group: string, member: string): string | null {
   if (!NESTED_TRANSFORM_GROUPS.has(group) || !member) return null;
   const cap = member[0].toUpperCase() + member.slice(1);
@@ -58,7 +54,6 @@ export function ergonomicToFlattenedKey(group: string, member: string): string |
   return suffix ? `border${cap}${suffix}` : `${group}${cap}`;
 }
 
-/** The ergonomic `uiTransform` fields a panel patch resolves to (sink-agnostic); merges `currentPB` with the patch and re-injects `bound` keys raw. */
 export function uiTransformPatchFields(
   currentPB: Record<string, unknown>,
   patch: Record<string, unknown>,
@@ -98,7 +93,6 @@ export function uiTransformPatchFields(
 
 const TRANSFORM_BINDING_PREFIX = 'core::UiTransform.';
 
-/** A node's bound uiTransform keys, flattened-PB path → expression; mixed-content rows are skipped. */
 export function boundTransformKeys(
   bindings: { field: string; variable: string }[] | undefined,
 ): Record<string, string> {
@@ -110,7 +104,6 @@ export function boundTransformKeys(
   return out;
 }
 
-/** Build the edits for a panel patch against the node's backing JSX element. */
 export function uiTransformPatchEdits(
   el: AstElement,
   currentPB: Record<string, unknown>,

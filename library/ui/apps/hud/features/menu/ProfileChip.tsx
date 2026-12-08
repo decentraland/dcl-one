@@ -1,5 +1,3 @@
-// The profile chip in the menu top bar + its dropdown (avatar, name, wallet, View
-// Profile, Sign Out, Exit). Matches the Explorer 2.0 menu profile popover.
 
 import { useEffect, useRef, useState } from 'react'
 import { Avatar, HeaderButton } from '../../design'
@@ -68,11 +66,8 @@ export function ProfileChip({
   address?: string
   claimed?: boolean
   onViewProfile: () => void
-  /** Sign out from this chip; the in-world menu passes none: there the bar's Me panel has the Sign Out row, for an account on the web. */
   onSignOut?: () => void
-  /** Absent in the lobby, which has no menu page to exit. */
   onExit?: () => void
-  /** The menu top bar's chip, or the lobby header's pill. */
   variant?: 'menu' | 'lobby'
 }): React.JSX.Element {
   const [open, setOpen] = useState(false)

@@ -168,7 +168,6 @@ async fn main() -> anyhow::Result<()> {
         }
     };
     consumer.abort();
-    // Mints in flight finish; the pod retries anything refused after this.
     let _ = stopping.send(true);
     if tokio::time::timeout(MINT_DRAIN, mint_server).await.is_err() {
         tracing::warn!("mints still in flight at shutdown");

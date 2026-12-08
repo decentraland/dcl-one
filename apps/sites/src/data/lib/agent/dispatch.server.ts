@@ -52,7 +52,6 @@ const SERIALIZERS: Record<AgentMarkdownKey, (data: unknown) => string | null> = 
     const d = data as { tab?: "my" | null; dehydratedState?: DehydratedState | null } | undefined;
     if (!d) return null;
     if (d.tab === "my") return whatsOnToMarkdown({ ...eventsAgentData(d.dehydratedState), tab: "my" });
-    // An event link (`?id=`) describes that event, as its old `/whats-on/:id` page did.
     const event = eventsAgentDetail(d.dehydratedState);
     return event ? eventDetailToMarkdown(event) : whatsOnToMarkdown(eventsAgentData(d.dehydratedState));
   },
@@ -65,8 +64,6 @@ const SERIALIZERS: Record<AgentMarkdownKey, (data: unknown) => string | null> = 
     return d?.seo ? shopPageToMarkdown(d) : null;
   },
   profileDetail: (data) => {
-    // The profile reaches the page as the loader's dehydrated profile query; a wallet with no
-    // profile yet is described as the empty profile the page shows.
     const d = data as
       | { address?: string; dehydratedState?: { queries?: { queryKey: unknown; state: { data?: unknown } }[] } }
       | undefined;

@@ -9,17 +9,11 @@ import styles from './AdminModal.module.css'
 
 export type RejectEventModalProps = {
   busy: boolean
-  /** The outcome of a failed submission, shown inside the dialog. */
   feedback?: ReactNode
   onClose: () => void
   onSubmit: (payload: { reasons: RejectReasonId[]; notes: string }) => void
 }
 
-/**
- * decentraland.org's RejectEventModal: at least one reason, an optional note for the creator, Cancel
- * and Submit. The page builds the stored reason from both, so the note is limited to what fits beside
- * the chosen reasons' titles, with a counter; a note made too long by choosing more reasons blocks Submit.
- */
 export function RejectEventModal({ busy, feedback, onClose, onSubmit }: RejectEventModalProps) {
   const notesId = useId()
   const counterId = useId()

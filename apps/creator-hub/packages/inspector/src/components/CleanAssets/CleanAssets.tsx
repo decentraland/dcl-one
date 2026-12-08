@@ -19,7 +19,6 @@ import type { Props } from './types';
 
 import './CleanAssets.css';
 
-/** The side note about files used by code, for the current selection and scan. */
 export function getCodeNote(usedFileSelected: boolean, codeScanned: boolean): string {
   const selection = usedFileSelected
     ? 'At least one of the files you marked for deletion is used by your scene or its code.'
@@ -80,17 +79,13 @@ const CleanAssets: React.FC<Props> = ({
 
   const handleSelectAll = useCallback(() => {
     if (selectedAssets.size === 0) {
-      // None selected → Select all
       onSelectAll(true);
     } else if (allSelected) {
-      // All selected → Select only unused
       onSelectAll(false);
       unusedAssets.forEach(path => onSelect(path));
     } else if (onlyUnusedSelected) {
-      // Only unused selected → Deselect all
       onSelectAll(false);
     } else {
-      // Some other mix → Select all
       onSelectAll(true);
     }
   }, [selectedAssets.size, allSelected, onlyUnusedSelected, unusedAssets, onSelect, onSelectAll]);
@@ -155,7 +150,6 @@ const CleanAssets: React.FC<Props> = ({
   const validateRemove = useCallback(() => {
     if (selectedAssets.size === 0) return;
 
-    // Show remove confirmation modal if any selected asset is in use
     if (usedFileSelected) setShowConfirmation(true);
     else handleRemoveSelected();
   }, [selectedAssets, usedFileSelected, handleRemoveSelected]);

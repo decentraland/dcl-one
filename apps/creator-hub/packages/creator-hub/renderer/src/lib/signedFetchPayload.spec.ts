@@ -4,14 +4,11 @@ import { createIdentity, createIdentityKeys, signWithKeys } from './identity';
 import { signedHeaders } from './signedFetch';
 
 /**
- * Pins the ADR-44 payload format this app signs.
- *
- * The services check the signature against the metadata bytes as delivered. So the metadata goes
- * into the signed text with its case: a world access password or a community id with capitals in
- * it must not be changed. Only the method and the path go in lower case.
+ * Pins the ADR-44 payload format. The services check the signature against the metadata bytes as
+ * delivered, so metadata keeps its case (a password or community id with capitals must not change);
+ * only the method and path go in lower case.
  */
 describe('when signing a request with metadata', () => {
-  /** The payload the signature covers is the last auth-chain link's `payload`. */
   async function signedPayloadFor(
     method: string,
     path: string,
@@ -57,7 +54,6 @@ describe('when signing a request with metadata', () => {
   });
 
   it('should distinguish metadata differing only in case', async () => {
-    // If the two gave one signed text, a field with changed case would pass with the same signature.
     const path = '/world/foo.dcl.eth/permissions/access';
 
     const lower = await signedPayloadFor('POST', path, {

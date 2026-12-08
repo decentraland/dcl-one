@@ -1,11 +1,5 @@
 import { flagsAnswer, isFlagApplication, isUnread } from "@/data/lib/feature-flags.server";
 
-/**
- * decentraland.org's rollout flags of one application (`?app=dapps`, the default, or `?app=builder`) as this server
- * reads them, for a page with no server render (a client navigation into the Shop or the creators pages, the native
- * shop). The bare flags map by default, which is what a page loaded before the variants reads; `?variants=1` answers
- * `{ flags, variants }` with the variants' payloads (an address list, for one).
- */
 export async function loader({ request }: { request: Request }) {
   const url = new URL(request.url);
   const application = url.searchParams.get("app") ?? "dapps";

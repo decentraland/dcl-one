@@ -393,7 +393,6 @@ impl Assembler {
         Some((producer, update))
     }
     fn retire(&mut self, producer: uuid::Uuid) {
-        // Unreachable: `receive_update` rejects fenced producers before they become active.
         if !self.retired.insert(producer) {
             return;
         }

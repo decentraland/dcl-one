@@ -153,7 +153,6 @@ impl Source {
                  ORDER BY e.block_number, e.log_index LIMIT $5",
                 key = notice_cursor::token_log_key("e")
             ),
-            // The mint's price is the store's `Bought` of it.
             Source::Mint => format!(
                 "SELECT {key} AS id_key, e.block_number, e.log_index, e.block_time, NULL::text AS recipient, e.buyer AS counterparty, NULL::jsonb AS assets, \
                         e.contract_address::text AS contract_address, e.token_id::text AS token_id, e.item_id::text AS item_id, e.price::text AS price, e.tx_hash::text AS tx_hash \
@@ -400,7 +399,6 @@ fn notices(
             if !is_paid(row.price.as_deref()) {
                 return None;
             }
-            // The store pays the creator; one notice per (transaction, creator).
             let creator = asset.seller.to_ascii_lowercase();
             let asset = AssetMeta {
                 token_id: row.token_id.clone(),
@@ -477,7 +475,6 @@ fn notices(
         .iter()
         .find(|a| a.0 == ASSET_TYPE_ERC20 || a.0 == ASSET_TYPE_USD_PEGGED_MANA)
         .map(|a| a.2.clone());
-    // The seller is who parted with the asset: the listing's signer, the bid's acceptor.
     let asset = AssetMeta {
         seller: if bid {
             counterparty.clone()
@@ -533,7 +530,6 @@ async fn drain(
             .await?;
         if rows.is_empty() {
             txn.rollback().await?;
-            // Nothing left up to `published`.
             notice_cursor::report_lag(producer, published, published);
             break;
         }
@@ -584,7 +580,6 @@ async fn drain(
                 let Ok(address) = Address::parse(&recipient) else {
                     continue;
                 };
-                // A mint's later item in the same transaction: the first wins.
                 if batch.iter().any(|n| n.id == id) {
                     continue;
                 }
@@ -607,7 +602,6 @@ async fn drain(
         emitted += insert_notifications(&mut *txn, &batch).await?;
         notice_cursor::advance(&mut txn, producer, None, done_block, done_log).await?;
         txn.commit().await?;
-        // A page short of full read everything up to `published`.
         let drained = !held && rows.len() < crate::market::casts::page(PAGE_SIZE);
         notice_cursor::report_lag(
             producer,
@@ -956,8 +950,6 @@ mod tests {
 
         publish(&pool, INDEXER_TRADE_EVENTS, 100).await;
         publish(&pool, INDEXER_NFT, 100).await;
-        // A node whose trade-events walk reads the testnets: the Polygon
-        // mainnet cursors lend nothing to its trade sources.
         let testnet = Links {
             trade_chains: (11_155_111, 80_002),
             ..links.clone()
@@ -975,13 +967,11 @@ mod tests {
             "the first pass starts at the published block"
         );
 
-        // A listing of an item sold twice (multi-use), a bid on it, a legacy order.
         traded(&pool, 101, 0, CREATOR, BUYER, item(), price()).await;
         traded(&pool, 101, 1, CREATOR, SELLER, item(), price()).await;
         traded(&pool, 102, 0, BUYER, CREATOR, price(), item()).await;
         order_successful(&pool, "matic", 103, "7").await;
         order_successful(&pool, "ethereum", 103, "7").await;
-        // Undescribed asset, then a sale past the published block.
         traded(
             &pool,
             104,
@@ -1058,8 +1048,6 @@ mod tests {
         .unwrap();
         assert_eq!(cursor, (104, 0), "the cursor stops at the published block");
 
-        // A reorg mines transaction 101 again in block 105 and puts another
-        // trade where its first log was: only that one is new.
         sqlx::query("UPDATE shop.trade_event SET block_number = 105, log_index = log_index + 3 WHERE block_number = 101")
             .execute(&pool)
             .await
@@ -1266,8 +1254,6 @@ mod tests {
         .to_string();
         publish_sales(&pool, 100).await;
         run_once(&pool, &links, Utc::now()).await.unwrap();
-        // The items mirror's pass, recorded two hours after the sale: under
-        // the mirrors it would pass the sale.
         let sale = Ev {
             time: Utc::now().timestamp() - 600,
             ..mint(110, 0, COLLECTION, &missing, "5", Some("7"), 1)
@@ -1284,7 +1270,6 @@ mod tests {
         sale_event(&pool, sale).await;
         publish_sales(&pool, 120).await;
 
-        // Owned, published below the sale's block, then rewound: held.
         owning::own(&pool, "matic", 137, 109, 60).await;
         assert_eq!(
             run_once(&pool, &links, Utc::now()).await.unwrap().emitted,
@@ -1304,7 +1289,6 @@ mod tests {
             "held while the index refuses"
         );
 
-        // Published through the sale's block: passed without effect.
         owning::own(&pool, "matic", 137, 110, 60).await;
         assert_eq!(
             run_once(&pool, &links, Utc::now()).await.unwrap().emitted,
@@ -1365,7 +1349,6 @@ mod tests {
             .unwrap()
         };
 
-        // Published through 110, then rewound: the row stays, the mint waits.
         owning::own(&pool, "matic", 137, 110, 60).await;
         owning::rewind(&pool, "matic").await;
         assert_eq!(
@@ -1374,7 +1357,6 @@ mod tests {
         );
         assert!(recipients().await.is_empty(), "held while withdrawn");
 
-        // The new branch's fold names another creator.
         sqlx::query("UPDATE shop.items SET creator = $1 WHERE contract_address = $2")
             .bind(OTHER_CREATOR)
             .bind(COLLECTION)
@@ -1438,17 +1420,13 @@ mod tests {
             "the first pass starts at the published block"
         );
 
-        // One transaction: two of CREATOR's item and one of OTHER_CREATOR's.
         sale_event(&pool, mint(101, 0, COLLECTION, "8", "0", Some(ten), 2)).await;
         sale_event(&pool, mint(101, 1, COLLECTION, "9", "0", Some(ten), 2)).await;
         sale_event(&pool, mint(101, 2, OTHER, "1", "0", Some("5"), 2)).await;
-        // A free mint and one indexed before its price was read.
         sale_event(&pool, mint(102, 0, COLLECTION, &wave, "1", Some("0"), 3)).await;
         sale_event(&pool, mint(102, 1, COLLECTION, "10", "0", None, 3)).await;
-        // A paid bid and a zero-price bid.
         sale_event(&pool, bid(103, "7", "1500000000000000000", 4)).await;
         sale_event(&pool, bid(104, &wave, "0", 5)).await;
-        // A mint of an item not mirrored yet, then a later bid and a mint past the head.
         sale_event(
             &pool,
             mint(105, 0, COLLECTION, &unmirrored, "5", Some("7"), 6),
@@ -1542,7 +1520,6 @@ mod tests {
         );
         assert_eq!(free.1["category"], "emote");
 
-        // An item the mirror never holds waits until a complete pass an hour after the sale.
         sale_event(&pool, mint(115, 0, COLLECTION, &later, "6", Some("7"), 9)).await;
         sqlx::query("UPDATE shop.notification_cursor SET block_number = 110, log_index = 0 WHERE producer = $1")
             .bind(notice_cursor::SALES_MINT_MATIC)
@@ -1576,7 +1553,6 @@ mod tests {
             "passed without effect"
         );
 
-        // A reorg mines transactions 2 and 4 again in block 118: nothing is new.
         sqlx::query("UPDATE shop.sale_event SET block_number = 118, log_index = log_index + CASE block_number WHEN 101 THEN 5 ELSE 10 END WHERE block_number IN (101, 103)")
             .execute(&pool)
             .await
@@ -1593,7 +1569,6 @@ mod tests {
             "a replayed or reorged page inserts nothing twice"
         );
 
-        // A stalled mirror: a sale older than ITEM_HOLD_MAX_SECS is passed.
         let (stale, off) = (token(7, 1), token(8, 1));
         publish_sales(&pool, 130).await;
         let old = Utc::now().timestamp() - crate::shared::collections::ITEM_HOLD_MAX_SECS - 60;
@@ -1605,7 +1580,6 @@ mod tests {
             },
         )
         .await;
-        // A recent sale (newer than the last complete pass allows) waits.
         let recent = held_time + 100;
         sale_event(
             &pool,
@@ -1624,7 +1598,6 @@ mod tests {
             (121, 0),
             "the stale sale is passed, the recent one held"
         );
-        // With the items mirror off nothing waits.
         let off_links = Links {
             items_mirror_enabled: false,
             trade_chains: (1, 137),

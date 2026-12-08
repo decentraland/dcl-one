@@ -4,9 +4,6 @@ use chrono::{NaiveDateTime, Utc};
 use sqlx::{PgConnection, PgPool};
 use std::time::Duration;
 
-// Complete expansion from catalog::unified_trades_cte_for_listing on main
-// 69b7036e4cdee04bf610cf64dbc718bc5b7f8dc7, mainnet, both listing types.
-// Keep the original predicate expansions independent of production helpers.
 pub(super) const ORACLE: &str = include_str!("oracle.sql");
 const CONTRACT: &str = "0x00000000000000000000000000000000000000c0";
 const OWNER: &str = "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
@@ -95,8 +92,6 @@ async fn blocked(pool: &PgPool, blocker: i32, prefix: &str) {
     .expect("the production drain did not reach its barrier");
 }
 async fn rebuild_marker(conn: &mut PgConnection) {
-    // A bulk source statement emits one rebuild marker instead of per-key
-    // entries. Replace this small fixture's own entries with that same batch.
     sqlx::query("DELETE FROM shop.trade_listing_dirty WHERE network='matic'")
         .execute(&mut *conn)
         .await
@@ -111,15 +106,12 @@ async fn a_marker_committed_on_either_side_of_consumption_is_never_lost() {
     for before_delete in [true, false] {
         let Some(pool) = seed().await else { return };
         drain_all(&pool).await.unwrap();
-        // The first build is older than the rebuild interval, so a marker
-        // owed now rebuilds rather than being deferred.
         sqlx::query(
             "UPDATE shop.trade_listing_state SET built_at = built_at - interval '10 minutes'",
         )
         .execute(&pool)
         .await
         .unwrap();
-        // An ordinary entry starts an incremental pass even in the control.
         sqlx::query(
             "INSERT INTO shop.trade_listing_dirty(network,kind,trade_id)
             SELECT 'matic','trade',id FROM shop.trades",
@@ -135,7 +127,6 @@ async fn a_marker_committed_on_either_side_of_consumption_is_never_lost() {
         let (lock, query) = if before_delete {
             (
                 "LOCK shop.trade_listing_dirty IN SHARE MODE",
-                // The drain consumes in one statement led by its batch CTE.
                 "WITH gone AS",
             )
         } else {
@@ -152,8 +143,6 @@ async fn a_marker_committed_on_either_side_of_consumption_is_never_lost() {
         if before_delete {
             rebuild_marker(&mut gate).await;
         } else {
-            // The prior entry is locked by the drain. Append our marker
-            // without touching its already consumed batch.
             sqlx::query(
                 "INSERT INTO shop.trade_listing_dirty(network,kind) VALUES ('matic','rebuild')",
             )
@@ -281,7 +270,6 @@ async fn source_commit_publication_and_same_height_replacement() {
     source.commit().await.unwrap();
     count(&pool, 0).await;
     drain_all(&pool).await.unwrap();
-    // A transfer back to the signer was walked but has not been published.
     let mut source = pool.begin().await.unwrap();
     sqlx::query(
         "UPDATE shop.chain_cursor SET last_block=101 WHERE network='matic' AND indexer='nft'",
@@ -316,8 +304,6 @@ async fn source_commit_publication_and_same_height_replacement() {
 async fn a_trade_insert_and_its_nft_insert_can_commit_in_either_order() {
     for trade_first in [true, false] {
         let Some(pool) = seed().await else { return };
-        // Save one complete writer-shaped trade and its token on the two
-        // sessions that will reinsert them. The real FK cascades remove it.
         let mut trade = pool.acquire().await.unwrap();
         let mut nft = pool.acquire().await.unwrap();
         let tables = [
@@ -515,8 +501,6 @@ async fn build_and_compare_catalogue_fixture() {
         .await
         .unwrap();
     assert!(legs > 0);
-    // Overlay one repeated payment and one different payment on an existing
-    // visible fixture trade. Roll back so the route benchmark uses the dump.
     let mut tx = pool.begin().await.unwrap();
     let choose_payment = format!(
         "WITH {ORACLE} SELECT a.id FROM unified_trades u

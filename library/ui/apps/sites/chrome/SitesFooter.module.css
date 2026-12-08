@@ -42,8 +42,6 @@
   line-height: 1.6;
   color: var(--dcl-neutrals-snow);
 }
-/* The form keeps the 65px band decentraland.org gives its newsletter embed. Below 768px the shared field
-   puts its button under the input, so the band grows to hold both. */
 .newsform {
   display: flex;
   flex-direction: column;
@@ -380,7 +378,6 @@
   }
 }
 
-/* The links and the footer's own buttons; the shared field and Button draw their own focus. */
 .footer :where(a, .footdrop, .lang, .langopt):focus-visible {
   outline: 2px solid var(--dcl-primary-primary);
   outline-offset: 3px;

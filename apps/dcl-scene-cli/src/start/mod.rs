@@ -1197,8 +1197,7 @@ async fn serve_signing_on(
     if programmatic {
         println!("{}", programmatic_ready(&origin, port, &url, &signer));
     } else {
-        // Under --json stdout is the result document alone: the prompt
-        // goes to stderr, where the notes below already are not (quiet).
+        // Under --json stdout is the result document alone: the prompt goes to stderr.
         let prompt = |line: &str| match ux::json() {
             true => eprintln!("{line}"),
             false => println!("{line}"),
@@ -1233,12 +1232,8 @@ async fn serve_signing_on(
         }
         outcome = crate::linker::await_outcome(&signer, rx, timeout, &url) => {
             deploy_page::finish_cli_signing(&state, &outcome);
-            // A program drives the run: it ends with the deployment, after
-            // a beat for a follower of /api/deploy to read the final state.
-            // So does a --json run, whose document is the result, and an
-            // unanswered CLI request must finish on its deadline. Once a
-            // wallet submits, keep the preview available to inspect the
-            // deployment result (including an upload failure) and retry.
+            // A program drives the run: it ends with the deployment. A --json run ends with its result, and an unanswered CLI request ends at its deadline.
+            // After a wallet submits, keep the preview for the result (including an upload failure) and retry.
             if programmatic
                 || ux::json()
                 || (outcome.is_err() && signer.signer_address().is_none())
@@ -1708,7 +1703,6 @@ async fn retry_initial_build(
 /// listening".
 fn notify_reload(root: &Path, scene: &str, state: &AppState, event: ReloadEvent) {
     state.refresh_scene_json(root);
-    // in the background: this reload serves the overlay in place now
     crate::textures::import::request(root);
     lock_cache(state).remove(root);
     state.follow_reload(root, &event);

@@ -495,7 +495,6 @@ pub async fn run_pass(
         } else {
             outcome
         };
-        // One bucket per row: an outcome that did not land is `lost`.
         if !record(pool, row, now_utc(), &outcome).await? {
             summary.lost += 1;
             tracing::info!(
@@ -732,7 +731,6 @@ mod pg_tests {
             ("pending".into(), 2, None)
         );
 
-        // A hold gives the attempt back: the next claim counts 2 again.
         assert!(
             record(&pool, &second[0], later, &Outcome::Held(UNSIGNED))
                 .await
@@ -953,7 +951,6 @@ mod pg_tests {
             "a row in backoff is not reclaimed"
         );
 
-        // A claim whose outcome never landed (crash inside the lease): due again once the lease lapses.
         sqlx::query("UPDATE social.notification_deliveries SET next_attempt_at = $2 WHERE notification_id = $1")
             .bind(id)
             .bind(now_utc() - chrono::Duration::seconds(1))
@@ -999,7 +996,6 @@ mod pg_tests {
         );
         assert!(recorder.sent.lock().is_empty());
 
-        // A permanent refusal is terminal at once.
         let other = pending_for(&pool, &fresh_address()).await;
         *recorder.fail_with.lock() = Some(SendFailure::Permanent("400 bad template".into()));
         run_pass(&pool, &recorder, true, Some(DEFAULT_MAX_AGE))
@@ -1043,7 +1039,6 @@ mod pg_tests {
             delivery_state(&pool, rows[0].id).await.unwrap(),
             ("skipped".into(), 0, Some("no email template".into()))
         );
-        // A row written before the allowlist is skipped at send time.
         sqlx::query("UPDATE social.notification_deliveries SET state = 'pending', last_error = NULL WHERE notification_id = $1")
             .bind(rows[0].id)
             .execute(&pool)
@@ -1228,7 +1223,6 @@ mod pg_tests {
             "nothing enriched or sent"
         );
 
-        // The key appears: the first transient failure retries with the first backoff.
         recorder
             .unsigned
             .store(false, std::sync::atomic::Ordering::Relaxed);
@@ -1307,7 +1301,6 @@ mod pg_tests {
             ("skipped".into(), 1, Some(EXPIRED.into()))
         );
 
-        // A hold moves `next_attempt_at` but never the age reference.
         for _ in 0..3 {
             make_due(&pool, young).await;
             run_pass(&pool, &recorder, true, Some(MIN_MAX_AGE))
@@ -1326,7 +1319,6 @@ mod pg_tests {
             ("skipped".into(), 1, Some(EXPIRED.into()))
         );
 
-        // With expiry disabled a hold is still bounded by the default age.
         let stale = pending_for(&pool, &fresh_address()).await[0].id;
         let fresh = pending_for(&pool, &fresh_address()).await[0].id;
         set_created(stale, now_utc() - chrono::Duration::days(8)).await;
@@ -1368,12 +1360,10 @@ mod pg_tests {
         )
         .await;
 
-        // With the key set nothing expires.
         assert_eq!(expire(&pool, now_utc(), None, true).await.unwrap(), 0);
         assert_eq!(delivery_state(&pool, idle).await.unwrap().0, "pending");
         assert_eq!(delivery_state(&pool, old).await.unwrap().0, "pending");
 
-        // Without it a hold is bounded by the notification's age, not by idleness.
         assert_eq!(expire(&pool, now_utc(), None, false).await.unwrap(), 1);
         assert_eq!(
             delivery_state(&pool, old).await.unwrap(),
@@ -1381,7 +1371,6 @@ mod pg_tests {
         );
         assert_eq!(delivery_state(&pool, idle).await.unwrap().0, "pending");
 
-        // The floor keeps a just-inserted row from expiring before a pass sends it.
         let fresh = pending_for(&pool, &fresh_address()).await[0].id;
         assert_eq!(
             expire(&pool, now_utc(), max_age_from_secs(1), true)
@@ -1429,7 +1418,6 @@ mod pg_tests {
             0
         );
 
-        // An expired row is never sent once the key is set.
         let recorder = Recorder::new();
         run_pass(&pool, &recorder, true, Some(DEFAULT_MAX_AGE))
             .await

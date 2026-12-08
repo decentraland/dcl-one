@@ -14,20 +14,14 @@ import styles from './LivePreviewPage.module.css'
 import shared from '../../styles/shared.module.css'
 
 type Props = {
-  /** The streamed GLB, snapshotted when the flow opened. */
   file: File
   prefill: AddItemsPrefill
   onClose: () => void
-  /** The item was uploaded into this collection. */
   onDone: (collectionId: string) => void
 }
 
 type Step = { kind: 'pick' } | { kind: 'create' } | { kind: 'add'; collection: Collection }
 
-/**
- * Sign in → pick (or create) a draft collection → the regular add-items modal with the model and the
- * tuning from the live preview prefilled.
- */
 export function AddToCollectionFlow({ file, prefill, onClose, onDone }: Props) {
   const { t } = useTranslation()
   const { session, signIn } = useWallet()

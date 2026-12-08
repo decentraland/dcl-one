@@ -25,8 +25,8 @@ console.log(`Copying "${PACKAGE}" into "public/bevy-engine"...`);
 // Try to find the engine package at different levels.
 // `engine/boot.js` marks the react-web layout our host page boots against.
 const possiblePaths = [
-  resolve(import.meta.dirname, `../node_modules/${PACKAGE}`), // packages/inspector level
-  resolve(import.meta.dirname, `../../../node_modules/${PACKAGE}`), // root level
+  resolve(import.meta.dirname, `../node_modules/${PACKAGE}`),
+  resolve(import.meta.dirname, `../../../node_modules/${PACKAGE}`),
 ];
 
 let sourceDir: string | null = null;
@@ -48,7 +48,6 @@ if (!sourceDir) {
 
 const destDir = resolve(import.meta.dirname, '../public/bevy-engine');
 
-// Fresh copy each build so a bumped engine version can't leave stale files behind.
 fs.rmSync(destDir, { recursive: true, force: true });
 fs.cpSync(sourceDir, destDir, {
   recursive: true,
@@ -57,8 +56,6 @@ fs.cpSync(sourceDir, destDir, {
   filter: src => !src.includes(`${PACKAGE}/node_modules`),
 });
 
-// Add our host page. The engine boots into THIS document (same-origin) rather
-// than the package's CDN React HUD.
 const hostSrc = resolve(import.meta.dirname, 'bevy-engine-host');
 fs.cpSync(hostSrc, destDir, { recursive: true });
 

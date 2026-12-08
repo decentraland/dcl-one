@@ -10,11 +10,6 @@ const withOldText = (record: MutationRecord) => {
   return clone;
 };
 
-/**
- * Records whether an element matching `match` was ever on the page, however briefly, including
- * one React rendered and replaced, or retexted, inside a single `act`.
- * @param match - a CSS selector, or a predicate run on every element added, removed or retexted.
- */
 export function watchFor(match: Match) {
   const test = typeof match === 'string' ? (element: Element) => element.matches(match) : match;
   const holds = (root: Element) => test(root) || [...root.querySelectorAll('*')].some(test);

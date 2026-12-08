@@ -227,8 +227,7 @@ async fn data_layer_rpc_edit_saves_composite_and_reloads() {
     let client = reqwest::Client::new();
     wait_for_about(&base, &client).await;
     eprintln!("phase: server up on {base}");
-    // The data-layer upgrade wants the run's capability token; the landing
-    // page hands it to a same-origin navigation on a loopback host.
+    // The data-layer upgrade wants the run's capability token, which the landing page hands to loopback same-origin navigations.
     let token = {
         let html = client
             .get(format!("{base}/"))

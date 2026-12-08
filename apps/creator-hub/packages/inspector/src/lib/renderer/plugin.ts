@@ -16,7 +16,6 @@ import type { IRenderer } from './types';
  * plugin's; the inspector core knows only this descriptor and {@link IRenderer}.
  */
 
-/** What a plugin's `mount` receives to bring its renderer up. */
 export interface RendererMountContext {
   /**
    * The inspector's shared viewport canvas. An in-process renderer may render
@@ -25,9 +24,7 @@ export interface RendererMountContext {
    * an iframe in `container`.
    */
   canvas: HTMLCanvasElement;
-  /** The viewport container element — attach extra canvases/iframes here. */
   container: HTMLElement;
-  /** Load asset bytes (GLBs, textures) by scene path, via the data layer. */
   loadAsset(src: string): Promise<Uint8Array | null>;
   /**
    * Wire a renderer's reverse channel (pick/gizmo events) into the inspector's
@@ -38,7 +35,6 @@ export interface RendererMountContext {
   connectReverseChannel(target: ReverseChannelTarget): () => void;
 }
 
-/** What a plugin's `mount` returns. */
 export interface MountedRenderer {
   renderer: IRenderer;
   /**
@@ -47,7 +43,6 @@ export interface MountedRenderer {
    * its own engine fed by CRDT (see the Babylon SceneContext).
    */
   engine: IEngine;
-  /** Tear everything down (renderer, reverse channel, any canvas/iframe). */
   dispose(): void;
   /**
    * Optional renderer-specific escape hatch for the inspector's own
@@ -58,13 +53,9 @@ export interface MountedRenderer {
   internals?: unknown;
 }
 
-/** A registerable renderer. */
 export interface RendererPlugin {
-  /** Stable unique id (e.g. 'babylon', 'my-org.my-renderer'). */
   id: string;
-  /** Human label shown in the renderer picker. */
   label: string;
-  /** Bring the renderer up. Called once when this renderer becomes active. */
   mount(ctx: RendererMountContext): MountedRenderer | Promise<MountedRenderer>;
 }
 
@@ -90,16 +81,13 @@ export function registerRenderer(
   registry.set(plugin.id, plugin);
 }
 
-/** All registered renderers, in registration order. */
 export function getRegisteredRenderers(): RendererPlugin[] {
   return [...registry.values()];
 }
 
-/** Look up a plugin by id, or undefined if not registered. */
 export function getRendererPlugin(id: string): RendererPlugin | undefined {
   return registry.get(id);
 }
 
-/** Re-exported so a plugin's mount can satisfy the reverse-channel surface. */
 export type { ReverseChannelTarget };
 export { connectReverseChannel };

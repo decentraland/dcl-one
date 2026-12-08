@@ -13,10 +13,8 @@ import { ShopManaMark } from '../ShopManaMark'
 import { mana } from './format'
 import styles from './MyStore.module.css'
 
-/** Which currency the page's amounts are written in; read by every {@link StoreAmount} without threading it through. */
 export const StoreCurrencyContext = createContext<StoreCurrency>('mana')
 
-/** The MANA mark and figure, as every MANA amount on the page writes it. */
 export function StoreMana({ wei, size = 14 }: { wei: bigint; size?: number }) {
   return (
     <>
@@ -27,9 +25,7 @@ export function StoreMana({ wei, size = 14 }: { wei: bigint; size?: number }) {
 }
 
 /**
- * An amount in MANA, or in dollars when the creator switched to them. Without a dollar figure (a day the server
- * has no rate for, or a total it does not price) it says so with a dash rather than showing MANA under a dollar
- * heading.
+ * An amount in MANA, or in dollars when the creator switched. Without a dollar figure (no rate, or an unpriced total) it shows a dash, not MANA under a dollar heading.
  */
 export function StoreAmount({ wei, usd }: { wei: bigint; usd: number | null | undefined }) {
   const currency = useContext(StoreCurrencyContext)
@@ -48,14 +44,12 @@ export function StoreAmount({ wei, usd }: { wei: bigint; usd: number | null | un
   return <StoreMana wei={wei} />
 }
 
-/** Whether {@link StoreDelta} draws anything, so a tile's bottom row knows if it is already spoken for. */
 export function hasDelta(delta: Delta | null): boolean {
   return !!delta && !(delta.current === 0 && delta.previous === 0)
 }
 
 /**
- * Which way a figure moved, beside the figure itself. Nothing at all when there is nothing to say: a store that
- * sold nothing in either window is not "flat", it is quiet.
+ * Which way a figure moved, beside it. Nothing when there is nothing to say: a store that sold nothing is quiet, not flat.
  */
 export function StoreDelta({ delta, period }: { delta: Delta | null; period: RangeKey }) {
   if (!delta || !hasDelta(delta)) return null
@@ -105,7 +99,6 @@ export function StoreDelta({ delta, period }: { delta: Delta | null; period: Ran
   )
 }
 
-/** One figure of the store: its name with a mark, the value, and a line under it. */
 export function StoreTile({
   label,
   mark,
@@ -116,13 +109,10 @@ export function StoreTile({
   testId
 }: {
   label: string
-  /** A decorative emoji before the name, as the design draws it. */
   mark: string
-  /** A tooltip behind an info button beside the name. */
   hint?: string
   value: ReactNode
   foot?: ReactNode
-  /** A text button at the tile's foot, in place of or under the line. */
   action?: ReactNode
   testId?: string
 }) {

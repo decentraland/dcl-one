@@ -29,7 +29,6 @@ function locationText(location: PlaceLocation): string {
   return location.kind === "world" ? `World ${location.name}` : `Genesis City ${location.position}`;
 }
 
-/** The recipient: their profile's name and face when there is one, and always the full address the transfer goes to. */
 export function Recipient({ address, chainId, explorerLink = false }: { address: string; chainId: number; explorerLink?: boolean }) {
   const profile = useProfileIdentity(address, true);
   const name = formatUntrustedLabel(profile.name);
@@ -104,7 +103,6 @@ type TransferConfirmProps = {
   onDeny: () => void;
 };
 
-/** What is signed, row by row: the function, the contract, who receives what, the chain and who pays the fee. */
 function SignedFacts({ review }: { review: TransferReview }) {
   return (
     <dl className={styles.facts} data-testid="relayed-facts" aria-label="What you sign">
@@ -118,7 +116,6 @@ function SignedFacts({ review }: { review: TransferReview }) {
   );
 }
 
-/** Confirm a tip or a gift: the screen that stands in for the payload of exactly such a call. */
 export function TransferConfirmCard(props: TransferConfirmProps) {
   const { review, isSigning } = props;
   const isTip = review.kind === "tip";
@@ -168,7 +165,6 @@ export function TransferConfirmCard(props: TransferConfirmProps) {
   );
 }
 
-/** How a tip or a gift ended: sent, or cancelled before anything was signed. */
 export function TransferOutcome({ review, outcome }: { review: TransferReview; outcome: "sent" | "cancelled" }) {
   const isTip = review.kind === "tip";
   let title: string;

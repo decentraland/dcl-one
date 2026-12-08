@@ -112,7 +112,6 @@ describe('parcel centre of a place', () => {
       { x: 3, y: 0 },
       { x: 4, y: 0 }
     ]
-    // from the west end the walk never leaves the first parcel; from the east end it reaches the middle
     expect(parcelsCenter(row)).toEqual({ x: 0, y: 0 })
     expect(parcelsCenter([...row].reverse())).toEqual({ x: 2, y: 0 })
   })

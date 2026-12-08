@@ -10,10 +10,6 @@ import type {
 import { homeEventHref } from "./links";
 import { formatHomeStarted } from "./locale";
 
-// The reference's cards: a place card
-// opens its place page and an event card its event page; the creator's profile names, faces and
-// colours the "by" row; Genesis Plaza shows the Decentraland logo on the Foundation's colour.
-
 const FOUNDATION_COLOR = "#9d76e3";
 
 type HomeLiveCard = Omit<WhatsOnCardData, "started"> & {

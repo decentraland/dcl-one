@@ -12,16 +12,8 @@ const __dirname = dirname(fileURLToPath(import.meta.url));
 export const creatorHubDir = join(__dirname, '..', '..');
 
 /**
- * Resolves the packaged app's executable inside `dist/`.
- *
- * The suite drives the packaged artifact rather than `electron .` so that
- * `APP_UNPACKED_PATH` (`main/src/modules/path.ts`) resolves against a real
- * `Contents/Resources/app.asar.unpacked`, which is what keeps a test-only
- * `process.env.E2E` branch out of production source.
- *
- * Walked rather than concatenated: `productName` is "Decentraland Creator Hub", so every
- * path component contains spaces, and the arch suffix (`mac-arm64` vs `mac`) is not
- * knowable ahead of time.
+ * Path of the packaged app's executable inside `dist/`. Walked, not concatenated: `productName`
+ * has spaces and the arch suffix is not known ahead of time.
  */
 export function resolvePackagedApp(): string {
   const override = process.env.E2E_APP_PATH;
@@ -52,42 +44,19 @@ export function resolvePackagedApp(): string {
   throw new Error(`e2e: no .app/Contents/MacOS/<binary> under ${distRoot} — ${hint}`);
 }
 
-/**
- * A launched app together with the throwaway directories it was given. Callers must
- * `cleanup()` in their teardown.
- */
+/** A launched app and the throwaway directories it was given. Call `cleanup()` in teardown. */
 export type LaunchedApp = {
   electronApp: ElectronApplication;
-  /** The throwaway `--user-data-dir`. Scenes are created under `<userData>/Scenes`
-   *  (`getDefaultScenesPath`), so filesystem assertions about a scene resolve from here —
-   *  not from HOME. */
+  /** Throwaway `--user-data-dir`. Scenes live under `<userData>/Scenes`, so assertions resolve there. */
   userDataDir: string;
   /** Removes the throwaway user-data and home directories. Safe to call more than once. */
   cleanup: () => void;
 };
 
 /**
- * Cold-launching Electron is the slowest, most run-to-run-variable step on a contended
- * CI runner. Retry a couple of times so a single spawn/CDP-connect hiccup doesn't fail
- * the whole suite. `timeout` is Playwright's own launch timeout (default 30s).
- *
- * Each launch gets a fresh, throwaway `--user-data-dir` **and** a fresh `HOME`:
- *   - `--user-data-dir` is what isolates real work: it keeps a persisted sign-in identity
- *     from leaking in (which would start the app already logged in), and its settings point
- *     the scenes folder at `<userData>/Scenes`, so a scene test cannot touch the developer's
- *     own projects. The app's own default is `~/Decentraland/Scenes`, and on macOS the home
- *     folder comes from the OS account, so without the setting a test would create scenes in
- *     the developer's real home. The settings also mark the one-time move to that default as
- *     done (`promoteScenesPath`), or the empty folder would be moved there.
- *   - `<userData>/Scenes` is created before launch. On macOS `app.getPath('home')` comes
- *     from the OS account, NOT `$HOME`, so the `HOME` override below does not hide the
- *     developer's real `~/.decentraland`. The legacy-paths migration (`migrations.ts`)
- *     treats an existing Scenes folder as "already migrated" and skips; without it, a local
- *     run copies every legacy scene into the throwaway profile and the empty-state
- *     "new scene" button the specs drive never renders. CI has no legacy folder, so only
- *     local runs showed it.
- *   - `HOME` is still redirected for children that read `$HOME` directly (the npm install a
- *     new scene runs, `os.homedir()` on Linux).
+ * Launch with retries: a cold Electron start is the flakiest CI step. Each launch gets a fresh
+ * `--user-data-dir` (no persisted sign-in, no developer scenes) and a fresh `HOME`. `<userData>/Scenes`
+ * is created before launch so the legacy migration does not copy scenes into the profile.
  */
 export async function launchApp(
   options: { attempts?: number; extraArgs?: string[] } = {},

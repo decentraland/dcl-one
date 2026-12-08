@@ -9,7 +9,6 @@
   gap: 8px;
 }
 
-/* The field outline is dark. */
 .field.field {
   --field-border: rgba(0, 0, 0, 0.23);
 }
@@ -18,15 +17,12 @@
   opacity: 0.42;
 }
 
-/* Without a hover pointer the field keeps the dark outline when pressed, in the settings
-   modal too. With a mouse the field shows the light hover outline of the atom. */
 @media (hover: none) {
   .field.field > div:hover:not(:focus-within) {
     box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.23);
   }
 }
 
-/* The settings modal shows a light outline on its fields. */
 :global(.AppSettingsModal) .field.field {
   --field-border: #ffffff3b;
 }
@@ -38,7 +34,6 @@
   white-space: normal;
 }
 
-/* Three classes: over the disabled rule of the text button. */
 .submit.submit.submit:disabled {
   color: var(--ctl-disabled-ink);
 }

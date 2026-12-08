@@ -17,7 +17,6 @@ function identity(item: CatalogItem): string {
   return `${item.contractAddress}-${item.itemId ?? item.tokenId ?? item.id}`.toLowerCase();
 }
 
-/** Whether the item can be the anchor's: the same network, when both name one. */
 function sameNetwork(item: CatalogItem, anchor: SuggestionAnchor): boolean {
   const network = catalogNetwork(item);
   return !anchor.network || !network || network === anchor.network;

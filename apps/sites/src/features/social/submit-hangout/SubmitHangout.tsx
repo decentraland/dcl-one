@@ -19,7 +19,6 @@ import { useEffect, useRef, useState, type DragEvent } from "react";
 import { useMachine } from "@xstate/react";
 import { Link, useHref, useLinkClickHandler, useSearchParams } from "react-router";
 
-
 import type { TrackContext } from "@/core/lib/telemetry/track";
 import { isStepValid, toEventSchedule, type EventScheduleSource, type HangoutDraft } from "@/data/lib/catalyst/landings/submit-hangout";
 import type { HangoutOptions } from "@/data/lib/catalyst/landings/hangout-options";
@@ -61,11 +60,8 @@ type SubmitHangoutProps = {
   canChangeCommunity?: boolean;
   editor?: boolean;
   reviewNotice?: string;
-  /** How the notice reads: a rejection is an error, a note on an approved event a warning. */
   reviewTone?: NoticeTone;
-  /** Edit mode: opens the delete confirmation from the form's actions. */
   onDelete?: () => void;
-  /** Follows the draft on screen, for a caller that keeps it across a sign-in. */
   onDraftChange?: (draft: HangoutDraft) => void;
 };
 
@@ -127,7 +123,6 @@ type InnerProps = {
   stateId: HangoutStateId;
   inline: boolean;
   reviewNotice?: string;
-  /** How the notice reads: a rejection is an error, a note on an approved event a warning. */
   reviewTone?: NoticeTone;
   trackCtx: TrackContext;
   categories: CategoryOption[];
@@ -393,10 +388,6 @@ function EditorHeader({ mode }: { mode: "create" | "edit" }) {
   );
 }
 
-/**
- * The editor's page while the event to edit is read, or when that read failed and can be retried:
- * the same header, so nothing jumps when the form arrives.
- */
 export function SubmitHangoutLoading({ mode, error, onRetry }: { mode: "create" | "edit"; error?: string | null; onRetry?: () => void }) {
   const { text, errorText } = useEventsCopy();
   return (
@@ -443,7 +434,6 @@ function ForwardButton({
   );
 }
 
-/** The wizard's first step goes back to the events page: a link, with the router's navigation. */
 function BackToEvents() {
   const { text } = useEventsCopy();
   const href = useHref("/events");

@@ -21,7 +21,6 @@ describe('useFeatureFlags', () => {
     <Provider store={store as never}>{children}</Provider>
   );
 
-  /** Puts the flag service's answer into the store, as the startup fetch does. */
   const setFlags = (flags: Record<string, boolean>) =>
     store.dispatch({ type: 'featureFlags/fetch/fulfilled', payload: { flags, variants: {} } });
 

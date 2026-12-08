@@ -32,11 +32,9 @@ const SIX_MONTHS_MS = 1000 * 60 * 60 * 24 * 182;
 
 export type ImportItem = Omit<ImportableListing, "listingType"> & {
   listingType: "primary" | "secondary";
-  /** The server's credit quote for the old MANA price, as a starting point; null when it could not quote. */
   suggestedCredits: number | null;
 };
 
-/** Why an owned token has no credit import: it is a resale, MANA-only by the payment rule. */
 export class ImportRestrictedError extends Error {
   override name = "ImportRestrictedError";
   constructor() {
@@ -44,11 +42,6 @@ export class ImportRestrictedError extends Error {
   }
 }
 
-/**
- * Upstream `fetchImportable`: the seller's old listings split into creations (primary, importable for
- * credits) and owned tokens (secondary, shown as staying in MANA). Suggested prices come from the server's
- * credit quote of the old MANA amount, rounded up like any quote; a failed quote leaves them null.
- */
 export async function fetchImportable(seller: string, c: ShopClient = shopClient()): Promise<{ creations: ImportItem[]; owned: ImportItem[] }> {
   const { data } = await c.catalog.importable({ seller: seller.toLowerCase() });
   const listings = data ?? [];
@@ -70,7 +63,6 @@ export async function fetchImportable(seller: string, c: ShopClient = shopClient
   return { creations, owned };
 }
 
-/** What an import is doing right now, so the UI can say which wallet prompt or wait it is in. */
 export type ImportPhase =
   | { step: "cancelling" }
   | { step: "confirming-cancel" }
@@ -126,7 +118,6 @@ export async function postListingWithRetry(
   }
 }
 
-/** The old listing was taken down but the new one did not post: the item is now unlisted. */
 export class RelistFailedError extends Error {
   override name = "RelistFailedError";
   constructor(readonly original: unknown) {
@@ -134,10 +125,6 @@ export class RelistFailedError extends Error {
   }
 }
 
-/**
- * Upstream `countConfirmations`: two wallet prompts per item (the cancel, the signature) plus one per
- * collection whose mint right is not granted yet. Null when a read fails: a wrong number is worse than none.
- */
 export async function countConfirmations(
   items: readonly ImportItem[],
   owner: string,
@@ -164,17 +151,11 @@ export async function countConfirmations(
   }
 }
 
-/**
- * Upstream `importListing`, primary only: take the old MANA listing down (confirmed on chain), ensure the
- * marketplace may mint the collection, sign a USD-pegged COLLECTION_ITEM order at `priceCredits` (one credit
- * is ten US cents) for the remaining supply, and post it. `cancelOld: false` skips a cancel already done.
- */
 export async function importListing(
   item: ImportItem,
   priceCredits: number,
   opts: {
     provider: Eip1193Provider;
-    /** The seller's confirmation (`@shop/model/review`): read right before each wallet or relay action. */
     review: ReviewToken;
     cancelOld?: boolean;
     onPhase?: (phase: ImportPhase) => void;

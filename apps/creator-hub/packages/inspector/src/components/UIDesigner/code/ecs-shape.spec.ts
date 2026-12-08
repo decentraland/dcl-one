@@ -7,10 +7,6 @@ import {
   pbToErgonomicTransform,
 } from './ecs-shape';
 
-// The enum-prop values below are the PBUiTransform enums (@dcl/ecs
-// ui_transform.gen); the ergonomic strings are react-ecs's own parser keys
-// (@dcl/react-ecs uiTransform utils parse* maps). Both are asserted here so a
-// drift in either the shape layer or the field-config enum ordering fails fast.
 describe('when converting react-ecs uiTransform enum props to PB', () => {
   it('should map flex/layout enum strings to their PB numeric enum', () => {
     const pb = ergonomicToPBTransform({

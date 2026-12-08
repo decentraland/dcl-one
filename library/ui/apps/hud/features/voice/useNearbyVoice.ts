@@ -7,7 +7,6 @@ import { markVoiceUsed, takeStoredHearingOff } from '@explorer-core/features/voi
 import { track } from '@explorer-core/lib/analytics'
 
 const VOICE_SETTING = 'Voice Volume'
-// Off = 0, On = 1.
 const HEAR_SETTING = 'Hear Nearby Voice'
 
 export interface NearbyVoice {
@@ -16,9 +15,7 @@ export interface NearbyVoice {
   volume: number
   setVolume: (volume: number) => void
   speaking: boolean
-  /** A press of the mic key is holding the mic open. */
   keyHeld: boolean
-  /** The local player's voice is being picked up right now. */
   talking: boolean
   micAvailable: boolean
   toggleSpeak: () => void

@@ -109,8 +109,7 @@ function findExplorerFile(relative: string): string | undefined {
 const BASE_WEARABLES_RS = findExplorerFile('crates/collectibles/src/base_wearables.rs');
 
 describe.skipIf(!BASE_WEARABLES_RS)('BASE_OUTFITS', () => {
-  // The Bevy explorer lists each body's default outfit in `default_wearables`, with the items past
-  // the face commented out. The NPC base outfit copies that list, so the two must not drift.
+  // The Bevy explorer lists each body's default outfit in `default_wearables`, past the face items commented out.
   const source = BASE_WEARABLES_RS ? readFileSync(BASE_WEARABLES_RS, 'utf8') : '';
   const body = source.slice(source.indexOf('pub fn default_wearables'));
   const listFor = (bodyShape: string) => {

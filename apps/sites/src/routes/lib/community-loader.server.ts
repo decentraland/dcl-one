@@ -13,25 +13,20 @@ import { OPTIONAL_READS_BUDGET_MS, withinBudget } from "./profile-loader.server"
 export type CommunityLoaderData = {
   sid: string;
   id: string;
-  /** The loader's clock, so event times read the same on the server and at hydration. */
   now: number;
   title: string;
   description: string;
-  /** The owner's name, which the link-preview card describes a community without a description by. */
   ownerName: string | null;
-  /** The community's image when the social API names one; the page's fallback may not exist. */
   image: string | null;
   dehydratedState: DehydratedState;
 };
 
-/** The body of the status-bearing response the route's boundary renders on a document request. */
 export type CommunityErrorData = { reason: CommunityErrorReason };
 
 /**
- * `/social/communities/:id`. The community is required: an unknown or malformed id is 404 and a
- * social API that fails is 503. A public community's first page of members and of events is
- * optional: past the budget, or on a failure, the browser reads them. A private community's are
- * the member's own, read signed in the browser.
+ * `/social/communities/:id`. The community is required: an unknown or malformed id is 404, a failing social API 503. A
+ * public community's first page of members and events is optional (the browser reads them past the budget or on a
+ * failure); a private community's are read signed in the browser.
  */
 export async function communityLoader(
   request: Request,
@@ -40,7 +35,6 @@ export async function communityLoader(
 ) {
   const id = params.id ?? "";
   const session = sidLoader(request, context);
-  // A visitor already gone is not read for; one who leaves mid-load stops the reads.
   request.signal.throwIfAborted();
   const client = new QueryClient(QUERY_CLIENT_CONFIG);
   const cancel = () => void client.cancelQueries();
@@ -52,7 +46,6 @@ export async function communityLoader(
   try {
     const community = await client.fetchQuery(communityQuery(id));
     title = community.name;
-    // The page shows a private community's description to members only, so its meta leaves it out.
     description = community.privacy === "private" ? "" : (community.description ?? "");
     ownerName = community.ownerName?.trim() || null;
     image = community.thumbnailUrl ? thumbnailUrl(community) : null;
@@ -63,7 +56,6 @@ export async function communityLoader(
       );
     }
   } catch (error) {
-    // Nothing is dehydrated on a failure, so any read still running is cancelled here.
     client.clear();
     if (error instanceof CommunityNotFoundError) {
       throw data({ reason: "not-found" } satisfies CommunityErrorData, { status: 404 });
@@ -74,7 +66,6 @@ export async function communityLoader(
   } finally {
     request.signal.removeEventListener("abort", cancel);
   }
-  // Only settled successful queries are dehydrated, so a read still running past the budget is not.
   const dehydratedState = dehydrate(client);
   client.clear();
   return session.wrap({

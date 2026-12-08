@@ -11,13 +11,10 @@ import styles from './WearableViewer.module.css';
 
 type Props = {
   file: File;
-  /** The slot from the file name; a rigged model without one previews as upper body. */
   category?: WearableCategory;
-  /** The slot the model's mesh names suggest, for a file whose name gives none. */
   suggestedCategory?: WearableCategory;
 };
 
-/** A wearable file on the default avatar, on either body shape. */
 export function WearableViewer({ file, category, suggestedCategory }: Props) {
   const [bodyShape, setBodyShape] = useState<string>(BODY_SHAPE_B);
   const slot = category ?? suggestedCategory ?? 'upper_body';

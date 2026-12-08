@@ -12,8 +12,7 @@ type Section = {
   platformSwitch: DownloadClickPlace;
 };
 
-// The legacy home page's attributes per control (decentraland/sites `Home/Hero/Hero.tsx`,
-// `Home/ComeHangOut/ComeHangOut.tsx`). Come Hang Out's main button sent no `event`: its `data-event` was `Click`.
+// Per-control attributes of the legacy home page (decentraland/sites). Come Hang Out's main button sent no `event`; its `data-event` was `Click`.
 const HERO: Section = {
   primary: { place: "Landing Hero", event: "Download", download_target: "desktop_installer" },
   epic: { place: "landing-hero-epic", event: "Download", download_target: "epic" },
@@ -52,7 +51,6 @@ function withStoreClick(store: StoreBadgeProps, place: DownloadClickPlace, send:
   return { ...store, onClick: () => send(storeClick(store, place)) };
 }
 
-/** The home page's download controls, each sending its legacy `Click`. */
 export function withDownloadClicks(actions: HomeDownloadActions, send: Send): HomeDownloadActions & {
   hangOutStore: StoreBadgeProps;
 } {

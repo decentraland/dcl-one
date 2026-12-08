@@ -1,6 +1,3 @@
-// The map itself: the atlas, the parcel under the pointer, and every marker layer. Markers and
-// atlas chunks carry their map position as custom properties and place themselves from the
-// camera's, which useMapCamera writes on the viewport.
 
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import { GRID, PARCELS_CHUNK_PARCELS, PARCELS_PER_TILE, parcelsChunks, satelliteChunkCenter, tileUrl } from '@explorer-core/features/map/atlas'
@@ -18,7 +15,6 @@ import styles from './MapCanvas.module.css'
 
 const at = (pos: Vec2): CSSProperties => ({ '--x': pos.x, '--y': pos.y }) as CSSProperties
 
-/** Pointer travel, in client px, before a press becomes a drag. */
 const DRAG_THRESHOLD = 10
 
 type Bounds = MapCamera['visible']
@@ -33,19 +29,18 @@ const SATELLITE_CHUNKS = Array.from({ length: GRID * GRID }, (_, i) => {
 // The satellite imagery carries a border beyond the city; these cover it with the shore's sand,
 // leaving the city and its two strips of extra parcels. Centre and size, map units.
 const EDGE_PATCHES = [
-  { x: -3320, y: -20, w: 600, h: 7200 }, // west of the city
-  { x: 280, y: -3320, w: 6600, h: 600 }, // south
-  { x: 3290, y: -930, w: 580, h: 4180 }, // east, south of the east strip
-  { x: 3420, y: 2080, w: 320, h: 1840 }, // east of the east strip
-  { x: -900, y: 3020, w: 4240, h: 40 }, // north, west of the north strip
-  { x: 3410, y: 3020, w: 340, h: 40 }, // north, east of the north strip
-  { x: 280, y: 3310, w: 6600, h: 540 } // north of the imagery
+  { x: -3320, y: -20, w: 600, h: 7200 },
+  { x: 280, y: -3320, w: 6600, h: 600 },
+  { x: 3290, y: -930, w: 580, h: 4180 },
+  { x: 3420, y: 2080, w: 320, h: 1840 },
+  { x: -900, y: 3020, w: 4240, h: 40 },
+  { x: 3410, y: 3020, w: 340, h: 40 },
+  { x: 280, y: 3310, w: 6600, h: 540 }
 ]
 
 interface Chunk {
   key: string
   url: string
-  /** Centre and side, map units. */
   x: number
   y: number
   size: number
@@ -70,7 +65,6 @@ function AtlasChunk({ chunk, loadingTile }: { chunk: Chunk; loadingTile: boolean
 }
 
 const Atlas = memo(function Atlas({ chunks, visible, loadingTile }: { chunks: readonly Chunk[]; visible: Bounds; loadingTile: boolean }): React.JSX.Element {
-  // a chunk stays mounted once it has been in view, so panning back does not fade it in again
   const seen = useRef(new Set<string>())
   for (const chunk of chunks) if (inView(chunk, visible)) seen.current.add(chunk.key)
   return (
@@ -85,7 +79,6 @@ const Atlas = memo(function Atlas({ chunks, visible, loadingTile }: { chunks: re
 })
 
 function useParcelsChunks(enabled: boolean): readonly Chunk[] {
-  // built on the first switch to the parcels map and kept from then on
   const [built, setBuilt] = useState(false)
   useEffect(() => {
     if (enabled) setBuilt(true)
@@ -111,7 +104,6 @@ interface PinProps {
   title: string
   icon: string
   selected: boolean
-  /** The results list is pointing at it. */
   hot: boolean
   layer: string
   onPick: (id: string) => void
@@ -269,7 +261,6 @@ export interface MapCanvasProps {
   camera: MapCamera
   open: boolean
   layers: ReadonlySet<MapLayer>
-  /** The player is in Genesis City, so they have a place on this map. */
   genesis: boolean
   pose: { current: PlayerPose }
   liveEvents: readonly EventMarker[]
@@ -278,24 +269,18 @@ export interface MapCanvasProps {
   categoryMarkers: readonly PlaceMarker[]
   markerCategory: CategoryKey | null
   categoryLayer: boolean
-  /** Other players, as map positions. */
   people: readonly Vec2[]
   pins: readonly PinMarker[]
-  /** The home parcel, when home is in Genesis City. */
   home: Vec2 | null
-  /** `layer:id` of the marker last clicked. */
   selected: string | null
   resultHover: string | null
   resultSelected: string | null
-  /** Extra layers drawn among the markers (the route). */
   children?: React.ReactNode
   onParcel: (parcel: Vec2) => void
   onEvent: (marker: EventMarker) => void
   onPlace: (layer: 'pois' | 'search' | 'category', marker: PlaceMarker) => void
   onHome: () => void
-  /** The engine's decoder for a deep-zoom satellite tile (base64 JPEG), when this host has one. */
   fetchSatelliteTile?: (path: string) => Promise<string | null>
-  /** The realm's own satellite map is Genesis City's, the one the detail tiles continue. */
   satelliteDetail?: boolean
 }
 
@@ -308,7 +293,6 @@ export function MapCanvas(props: MapCanvasProps): React.JSX.Element {
   const parcelsOn = layers.has('parcels')
   const parcels = useParcelsChunks(parcelsOn)
 
-  // stable, so the pointer moving over the map re-renders no pin
   const { onPlace } = props
   const pickSearch = useCallback((m: PlaceMarker): void => onPlace('search', m), [onPlace])
   const pickCategory = useCallback((m: PlaceMarker): void => onPlace('category', m), [onPlace])

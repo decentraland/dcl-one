@@ -9,7 +9,6 @@ describe('fs-utils', () => {
     let fs: FileSystemInterface;
 
     beforeEach(async () => {
-      // Create a simple in-memory file system with test files
       const storage = createInMemoryStorage({
         'test.log': Buffer.from('log content'),
         'test.txt': Buffer.from('text content'),
@@ -30,7 +29,6 @@ describe('fs-utils', () => {
         'prefix-file.txt': Buffer.from(''),
         'file-suffix.bak': Buffer.from(''),
         'regular-file.txt': Buffer.from(''),
-        // Add files for path-based patterns
         'src/index.ts': Buffer.from(''),
         'src/components/Button.tsx': Buffer.from(''),
         'src/utils/helper.ts': Buffer.from(''),
@@ -59,8 +57,8 @@ describe('fs-utils', () => {
       it('should not ignore similar names when using exact match', async () => {
         const files = await getFilesInDirectory(fs, '', [], true, ['test.log']);
         expect(files).not.toContain('test.log');
-        expect(files).toContain('test.txt'); // Should still be there
-        expect(files).toContain('testing.js'); // Should still be there
+        expect(files).toContain('test.txt');
+        expect(files).toContain('testing.js');
       });
 
       it('should ignore multiple exact matches', async () => {
@@ -72,7 +70,7 @@ describe('fs-utils', () => {
         expect(files).not.toContain('node_modules/package.json');
         expect(files).not.toContain('.git/config');
         expect(files).not.toContain('data.json');
-        expect(files).toContain('config.json'); // Should still be there
+        expect(files).toContain('config.json');
       });
     });
 
@@ -112,7 +110,7 @@ describe('fs-utils', () => {
         expect(files).not.toContain('test-file.js');
         expect(files).not.toContain('test-error.log');
         expect(files).not.toContain('test-debug.log');
-        expect(files).toContain('my-temp-file.txt'); // Should still be there
+        expect(files).toContain('my-temp-file.txt');
       });
 
       it('should ignore all files starting with "prefix-"', async () => {
@@ -149,9 +147,9 @@ describe('fs-utils', () => {
         const files = await getFilesInDirectory(fs, '', [], true, ['test-*.log']);
         expect(files).not.toContain('test-error.log');
         expect(files).not.toContain('test-debug.log');
-        expect(files).toContain('test.log'); // Doesn't match the pattern
-        expect(files).toContain('error.log'); // Doesn't match the pattern
-        expect(files).toContain('test-file.js'); // Different extension
+        expect(files).toContain('test.log');
+        expect(files).toContain('error.log');
+        expect(files).toContain('test-file.js');
       });
 
       it('should ignore files matching "*-file.*"', async () => {
@@ -159,8 +157,8 @@ describe('fs-utils', () => {
         expect(files).not.toContain('test-file.js');
         expect(files).not.toContain('my-temp-file.txt');
         expect(files).not.toContain('prefix-file.txt');
-        expect(files).not.toContain('regular-file.txt'); // Also matches because it has -file.
-        expect(files).toContain('test.txt'); // Doesn't match the pattern
+        expect(files).not.toContain('regular-file.txt');
+        expect(files).toContain('test.txt');
       });
     });
 
@@ -172,17 +170,13 @@ describe('fs-utils', () => {
           'node_modules',
           '.git',
         ]);
-        // Should ignore all .log files
         expect(files).not.toContain('test.log');
         expect(files).not.toContain('error.log');
         expect(files).not.toContain('debug.log');
-        // Should ignore all test* files
         expect(files).not.toContain('test.txt');
         expect(files).not.toContain('testing.js');
-        // Should ignore directories
         expect(files).not.toContain('node_modules/package.json');
         expect(files).not.toContain('.git/config');
-        // Should keep non-matching files
         expect(files).toContain('data.json');
         expect(files).toContain('config.json');
         expect(files).toContain('regular-file.txt');
@@ -190,11 +184,11 @@ describe('fs-utils', () => {
 
       it('should ignore files with combined prefix and suffix patterns', async () => {
         const files = await getFilesInDirectory(fs, '', [], true, ['test*', '*.log', '*.json']);
-        expect(files).not.toContain('test.log'); // Matches both test* and *.log
-        expect(files).not.toContain('test.txt'); // Matches test*
-        expect(files).not.toContain('error.log'); // Matches *.log
-        expect(files).not.toContain('data.json'); // Matches *.json
-        expect(files).toContain('regular-file.txt'); // Doesn't match any pattern
+        expect(files).not.toContain('test.log');
+        expect(files).not.toContain('test.txt');
+        expect(files).not.toContain('error.log');
+        expect(files).not.toContain('data.json');
+        expect(files).toContain('regular-file.txt');
       });
     });
 
@@ -204,14 +198,14 @@ describe('fs-utils', () => {
         expect(files).not.toContain('src/index.ts');
         expect(files).not.toContain('src/utils/helper.ts');
         expect(files).not.toContain('lib/index.ts');
-        expect(files).toContain('test.txt'); // .txt files should remain
-        expect(files).toContain('images/logo.png'); // .png files should remain
+        expect(files).toContain('test.txt');
+        expect(files).toContain('images/logo.png');
       });
 
       it('should ignore all .tsx files in any directory with **/*.tsx', async () => {
         const files = await getFilesInDirectory(fs, '', [], true, ['**/*.tsx']);
         expect(files).not.toContain('src/components/Button.tsx');
-        expect(files).toContain('src/index.ts'); // .ts files should remain
+        expect(files).toContain('src/index.ts');
         expect(files).toContain('test.txt');
       });
 
@@ -237,7 +231,7 @@ describe('fs-utils', () => {
           'images/autogenerated-thumbnail.png',
         ]);
         expect(files).not.toContain('images/autogenerated-thumbnail.png');
-        expect(files).toContain('images/logo.png'); // Other files in same dir should remain
+        expect(files).toContain('images/logo.png');
         expect(files).toContain('images/icon.jpg');
       });
 
@@ -246,36 +240,36 @@ describe('fs-utils', () => {
         expect(files).not.toContain('images/logo.png');
         expect(files).not.toContain('images/autogenerated-thumbnail.png');
         expect(files).not.toContain('images/icon.jpg');
-        expect(files).toContain('test.txt'); // Files outside the directory should remain
+        expect(files).toContain('test.txt');
       });
 
       it('should support wildcards in path patterns', async () => {
         const files = await getFilesInDirectory(fs, '', [], true, ['images/*.png']);
         expect(files).not.toContain('images/logo.png');
         expect(files).not.toContain('images/autogenerated-thumbnail.png');
-        expect(files).toContain('images/icon.jpg'); // .jpg should remain
+        expect(files).toContain('images/icon.jpg');
         expect(files).toContain('test.txt');
       });
 
       it('should support path prefix matching', async () => {
         const files = await getFilesInDirectory(fs, '', [], true, ['src/components/*']);
         expect(files).not.toContain('src/components/Button.tsx');
-        expect(files).toContain('src/index.ts'); // Files in parent dir should remain
-        expect(files).toContain('src/utils/helper.ts'); // Files in sibling dir should remain
+        expect(files).toContain('src/index.ts');
+        expect(files).toContain('src/utils/helper.ts');
       });
 
       it('should ignore directory and all its contents', async () => {
         const files = await getFilesInDirectory(fs, '', [], true, ['assets']);
         expect(files).not.toContain('assets/model.glb');
         expect(files).not.toContain('assets/scene/main.composite');
-        expect(files).toContain('images/logo.png'); // Other directories should remain
+        expect(files).toContain('images/logo.png');
       });
     });
 
     describe('DCL ignore patterns (.dclignore simulation)', () => {
       it('should ignore typical .dclignore patterns', async () => {
         const dclIgnorePatterns = [
-          '.*', // dotfiles
+          '.*',
           'package.json',
           'package-lock.json',
           'node_modules',
@@ -286,17 +280,13 @@ describe('fs-utils', () => {
         ];
         const files = await getFilesInDirectory(fs, '', [], true, dclIgnorePatterns);
 
-        // Should ignore TypeScript files
         expect(files).not.toContain('src/index.ts');
         expect(files).not.toContain('src/components/Button.tsx');
 
-        // Should ignore node_modules
         expect(files).not.toContain('node_modules/package.json');
 
-        // Should ignore .git (dotfiles)
         expect(files).not.toContain('.git/config');
 
-        // Should keep asset files
         expect(files).toContain('images/logo.png');
         expect(files).toContain('assets/model.glb');
       });
@@ -307,20 +297,17 @@ describe('fs-utils', () => {
           'node_modules',
           '**/*.ts',
           '**/*.tsx',
-          'images/autogenerated-thumbnail.png', // Custom ignore
-          'assets/scene/main.composite', // Custom ignore
+          'images/autogenerated-thumbnail.png',
+          'assets/scene/main.composite',
         ];
         const files = await getFilesInDirectory(fs, '', [], true, customPatterns);
 
-        // Default ignores
         expect(files).not.toContain('src/index.ts');
         expect(files).not.toContain('node_modules/package.json');
 
-        // Custom ignores
         expect(files).not.toContain('images/autogenerated-thumbnail.png');
         expect(files).not.toContain('assets/scene/main.composite');
 
-        // Should keep other asset files
         expect(files).toContain('images/logo.png');
         expect(files).toContain('assets/model.glb');
       });
@@ -340,7 +327,6 @@ describe('fs-utils', () => {
       });
 
       it('should handle patterns with special regex characters', async () => {
-        // Create a file with special characters
         const specialStorage = createInMemoryStorage({
           'file.with.dots.txt': Buffer.from('content'),
           'file[bracket].txt': Buffer.from('content'),
@@ -377,9 +363,7 @@ describe('fs-utils', () => {
     describe('Recursive behavior with ignore patterns', () => {
       it('should apply ignore patterns recursively', async () => {
         const files = await getFilesInDirectory(fs, '', [], true, ['*.log']);
-        // Should ignore .log files in root
         expect(files).not.toContain('test.log');
-        // Should ignore .log files in subdirectories
         expect(files).not.toContain('test-error.log');
         expect(files).not.toContain('test-debug.log');
       });
@@ -399,7 +383,7 @@ describe('fs-utils', () => {
         const nestedFs = createFileSystemInterface(nestedStorage);
         const files = await getFilesInDirectory(nestedFs, '', [], false, []);
         expect(files).toContain('root.txt');
-        expect(files).not.toContain('dir/nested.txt'); // Non-recursive
+        expect(files).not.toContain('dir/nested.txt');
       });
     });
   });
@@ -432,7 +416,6 @@ describe('fs-utils', () => {
 
     it('should list files non-recursively', async () => {
       const files = await getFilesInDirectory(fs, '', [], false, []);
-      // Should include root-level files only (not files in subdirectories)
       expect(files).toContain('file1.txt');
       expect(files).toContain('file2.txt');
       expect(files).not.toContain('dir1/file3.txt');

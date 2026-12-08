@@ -46,10 +46,6 @@ export const sameDecision = (a: AiSharingConsent | undefined, b: AiSharingConsen
   a.version === b.version &&
   a.decidedAt === b.decidedAt;
 
-/**
- * Saves `next` only while `expected` is still the wallet's saved decision. A reply that arrives
- * after the creator decided again must not bring the older decision back.
- */
 export function replaceConsent(
   getState: () => AppState,
   dispatch: AppDispatch,

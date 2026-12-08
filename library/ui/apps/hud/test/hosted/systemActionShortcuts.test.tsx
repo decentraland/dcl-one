@@ -1,6 +1,3 @@
-// Engine-driven menu hotkeys: systemAction stream messages toggle the panels (replacing the
-// old DOM keydown table in useMenuShortcuts), with the same guards applied at event receipt —
-// plus the bindings slice (table state, whole-table set, press-a-key capture id round-trip).
 import { describe, it, expect, afterEach, vi } from 'vitest'
 import { act, render, screen, waitFor } from '@testing-library/react'
 import { renderSession, enterAsGuest, type Harness } from '../harness'
@@ -27,7 +24,7 @@ const action = (name: string, pressed = true): { kind: 'systemAction'; action: s
 afterEach(() => {
   resetPopups()
   act(() => closeDebugPanel())
-  act(() => setBindingsSnapshot([])) // module store leaks across tests
+  act(() => setBindingsSnapshot([]))
   document.body.innerHTML = ''
 })
 
@@ -40,7 +37,6 @@ describe('system-action menu shortcuts', () => {
     expect(h.session().places.open).toBe(false)
     h.driver.emit(action('Map'))
     expect(h.session().map.open).toBe(true)
-    // exclusive: opening another panel closes the previous one
     h.driver.emit(action('Gallery'))
     expect(h.session().map.open).toBe(false)
     expect(h.session().gallery.open).toBe(true)
@@ -158,7 +154,6 @@ describe('system-action menu shortcuts', () => {
     })
     act(() => h.driver.emit(action('Cancel')))
     expect(screen.queryByText('a popup')).toBeNull()
-    // No popup left → the same action closes whatever panel is open.
     h.driver.emit(action('Places'))
     expect(h.session().places.open).toBe(true)
     h.driver.emit(action('Cancel'))
@@ -172,13 +167,13 @@ describe('system-action menu shortcuts', () => {
     const closed = vi.fn()
     const unregister = registerCancelLayer(() => {
       closed()
-      unregister() // the layer closes → it leaves the stack, like a real widget unmounting
+      unregister()
     })
     h.driver.emit(action('Cancel'))
     expect(closed).toHaveBeenCalledTimes(1)
-    expect(h.session().gallery.open).toBe(true) // one layer per press — the panel survives
+    expect(h.session().gallery.open).toBe(true)
     h.driver.emit(action('Cancel'))
-    expect(h.session().gallery.open).toBe(false) // next press falls through to the panel
+    expect(h.session().gallery.open).toBe(false)
   })
 
   it("a popup wins over a registered leaf layer (it renders on top of everything)", async () => {
@@ -191,7 +186,7 @@ describe('system-action menu shortcuts', () => {
     })
     act(() => h.driver.emit(action('Cancel')))
     expect(screen.queryByText('a popup')).toBeNull()
-    expect(closed).not.toHaveBeenCalled() // the layer waits its turn
+    expect(closed).not.toHaveBeenCalled()
     unregister()
   })
 
@@ -208,7 +203,7 @@ describe('system-action menu shortcuts', () => {
     })
     act(() => h.driver.emit(action('Cancel')))
     expect(closed).toHaveBeenCalledTimes(1)
-    expect(screen.getByText('a popup')).toBeTruthy() // one layer per press — the popup survives
+    expect(screen.getByText('a popup')).toBeTruthy()
     act(() => h.driver.emit(action('Cancel')))
     expect(screen.queryByText('a popup')).toBeNull()
   })
@@ -222,14 +217,14 @@ describe('system-action menu shortcuts', () => {
     let unlock!: () => void
     act(() => { unlock = lockInput() })
     act(() => h.driver.emit(action('Cancel')))
-    expect(screen.getByText('a popup')).toBeTruthy() // frozen — nothing closes invisibly
+    expect(screen.getByText('a popup')).toBeTruthy()
     act(() => unlock())
     act(() => h.driver.emit(action('Cancel')))
     expect(screen.queryByText('a popup')).toBeNull()
   })
 
   it('pre-world, the cancel key closes popups straight from the DOM (no stream exists yet)', async () => {
-    const h = renderSession({ userId: null }) // login phase — installs the fallback handler
+    const h = renderSession({ userId: null })
     await waitFor(() => expect(h.session().login.status).toBe('sign-in-or-guest'))
     render(<PopupHost />)
     act(() => {
@@ -258,7 +253,6 @@ describe('system-action menu shortcuts', () => {
     const h = renderSession({ userId: null })
     await enterAsGuest(h, { keepSent: true })
     const focus = h.driver.sent.filter((m) => m.kind === 'uiFocus').map((m) => m.covered)
-    // the welcome stage while sign-in is answered, the lobby, the loading overlay, then the world
     expect(focus).toEqual([true, true, true, false])
   })
 
@@ -345,13 +339,13 @@ describe('system-action menu shortcuts', () => {
       .spyOn(window, 'getComputedStyle')
       .mockReturnValue({ overflowY: 'auto', overflowX: 'hidden' } as unknown as CSSStyleDeclaration)
     act(() => {
-      panel.dispatchEvent(new Event('pointerover', { bubbles: true })) // hover the panel
+      panel.dispatchEvent(new Event('pointerover', { bubbles: true }))
     })
     h.driver.emit(action('ScrollDown'))
     await waitFor(() =>
       expect(scrollBy.mock.calls.some((c) => (c[0] as { top: number }).top > 0)).toBe(true)
     )
-    h.driver.emit(action('ScrollDown', false)) // release stops the loop
+    h.driver.emit(action('ScrollDown', false))
     style.mockRestore()
   })
 
@@ -359,11 +353,9 @@ describe('system-action menu shortcuts', () => {
     const h = await world()
     h.driver.emit({ kind: 'emotes', emotes: [{ slot: 3, urn: 'urn:emote:three', name: 'Three' }] })
 
-    // Wheel closed → nothing plays.
     h.driver.emit(action('QuickEmote3'))
     expect(h.driver.last('triggerEmote')).toBeUndefined()
 
-    // Wheel open → slot 3 plays (and the wheel closes); an empty slot (7) is a no-op.
     act(() => h.session().emotes.toggle())
     h.driver.emit(action('QuickEmote3'))
     expect(h.driver.last('triggerEmote')).toEqual({ kind: 'triggerEmote', urn: 'urn:emote:three' })
@@ -377,7 +369,7 @@ describe('system-action menu shortcuts', () => {
 describe('bindings slice', () => {
   it('requests the table on world entry and mirrors the bindings message', async () => {
     const h = renderSession({ userId: null })
-    await enterAsGuest(h, { keepSent: true }) // keep the world-entry auto-fetches visible
+    await enterAsGuest(h, { keepSent: true })
     expect(h.driver.sentOf('getBindings').length).toBeGreaterThan(0)
     h.driver.emit({ kind: 'bindings', bindings: [[{ System: 'Places' }, ['KeyZ']]] })
     expect(h.session().bindings.list).toEqual([[{ System: 'Places' }, ['KeyZ']]])
@@ -404,12 +396,11 @@ describe('bindings slice', () => {
     expect(firstId).not.toBe(secondId)
     let firstResolved: string | null = null
     void first.input.then((v) => (firstResolved = v))
-    h.driver.emit({ kind: 'inputCaptured', id: firstId ?? '', input: 'KeyQ' }) // stale → dropped
+    h.driver.emit({ kind: 'inputCaptured', id: firstId ?? '', input: 'KeyQ' })
     h.driver.emit({ kind: 'inputCaptured', id: secondId ?? '', input: 'KeyX' })
     await expect(second.input).resolves.toBe('KeyX')
     expect(firstResolved).toBeNull()
 
-    // A cancelled capture drops the engine's late resolution.
     const third = h.session().bindings.capture()
     const thirdId = h.driver.last('captureInput')?.id
     let thirdResolved: string | null = null

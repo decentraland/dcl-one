@@ -13,10 +13,8 @@ import type { BaseTabProps } from '../../types';
 import './styles.css';
 
 /**
- * The environment the app started with, read once: the dcl.dev setting applies only at startup.
- * An `--env` launch argument comes back on every restart, so while one is set a restart changes
- * nothing. In watch mode the Electron process exiting stops the dev server too, so a relaunch
- * finds nothing to load.
+ * The environment the app started with, read once: the dcl.dev setting applies only at startup. An `--env` argument
+ * comes back on every restart, so a restart changes nothing while one is set. In watch mode a relaunch finds nothing to load.
  */
 const readRunningEnv = () => ({
   runningOnDclOne: env.getEnv() === Env.DCL_ONE,

@@ -177,9 +177,7 @@ impl Good {
         let elapsed = self.elapsed_s(now);
         let served_for = i64::try_from(SERVE_FOR.as_secs()).unwrap_or(i64::MAX);
         let max_age = i64::try_from(max_age_secs).unwrap_or(i64::MAX);
-        // The round's age by this node's wall clock at the read and by the chain's:
-        // the older of the two, so a wall clock set back before a second read of
-        // the same round never makes that round younger.
+        // The round's age is the older of this node's wall-clock age and the chain's, so a clock set back never makes a round younger.
         let local_round_age = self
             .started_wall
             .timestamp()
@@ -514,7 +512,6 @@ pub(crate) mod tests {
             "the time of the read, not of serving it"
         );
         assert_eq!(shown.updated_at, wall(T0 - 10), "the time the feed set it");
-        // Two minutes of failed reads.
         for s in (15..=120).step_by(15) {
             slot.record(Err("rpc down".into()), at(T0 + s), wall(T0 + s));
         }
@@ -603,7 +600,6 @@ pub(crate) mod tests {
 
     #[test]
     fn browsing_keeps_its_price_while_a_purchase_stops_at_the_tolerance() {
-        // Amoy: 27 s tolerance, read 10 s into the round.
         let slot = RateSlot::new(3_600);
         slot.record(Ok(read_at("0.26960836", T0 - 10, 27, T0)), at(T0), wall(T0));
         assert!(
@@ -640,7 +636,6 @@ pub(crate) mod tests {
 
     #[test]
     fn the_purchase_cut_follows_the_chains_clock_not_this_nodes() {
-        // This node's clock runs 10 s behind the chain: the round is older on chain than it looks here.
         let slot = RateSlot::new(3_600);
         slot.record(
             Ok(read_at("0.26960836", T0 - 10, 27, T0 + 10)),
@@ -688,7 +683,6 @@ pub(crate) mod tests {
 
     #[test]
     fn a_slow_read_counts_its_own_time_on_the_chains_clock() {
-        // The block was read at T0 with the round 24 s old; the rest of the read took 4 s.
         let slot = RateSlot::new(3_600);
         slot.record(Ok(read_at("0.26960836", T0 - 24, 27, T0)), at(T0), wall(T0));
         assert_eq!(
@@ -718,7 +712,6 @@ pub(crate) mod tests {
 
     #[test]
     fn a_node_booting_between_rounds_shows_prices_and_polls_for_the_next() {
-        // The first read lands on a round already past Amoy's 27 s tolerance.
         let slot = RateSlot::new(3_600);
         slot.record(Ok(read_at("0.26960836", T0 - 40, 27, T0)), at(T0), wall(T0));
         assert!(slot.at(at(T0)).is_ok(), "the catalog is priced");
@@ -755,7 +748,6 @@ pub(crate) mod tests {
     #[test]
     fn a_charge_needs_a_young_round_on_the_monotonic_clock() {
         let slot = RateSlot::new(3_600);
-        // A round set 1 800 s ago, read now: shown, not charged.
         slot.record(
             Ok(read_at("0.26960836", T0 - 1_800, 27, T0)),
             at(T0),
@@ -773,7 +765,6 @@ pub(crate) mod tests {
             Err(Unavailable),
             "read again: still old"
         );
-        // A round set 10 s ago: charged until its own age, not the read's, passes 300 s.
         slot.record(Ok(read_at("0.27", T0 - 10, 27, T0)), at(T0), wall(T0));
         assert!(slot.for_charge_at(at(T0 + 290), 300).is_ok());
         assert_eq!(slot.for_charge_at(at(T0 + 291), 300), Err(Unavailable));
@@ -790,7 +781,6 @@ pub(crate) mod tests {
         let slot = RateSlot::new(3_600);
         slot.record(Ok(read_at("0.26960836", T0, 27, T0)), at(T0), wall(T0));
         assert_eq!(slot.for_charge_at(at(T0 + 301), 300), Err(Unavailable));
-        // The wall clock goes back 120 s; the same round is read again at T0 + 302 on chain.
         slot.record(
             Ok(read_at("0.26960836", T0, 27, T0 + 302)),
             at(T0 + 302),
@@ -954,7 +944,6 @@ pub(crate) mod tests {
             "0.26960836"
         );
 
-        // Past the purchase cut: only a line priced in USD loses its rate.
         wired(Some(reading("0.26960836", now - 25)));
         let rates = crate::mana::quote::mana_usd_rates(&lazy_pool())
             .await

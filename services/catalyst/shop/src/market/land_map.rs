@@ -565,7 +565,6 @@ pub async fn land_market_since(
         ))
     };
     let generation = LandMarketGeneration {
-        // `check_ready` found the cursor published, so the row exists.
         rewrites: (
             row.get::<Option<i32>, _>("reorg_rewinds").unwrap_or(-1),
             row.get::<Option<i32>, _>("rebuilds").unwrap_or(-1),
@@ -867,7 +866,6 @@ async fn read_trades_at(
                 .fetch_all(&mut *conn)
                 .await?
         }
-        // No MANA on this chain: no trade can be priced in it.
         None => Vec::new(),
     };
     Ok((path, rows.iter().map(land_trade).collect()))
@@ -998,7 +996,6 @@ async fn read_rentals(
     let Some(venue) =
         rentals_contract(crate::market::casts::to_u64(chain_id).map_err(sqlx::Error::from)?)
     else {
-        // No Rentals contract on this chain: no listing can be signed for it.
         return Ok(Vec::new());
     };
     Ok(
@@ -1345,7 +1342,6 @@ mod tests {
         .execute(&db.pool)
         .await
         .unwrap();
-        // Published, with no trades source: the trades do not gate names.
         assert_eq!(
             read(1, "5").await.unwrap(),
             Some(ParcelData {
@@ -1363,7 +1359,6 @@ mod tests {
         };
         let state = state_over(&db.pool, local_trades());
 
-        // The nft index has not published: no answer.
         assert_eq!(unready(market(&state, 1).await), Source::NftIndex);
 
         // Published on mainnet; a LAND index of another chain is refused
@@ -1371,11 +1366,9 @@ mod tests {
         publish_nft(&db.pool).await;
         assert_eq!(unready(market(&state, SEPOLIA).await), Source::NftIndex);
 
-        // shop.trades has no source on a node that takes no trades.
         let closed = state_over(&db.pool, Settings::for_tests());
         assert_eq!(unready(market(&closed, 1).await), Source::TradesMirror);
 
-        // Orders (any status, any registry token), names with their log's time.
         insert_orders(&db.pool).await;
         sqlx::query(
             "INSERT INTO shop.nft_event (network, block_number, log_index, block_time, kind, emitter, contract_address, token_id, detail) \
@@ -1394,7 +1387,6 @@ mod tests {
         .execute(&db.pool)
         .await
         .unwrap();
-        // Two open trades of the registries, one expired, one of another contract.
         trade(&db.pool, "estate", ESTATE, "7", &addr('b'), 1200, "1 day").await;
         trade(&db.pool, "land", LAND, "5", &addr('a'), 42, "1 day").await;
         trade(&db.pool, "expired", LAND, "5", &addr('a'), 41, "-1 hour").await;
@@ -1569,7 +1561,6 @@ mod tests {
             .await
             .unwrap();
 
-        // A sold trade closes as soon as the trade-events index folds it.
         let estate_trade: uuid::Uuid =
             sqlx::query_scalar("SELECT id FROM shop.trades WHERE signature = 'sig-estate'")
                 .fetch_one(&db.pool)
@@ -1662,7 +1653,6 @@ mod tests {
         let mut last = marks_at(&state, Utc::now()).await;
         assert!(last.ready, "every source the build needs is published");
         assert_ne!(last.marks, nft_only.marks, "and so does the verdicts'");
-        // Each step must move the marks.
         fn step(last: &mut LandMarketMarks, what: &str, next: LandMarketMarks) {
             assert_ne!(next.marks, last.marks, "{what} moves the marks");
             *last = next;
@@ -1670,7 +1660,6 @@ mod tests {
 
         insert_orders(&db.pool).await;
         step(&mut last, "an order", marks_at(&state, Utc::now()).await);
-        // An order of another contract.
         sqlx::query(
             "INSERT INTO shop.nft_order (network, contract_address, token_id, order_id, marketplace_address, status, seller, price, expires_at, created_at, updated_at, updated_block, updated_log) \
              VALUES ('ethereum', $1, 9, '0x09', $1, 'open', $1, 1, 4102444800000, 1, 1, 999, 0)",
@@ -1751,7 +1740,6 @@ mod tests {
             marks_at(&state, Utc::now()).await,
         );
 
-        // What a count, a newest time and a sum of times would miss.
         let same_created_at = |tag: &'static str, like: &'static str| {
             let pool = db.pool.clone();
             async move {
@@ -1946,7 +1934,6 @@ mod tests {
         drop(pooled);
         assert_eq!(outside, marks_at(&state, later).await);
 
-        // Readiness withdrawn.
         sqlx::query("UPDATE shop.chain_cursor SET folded_at = timezone('UTC', now()) WHERE indexer IN ('nft', 'trade_events')")
             .execute(&db.pool)
             .await
@@ -2178,7 +2165,6 @@ mod tests {
                         .await
                         .unwrap();
                     } else {
-                        // A name document folded, with the log that wrote it.
                         sqlx::query(
                             "INSERT INTO shop.nft_event (network, block_number, log_index, block_time, kind, emitter, contract_address, token_id) \
                              VALUES ('ethereum', $1, $2, 1700000000 + $1, 'land_data', $3, $3, $4) ON CONFLICT DO NOTHING",
@@ -2205,7 +2191,6 @@ mod tests {
                     }
                 }
             }
-            // The clock moves on, past some expiries, with no event.
             clock += chrono::Duration::minutes(1);
             sqlx::query("UPDATE shop.chain_cursor SET folded_at = $1::timestamp WHERE indexer IN ('nft', 'trade_events')")
                 .bind(clock.naive_utc())

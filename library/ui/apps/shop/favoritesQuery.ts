@@ -21,11 +21,9 @@ import { accountShopClient, shopReads } from '@shop-host'
 import { SHOP_PAGE_SIZE } from './catalogueQuery'
 
 export const FAVORITES_KEY = ['shop', 'favorites'] as const
-/** The key every heart's press runs under. */
 const TOGGLE_KEY = [...FAVORITES_KEY, 'toggle'] as const
 
 export const favoriteQueries = {
-  /** Every saved item id (`<contract>-<itemId>`) of the account, newest first. */
   ids: (account: string) =>
     queryOptions({
       queryKey: [...FAVORITES_KEY, account, 'ids'] as const,
@@ -45,12 +43,10 @@ export const favoriteQueries = {
     })
 }
 
-/** The account's saved ids, read while `enabled`: what every heart reads. */
 export function useFavoriteIds(account: string | null, enabled: boolean) {
   return useQuery({ ...favoriteQueries.ids(account ?? ''), enabled: enabled && account != null })
 }
 
-/** Whether an item is among the saved ids (by its catalogue item id, whichever listing shows it). */
 export const isSaved = (ids: readonly string[] | undefined, item: CatalogItem): boolean => {
   const key = favoriteKey(item)
   return key != null && ids != null && ids.includes(key)
@@ -87,7 +83,6 @@ export function useFavoritePage(
  */
 export function useToggleFavorite(account: string | null, onFailed: () => void) {
   const queryClient = useQueryClient()
-  // The hearts whose press is still out, by account and item.
   const [pending, setPending] = useState<ReadonlySet<string>>(() => new Set())
   const mutation = useMutation({
     mutationKey: TOGGLE_KEY,
@@ -96,7 +91,6 @@ export function useToggleFavorite(account: string | null, onFailed: () => void) 
     onMutate: ({ owner, key, save }) => {
       const queryKey = favoriteQueries.ids(owner).queryKey
       void queryClient.cancelQueries({ queryKey })
-      // Where a removed item stood: after this neighbour (null when it was first), at this index.
       const ids = queryClient.getQueryData<string[]>(queryKey) ?? []
       const at = ids.indexOf(key)
       const place = { before: at > 0 ? ids[at - 1]! : null, at: Math.max(0, at) }
@@ -109,7 +103,6 @@ export function useToggleFavorite(account: string | null, onFailed: () => void) 
       queryClient.setQueryData<string[]>(favoriteQueries.ids(owner).queryKey, (current = []) => {
         const rest = current.filter((id) => id !== key)
         if (save) return rest
-        // A refused removal puts the item back where it stood among the ones still there.
         const after = place?.before == null ? 0 : rest.indexOf(place.before) + 1
         const index = place?.before != null && after === 0 ? Math.min(place.at, rest.length) : after
         return [...rest.slice(0, index), key, ...rest.slice(index)]
@@ -135,7 +128,6 @@ export function useToggleFavorite(account: string | null, onFailed: () => void) 
       }, 0)
     }
   })
-  /** The press that saves the item (or removes it when `saved`); none while it can't be saved or a press is out. */
   return (item: CatalogItem, saved: boolean): (() => void) | undefined => {
     const key = favoriteKey(item)
     if (key == null || account == null || pending.has(`${account}:${key}`)) return undefined

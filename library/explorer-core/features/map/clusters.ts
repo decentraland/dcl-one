@@ -1,11 +1,8 @@
-// Marker clustering for the full-screen map. Markers are bucketed by their key parcel into a
-// grid whose cell size depends on the zoom level; a cell holding more than one marker shows as
-// a single counted cluster at their average position.
+// Marker clustering for the full-screen map: markers bucket by key parcel into a zoom-dependent grid; a cell with several shows as one counted cluster at their average position.
 
 import { PARCEL_UNITS, type Vec2 } from './mapCoords'
 
-// Cell size, in parcels, for each zoom level (0 = farthest). Level 2 is coarser than level 1 by
-// intent: rendering/bevy-explorer/docs/guidelines/decisions.md.
+// Cell size in parcels per zoom level (0 = farthest). Level 2 is coarser than 1 by intent: rendering/bevy-explorer/docs/guidelines/decisions.md.
 const ZOOM_TO_CELL_SIZE = [35, 25, 27, 12, 7, 4, 1]
 
 export function clusterCellSize(zoomLevel: number): number {
@@ -13,7 +10,6 @@ export function clusterCellSize(zoomLevel: number): number {
 }
 
 export interface Clusterable {
-  /** The parcel the marker is keyed by. */
   key: Vec2
   position: Vec2
 }

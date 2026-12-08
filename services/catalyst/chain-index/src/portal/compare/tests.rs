@@ -209,7 +209,6 @@ fn conflicts_are_reported_never_deduplicated() {
     let mut f = fetched(101, 150, Some(150), &[(150, h(150))], vec![]);
     f.hash_conflicts.insert(140);
     assert_eq!(compare(&r, &f, UNKNOWN).verdict, Verdict::Conflict);
-    // Two RPC logs of one block naming different hashes.
     let r = read(
         101,
         150,
@@ -254,15 +253,10 @@ fn differences_are_counted_by_kind() {
             (150, h(150)),
         ],
         vec![
-            // 110 is missing; 120 differs in data; 130's time differs.
             portal_log(120, 1, A, &both),
             portal_log(130, 0, A, &both),
-            // An extra log the filter asks for.
             portal_log(140, 0, A, &both),
-            // One topic where the trailing null wants two: the portal query
-            // cannot say so, so dropping it locally is expected.
             portal_log(145, 0, A, &[T0]),
-            // Another address: drift.
             portal_log(145, 1, B, &both),
         ],
     );
@@ -276,7 +270,6 @@ fn differences_are_counted_by_kind() {
         (3, 3),
         "the portal's count is what the exact filter keeps"
     );
-    // Expected local filtering alone never makes a read different.
     let r = read(101, 150, h(150), vec![], json!([T0, null]));
     let f = fetched(
         101,
@@ -312,7 +305,6 @@ fn missing_fields_are_reported_not_counted_equal() {
     assert_eq!(out.unavailable.get("block_hash"), Some(&1));
     assert_eq!(out.unavailable.get("timestamp"), Some(&1));
     assert_eq!(out.unavailable.get("transaction_hash"), Some(&1));
-    // A known difference besides: different and incomplete both.
     let mut r2 = r.clone();
     r2.logs[0].data = "0x01".into();
     let out = compare(&r2, &f, UNKNOWN);
@@ -429,7 +421,6 @@ fn an_offer_is_sized_before_it_is_copied() {
         .bounded_size()
         .is_none()
     );
-    // Every owned string counts, the optional ones and the filter's topics too.
     let mut fat = r.logs.clone();
     fat[0].transaction_hash = Some("0".repeat(MAX_OFFER_BYTES));
     assert!(AcceptedView { logs: &fat, ..view }.bounded_size().is_none());

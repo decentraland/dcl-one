@@ -18,10 +18,6 @@ const LOG_BATCH_INTERVAL = 100;
 const MAX_ENTRIES = 1000;
 const SCROLL_THRESHOLD = 10;
 
-// The detached console window (#1272). It renders the same preview debug output as the inline
-// console tab, but in its own OS window. It keeps no store of its own: it subscribes to the
-// main-process preview debugger directly (editor.attachSceneDebugger) and only relies on the
-// main window to relay whether the preview is running (so it re-attaches on the next run).
 export function ConsoleWindow() {
   const dispatch = useDispatch();
   const [entries, setEntries] = useState<LogEntry[]>([]);
@@ -34,7 +30,6 @@ export function ConsoleWindow() {
 
   const path = new URLSearchParams(window.location.search).get('path') ?? undefined;
 
-  // Match the app's locale (passed on the window URL) so the chrome isn't stuck on English.
   useEffect(() => {
     const raw = new URLSearchParams(window.location.search).get('locale');
     if (raw !== null && (locales as string[]).includes(raw)) {
@@ -47,7 +42,6 @@ export function ConsoleWindow() {
     setEntries([]);
   }, []);
 
-  // Flush batched incoming lines into state, capped, on a timer (logs can be high-frequency).
   useEffect(() => {
     const timer = setInterval(() => {
       if (pendingRef.current.length === 0) return;
@@ -70,7 +64,6 @@ export function ConsoleWindow() {
     }
   }, []);
 
-  // Learn whether the preview is running from the main window's relay.
   useEffect(() => {
     const { cleanup } = consolePreload.onConsoleMirrorState(state =>
       setPreviewRunning(state.previewRunning),
@@ -78,14 +71,12 @@ export function ConsoleWindow() {
     return cleanup;
   }, []);
 
-  // Subscribe to the preview debugger while it's running; re-subscribe (fresh) on each new run.
   useEffect(() => {
     if (path === undefined) return;
     if (!previewRunning) {
       prevRunningRef.current = false;
       return;
     }
-    // A new run (after a stop) starts with a clean console; the initial mount keeps its backlog.
     if (prevRunningRef.current === false) clearEntries();
     prevRunningRef.current = true;
 

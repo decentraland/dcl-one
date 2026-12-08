@@ -15,7 +15,6 @@ export interface ViewportMenuOption {
 }
 
 interface Props {
-  /** The camera section, for renderers with an editor camera (Bevy). */
   camera?: { mode: EditorCameraMode; onSelect: (mode: EditorCameraMode) => void };
   options: ViewportMenuOption[];
 }

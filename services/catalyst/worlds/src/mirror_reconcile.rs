@@ -148,7 +148,6 @@ async fn apply_settings(
         return Ok(());
     };
     if let (Some(sha256), Some(cid)) = (&copy.thumbnail_legacy_sha256, &copy.thumbnail_hash) {
-        // The caller holds the shared blob store lock and checked the CID is still present.
         sqlx::query(
             "INSERT INTO worlds.thumbnail_aliases AS alias (legacy_sha256, blob_cid, mirror_expires_at) \
              VALUES ($1, $2, now() + interval '720 hours') \
@@ -361,10 +360,11 @@ pub(super) async fn mirror_world(
             .iter()
             .all(|hash| present.get(*hash).copied().unwrap_or(false))
         {
-            // The scenes are current. The access setting and the world settings change upstream
-            // without a deployment, and the listing carries what rows written before it was kept
-            // (or while it gave none) lack: the deploy times, size, chain and deployer.
-            // An unreadable access setting keeps the stored one and the rest of the sync.
+            // The scenes are current. Upstream access and world settings change
+            // without a deployment, and the listing carries what rows written
+            // before it lack (deploy times, size, chain, deployer). An
+            // unreadable access setting keeps the stored one and the rest of the
+            // sync.
             let access = upstream_access(client, source, name)
                 .await
                 .inspect_err(|e| {
@@ -489,11 +489,9 @@ pub(super) async fn mirror_world(
         };
         scenes.push((listed, file, entity, signed));
     }
-    // Asked once the scenes check, so a refused read-through asks nothing more.
     let access = upstream_access(client, source, name).await?;
 
     let mut new_blobs = 0usize;
-    // Every blob the rows written below name, re-checked under the store lock.
     let mut named: Vec<String> = Vec::new();
     let mut scene_base_spawn: Option<String> = None;
     let mut records: Vec<SceneRecord> = Vec::new();
@@ -508,11 +506,12 @@ pub(super) async fn mirror_world(
             }
         }
 
-        // A read-through stores only what the scene host reads from the blob store (the main
-        // code file and main.crdt); every other file is read through, hash-checked, from the
-        // source on its first `/contents/{hash}` (`content::read_through`), so a large world
-        // answers its /about in seconds. A pass fetches every file of the worlds it syncs,
-        // those a fill left to be read through included.
+        // A read-through stores only what the scene host reads from the blob
+        // store (the main code file and main.crdt). Other files are read
+        // through, hash-checked, from the source on first `/contents/{hash}`
+        // (`content::read_through`), so a large world answers /about in seconds.
+        // A pass fetches every file, including those a fill left to read
+        // through.
         let main = entity["metadata"]["main"].as_str().unwrap_or_default();
         let hashes: Vec<String> = entity["content"]
             .as_array()
@@ -640,7 +639,6 @@ pub(super) async fn mirror_world(
     .await
     .with_context(|| format!("upsert world {name}"))?;
     if upserted.rows_affected() == 0 {
-        // Kept here since the check above: the transaction rolls back on drop.
         return Ok(Outcome::RefusedLocalPublish { retired: 0 });
     }
     // The upsert holds the world row, which a local publish takes first
@@ -680,7 +678,6 @@ pub(super) async fn mirror_world(
         records.iter().map(|r| r.created_at).collect();
     let updated: Vec<Option<chrono::NaiveDateTime>> =
         records.iter().map(|r| r.updated_at).collect();
-    // A pass's unsigned row never replaces the chain and signer a read-through stored.
     sqlx::query(
         r#"INSERT INTO worlds.world_scenes
              (world_name, entity_id, deployment_auth_chain, entity, deployer, parcels, size, mirror_source)

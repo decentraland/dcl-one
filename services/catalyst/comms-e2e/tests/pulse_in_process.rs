@@ -57,11 +57,9 @@ async fn two_bots_see_each_other(transport: Transport) {
         "{:?}",
         seen.world
     );
-    // nobody is told about themselves
     assert_eq!(alice.view().self_joins, 0);
     assert_eq!(bob.view().self_joins, 0);
 
-    // alice walks; what bob holds of her follows
     for step in 1..=10 {
         alice
             .move_to([HERE[0] + step as f32 * 0.5, 0.0, HERE[2]])
@@ -120,14 +118,12 @@ async fn a_long_emote_is_refused_with_code_12(transport: Transport) {
         .unwrap();
     bot.teleport(&ctx.realm("plaza"), HERE).unwrap();
     let state = messages::state_at(bot.grid(), HERE);
-    // exactly the limit is fine
     bot.send(
         messages::emote_start("wave", Some(DEFAULT_MAX_EMOTE_DURATION_MS), state, None),
         Channel::Reliable,
     );
     tokio::time::sleep(Duration::from_millis(300)).await;
     bot.expect_alive().unwrap();
-    // one millisecond more is not
     bot.send(
         messages::emote_start("wave", Some(DEFAULT_MAX_EMOTE_DURATION_MS + 1), state, None),
         Channel::Reliable,
@@ -155,8 +151,6 @@ async fn an_unexpected_disconnect_fails_fast(transport: Transport) {
         "{error}"
     );
 
-    // a wait that depends on a live connection ends at once, naming the code, not at its 60 s
-    // deadline: the bound is a third of it, which a loaded machine keeps
     let started = std::time::Instant::now();
     let error = expect_or(
         &ctx,
@@ -217,7 +211,6 @@ async fn a_replayed_handshake_is_refused(transport: Transport) {
     );
     first.close();
 
-    // the same wallet and timestamp, signed again by the same device: a replay
     let replay = PulseBot::dial(&ctx, "replay", ConnectOptions::default())
         .await
         .unwrap();
@@ -233,7 +226,6 @@ async fn a_replayed_handshake_is_refused(transport: Transport) {
 }
 
 async fn nothing_listening_is_a_failed_connect_not_a_hang(transport: Transport) {
-    // a port something holds and never answers on: held to the end, so no other test is given it
     let silent = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
     let dead = silent.local_addr().unwrap();
     let mut stack = support::Stack::pulse_only(dead);
@@ -253,14 +245,11 @@ async fn nothing_listening_is_a_failed_connect_not_a_hang(transport: Transport) 
         .await
         .err()
         .expect("no server, no connection");
-    // the dial ends near its 1.5 s deadline, not never: the bound only catches a hang
     assert!(
         started.elapsed() < Duration::from_secs(30),
         "the dial took {:?}",
         started.elapsed()
     );
-    // ENet keeps trying until the deadline. QUIC has no answer to wait for either: the dial
-    // ends at the deadline with the client's own error, named in the message.
     assert!(
         error.to_string().contains("lonely connects to Pulse"),
         "{error}"
@@ -287,7 +276,6 @@ async fn a_closed_bot_is_gone_for_the_others_at_once(transport: Transport) {
     })
     .await
     .unwrap();
-    // straight after arriving, with no traffic in between: the close is the last thing the bot does
     leaver.close();
     expect_or(&ctx, "the stayer no longer sees the leaver", SOON, || {
         (stayer.view().count_of(&leaver_id.address()) == 0)
@@ -373,8 +361,6 @@ async fn a_bot_through_a_stalled_link_survives_a_short_stall(transport: Transpor
     .unwrap();
 
     link.set(Direction::Both, Fault::Stall);
-    // An idle WebTransport connection can be quiet for the entire stall.
-    // Send positions during the stall to exercise the link on both transports.
     for step in 1..=20 {
         walker
             .move_to([HERE[0] - step as f32 * 0.05, HERE[1], HERE[2]])

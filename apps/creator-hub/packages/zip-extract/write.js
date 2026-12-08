@@ -1,18 +1,8 @@
 'use strict';
 
-// Writes a zip archive with `node:zlib` and no other package. `zip(entries)` gives the bytes of
-// the archive in order, so the caller can send them to a file with `stream.pipeline`. It reads
-// one entry at a time and never holds a file entry in memory.
-//
-// A stored file entry is read two times: first for its checksum and size, which go in the local
-// header, then for its data. If the file changes between the two reads, it stops with an error.
-// A deflated file entry is read one time: its sizes and checksum go in a data descriptor after its
-// data.
-//
-// It writes zip64 records only where the plain format is too small: for an entry that is larger
-// than 4 GiB or starts after 4 GiB, and for an archive with 65535 entries or more, or with a
-// central directory that is larger than 4 GiB or starts after 4 GiB. The option `forceZip64`
-// writes them for each entry and for the archive.
+// Writes a zip with node:zlib only. zip(entries) yields the archive bytes in order, one entry at a time, so memory stays flat.
+// A stored file is read twice (checksum and size first, then data); a change between reads is an error. A deflated file is read once, sizes in a data descriptor.
+// zip64 records are written only where the plain format is too small, or always with forceZip64.
 
 const fs = require('node:fs');
 const zlib = require('node:zlib');
@@ -36,7 +26,6 @@ const FLAG_DESCRIPTOR = 0x8;
 const FLAG_UTF8 = 0x800;
 const METHOD_STORED = 0;
 const METHOD_DEFLATED = 8;
-// The plain format keeps these values for zip64, so a count or a size must be smaller.
 const ZIP64_16 = 0xffff;
 const ZIP64_32 = 0xffffffff;
 const MAX_NAME_SIZE = 0xffff;
@@ -76,8 +65,7 @@ function localHeader(record) {
     header.writeUInt32LE(record.zip64 ? ZIP64_32 : record.compressedSize, 18);
     header.writeUInt32LE(record.zip64 ? ZIP64_32 : record.size, 22);
   } else if (record.zip64) {
-    // The sizes come in the descriptor. 0xffffffff sends a streaming reader to the zip64 field, so
-    // it reads the 64-bit descriptor (older Java ZipInputStream needs this).
+    // Sizes sit in the descriptor; 0xffffffff sends a streaming reader to the zip64 field (old Java ZipInputStream needs this).
     header.writeUInt32LE(ZIP64_32, 18);
     header.writeUInt32LE(ZIP64_32, 22);
   }
@@ -150,7 +138,6 @@ function endRecords(count, size, offset, force) {
   return Buffer.concat([record, locator, end]);
 }
 
-// Reads the file from its start to its end. A chunk that is given is not used again.
 async function* fileChunks(handle, reuse) {
   let buffer;
   for (let position = 0; ; ) {
@@ -198,16 +185,13 @@ async function* counted(chunks, record) {
 }
 
 async function* deflatedFile(handle, record) {
-  // The local header comes before the data, so the size of the file before the read decides on
-  // zip64. The bound of deflate is near 0.03% more than the data. If the file then grows above
-  // the limit of the plain format, the entry stops with an error.
+  // The local header comes first, so the file size before the read picks zip64; deflate can add about 0.03%. A file that grows past the plain limit stops with an error.
   const { size } = await handle.stat();
   record.flags |= FLAG_DESCRIPTOR;
   record.zip64 ||= size + size / 1024 + 64 >= ZIP64_32;
   yield localHeader(record);
 
   const deflate = zlib.createDeflateRaw();
-  // A failure destroys `deflate` with the error, and the loop below throws it.
   pipeline(counted(fileChunks(handle, false), record), deflate, () => {});
   try {
     for await (const chunk of deflate) {

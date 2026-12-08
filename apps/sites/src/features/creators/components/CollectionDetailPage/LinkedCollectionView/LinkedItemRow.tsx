@@ -18,7 +18,6 @@ let rowGenerations = 0
 
 export type MappingStates = ReadonlyMap<string, { dirty: boolean; generation: number }>
 
-/** The rows' mapping states after one reports: a row already gone (an older generation) never overrules a newer one. */
 export function nextMappingStates(
   current: MappingStates,
   itemId: string,
@@ -35,15 +34,11 @@ export function nextMappingStates(
 type Props = {
   item: Item
   contract: LinkedContract | null
-  /** The row's status; undefined while the item's curation is still loading. */
   status: LinkedItemStatus | undefined
-  /** Whether the row can be selected for publishing; its checkbox is otherwise disabled. */
   selectable: boolean
   selected: boolean
   onSelectedChange: (selected: boolean) => void
-  /** Whether the viewer may edit the mapping in place (desktop managers). */
   editable: boolean
-  /** Saves a new mapping; a rejected promise keeps the row's draft so the creator can retry. */
   onSaveMappings: (item: Item, mappings: Mappings) => Promise<unknown>
   /** Whether a mapping edit is waiting for the pause or still saving. */
   /**
@@ -54,7 +49,6 @@ type Props = {
   actions?: ReactNode
 }
 
-/** A linked item: thumbnail, name, category, review status and the token mapping that unlocks it. */
 export function LinkedItemRow({
   item,
   contract,
@@ -72,12 +66,9 @@ export function LinkedItemRow({
   const category = item.data.category
   const mapping = getItemMapping(item.mappings, contract)
   const [isSaving, setSaving] = useState(false)
-  // The mapping the last save failed to store, offered again with a retry until a save of it (or a newer edit) lands.
   const [failedSave, setFailedSave] = useState<Mappings | null>(null)
   const timer = useRef<ReturnType<typeof setTimeout>>(undefined)
-  // The edit waiting for the pause, so leaving the row (page, filter, editor) saves it instead of dropping it.
   const pending = useRef<Mappings | null>(null)
-  // What the editor holds (null while invalid) and what the server last confirmed, which the item lags after a save.
   const draft = useRef<Mappings | null | undefined>(undefined)
   const saved = useRef(item.mappings)
   const inFlight = useRef(0)
@@ -106,14 +97,12 @@ export function LinkedItemRow({
     } finally {
       inFlight.current--
     }
-    // Gone while this saved: with nothing newer waiting (the cleanup saves that itself), the row is clean.
     if (!mounted.current) {
       if (!pending.current && inFlight.current === 0) setDirty(false)
       return
     }
     if (pending.current || inFlight.current > 0 || draft.current === null) return
     if (!draft.current || areMappingsEqual(draft.current, mappings)) return setDirty(false)
-    // The editor moved on while this was saving: save what it shows now.
     pending.current = draft.current
     flushRef.current()
   }, [])
@@ -132,9 +121,7 @@ export function LinkedItemRow({
   flushRef.current = flush
 
   useEffect(() => {
-    // Set here, not only at creation: StrictMode runs this cleanup once and mounts again.
     mounted.current = true
-    // A row shows the server's mapping when it (re)appears: nothing of it is unsaved yet.
     latest.current.onMappingDirtyChange?.(latest.current.item.id, false, generation.current)
     return () => {
       mounted.current = false
@@ -154,7 +141,6 @@ export function LinkedItemRow({
     }
   }, [save])
 
-  // A valid change saves itself after a pause, like the legacy row: no save button per mapping.
   function onMappingChange(next: Mapping | null) {
     clearTimeout(timer.current)
     const mappings = next && contract ? buildItemMappings(next, contract) : null

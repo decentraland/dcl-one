@@ -66,7 +66,6 @@ async fn flushed_batches_preserve_metadata_order_and_scalars() {
     };
     let prefix = unique();
     let deployer = LiveSyncDeployer::without_store(pool.clone(), 1, SyncValidation::AuthChainOnly);
-    // Binder fixtures: scalar metadata is not a schema-valid scene.
     for (i, metadata) in [r#"{"z":9007199254740993,"a":{"z":18446744073709551615,"a":"é\\\""},"10":1,"2":2,"a":{"z":-9223372036854775808,"a":true}}"#, "null", "false", "0", r#""""#].iter().enumerate() {
         let id = format!("{prefix}-{i}");
         let raw = format!(r#"{{"type":"profile","pointers":["{id}"],"timestamp":1,"metadata":{metadata}}}"#);
@@ -1483,7 +1482,6 @@ async fn a_flush_leaves_out_an_entity_whose_file_cannot_be_stored_again() {
             .await
             .unwrap();
     }
-    // The file is gone and its shard is read-only, so no store can put it back.
     use std::os::unix::fs::PermissionsExt;
     let shard = storage.root().join(crate::storage::hex_prefix(&lost_id));
     storage.delete_strict(&lost_id).await.unwrap();
@@ -1735,8 +1733,6 @@ async fn the_deleter_update_reaches_its_batch_rows_by_primary_key() {
     let Some(db) = OwnedDatabase::new("sync-deleter-plan", Schema::Full, 1).await else {
         return;
     };
-    // Enough history that reading the table costs more than 20 index
-    // probes; four deployments share each pointer.
     sqlx::query(
         "INSERT INTO content.deployments
              (deployer_address, version, entity_type, entity_id, entity_timestamp,
@@ -1782,8 +1778,6 @@ async fn the_deleter_update_reaches_its_batch_rows_by_primary_key() {
             ends("deployments_pkey on deployments n"),
             "{name}: {plan:#?}"
         );
-        // The batch rows (`nr`) and the update's targets (`n`); the pointer
-        // lookup inside (`d2`) is free to read as the planner prefers.
         assert!(!ends("Seq Scan on deployments n"), "{name}: {plan:#?}");
         assert!(!ends("Seq Scan on deployments nr"), "{name}: {plan:#?}");
     }

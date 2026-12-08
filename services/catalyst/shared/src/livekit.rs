@@ -142,8 +142,6 @@ pub fn resolve_endpoints(
     }
 }
 
-// ── participant identities ─
-
 /// A LiveKit identity is the wallet, optionally suffixed (`0x..:session`);
 /// anything that is not a wallet (the authoritative server) reads as none.
 pub fn address_from_identity(identity: &str) -> Option<String> {
@@ -303,7 +301,6 @@ impl std::fmt::Debug for RoomServiceError {
     }
 }
 
-// Bound complete admin responses before JSON allocation; never truncate inventory.
 const ADMIN_RESPONSE_BYTES: usize = 8 * 1024 * 1024;
 
 async fn admin_body(response: reqwest::Response) -> Result<Vec<u8>, RoomServiceError> {
@@ -373,8 +370,7 @@ async fn twirp_json(
         .map_err(|_| RoomServiceError::InvalidResponse)
 }
 
-// Protobuf JSON may omit repeated fields for empty lists. A present null or
-// wrong type, or a non-object envelope, is unknown rather than terminal empty.
+// Protobuf JSON may omit empty repeated fields. A present null, wrong type or non-object envelope is unknown, not terminal empty.
 fn inventory<'a>(
     body: &'a serde_json::Value,
     field: &str,
@@ -761,8 +757,6 @@ mod recovery_contract_tests {
         let mut participants = (0..100_000)
             .map(|n| json!({"identity":format!("identity-{n}"),"sid":format!("PA_{n}")}))
             .collect::<Vec<_>>();
-        // Parser bound is independent of the stricter HTTP response byte cap;
-        // aggregate scan capacity is tested across several bounded responses.
         assert_eq!(
             recovery_participants(&json!({"participants":&participants}))
                 .unwrap()
@@ -844,7 +838,6 @@ mod recovery_contract_tests {
                 Ok(Removal::Removed) => "removed",
             };
             assert_eq!(actual, expected, "{status}/{code}/{message}");
-            // Existing non-cutoff callers retain their idempotent absent behavior.
             if status == 404 {
                 assert!(client.remove_participant("room", "wallet").await.is_ok());
             }
@@ -1882,7 +1875,6 @@ mod tests {
         );
         assert!(verify_access_token("key", "other", &good, now).is_none());
         assert!(verify_access_token("other", "secret", &good, now).is_none());
-        // 60 s of leeway either side, as LiveKit.
         assert!(verify_access_token("key", "secret", &good, now + 360).is_some());
         assert!(verify_access_token("key", "secret", &good, now + 361).is_none());
         let early = sign(hs256.clone(), claims(now + 600, now + 61));
@@ -2693,7 +2685,6 @@ mod streaming_state_tests {
 
     #[test]
     fn twirp_answers_in_proto_field_names_are_read() {
-        // CreateIngress as livekit-server 1.13.11 answered it to the API's request.
         let created = serde_json::json!({"ingress_id":"IN_JdFrFZ4zqHUW", "name":"t",
             "stream_key":"Hya8EjynB7EW", "url":"rtmp://127.0.0.1:17891/x", "input_type":"RTMP_INPUT",
             "bypass_transcoding":false, "enable_transcoding":true, "room_name":"room1",

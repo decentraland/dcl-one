@@ -15,7 +15,6 @@ function ban(h: Harness, scope: SceneBanScope | null): void {
 function loading(h: Harness, visible: boolean): void {
   act(() => h.driver.emit({ kind: 'sceneLoading', state: { visible, realmConnected: true, title: '', pendingAssets: null } }))
 }
-/** In the world with the notices on screen. Timers are faked only from here, so the entry's waits run. */
 async function inWorld(): Promise<Harness> {
   const h = renderSession()
   render(<ToastHost />)
@@ -29,8 +28,6 @@ afterEach(() => {
   act(() => dismissToast(SCENE_BAN_TOAST))
 })
 
-// DOMAIN: the scene ban. The engine says which ban refuses the scene the player stands in; the
-// minimap marks it, and the player is told why once per ban.
 describe('scene ban domain', () => {
   it('keeps the scope for the minimap and drops it when admitted', async () => {
     const h = await inWorld()

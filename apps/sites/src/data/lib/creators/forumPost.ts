@@ -11,7 +11,6 @@ import { openExternal } from './navigation'
 export type ForumPostSource = 'publish' | 'recovery'
 export type ForumPostSurface = 'detail' | 'detail_menu' | 'curation_list' | 'review_verdict'
 
-/** Curators give their feedback on the topic while the collection, or a change to it, is being reviewed. */
 export function isForumPostRelevant(collection: Collection, status: CollectionDisplayStatus | undefined): boolean {
   if (!collection.forumLink || !collection.isPublished) return false
   return (
@@ -21,14 +20,12 @@ export function isForumPostRelevant(collection: Collection, status: CollectionDi
   )
 }
 
-/** Opens the collection's topic in a new tab. */
 export function openForumPost(collection: Collection, surface: ForumPostSurface): void {
   if (!collection.forumLink) return
   track('bd_forum_post_opened', { collection_id: collection.id, surface })
   openExternal(collection.forumLink)
 }
 
-/** The reply posted on the topic when a curator is assigned (or the collection is unassigned). */
 export function buildAssigneeReply(assignee: string | null, assigneeName?: string): string {
   if (!assignee) return 'The collection has been unassigned.'
   if (!assigneeName) return `The collection has been assigned to ${assignee}`
@@ -54,7 +51,6 @@ const RETRY_DELAY_MS = 5000
 
 export type ForumTopic = { link: string | undefined; existing: boolean }
 
-/** Asks builder-server to open the collection's topic; `existing` when it already had one. */
 export async function createForumTopic(
   collectionId: string,
   createPost: (collectionId: string) => Promise<string>,
@@ -75,9 +71,7 @@ export async function createForumTopic(
 
 export type PostCollectionDeps = {
   createPost: (collectionId: string) => Promise<string>
-  /** The collection's current link on the server, read again right before posting. */
   fetchForumLink: (collectionId: string) => Promise<string | undefined>
-  /** Runs `task` while no other tab of this browser runs one under the same key. */
   exclusive: (key: string, task: () => Promise<void>) => Promise<void>
   onPosted: (forumLink: string | undefined) => void
   retryDelayMs?: number
@@ -89,7 +83,6 @@ export type PostCollectionDeps = {
 const posting = new Set<string>()
 const recovered = new Set<string>()
 
-/** Opens the collection's forum topic once its publish is synced; failures are reported, never thrown. */
 export async function postCollectionToForum(
   collection: Collection,
   source: ForumPostSource,
@@ -118,13 +111,8 @@ export async function postCollectionToForum(
 // builder-server's "already has a topic" check isn't atomic. The extra half hour is a margin for slow mining, which
 // has no upper bound. Err on the late side: a late topic costs little, a duplicate one is public.
 const RECOVERY_GRACE_MS = 90 * 60_000
-// Only recent publishes are recovered, so deploying this doesn't open topics for long-settled collections.
 const RECOVERY_MAX_AGE_MS = 30 * 24 * 60 * 60_000
 
-/**
- * Whether this tab should create a topic the publishing tab never did: a synced collection waiting for its first
- * approval, opened by its owner or a collaborator, well after publishing started but within a month, once per tab.
- */
 export function shouldRecoverForumPost(
   collection: Collection,
   items: Item[],
@@ -150,12 +138,10 @@ export function markForumPostRecovered(collectionId: string): void {
 }
 
 export type AssigneeReplyDeps = {
-  /** The curator's claimed name: unclaimed names are free text and could impersonate someone. */
   claimedName: (address: string) => Promise<string | undefined>
   createReply: (collectionId: string, raw: string) => Promise<void>
 }
 
-/** Tells the forum topic who the collection was assigned to; the assignment itself never depends on it. */
 export async function postAssigneeToForum(
   collection: Collection,
   assignee: string | null,

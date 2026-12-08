@@ -13,8 +13,6 @@ import { SCENE_BAN_NOTICE } from '../../features/minimap/sceneBan'
 import type { SceneBanScope } from '@explorer-core/engine/generated'
 
 const placeAt = vi.hoisted(() => ({ place: null as unknown }))
-// The layer data is one store for the page, read the first time a map asks: the live event is there
-// from the first read.
 const layerData = vi.hoisted(() => ({ events: [{ id: 'e1', name: 'Party', x: 2, y: 3, live: true, world: false }] as unknown[], favourite: vi.fn() }))
 vi.mock('@explorer-core/features/map/mapApi', async (original) => ({
   ...await original<typeof import('@explorer-core/features/map/mapApi')>(),
@@ -25,8 +23,6 @@ vi.mock('@explorer-core/features/map/mapApi', async (original) => ({
   setPlaceFavorite: layerData.favourite
 }))
 
-// The minimap header: the scene name comes from the sceneInfo stream (see world.test.tsx for
-// the wiring); this covers what the header actually renders, including the empty-parcel case.
 async function renderMinimap(sceneTitle: string, restrictions: string[] = [], sceneBan: SceneBanScope | null = null): Promise<void> {
   const session = fakeSession()
   await renderSettled(<Minimap minimap={{ ...session.minimap, restrictions, sceneBan }} map={session.map} sceneTitle={sceneTitle} setEngineViewport={vi.fn()} />)
@@ -41,7 +37,6 @@ beforeEach(() => {
   mapPins.clear()
   navigation.stop()
 })
-// jsdom has no clipboard: a test defines one, and it goes with the test
 function stubClipboard(writeText: (text: string) => Promise<void>): void {
   Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true })
 }
@@ -93,7 +88,6 @@ describe('minimap header', () => {
 })
 
 describe('minimap menu', () => {
-  // the place has no scene (no `donatePlace`) in each case: the realm alone tells
   async function openMenu(
     linkRealm: string | null,
     { at = { x: 10, y: 20 }, home = null, referrer }: { at?: { x: number; y: number }; home?: { realm: string | null; parcel: string; pinned: boolean } | null; referrer?: string } = {}
@@ -445,7 +439,6 @@ describe('minimap layers', () => {
 })
 
 describe('minimap Camera style', () => {
-  // Outside Genesis City the Camera style is the only one, whatever the preference says.
   async function renderCamera(cameraReady: boolean): Promise<HTMLElement> {
     saveOpen(false, true)
     const session = fakeSession()

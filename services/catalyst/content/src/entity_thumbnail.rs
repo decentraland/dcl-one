@@ -229,7 +229,6 @@ async fn serve_content_blob(
             Ok(response)
         }
         Some(ParsedRange::Range { start, end }) => {
-            // Upstream sniffs the ranged stream it serves.
             let mime =
                 content_type(state, hash, &mut Window::range(&mut opened, start, end + 1)).await?;
             set_content_type(&mut base_headers, mime);
@@ -387,7 +386,6 @@ fn resize(bytes: Bytes, rendition: Rendition) -> Result<(&'static str, Bytes), S
     const DECODE_ERROR: &str = "Image could not be decoded within limits";
     let (width, orientation) = match rendition {
         Rendition::Thumbnail(width) => {
-            // GIF decoding is enabled for native poster stills only.
             if reader.format() == Some(ImageFormat::Gif) {
                 return Err(DECODE_ERROR.into());
             }
@@ -430,7 +428,6 @@ fn resize(bytes: Bytes, rendition: Rendition) -> Result<(&'static str, Bytes), S
     const MAX_OUTPUT_BYTES: usize = 2 * 1024 * 1024;
     if output.len() > MAX_OUTPUT_BYTES && transparent && matches!(rendition, Rendition::EventPoster)
     {
-        // A 640 × 640 RGBA8 still fits below 2 MiB even before PNG compression.
         output.clear();
         image
             .thumbnail(640, 640)
@@ -545,8 +542,7 @@ impl ThumbnailCache {
         if let Some(value) = self.get(&key) {
             return Ok(value);
         }
-        // Register keys only after admission, so the coordination map cannot
-        // grow with unbounded queued misses. No body is read before admission.
+        // Keys register after admission, so queued misses cannot grow the coordination map.
         let _permit = tokio::time::timeout(Duration::from_secs(10), self.requests.acquire())
             .await
             .map_err(|_| AppError::ServiceUnavailable("Thumbnail service busy".into()))?
@@ -563,8 +559,7 @@ impl ThumbnailCache {
                     flight
                 })
         };
-        // Live coordination is never evicted with completed entries. Dropping
-        // a cancelled leader releases this lock and lets a waiter retry.
+        // Live coordination entries are never evicted; dropping a cancelled leader releases its lock so a waiter retries.
         let _leader = flight.lock().await;
         if let Some(value) = self.get(&key) {
             return Ok(value);
@@ -678,7 +673,6 @@ mod tests {
 
         let mut bytes = Vec::new();
         let mut encoder = WebPEncoder::new_lossless(&mut bytes);
-        // Little-endian TIFF with one SHORT orientation entry (6 = rotate 90 degrees).
         encoder
             .set_exif_metadata(vec![
                 0x49, 0x49, 42, 0, 8, 0, 0, 0, 1, 0, 0x12, 1, 3, 0, 1, 0, 0, 0, 6, 0, 0, 0, 0, 0,
@@ -728,7 +722,6 @@ mod tests {
     async fn poster_renders_the_first_animated_webp_frame() {
         use base64::Engine;
 
-        // Two opaque 2 × 2 lossless frames, red followed by blue.
         let animation = base64::engine::general_purpose::STANDARD
             .decode(concat!(
                 "UklGRoQAAABXRUJQVlA4WAoAAAACAAAAAQAAAQAAQU5JTQYAAAAAAAAAAABBTk1GKAAAAAAAAAAA",
@@ -906,8 +899,7 @@ mod tests {
     async fn a_blob_range_streams_only_the_window() {
         use crate::tests::support::{TEST_CID, TestNode};
         let node = TestNode::without_db("blob-range").await;
-        // A HEIC file, with an AVIF `ftyp` box where the range starts: upstream sniffs the
-        // stream it serves, the whole file or the range.
+        // HEIC with an AVIF `ftyp` box where the range starts: upstream sniffs the stream it serves.
         let mut blob = vec![0u8; 4096];
         for (i, b) in blob.iter_mut().enumerate() {
             *b = (i % 251) as u8;
@@ -999,7 +991,6 @@ mod tests {
     async fn a_blob_keeps_its_sniffed_type_and_is_sandboxed() {
         use crate::tests::support::{TEST_CID, TestNode};
         let node = TestNode::without_db("blob-kept").await;
-        // Past `SAMPLE`, so a kept GET serves the head and the rest of the file in one body.
         let file = |head: &[u8]| {
             let mut bytes: Vec<u8> = (0..5000).map(|i| (i % 251) as u8).collect();
             bytes[..head.len()].copy_from_slice(head);
@@ -1025,8 +1016,7 @@ mod tests {
         let first = serve(Method::HEAD, HeaderMap::new()).await;
         assert_eq!(first.headers()[header::CONTENT_TYPE], "image/gif");
 
-        // Other bytes of the same size under the same key (a test can store them; a real key
-        // cannot change). The store keeps a present blob of the same length, so remove it first.
+        // Same-size, different bytes under one key (tests only): remove the present blob first.
         let bmp = file(b"BM\x36\x00\x00\x00");
         node.state.storage.delete_strict(TEST_CID).await.unwrap();
         node.store(TEST_CID, bmp.clone()).await;
@@ -1120,8 +1110,7 @@ mod tests {
         let (status, ct, bytes) = get(format!("/queries/items/{pointer}/thumbnail?width=80")).await;
         assert_eq!((status, ct.as_str()), (StatusCode::OK, "image/jpeg"));
         assert_eq!(image::load_from_memory(&bytes).unwrap().width(), 80);
-        // CS-18: a width this node does not serve is ignored, as upstream
-        // ignores the parameter: the stored file comes back.
+        // CS-18: an unserved width is ignored, as upstream ignores it; the stored file comes back.
         for width in ["81", "abc", ""] {
             let (status, ct, bytes) =
                 get(format!("/queries/items/{pointer}/thumbnail?width={width}")).await;

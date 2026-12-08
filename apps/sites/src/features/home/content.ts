@@ -16,9 +16,6 @@ import { VIBE_CREATORS } from "@/data/lib/catalyst/landings/vibe-creators";
 import { homeEventHref } from "./links";
 import { homeCopy } from "./locale";
 
-// Home media and recurring events from decentraland/sites at cfdfa1a51216f9dc90c5b148686a95e7ee9c2862 (src/data/static-content.ts).
-
-/** Two creators' clips; names and wallets are public profile data, as on source Sites. */
 export const VIBE_CLIPS = [
   {
     id: "alan",
@@ -42,7 +39,6 @@ export const TAKEOVER_TUESDAYS_EVENT_ID =
 export const WATCH_PARTY_WEDNESDAYS_EVENT_ID =
   "e22333e4-4277-4b59-b99b-ba3174e1dd29";
 
-/** The recurring events and their supplied desktop and phone artwork. */
 export const WEEKLY_RITUALS = [
   {
     id: "career-mondays",

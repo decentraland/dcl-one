@@ -19,7 +19,6 @@ type Props = {
   onClose: () => void
 }
 
-/** End a discount early: confirm, cancel the coupon from the wallet on Polygon (it pays the gas), celebrate. */
 export function EndDiscountFlow({ discount, collection, session, onClose }: Props) {
   const { t } = useTranslation()
   const end = useEndDiscount(session)
@@ -28,11 +27,9 @@ export function EndDiscountFlow({ discount, collection, session, onClose }: Prop
   const [view, setView] = useState<View>('confirm')
   const [phase, setPhase] = useState<'confirm' | 'mining'>('confirm')
   const attempt = useRef(0)
-  // This dialog's own request whose wallet prompt the creator backed out of: the prompt stays open in the wallet,
-  // so End shows that request again rather than sending a second paid one.
+  // A backed-out wallet prompt stays open in the wallet, so End shows that request again rather than sending a second paid one.
   const backedOut = useRef<number | null>(null)
   const [heldOpen, setHeldOpen] = useState(false)
-  // An attempt from a dialog the creator closed counts too: it may still be mining, or have already settled.
   const outcome = endOutcome(session.address, discount.id)
   useBeforeUnloadGuard(ending)
 
@@ -58,7 +55,6 @@ export function EndDiscountFlow({ discount, collection, session, onClose }: Prop
       {
         discount,
         collection,
-        // Signed even after backing out: only one request is ever open, so it is the one to show mining.
         onSigned: () => {
           attempt.current = id
           hold(null)
@@ -69,7 +65,6 @@ export function EndDiscountFlow({ discount, collection, session, onClose }: Prop
       {
         onSuccess: () => setView('success'),
         onError: cause => {
-          // A request backed out of still owns the confirmation, so its failure is explained there too.
           const backedOutOf = backedOut.current === id
           if (backedOutOf) hold(null)
           if (attempt.current !== id && !backedOutOf) return
@@ -90,7 +85,6 @@ export function EndDiscountFlow({ discount, collection, session, onClose }: Prop
     )
   }
 
-  // Never offer End again for a discount whose cancellation is already sent or done, whichever dialog sent it.
   const shown: View | 'in_flight' =
     view !== 'confirm'
       ? view

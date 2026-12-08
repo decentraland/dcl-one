@@ -1,6 +1,3 @@
-// The event's detail: its picture, when and where it is, its description and every date it
-// repeats on, over a dark scrim. Opened from a card; reads the event from the session, so a
-// reminder set here shows on the card too.
 
 import { useEffect, useRef } from 'react'
 import type { EventData } from '@explorer-core/engine/protocol'
@@ -17,7 +14,6 @@ import { useEventActions } from './useEventActions'
 import styles from './EventDetail.module.css'
 import { Button, MaskIcon, ScrollThumb } from '@dcl/one-ui'
 
-/** Travels to the event; false when it could not, and the detail stays open. */
 export type EventJumpIn = (event: EventData) => boolean
 
 function EventDetail({ eventId, onJumpIn, onClose }: { eventId: string; onJumpIn?: EventJumpIn; onClose: () => void }): React.JSX.Element | null {
@@ -25,7 +21,6 @@ function EventDetail({ eventId, onJumpIn, onClose }: { eventId: string; onJumpIn
   const actions = useEventActions()
   const scroller = useRef<HTMLDivElement>(null)
   const event = store.byId[eventId]
-  // the page closed under it and dropped its events
   const gone = event == null
   useEffect(() => {
     if (gone) onClose()

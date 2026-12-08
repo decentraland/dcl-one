@@ -13,22 +13,17 @@ import styles from './ValidationBadge.module.css'
 
 type Props = {
   status: ValidationStatus
-  /** One item's issues; with `results`, they're taken from there. */
   issues?: ValidationIssue[]
   subject?: ValidationSubject
-  /** Several items' results, listed in the modal instead of `subject`'s. */
   results?: ItemResult[]
-  /** Whose checks the tooltip talks about. */
   scope?: 'item' | 'collection'
   onRerun?: () => Promise<unknown>
-  /** Called when the results open, e.g. for analytics. */
   onOpen?: () => void
   testId?: string
 }
 
 const TOOLTIP_KEYS = { item: 'item_editor.validation', collection: 'item_editor.review.validation' } as const
 
-/** Traffic light for the selected item's checks; opens the issue list when there is one. */
 export function ValidationBadge({
   status,
   issues,

@@ -30,7 +30,6 @@
     0 9px 46px 8px rgba(0, 0, 0, 0.12);
 }
 
-/* The wallet's progress, its failure and the WalletConnect code. */
 .paper {
   width: 720px;
   max-height: 100vh;
@@ -194,7 +193,6 @@
   cursor: pointer;
 }
 
-/* The one-time code. */
 .otpOverlay {
   background: rgba(0, 0, 0, 0.6);
 }

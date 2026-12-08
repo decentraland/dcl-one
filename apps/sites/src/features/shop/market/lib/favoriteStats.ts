@@ -11,10 +11,7 @@ type StatsWaiter = { resolve: (stats: FavoriteStats) => void; reject: (error: un
 const statsPending = new Map<string, Map<string, StatsWaiter[]>>();
 let statsFlush: ReturnType<typeof setTimeout> | null = null;
 
-/**
- * Upstream `fetchFavoriteStats`: how many accounts saved an item and whether `address` did. Asks made in
- * one short window leave as one `GET /v1/picks/stats` per 50 keys; a missing row means zero saves.
- */
+/** Upstream `fetchFavoriteStats`. Asks in one short window leave as one `GET /v1/picks/stats` per 50 keys; a missing row means zero saves. */
 export function fetchFavoriteStats(itemKey: string, address?: string | null): Promise<FavoriteStats> {
   const group = address?.toLowerCase() ?? "";
   return new Promise<FavoriteStats>((resolve, reject) => {

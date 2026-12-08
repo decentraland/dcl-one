@@ -94,9 +94,7 @@ export const fromTween = (value: PBTween): TweenInput => {
 
 export const toTween = (value: TweenInput): PBTween => {
   if (value.type === UNSUPPORTED_TWEEN_TYPE) {
-    // omit both "mode" and "playing" so merging with the current component value preserves
-    // the unsupported mode and the original (possibly unset) playing state instead of
-    // materializing fromTween's display default (true) into the engine on an unrelated edit
+    // Omits "mode" and "playing" so the merge keeps the unsupported mode and the original playing state.
     return {
       duration: parseFloat(value.duration) * 1000,
       easingFunction: parseInt(value.easingFunction),
@@ -216,7 +214,7 @@ export const fromTweenSequence = (value: PBTweenSequence): TweenSequenceInput =>
 
 export const toTweenSequence = (value: TweenSequenceInput): PBTweenSequence => {
   return {
-    sequence: [], // Default use the same entity to go and return
+    sequence: [],
     loop: value.loop ? 1 : 0,
   };
 };

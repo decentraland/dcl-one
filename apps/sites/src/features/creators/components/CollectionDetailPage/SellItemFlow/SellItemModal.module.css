@@ -1,11 +1,9 @@
-/* Hairline under the title bar, matching the footer's. */
 .divider {
   margin: 0 0 16px;
   border: 0;
   border-top: 1px solid var(--color-glass-hover);
 }
 
-/* The mockup is drawn at 2x: 110px thumbnail, 14px item name, 54px fields, 560px dialog. */
 .form {
   display: flex;
   flex: 1;
@@ -17,8 +15,6 @@
   padding: 0 2px;
 }
 
-/* Everything but the footer, scrolling on short viewports so the actions stay in reach; while a submit is
-   in flight it goes inert and dims like the publish payment step. */
 .fields {
   display: flex;
   flex: 1;
@@ -29,7 +25,6 @@
   padding: 0 4px 4px;
   overflow-y: auto;
 
-  /* Scroll, don't squeeze: the card and fields keep their size inside the scrolling column. */
   & > * {
     flex: none;
   }
@@ -136,7 +131,6 @@
   gap: 16px;
 }
 
-/* The price field's currency when there is nothing to pick. */
 .currencyGlyph {
   display: flex;
   flex: none;
@@ -204,13 +198,11 @@
     font-size: 18px;
   }
 
-  /* The currency pill sits flush with the field's padding. */
   & > [data-testid$="-currency"] {
     margin-left: -6px;
   }
 }
 
-/* The react-datepicker field and its calendar, on the dialog's dark surface (shop restyles it the same way, in white). */
 .dateField {
   & :global(.react-datepicker-wrapper),
   & :global(.react-datepicker__input-container) {

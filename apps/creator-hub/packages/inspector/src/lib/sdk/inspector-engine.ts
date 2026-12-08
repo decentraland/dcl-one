@@ -10,16 +10,13 @@ export function createInspectorEngine(): Omit<
 > {
   const events = createEmitter<SdkContextEvents>();
   const { engine, components } = createEngineContext({
-    // Allocate new authored entities above the active renderer's live-entity floor so
-    // they can't collide with runtime code entities (#1468). Transparent when no
-    // renderer publishes a floor (Babylon / boot).
+    // Allocate authored entities above the renderer's live-entity floor, clear of runtime code ids (#1468).
     entityContainer: createFloorEntityContainer(),
     onChangeFunction: (entity, operation, component, value) =>
       events.emit('change', { entity, operation, component, value }),
   });
 
   function dispose() {
-    // outgoingMessagesStream.close()
     events.emit('dispose');
   }
   return {

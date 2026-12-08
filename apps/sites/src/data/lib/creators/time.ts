@@ -7,7 +7,6 @@ const UNITS: [Intl.RelativeTimeFormatUnit, number][] = [
   ['minute', 60_000]
 ]
 
-/** "3 weeks ago" / "hace 3 semanas" — localized largest-unit relative time. Sub-minute clamps to 1 minute. */
 export function formatTimeAgo(timestamp: number, locale: string, now = Date.now()): string {
   const rtf = new Intl.RelativeTimeFormat(locale, { numeric: 'always' })
   const elapsed = Math.max(0, now - timestamp)
@@ -17,7 +16,6 @@ export function formatTimeAgo(timestamp: number, locale: string, now = Date.now(
   return rtf.format(-1, 'minute')
 }
 
-/** "February 11, 2026" / "11 de febrero de 2026"; empty for a missing or unparsable date. */
 export function formatLongDate(iso: string | null | undefined, locale: string): string {
   if (!iso) return ''
   const date = new Date(iso)

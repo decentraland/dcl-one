@@ -21,18 +21,13 @@ const BUY_NOW_KEY = "dcl-shop-buynow-return:v1";
 const MAX_AGE_MS = 2 * 60 * 60 * 1000;
 
 /**
- * `orderId`: the pack order the top-up created, once known; a return bound to one resumes only after that order.
- * `confirmAgain`: the order was continued later, so the page it returns to waits for the buyer's press.
+ * `orderId`: the pack order the top-up created; a return bound to one resumes only after that order. `confirmAgain`: continued later, it waits for the buyer's press.
  */
 export type TopUpReturn = { path: string; at: number; attempt?: string; orderId?: string; confirmAgain?: true };
 
-/** What Buy now's buyer confirmed before leaving for the pack checkout. */
 export type BuyNowReturn = {
-  /** The detail page, lowercased. */
   path: string;
-  /** The signed-in account, lowercased: only it may finish the purchase. */
   account: string;
-  /** The cart line the dialog priced (cart/store.ts cartLineId). */
   lineId: string;
   /** The Credits price the buyer confirmed: the purchase finishes on its own only at this price or less. */
   credits: number;
@@ -53,8 +48,7 @@ export function createTopUpReturns(store: () => CartStorage | null) {
   }
 
   /**
-   * Remember where to resume after the credits land (a same-origin /shop path only). A top-up that is not Buy now's
-   * (no `attempt`) replaces Buy now's record too: it is the one hand-off, and its page has nothing to finish.
+   * Remembers where to resume after the credits land (same-origin /shop paths only). A top-up without `attempt` replaces Buy now's record too.
    */
   function stashTopUpReturn(path: string, now: number = Date.now(), attempt?: string): void {
     if (!path.startsWith("/shop") || path.startsWith("//")) return;
@@ -68,8 +62,7 @@ export function createTopUpReturns(store: () => CartStorage | null) {
   }
 
   /**
-   * Read and clear the hand-off, for the order the credits page just credited: a return bound to another order belongs to
-   * a top-up the buyer walked away from, and is dropped.
+   * Reads and clears the hand-off for the order the credits page just credited; a return bound to another order is dropped.
    */
   function takeTopUpReturn(now: number = Date.now(), orderId?: string): TopUpReturn | null {
     const s = store();
@@ -89,10 +82,8 @@ export function createTopUpReturns(store: () => CartStorage | null) {
   }
 
   /**
-   * Continuing an unpaid pack order: keep the hand-off that order's own top-up left, drop any other, so crediting this
-   * order finishes only what it was bought for. Buy now's record says what the buyer confirmed and is checked against
-   * it; the cart's says nothing of its basket, which may have changed since, so the buyer comes back to it and confirms
-   * again rather than paying whatever it holds by then.
+   * Continuing an unpaid pack order keeps only that order's own hand-off, so its credits finish only what it was bought for.
+   * The cart's hand-off is never paid automatically: the buyer comes back and confirms again.
    */
   function keepHandoffsOf(orderId: string): void {
     const s = store();
@@ -120,8 +111,7 @@ export function createTopUpReturns(store: () => CartStorage | null) {
   }
 
   /**
-   * Buy now leaves for the pack checkout: come back to `<path>?buy=resume`, with the record of what the buyer confirmed.
-   * Returns the attempt, which `dropBuyNowTopUp` needs to drop only these records.
+   * Buy now leaves for the pack checkout, returning to `<path>?buy=resume` with the record of what was confirmed. Returns the attempt for `dropBuyNowTopUp`.
    */
   function stashBuyNowTopUp(r: { path: string; account: string; lineId: string; credits: number }, now: number = Date.now()): string {
     const attempt = `${now.toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
@@ -138,8 +128,7 @@ export function createTopUpReturns(store: () => CartStorage | null) {
   }
 
   /**
-   * The pack order the cart's top-up created (a return with no attempt): continuing that order keeps the way back to the
-   * cart, and another order's grant never takes it.
+   * The pack order the cart's top-up created (a return with no attempt); another order's grant never takes it.
    */
   function bindTopUpReturn(orderId: string): void {
     try {
@@ -174,10 +163,9 @@ export function createTopUpReturns(store: () => CartStorage | null) {
     }
   }
 
-  /**
-   * Read and clear Buy now's record, if it is this page's and this account's, recent, and for the pack order the credits
-   * page credited and handed over (`orderId`).
-   */
+/**
+ * Reads and clears Buy now's record if it is this page's and this account's, recent, and for the order `orderId` the credits page handed over.
+ */
   function takeBuyNowReturn(path: string, account: string | null, orderId: string | null, now: number = Date.now()): BuyNowReturn | null {
     const r = read<Partial<BuyNowReturn>>(BUY_NOW_KEY);
     try {

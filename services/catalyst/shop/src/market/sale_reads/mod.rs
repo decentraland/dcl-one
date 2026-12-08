@@ -320,7 +320,6 @@ impl MetadataProofs {
     }
 }
 
-// A wallet can be linked to an unresolved sale by either its item or its collection.
 async fn require_wallet_metadata(
     snap: &mut sale_fold::SalesSnapshot,
     nets: &[ChainNet],

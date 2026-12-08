@@ -291,7 +291,6 @@ async fn a_fold_withdrawn_before_the_write_refuses_it_and_keeps_the_world() {
     assert_eq!(body["source"], "nft-index", "{body}");
     assert_eq!(body["configure"], "MARKETPLACE_NFT_INDEX_ENABLED", "{body}");
     assert_eq!(world_state(&f, &world).await, before);
-    // Once the fold is published again the same publish goes through.
     republish(&f.pool).await;
     post_entity(&f.app, &second, 200).await;
     assert_eq!(
@@ -365,7 +364,6 @@ async fn a_refold_that_replaced_the_holder_refuses_the_write() {
             );
         }
         assert_eq!(world_state(&f, &world).await, before);
-        // The NAME back with its holder for the grantee's turn.
         sqlx::query(
             "UPDATE shop.nft SET owner = $1 WHERE network = 'ethereum' AND contract_address = $2",
         )
@@ -410,8 +408,6 @@ async fn a_fold_waits_only_for_the_write_transaction() {
     .await;
     let pool = f.pool.clone();
     paused(&BEFORE_PERSIST, &f.app, &first, 200, async {
-        // The publish stays paused until this ends: a hold taken before the
-        // write would leave the fold waiting until the timeout.
         tokio::time::timeout(Duration::from_secs(10), publish_fold(pool))
             .await
             .expect("a fold publishes while a publish has not begun its write");
@@ -444,8 +440,6 @@ async fn a_fold_waits_only_for_the_write_transaction() {
             "the fold waits while the write holds its publication"
         );
         resume.notify_one();
-        // Nothing but the write's end releases it: a hold kept past that
-        // transaction would leave the fold waiting until the timeout.
         tokio::time::timeout(Duration::from_secs(10), fold)
             .await
             .expect("the fold commits once the write ends")
@@ -504,8 +498,6 @@ async fn a_publish_behind_a_long_fold_answers_the_names_index_503() {
     let waited = started.elapsed();
     assert_eq!(body["source"], "nft-index", "{body}");
     let wait = crate::chain_index::names::HOLD_WAIT;
-    // Bounded by the hold's wait, not the pool's statement bound (60 s); a
-    // generous margin, so a loaded runner does not fail it.
     assert!(waited >= wait && waited < wait * 3, "{waited:?}");
     fold.rollback().await.unwrap();
     assert_eq!(world_state(&f, &world).await, before);

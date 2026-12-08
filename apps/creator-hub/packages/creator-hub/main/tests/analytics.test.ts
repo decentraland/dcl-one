@@ -47,7 +47,6 @@ describe('trackLifecycleEvent', () => {
   beforeEach(() => {
     configData = {};
     vi.clearAllMocks();
-    // Provide a Segment write key so getAnalytics() returns the mocked client.
     vi.stubEnv('VITE_SEGMENT_CREATORS_HUB_API_KEY', 'test-write-key');
   });
 

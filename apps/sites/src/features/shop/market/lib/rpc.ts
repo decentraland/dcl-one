@@ -25,13 +25,11 @@ export type RpcTransport = (chainId: ChainId, method: string, params: unknown[])
 
 let transport: RpcTransport | null = null;
 
-/** Point a chain's reads at another RPC (a host's own node, a test double). */
 export function setShopRpc(chainId: ChainId, url: string | null): void {
   if (url) overrides.set(chainId, url);
   else overrides.delete(chainId);
 }
 
-/** Replace the JSON-RPC transport entirely (tests, the Explorer's engine bridge). Returns the restore. */
 export function setRpcTransport(next: RpcTransport | null): () => void {
   const previous = transport;
   transport = next;
@@ -76,7 +74,6 @@ export async function rpc<T = unknown>(chainId: ChainId, method: string, params:
   return body.result as T;
 }
 
-/** A typed `eth_call` against `address` on `chainId` at the latest block. */
 export async function readContract<const abi extends Abi, name extends ContractFunctionName<abi, "view" | "pure">>(opts: {
   chainId: ChainId;
   address: string;

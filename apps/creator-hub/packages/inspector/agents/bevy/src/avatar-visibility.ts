@@ -3,28 +3,16 @@ import type { Entity } from '@dcl/sdk/ecs';
 import { Vector3 } from '@dcl/sdk/math';
 
 /**
- * Hide/show the player's avatar in the editor viewport.
+ * Hide/show the player's avatar in the editor viewport. The SDK's `AvatarModifierArea` with `AMT_HIDE_AVATARS` also hides the local player (a portable scene's area covers wherever the player stands) and needs no permission prompt. One world-sized area owned by the agent hides the avatar; removing it shows it again.
  *
- * The engine has no console command for this, but it honours the SDK's
- * `AvatarModifierArea` with `AMT_HIDE_AVATARS` for the LOCAL player too
- * (bevy-explorer `manage_player_visibility` reads the same `PlayerModifiers.hide`
- * flag it computes for other players), and a portable scene's area counts
- * wherever the player stands (`ContainingScene::get_area` includes every
- * portable). As a system scene the agent needs no permission prompt for it. So
- * one world-sized area owned by the agent hides the avatar while it's not wanted;
- * removing it shows the avatar again. The inspector decides when (scene running,
- * or the user driving the player camera) and sends `set-avatar-visible`.
- *
- * The modifier also hides OTHER players inside the area; that only matters while
- * the editor sits frozen with the avatar hidden, and they return on Play.
+ * It also hides other players inside the area, which only matters while the editor is frozen with the avatar hidden.
  */
 
-// Half the world on each axis — any position the player can reach is inside.
+// Half the world per axis: any reachable position is inside.
 const WORLD_SPAN = 1_000_000;
 
 let hideArea: Entity | null = null;
 
-/** Show (`true`) or hide (`false`) the player's avatar. Idempotent. */
 export function setAvatarVisible(visible: boolean): void {
   if (visible) {
     if (hideArea === null) return;

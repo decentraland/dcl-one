@@ -22,7 +22,6 @@
 }
 
 .root {
-  /* Arriving at My Events scrolls the section under the fixed header, as source. */
   scroll-margin-top: 96px;
 }
 
@@ -73,8 +72,6 @@
   gap: var(--dcl-space-16);
 }
 
-/* Source's date bar: a dark strip with a label per visible day between two arrows. */
-/* Source's date bar: 50px tall. */
 .dates {
   display: flex;
   align-items: center;
@@ -84,7 +81,6 @@
   background: var(--dcl-transparencies-black-60);
 }
 
-/* A date arrow is its button's only content: as a block it sits in the middle, not on a text baseline. */
 .dateIcon {
   display: block;
 }
@@ -108,8 +104,6 @@
   color: var(--dcl-text-primary);
 }
 
-/* Source's day columns: 16px apart, each as tall as the viewport less 280px (header, title, date bar
-   and padding) and scrolling on its own when its day holds more events. Phones list one day instead. */
 .columns {
   display: grid;
   grid-template-columns: repeat(var(--columns), minmax(0, 1fr));
@@ -143,7 +137,6 @@
   scrollbar-width: none;
 }
 
-/* What the day's cards leave of the column, as source's filler. */
 .filler {
   flex: 1;
   min-height: var(--dcl-space-12);

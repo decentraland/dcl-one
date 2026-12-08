@@ -12,14 +12,10 @@ import {
 import { compressImage } from '../src/modules/optimizer/textures';
 import { gradientPng } from './helpers/optimizer-fixtures';
 
-// An in-process stand-in for a worker thread: same request/reply protocol, same handler the real
-// thread runs, no thread. Lets the pool's queueing, ordering and failure paths be exercised
-// without spawning the bundle.
 type FakeWorker = PoolWorker & {
   inflight: number;
   peak: number;
   terminated: boolean;
-  // Fire the thread's 'error' event, the way worker_threads does when a thread dies.
   fail: (error: Error) => void;
 };
 
@@ -110,8 +106,7 @@ describe('compress pool', () => {
           }),
       });
 
-      // Both inputs first: an `await` between the two compress calls would let the first
-      // rejection land before allSettled attaches its handler, as an unhandled rejection.
+      // Both inputs are started first: an await between the two calls would let an early rejection go unhandled.
       const [one, two] = await Promise.all([gradientPng(1), gradientPng(2)]);
       const [first, second] = await Promise.allSettled([
         failing.compress(one, 'baseColor', 'image/png', options),
@@ -127,9 +122,8 @@ describe('compress pool', () => {
     it('should keep compressing after a thread dies before it was ever given work', async () => {
       const { pool, workers } = poolOf(2);
 
-      // A thread that fails at module load (a half-installed sharp, say) reports 'error' while
-      // idle: it holds no task, so nothing rejects — and left in the idle list it swallows every
-      // task handed to it afterwards. Nothing below the pool times out, so the run would hang.
+      // A thread that fails at module load reports 'error' while idle; left in the idle list it swallows later tasks, and
+      // nothing below the pool times out.
       workers[0].fail(new Error('Cannot find module sharp'));
 
       const result = await pool.compress(await gradientPng(1), 'baseColor', 'image/png', options);
@@ -141,7 +135,6 @@ describe('compress pool', () => {
     });
 
     it('should reject work still queued when the last thread dies', async () => {
-      // Threads that never reply, so both hold a texture and the third request has to queue.
       const { pool, workers } = poolOf(2, () => new Promise<CompressReply>(() => {}));
       const png = await gradientPng(1);
       const settled = Promise.allSettled([
@@ -198,7 +191,6 @@ describe('compress pool', () => {
         mime: 'image/png',
         options,
       });
-      // Undecodable input passes through untouched, so this is a data reply of the same bytes.
       expect(reply.id).toBe(7);
       expect('data' in reply).toBe(true);
     });

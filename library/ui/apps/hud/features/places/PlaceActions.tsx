@@ -1,10 +1,3 @@
-// What a player does with a place, shared by the Place Detail panel and the community card's place
-// cards (unity-explorer's PlaceCardView): like, dislike, favourite, set as home, share (Share on X,
-// Copy link), and JUMP IN, or ENTER PASSWORD for a World that asks one.
-// Votes and the favourite change at once and go back if the service refuses them. The place a list
-// hands over may lack the player's own votes and favourite: `readSigned` adds them with a signed read.
-// What the service confirms for a place reaches every open view of it (a card and the Place Detail
-// it opened), so neither shows, nor sends again, a vote the other already changed.
 
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import { DEFAULT_REALM } from '@hud-host'
@@ -62,18 +55,13 @@ const votesOf = (p: Partial<SignedPlace>): Votes => ({ like: p.user_like === tru
 
 export interface PlaceActions {
   place: DetailPlace
-  /** The signed read, once it answered (`readSigned`). */
   signed: SignedPlace | null
   votes: Votes
   busy: { vote: boolean; favorite: boolean }
-  /** What the service answered for the counts after a vote or favourite. */
   counts: { likeRate?: number | null; favorites?: number }
-  /** A World's access for the signed-in wallet; a parcel is always allowed. */
   access: WorldAccess | 'checking'
   isHome: boolean
-  /** Whether this session keeps a home; without one the home button is not shown. */
   canPinHome: boolean
-  /** The signed-in wallet, the referrer of a shared link. */
   referrer: string | null
   signingIn: boolean
   like: () => void
@@ -102,9 +90,6 @@ function sharedAccess(read: AccessReader, world: string, wallet: string | null):
   return verdict
 }
 
-/** `readSigned`: add the player's own votes with a signed read. `sharedAccess`: a World's access
- *  answered for another card of it a moment ago serves this one (a list of cards); Place Detail
- *  asks afresh. */
 export function usePlaceActions(place: DetailPlace, { readSigned: read = true, sharedAccess: share = false, readAccess = true }: { readSigned?: boolean; sharedAccess?: boolean; readAccess?: boolean } = {}): PlaceActions {
   const session = useSession()
   const { readSigned, worldAccess } = session.places
@@ -113,7 +98,6 @@ export function usePlaceActions(place: DetailPlace, { readSigned: read = true, s
 
   const [signed, setSigned] = useState<SignedPlace | null>(null)
   const [votes, setVotes] = useState<Votes>(() => votesOf(place as Partial<SignedPlace>))
-  // the last votes the service confirmed, which a refused change goes back to
   const confirmed = useRef(votes)
   // The signed read can predate a vote or favourite. Per field: before a write it sets the field;
   // while one is in flight it only sets what a refusal goes back to; after one answered it is stale.
@@ -144,7 +128,6 @@ export function usePlaceActions(place: DetailPlace, { readSigned: read = true, s
     }
   }, [read, readSigned, place.id])
 
-  // another view's confirmed change wins over the signed read; one of this view in flight answers itself
   useEffect(() => {
     const hear = (news: Confirmed): void => {
       if (news.from === self || news.id !== place.id) return
@@ -255,7 +238,6 @@ export function usePlaceActions(place: DetailPlace, { readSigned: read = true, s
   const toggleHome = (): void => {
     if (isHome) return session.map.clearHome()
     const target = placeHomeTarget(place, null)
-    // `placeHomeTarget` reads a World with no name as a Genesis City parcel
     if (target == null || (world && target.realm == null)) return
     session.map.setHome(target.realm ?? DEFAULT_REALM, target.parcel)
     track('place_set_as_home', placeAnalytics(place))
@@ -279,7 +261,6 @@ export function usePlaceActions(place: DetailPlace, { readSigned: read = true, s
   }
 }
 
-/** Travels to a place: a World changes realm, a parcel teleports; 'refused' when it is neither. */
 export function travelToPlace(place: DiscoverPlace, map: { teleportToPlace: (x: number, y: number) => TravelOutcome; changeRealm: (realm: string) => TravelOutcome }): TravelOutcome {
   const t = placeTeleport(place)
   if (t == null) return 'refused'
@@ -342,7 +323,6 @@ function ShareMenu({ anchor, place, referrer, dismiss }: { anchor: DOMRect; plac
   )
 }
 
-/** Like, Dislike, Favorite, Set as Home and Share. `toggle` and `share` size the buttons. */
 export function PlaceActionButtons({ actions, iconSize = 24, toggle, share }: { actions: PlaceActions; iconSize?: number; toggle: string; share: string }): React.JSX.Element {
   const { votes, busy, isHome, place, referrer } = actions
   // `aria-expanded` also keeps a card's actions shown while the menu's layer takes the pointer (PlaceCard's reveal)
@@ -374,8 +354,6 @@ export function canJumpToPlace(access: PlaceActions['access']): boolean {
   return access === 'allowed' || access === 'invited' || access === 'failed'
 }
 
-/** JUMP IN where the place lets the player in (or the check failed), ENTER PASSWORD for a World
- *  that asks one, nothing while a World's access is checked or when it is invite-only. */
 export function PlaceJumpIn({ actions, className, iconSize = 24, onJumpIn }: { actions: PlaceActions; className: string; iconSize?: number; onJumpIn: () => void }): React.JSX.Element | null {
   const { access, place, signingIn } = actions
   if (canJumpToPlace(access)) {

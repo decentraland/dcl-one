@@ -11,7 +11,6 @@
   box-shadow: 0 12px 32px rgba(22, 21, 24, 0.24);
   overflow: hidden;
 
-  /* The Shop's calendar: react-datepicker's popup repainted white and on-brand. */
   & :global(.react-datepicker-popper) {
     z-index: 40;
   }
@@ -74,11 +73,9 @@
   &[data-stretch] {
     left: 0;
     right: 0;
-    /* A screen shorter than the calendar scrolls it rather than cutting its presets off. */
     max-height: calc(100vh - 16px);
     overflow-y: auto;
 
-    /* One month in a panel wider than it: centred in the space beside the presets. */
     & :global(.react-datepicker) {
       flex: 1;
     }
@@ -148,7 +145,6 @@
       outline-offset: -2px;
     }
 
-    /* One month on a phone, so nothing to keep level with, and a finger needs the taller target. */
     @media (max-width: 720px) {
       & select {
         height: 40px;

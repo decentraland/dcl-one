@@ -1,9 +1,5 @@
-// The Shop's item panel, beside the grid while an item is selected: its heart (saved to the buyer's favourites or
-// not), the item on its rarity's glow, its price (and, for a buyer shown MANA, its MANA equivalent under it), rarity and
-// stock (and a sale's tag beside them), creator, description
-// and what it hides, and what can be done with it here.
-// A primary sale priced in credits is bought in-world; anything else (a resale, MANA only, not for
-// sale) is offered on the web Shop's item page.
+// The item panel beside the grid while an item is selected: the heart (saved or not), the item on its rarity's glow, price (with the MANA equivalent for a buyer shown MANA), rarity and stock, creator, description and what it hides, and what can be done here.
+// A primary sale priced in credits is bought in-world; anything else (a resale, MANA only, not for sale) is offered on the web Shop's item page.
 
 import type { CardPrice } from '@shop/discovery/cardPrice'
 import { formatMana, formatManaPrice, type ManaWei } from '@shop/model/money'
@@ -15,7 +11,6 @@ import { buyableInWorld, PriceTag } from './PriceTag'
 import { pressedWith, type PressedWith } from './pressedWith'
 import styles from './ShopItemPanel.module.css'
 
-/** A part the item hides on the avatar, as its chip shows it. */
 export interface ShopItemHide {
   key: string
   label: string
@@ -25,38 +20,23 @@ export interface ShopItemHide {
 export interface ShopItemPanelProps {
   name: string
   thumbnail?: string | null
-  /** Drawn in the image's place instead of a thumbnail (a NAME's art). */
   art?: React.ReactNode
-  /** Its rarity (the art and the tag); `base` without one. */
   rarity: string
-  /** The tag's words in place of the rarity's (a NAME's "Decentraland Name"). */
   tag?: string
-  /** Its category's glyph, before the name. */
   icon: React.ReactNode
   price: CardPrice
-  /** A sale's tag beside the rarity, e.g. "-20%", as the item's card shows it; absent off sale. */
   discount?: string
-  /** The network its MANA price is in, which picks the MANA mark; Polygon unless it says Ethereum. */
   network?: 'ethereum' | 'polygon'
-  /** The MANA a credits price comes to, shown under it ("≈ 5,000 MANA") to a buyer shown MANA; absent otherwise. */
   manaPrice?: ManaWei | null
-  /** What is left of its supply, as "35/1000", when known. */
   stock?: string
-  /** Its creator, by line; none for what has no creator to name (a NAME). */
   creator?: { name: string; picture?: string | null; color: string }
-  /** The item's own description and what it hides, once known. */
   description?: string
   hides?: readonly ShopItemHide[]
-  /** Whether it has a heart at all: a NAME, which favourites can't hold, has none. */
   favourite?: boolean
-  /** Whether the item is in the buyer's favourites: a filled heart. */
   saved?: boolean
-  /** The heart: saves the item, or removes it when `saved`. Without it the heart is shown off. */
   onSave?: () => void
   onClose: () => void
-  /** Offers the item on the web Shop (resales, MANA-only, not for sale); absent when it has no page there. */
   onOpenOnWeb?: () => void
-  /** BUY ITEM, with how it was pressed. Without it, or without ADD TO CART, that button is shown off. */
   onBuy?: (input: PressedWith) => void
   onAddToCart?: () => void
 }

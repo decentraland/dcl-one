@@ -143,10 +143,7 @@ pub async fn prices(
     state: &MarketplaceState,
     f: &PriceFilters,
 ) -> Result<PricesResponse, Response> {
-    // Upstream (marketplace-server ae872a4 `getPricesQuery`) prices LAND,
-    // estates and names from the nfts query with `isOnSale`; `assetType=nft`
-    // asks the same of secondary wearables and emotes. Both read the nft
-    // index (the envelope until it is published).
+    // Upstream `getPricesQuery` (marketplace-server ae872a4) prices LAND, estates and names from the nfts query with `isOnSale`; `assetType=nft` asks the same.
     if is_fetching_land(f)
         || matches!(f.category.as_deref(), Some("ens"))
         || f.asset_type == Some(AssetType::Nft)

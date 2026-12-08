@@ -119,10 +119,6 @@ async fn active_scenes_lists_every_active_scene_with_its_parcels_and_base() {
         );
     }
 
-    // The tag names the body: a request naming it is answered 304 with no body,
-    // weak, in a list, or `*` alike, and one naming another tag gets the list.
-    // Other tests share the database and the memo lasts only 5 s, so each
-    // conditional request names the tag of the answer just before it.
     let uri = "/content/entities/active/scenes";
     let (status, headers, _) = get_if_none_match(&node, uri, None).await;
     assert_eq!(status, StatusCode::OK);
@@ -153,8 +149,6 @@ async fn active_scenes_lists_every_active_scene_with_its_parcels_and_base() {
     let again: Value = serde_json::from_slice(&again).unwrap();
     assert_eq!(seeded(&again, tag).len(), 2);
 
-    // A scene deployed since the first answer shows once the memo is cleared,
-    // as a local commit clears it, under a new tag.
     let later = seed(&pool, tag, 6, "scene", &["7660,7660"], json!({}), &[]).await;
     node.state.deployments_cache.clear();
     let (status, headers, body) = get_if_none_match(&node, uri, Some(&first)).await;
@@ -170,8 +164,6 @@ async fn active_scenes_lists_every_active_scene_with_its_parcels_and_base() {
     unseed(&pool, tag).await;
 }
 
-// The list shares its memo with `/deployments`, whose entries are keyed by the query string: no
-// query string names the list's entry.
 #[tokio::test]
 async fn a_deployments_query_does_not_fill_the_lists_memo() {
     require_test_db!(Some(node) = TestNode::with_db("activescenes-memo").await);
@@ -238,7 +230,6 @@ async fn active_scenes_answers_get_only() {
     assert_eq!(response.headers().get(header::ALLOW).unwrap(), "HEAD, GET");
 }
 
-// A memo entry that is not a tag and a body is an error, not a panic.
 #[test]
 fn a_memo_entry_without_a_tag_is_refused() {
     use super::split_active_scenes_memo;

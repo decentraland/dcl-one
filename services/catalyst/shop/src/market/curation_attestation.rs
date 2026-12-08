@@ -1091,7 +1091,6 @@ async fn write_pin(
         return Ok(None);
     };
     scan.id = id;
-    // What an earlier scan staged, deferred or proved belongs to its own pin.
     sqlx::query("DELETE FROM shop.curation_attestation_staged WHERE network = $1")
         .bind(net)
         .execute(&mut *tx)
@@ -1920,7 +1919,6 @@ async fn confirm<'c>(
         .copied()
         .zip(sent(rpc, &requests, width, deadline, cap).await)
         .collect();
-    // Each event's transaction (hash, index) and whether it was kept.
     let mut placed: Vec<Result<(String, i32, bool), Verdict>> = Vec::with_capacity(wanted.len());
     for (c, hash, block_hash) in wanted {
         if let Some((h, i)) = usable(c, *hash) {
@@ -2020,7 +2018,6 @@ async fn confirm<'c>(
                     _ => Err(Verdict::Unsettled),
                 }
             }
-            // Not answered: the log's evidence is kept for the next try.
             reply => {
                 if !was_kept {
                     evidence.keep.push((*c, (hash, index)));
@@ -3464,7 +3461,6 @@ mod tests {
         .await;
         assert_projection(&pool, 137, start, [2, 0, 0, 2], &[(-2, 1), (0, 1)]).await;
 
-        // Removing the original AddItem also removes the later candidate.
         sqlx::query("DELETE FROM shop.collection_event WHERE block_number=$1")
             .bind(start - 1)
             .execute(&pool)
@@ -3649,7 +3645,6 @@ mod tests {
             .execute(&mut *writer)
             .await
             .unwrap();
-        // The resolver can retry both receipts without disturbing their debt.
         sqlx::query("UPDATE shop.collection_event_tx SET attempts=attempts+1")
             .execute(&mut *writer)
             .await
@@ -3847,7 +3842,6 @@ mod tests {
         let block = curations::rescue_start(137) - 1;
         seed_curation_receipt(&pool, block, true).await;
 
-        // A truncating writer's snapshot predates the first publication.
         let mut truncate = old_snapshot(&pool).await;
         assert_projection(&pool, 137, block, [0, 0, 0, 0], &[]).await;
         sqlx::query("TRUNCATE shop.collection_event_tx")
@@ -3969,7 +3963,6 @@ mod tests {
         .execute(&pool)
         .await
         .unwrap();
-        // The event writer and its refresh finish before the receipt writer.
         assert_projection(&pool, 137, block, [0, 0, 0, 0], &[]).await;
         receipt.commit().await.unwrap();
         assert_projection(&pool, 137, block, [1, 0, 0, 1], &[(-1, 1)]).await;
@@ -4024,12 +4017,10 @@ mod tests {
         let alice = endpoint.clone().username("alice");
         let bob = endpoint.clone().username("bob");
         match endpoint.get_database() {
-            // The environment names no database (no `PGDATABASE`).
             None => {
                 assert_ne!(status_key(&alice), status_key(&bob));
                 assert_eq!(status_key(&alice), status_key(&bob.database("alice")));
             }
-            // It names one, which both reach.
             Some(_) => assert_eq!(status_key(&alice), status_key(&bob)),
         }
     }

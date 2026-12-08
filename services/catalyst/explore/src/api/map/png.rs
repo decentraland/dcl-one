@@ -217,7 +217,6 @@ where
         RENDER_ERRORS.handle([kind, "busy"]).increment(1);
         return Err(renderer_busy());
     };
-    // The slot is held by the render itself, even if the request goes away.
     let duration = RENDER_DURATION.handle([kind]);
     let failed = RENDER_ERRORS.handle([kind, "render_error"]);
     tokio::task::spawn_blocking(move || {
@@ -322,8 +321,6 @@ where
                             axum::http::HeaderValue::from_static("no-store"),
                         );
                     } else if !resp.headers().contains_key(header::CACHE_CONTROL) {
-                        // An answer with its own policy keeps it (the
-                        // dissolved-estate redirect).
                         http_cache::apply(&mut resp, last, max_age, swr);
                     }
                     return *resp;
@@ -341,9 +338,7 @@ pub async fn map_png(
     headers: HeaderMap,
     Query(q): Query<HashMap<String, String>>,
 ) -> Response {
-    // One grid for the validators, the cache key and the body, so a swap
-    // cannot pair one grid's body with another's validators. Without a grid,
-    // the envelope as it is: never a 304 for a stamp no grid carries.
+    // One grid for the validators, the cache key and the body, so a swap cannot pair one grid's body with another's validators. Without a grid: the envelope as it is, never a 304 for a stamp no grid carries.
     let Some(grid) = state.map.snapshot() else {
         return state.map.unavailable();
     };
@@ -395,16 +390,11 @@ pub async fn estate_map_png(
     Path(estate_id): Path<String>,
     Query(q): Query<HashMap<String, String>>,
 ) -> Response {
-    // The estate's number as the grid spells it, as the metadata routes
-    // read it; what is not a number matches no estate.
     let estate_id = super::meta::canonical_estate_id(&estate_id).unwrap_or(estate_id);
-    // One grid decides the redirect, the conditional answer and the render.
     let Some(grid) = state.map.snapshot() else {
         return state.map.unavailable();
     };
-    // An estate the grid holds no parcel of (dissolved, or never minted)
-    // redirects to the dissolved-estate image before any conditional check,
-    // as the atlas does.
+    // An estate the grid holds no parcel of (dissolved, or never minted) redirects to the dissolved-estate image before any conditional check, as the atlas does.
     if select_estate_coords(&grid, &estate_id).is_empty() {
         return dissolved_estate_redirect(&state.settings.map_dissolved_estate_image_url);
     }
@@ -485,7 +475,6 @@ pub async fn estate_minimap_png(State(state): State<Shared>, headers: HeaderMap)
         &headers,
         grid,
         "estatemap",
-        // Versioned with the renderer so cached ETags of the old numbering lapse.
         "estatemap-v2".to_string(),
         (http_cache::MINIMAP_MAX_AGE, http_cache::MINIMAP_SWR),
         |grid| render_estate_minimap(grid).map_err(render_error),
@@ -874,8 +863,6 @@ mod tests {
             StatusCode::OK,
             "an estate with tiles renders"
         );
-        // Another spelling of its number is the same estate; what is not a
-        // number matches none.
         for id in ["0500", "+500"] {
             let resp = call(id, HeaderMap::new()).await;
             assert_eq!(resp.status(), StatusCode::OK, "{id}");
@@ -890,8 +877,6 @@ mod tests {
             StatusCode::FOUND
         );
 
-        // The grid losing the estate between the handler's check and the
-        // render answers the same redirect, headers included.
         let checked = call("501", HeaderMap::new()).await;
         let location = state.settings.map_dissolved_estate_image_url.clone();
         let raced = cached_png_render(

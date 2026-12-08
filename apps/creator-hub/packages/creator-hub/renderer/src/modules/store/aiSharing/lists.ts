@@ -10,16 +10,11 @@ import { updatePending, withoutRatings } from './settingsWrites';
 import { sliceActions as actions } from './slice';
 import { flush } from './upload';
 
-/** What main has queued for the signed-in wallet (other wallets' records stay hidden). */
 export const refreshQueue = createAsyncThunk('aiSharing/refreshQueue', async () => {
   const wallet = currentWallet();
   return wallet === null ? [] : aiSharing.list(wallet);
 });
 
-/**
- * Reads the queue again only while Settings shows it: listing reads every queued file, which
- * the upload loop must not pay for on each try when nobody is looking.
- */
 export async function refreshShownQueue(
   getState: () => AppState,
   dispatch: AppDispatch,
@@ -27,7 +22,6 @@ export async function refreshShownQueue(
   if (getState().aiSharing.queueShown > 0) await dispatch(refreshQueue());
 }
 
-/** The next page of what the signed-in wallet has shared, or the first with `reset`. */
 export const loadSharedTurns = createAsyncThunk(
   'aiSharing/loadSharedTurns',
   async ({ reset }: { reset: boolean }, { getState, rejectWithValue }) => {
@@ -43,10 +37,6 @@ export const loadSharedTurns = createAsyncThunk(
   },
 );
 
-/**
- * Erases one shared turn; sharing stays on. The service drops the summary of its conversation
- * with it, so summaries on screen are loaded again, as many pages as were showing.
- */
 export const eraseSharedTurn = createAsyncThunk(
   'aiSharing/eraseSharedTurn',
   async (recordId: string, { dispatch, getState, rejectWithValue }) => {
@@ -60,10 +50,6 @@ export const eraseSharedTurn = createAsyncThunk(
   },
 );
 
-/**
- * The next page of the summaries made of the signed-in wallet's conversations, or with `reset`
- * the first `pages` of them (one by default).
- */
 export const loadDigests = createAsyncThunk(
   'aiSharing/loadDigests',
   async (
@@ -87,12 +73,6 @@ export const loadDigests = createAsyncThunk(
   },
 );
 
-/**
- * The creator marked a conversation as not shared: what it already shared goes too. Main has
- * dropped its queued turns; this asks the service to erase the ones it holds, and keeps asking
- * (saved, so a quit doesn't lose it) until the service has. `recordIds` are the conversation's
- * shared turns, whose waiting ratings are dropped.
- */
 export const eraseConversation = createAsyncThunk(
   'aiSharing/eraseConversation',
   async (
@@ -116,7 +96,6 @@ export const eraseConversation = createAsyncThunk(
   },
 );
 
-/** A thumbs up or down (or neither) on one shared reply. Sent with the next upload. */
 export const rateTurn = createAsyncThunk(
   'aiSharing/rateTurn',
   async (

@@ -290,9 +290,6 @@ pub(crate) async fn batch(pass: &Pass, log: Log) -> Result<(u64, bool), sqlx::Er
     let mut tx = pass.pool.begin().await?;
     let cursor = lock_cursor(&mut tx, log.source()).await?;
     let now = crate::shared::now_utc();
-    // The publication, the page, its goods' item types and the catalogue's
-    // wait from one snapshot; the awards re-read each wallet's progress in
-    // `tx`.
     let mut snap = catalogue::read_snapshot(&pass.pool).await?;
     let Some(until) = published(&mut snap, log, now).await? else {
         tx.rollback().await?;
@@ -318,7 +315,6 @@ pub(crate) async fn batch(pass: &Pass, log: Log) -> Result<(u64, bool), sqlx::Er
         return Ok((0, false));
     }
     let wait = ItemWait::read(&mut snap, "matic", super::POLYGON_CHAIN, now.and_utc()).await?;
-    // (buyer, tx key, sale time, badges)
     let mut sales: Vec<(String, String, i64, Vec<&'static str>)> = Vec::new();
     let goods: Vec<Good> = if log == Log::Trade {
         rows.iter().flat_map(trade).map(|(_, g)| g).collect()
@@ -332,7 +328,6 @@ pub(crate) async fn batch(pass: &Pass, log: Log) -> Result<(u64, bool), sqlx::Er
         let at = chrono::DateTime::from_timestamp(row.block_time, 0)
             .map(|t| t.naive_utc())
             .unwrap_or(now);
-        // (buyer, item types) of the row's goods
         let (buys, unmirrored): (Vec<(String, Vec<String>)>, bool) = if log == Log::Trade {
             let goods = trade(row);
             let total = goods.len();
@@ -503,7 +498,6 @@ mod tests {
 
     #[test]
     fn each_good_is_bought_by_its_beneficiary() {
-        // a credits purchase: the CreditsManager calls, the goods go to each beneficiary
         let listing = row(
             "0xseller",
             "0xcredits",

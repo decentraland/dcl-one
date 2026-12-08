@@ -27,8 +27,6 @@ vi.mock('/@/lib/auth', () => ({
 
 vi.mock('/@/hooks/useAuth', () => ({ useAuth: () => ({ isSignedIn: true }) }));
 
-/** Nothing here is about the navbar or the sign-in card (the wallet is signed in).
- * The stubs keep their modules out of the load, which is most of the time of the page test. */
 vi.mock('../Navbar', () => ({ Navbar: () => null, NavbarItem: { ANALYTICS: 'analytics' } }));
 
 vi.mock('../SignInCard', () => ({ SignInCard: () => null }));
@@ -39,17 +37,11 @@ vi.mock('@dcl/single-sign-on-client', () => ({
   }),
 }));
 
-/** No signing here: the fetch of `lib/worlds` is the global one and the signed headers are a stub. */
 vi.mock('/@/lib/signedFetch', () => ({
   signedFetch: (input: RequestInfo | URL, init?: RequestInit) => globalThis.fetch(input, init),
   signedHeaders: async () => new Headers({ 'x-identity-auth-chain-0': 'stub' }),
 }));
 
-/**
- * LAND discovery goes through the rentals and LAND subgraphs, which this suite
- * is not exercising: the parcels are handed over directly so the scenes
- * deployed on them still resolve for real.
- */
 vi.mock('/@/modules/store/land', async importOriginal => {
   const actual = (await importOriginal()) as object;
   const land = Array.from({ length: 80 }, (_, index) => ({
@@ -85,7 +77,6 @@ const json = (body: unknown) => ({
   json: () => Promise.resolve(body),
 });
 
-/** The three services the list is assembled from, answering at full scale. */
 function installNetwork() {
   vi.stubGlobal(
     'fetch',
@@ -130,7 +121,6 @@ function installNetwork() {
   );
 }
 
-/** Answers each batched metrics request positionally, as the service does. */
 function installMetrics() {
   vi.mocked(metrics.request).mockImplementation(
     (request: any) =>

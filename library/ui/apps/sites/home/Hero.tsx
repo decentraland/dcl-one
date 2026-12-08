@@ -13,39 +13,27 @@ import {
 import styles from './Hero.module.css'
 
 type HeroProps = {
-  /** The page heading on a wide screen. */
   title: ReactNode
-  /** What the background shows, for screen readers. */
   imageAlt: string
-  /** Wide screens: the download actions. */
   actions?: DownloadActionsProps
-  /** Narrow screens: their own heading, subtitle and store badges. Both
-      layouts render and the viewport width picks one, as source does, so SSR markup is stable. */
   mobile?: {
     title: ReactNode
     subtitle: ReactNode
     store: StoreBadgeProps
     alternateStore?: StoreBadgeProps
   }
-  /** Dialogs the actions open (the phone QR codes). */
   children?: ReactNode
 }
 
 const REDUCED_MOTION = '(prefers-reduced-motion: reduce)'
-// decentraland.org's home page has its wide layout from 991px.
 const WIDE = '(min-width: 991px)'
-// breakpoints.desktop in foundations/layout: the ambient video only plays from there, so tablets in landscape
-// skip its download.
 const VIDEO_WIDE = '(min-width: 1024px)'
 // The video waits for an idle moment so it never competes with the hero image (the LCP).
 const VIDEO_IDLE_TIMEOUT_MS = 4000
 
-/** The home hero: background image, an ambient video on desktop, the title and the download CTAs. */
 function Hero({ title, imageAlt, actions, mobile, children }: HeroProps) {
   const [playVideo, setPlayVideo] = useState(false)
 
-  // Follows the motion preference and the viewport live: reduced motion or a narrow viewport cancels
-  // a pending start and removes a playing video; turning back schedules the video again.
   useEffect(() => {
     const reduced = window.matchMedia(REDUCED_MOTION)
     const wide = window.matchMedia(VIDEO_WIDE)
@@ -91,7 +79,6 @@ function Hero({ title, imageAlt, actions, mobile, children }: HeroProps) {
         />
         {playVideo ? (
           <video
-            // The page-parity tool (tooling/shop-parity) finds the video by the class hero-video-overlay.
             className={`hero-video-overlay ${styles.media} ${styles.video}`}
             autoPlay
             loop

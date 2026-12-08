@@ -166,7 +166,6 @@
   background: var(--events-more);
   color: var(--text);
   cursor: pointer;
-  /* shown with the scroll handle, while the pointer is over the column */
   opacity: 0;
   transition: opacity var(--dur-mid) linear;
 }

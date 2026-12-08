@@ -1,5 +1,3 @@
-/* Events — on the menu's reference canvas. The header is a 68px band across the canvas; below it
-   the content keeps a 1920-wide frame, centred when the canvas is wider. */
 .page {
   position: relative;
   height: 100%;
@@ -18,14 +16,12 @@
   }
 }
 
-
 .header {
   position: absolute;
   top: 0;
   right: 0;
   left: 0;
   height: 68px;
-  /* the frame sits 25px in; a presenting card keeps its close button clear (--menu-title-end) */
   padding-right: calc(var(--menu-title-end, 25px) - 25px);
   background: var(--scrim-head);
   animation: headerIn var(--dur-panel) var(--ease-outquad);
@@ -94,7 +90,6 @@
   margin: 0 auto;
 }
 
-/* In the lobby's section modal the header's buttons step left, clear of its close button. */
 .compact .today {
   right: 460px;
 }

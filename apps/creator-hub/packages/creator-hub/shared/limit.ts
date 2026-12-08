@@ -1,9 +1,5 @@
 export type Limit = <T>(task: () => PromiseLike<T> | T) => Promise<T>;
 
-/**
- * Gives a function that runs at most `concurrency` tasks at one time. A task that comes while
- * all the places are taken waits for its turn, in the order of the calls.
- */
 export function createLimit(concurrency: number): Limit {
   if (!Number.isInteger(concurrency) || concurrency < 1) {
     throw new TypeError(`Expected a concurrency of 1 or more, got ${concurrency}`);

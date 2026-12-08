@@ -12,7 +12,6 @@ import { chainName } from "./auth-relay-facts";
 import { Acknowledgment, ApprovalFooter, CodeAcknowledgment, VerificationCode } from "./auth-request-parts";
 import styles from "./auth-request.module.css";
 
-/** Where a signature that exists stands: being handed back, handed back, or never received by the app. */
 export type SignatureDelivery = "delivering" | "delivered" | "failed";
 
 const CALLBACK_CODE_NOTICE =
@@ -102,10 +101,6 @@ function Details({ review }: { review: CreditsReview }) {
   );
 }
 
-/**
- * What is signed, in view rather than folded away: the call, the contract it is signed for, the contract the purchase
- * settles through, and the chain. The item, the price and the recipient are above.
- */
 function SignedCall({ review }: { review: CreditsReview }) {
   const { purchase } = review;
   const store = purchase.via === "collection_store";
@@ -143,7 +138,6 @@ type CreditsPurchaseCardProps = {
   onDeny: () => void;
 };
 
-/** "Confirm your purchase": what is bought, what it costs in credits, where it goes, and one decision. */
 export function CreditsPurchaseCard(props: CreditsPurchaseCardProps) {
   const { review, isSigning } = props;
   const asksCallbackConsent = !isSigning && review.callbackAddresses.length > 0;
@@ -209,7 +203,6 @@ const SIGNED: Readonly<Record<SignatureDelivery, { title: string; description: s
   },
 };
 
-/** How a purchase review ended: a signature handed back (never a settled purchase), or nothing signed. */
 export function CreditsPurchaseOutcome({
   review,
   outcome,

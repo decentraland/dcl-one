@@ -193,8 +193,6 @@ mod tests {
     /// is not published is 503 and no LAND source is a refusal.
     #[tokio::test]
     async fn a_land_owner_moderates_a_genesis_scene_without_an_admin_row() {
-        // Readiness is global per network: a database of its own keeps this
-        // fixture from replacing a concurrent test's LAND source.
         let Some(pool) = catalyst::db::scratch::isolated_pool(8).await else {
             return;
         };
@@ -209,7 +207,6 @@ mod tests {
         ));
         let state = state_with_land(pool.clone(), Some(land));
         let place_id = format!("genesis-{}", tag());
-        // The place covers (10,20) and (10,21); (11,20) is the bystander's parcel next door.
         seed_place(
             &pool,
             &place_id,
@@ -241,7 +238,6 @@ mod tests {
                 "refused: signer is not an owner or admin of this scene"
             )
         );
-        // The owner adds the first admin, who then holds the same authority.
         state
             .moderation
             .add_admin(&place_id, &first_admin, &parcel_owner, None)
@@ -256,8 +252,6 @@ mod tests {
             .await
             .expect_err("an owner cannot be banned");
         assert_eq!(err.code, 400);
-        // An index that stops being published is a 503, never a refusal (the
-        // cache holds the answered set; a new place misses it).
         sqlx::query("DELETE FROM land_authz.index_cursor")
             .execute(&pool)
             .await
@@ -280,13 +274,11 @@ mod tests {
             undetermined.to_string().contains("land-authz-index"),
             "the refusal names the index: {undetermined}"
         );
-        // A ban cannot tell whether its target holds LAND there either.
         let err = scene::ensure_target_not_protected(&state, &other, &bystander)
             .await
             .expect_err("a ban target cannot be checked");
         assert_eq!(err.code, 503, "{}", err.message);
         assert!(err.message.contains("land-authz-index"), "{}", err.message);
-        // No LAND source attached: an explicit refusal, as for worlds.
         let unconfigured = state_with_land(pool.clone(), None);
         let place = PlaceLookup::new(&unconfigured, &place_id, &place_id);
         assert!(
@@ -497,10 +489,6 @@ mod tests {
             "bafkreinewest12"
         );
 
-        // World access is the permission core's answer (the old HTTP hop to the
-        // worlds service is gone): an unrestricted world admits, an allow-list
-        // world admits its listed wallets only, a shared-secret world reads the
-        // secret from the signed metadata.
         let headers = signed(
             KEY,
             "post",
@@ -858,7 +846,6 @@ mod tests {
         let realm_name = about.configurations.realm_name.clone();
         assert_eq!(realm_name, label, "a world published here strips .dcl.eth");
 
-        // The grant is on the scene's place: its identity in the world.
         let place: String = sqlx::query_scalar(
             "SELECT identity::text FROM explore.world_scene_place WHERE world_name = $1 AND entity_id = $2",
         )
@@ -872,8 +859,6 @@ mod tests {
             .add_admin(&place, &owner, &owner, None)
             .await
             .unwrap();
-        // What the explorer signs for a scene of that realm
-        // (`restricted_actions::SignedFetchMeta`).
         let metadata = serde_json::json!({
             "signer": "decentraland-kernel-scene",
             "sceneId": scene_id,
@@ -1184,7 +1169,6 @@ mod stream_access {
     #[tokio::test]
     async fn a_peer_synced_genesis_scene_streams_once_the_catalogue_lists_it() {
         use catalyst::explore::places::derive::{self, DeriveScope};
-        // The whole-content pass rewrites derived rows, so the database is this test's own.
         let Some(pool) = catalyst::db::scratch::isolated_pool(4).await else {
             return;
         };
@@ -1229,7 +1213,6 @@ mod stream_access {
             .unwrap();
         let metadata = serde_json::json!({ "signer": SCENE_SIGNER, "realmName": "main", "parcel": parcel, "sceneId": scene_id }).to_string();
 
-        // A known gap while production derives places from local scenes only (#1462).
         derive::run_once(&pool, DeriveScope::Local, "/content")
             .await
             .unwrap();
@@ -1360,8 +1343,6 @@ mod stream_access {
         .unwrap();
         let scene_id = format!("bafkreistream{}", Uuid::new_v4().simple());
         deploy_scene(&pool, &scene_id, &parcel).await;
-        // On the scene's place (its base parcel), where `/scene-admin` stores a
-        // grant; the catalogue place id keys the credential only.
         state
             .moderation
             .add_admin(&parcel, &admin, &admin, None)
@@ -1369,8 +1350,6 @@ mod stream_access {
             .unwrap();
         let metadata = serde_json::json!({ "signer": SCENE_SIGNER, "realmName": "main", "parcel": parcel, "sceneId": scene_id }).to_string();
 
-        // An admin granted through `POST /scene-admin` (the Admin Toolkit's
-        // route) reads the stream routes too, as upstream's `isSceneOwnerOrAdmin`.
         let granted_key = random_key();
         let grant_path = "/comms-gatekeeper/scene-admin";
         let mut grant = Request::builder().method("POST").uri(grant_path);
@@ -1393,7 +1372,6 @@ mod stream_access {
             .await
             .unwrap();
         assert_eq!(granted.status(), StatusCode::NO_CONTENT);
-        // A redeploy on the same base parcel is the same place: its admins stay.
         let scene_id = format!("bafkreistream{}", Uuid::new_v4().simple());
         deploy_scene(&pool, &scene_id, &parcel).await;
         let metadata = serde_json::json!({ "signer": SCENE_SIGNER, "realmName": "main", "parcel": parcel, "sceneId": scene_id }).to_string();
@@ -1422,7 +1400,6 @@ mod stream_access {
             (status, body["error"].as_str()),
             (StatusCode::NOT_FOUND, Some(STREAM_ACCESS_NOT_FOUND_MSG))
         );
-        // A reset with nothing to reset is a 404, not the reset's 500.
         let (status, body) = call(&app, &admin_key, "PUT", &metadata).await;
         assert_eq!(
             (status, body["error"].as_str()),
@@ -1457,8 +1434,6 @@ mod stream_access {
         .unwrap();
         assert_eq!(room, format!("scene:main:{scene_id}"));
 
-        // A credential past its stored expiry that the expiry job has not
-        // retired yet is already gone for the listing.
         for (shift, expected) in [("-", StatusCode::NOT_FOUND), ("+", StatusCode::OK)] {
             sqlx::query(sqlx::AssertSqlSafe(format!(
                 "UPDATE social.scene_stream_access SET expiration_time = expiration_time {shift} interval '5 days' \
@@ -1477,7 +1452,6 @@ mod stream_access {
             }
         }
 
-        // A scene deployed elsewhere cannot be streamed into from this parcel.
         let victim_parcel = format!("{},{}", if x < 0 { x + 151 } else { x - 151 }, y);
         let victim_scene = format!("bafkreivictim{}", Uuid::new_v4().simple());
         deploy_scene(&pool, &victim_scene, &victim_parcel).await;
@@ -1542,7 +1516,6 @@ mod stream_access {
         .await
         .unwrap();
         assert_eq!(rows, 2, "the replaced credential is kept, inactive");
-        // The owner and both scene admins, once each.
         let granted = Address::parse(&address_of(&granted_key)).unwrap();
         let recipients =
             std::collections::BTreeSet::from([land_owner.clone(), admin.clone(), granted.clone()]);
@@ -1560,7 +1533,6 @@ mod stream_access {
             (status, body["error"].as_str()),
             (StatusCode::FORBIDDEN, Some(NOT_AUTHORIZED_TO_STREAM_MSG))
         );
-        // Overlapping catalogue rows (one based elsewhere, one disabled) never authorize.
         let stranger_address = Address::parse(&address_of(&stranger)).unwrap();
         for (base, positions, disabled) in [
             (
@@ -1592,8 +1564,6 @@ mod stream_access {
             (status, body["error"].as_str()),
             (StatusCode::FORBIDDEN, Some(NOT_AUTHORIZED_TO_STREAM_MSG))
         );
-        // A redeploy the catalogue has not caught up with: no place is based on
-        // the new scene's base, so another scene's admins are never lent to it.
         let moved_parcel = format!("{},{}", x, if y < 0 { y + 151 } else { y - 151 });
         let moved_scene = format!("bafkreimoved{}", Uuid::new_v4().simple());
         deploy_scene(&pool, &moved_scene, &moved_parcel).await;
@@ -1654,7 +1624,6 @@ mod stream_access {
                 "{method}"
             );
         }
-        // Remove needs only the place: a scene id no longer deployed still revokes.
         let stale_scene = serde_json::json!({ "signer": SCENE_SIGNER, "realmName": "main", "parcel": parcel, "sceneId": "bafkreinolongerdeployed" }).to_string();
         let (status, _) = call(&app, &admin_key, "DELETE", &stale_scene).await;
         assert_eq!(
@@ -1755,7 +1724,6 @@ mod stream_access {
             },
             ..Settings::for_tests()
         };
-        // The policy reads the world's NAME holder from `names`.
         let names = catalyst::chain_index::graph::test_support::Names::default();
         let market = catalyst::chain_index::graph::test_support::index_reading(names.clone());
         let state: SharedState = Arc::new(CommsState::new(
@@ -1823,7 +1791,6 @@ mod stream_access {
         let realm_name = about.configurations.realm_name.clone();
         assert_eq!(realm_name, label, "a world published here strips .dcl.eth");
 
-        // The world's catalogue place, as Places lists it.
         let place_id = Uuid::new_v4().to_string();
         sqlx::query(
             "INSERT INTO explore.place (id, base_position, raw) VALUES ($1, '0,0', $2::jsonb)",
@@ -1839,8 +1806,6 @@ mod stream_access {
             .await
             .unwrap();
 
-        // What the explorer signs for a scene of that realm
-        // (`restricted_actions::SignedFetchMeta`), as the scene and as the wallet.
         let realm = serde_json::json!({
             "hostname": format!("node.example/world/{}", world.display()),
             "protocol": "v3",
@@ -1873,7 +1838,6 @@ mod stream_access {
             ("POST", "/get-scene-adapter", &wallet_meta, StatusCode::OK),
         ] {
             let mut answer = call_at(&app, &admin_key, method, path, metadata).await;
-            // A revocation racing the mint's cleanup intent answers 409 "try again".
             for _ in 0..40 {
                 if answer.0 != StatusCode::CONFLICT {
                     break;
@@ -1895,7 +1859,6 @@ mod stream_access {
             }
         }
         assert!(refused.is_empty(), "{refused:#?}");
-        // The key is the scene's, stored under its place (its world-scene identity).
         let scene_place = |entity: String| {
             let pool = pool.clone();
             let world = world.key().to_owned();
@@ -1924,10 +1887,6 @@ mod stream_access {
             "the credential is for the world scene's room"
         );
 
-        // The Unity explorer signs no realm URL: for this world it signs the
-        // stripped name as realm and as scene, and joins the room Cast and the
-        // web explorer use. A scene id beside a realm name keeps its shared
-        // room; that scene is a Genesis scene deployed here.
         let genesis = format!("bafkreiscene{tag}");
         let far = 1_000_000 + Uuid::new_v4().as_u128() % 1_000_000;
         deploy_scene(&pool, &genesis, &format!("{far},0")).await;
@@ -1956,13 +1915,8 @@ mod stream_access {
             assert_eq!(claims["video"]["room"], room.as_str(), "{realm} {scene}");
         }
 
-        // Each scene has its own key. A grantee of a second scene's parcels
-        // and an admin the world's owner granted on that scene reach that
-        // scene's key alone; an admin the grantee adds there reaches none; a
-        // grantee without a parcel restriction reaches every scene's.
         let side_id = format!("SideScene{tag}");
         let side_parcels: ParcelSet = [Parcel::parse("5,5").unwrap()].into_iter().collect();
-        // An earlier scene at the side parcel, replaced by the side scene.
         for (entity_id, timestamp) in [(format!("StaleSide{tag}"), 1500), (side_id.clone(), 2000)] {
             let side_entity = serde_json::json!({
                 "type": "scene",
@@ -2023,7 +1977,6 @@ mod stream_access {
                     .unwrap();
             }
         }
-        // A scene admin is granted on the scene's place: its identity.
         let side_place = scene_place(side_id.clone()).await;
         state
             .moderation
@@ -2060,8 +2013,6 @@ mod stream_access {
                 .unwrap()
             }
         };
-        // The parcel-scoped grantee may moderate its scene, so it can add a
-        // second wallet it holds as that scene's admin.
         let (status, body) = call_with(
             &app,
             &scoped_key,
@@ -2075,8 +2026,6 @@ mod stream_access {
             status.is_success(),
             "the scoped grantee adds an admin: {status} {body}"
         );
-        // Grants on a scene entity id, which is no place: a replaced scene
-        // at the side parcel, and one this world never had.
         let stale_id = format!("StaleSide{tag}");
         let foreign_id = format!("ForeignScene{tag}");
         for scene in [&stale_id, &foreign_id] {
@@ -2167,7 +2116,6 @@ mod stream_access {
             ("GET", "/cast/generate-stream-link", StatusCode::OK),
         ] {
             let mut answer = call_at(&app, &side_admin_key, method, path, &side_meta).await;
-            // A revocation racing the reset's cleanup intent answers 409 "try again".
             for _ in 0..40 {
                 if method != "DELETE" || answer.0 != StatusCode::CONFLICT {
                     break;
@@ -2178,7 +2126,6 @@ mod stream_access {
             let (status, body) = answer;
             assert_eq!(status, expected, "side scene admin {method} {path}: {body}");
         }
-        // Two keys, each streaming into its own scene's room.
         let main = credential(main_place.clone()).await.unwrap();
         let side = credential(side_place.clone()).await.unwrap();
         assert_eq!(
@@ -2191,8 +2138,6 @@ mod stream_access {
             before.unwrap(),
             "the side scene's verbs leave the main key alone"
         );
-        // The parcel grantee, the grantee of the whole world and the owner
-        // read the side scene's key; the owner reads the main scene's too.
         for (who, key, meta, expected) in [
             ("parcel-scoped grantee", &scoped_key, &side_meta, &side.2),
             ("world grantee", &wide_key, &side_meta, &side.2),
@@ -2204,9 +2149,6 @@ mod stream_access {
             assert_eq!(body["streaming_key"], expected.as_str(), "{who}");
         }
 
-        // A key minted under the world's catalogue place before keys were per
-        // scene is the key of the scene whose room it streams into, until a
-        // reset stores its replacement under that scene's place.
         let (status, _) = call_at(&app, &admin_key, "DELETE", PATH, &scene_meta).await;
         assert_eq!(status, StatusCode::NO_CONTENT);
         settled(&pool, &main_place).await;
@@ -2253,11 +2195,6 @@ mod stream_access {
                 .unwrap();
         assert!(!legacy_active, "the reset replaced the legacy key");
 
-        // An imported identity can be the id of the world's catalogue place,
-        // where the world's one key was stored. Such a key streaming into the
-        // main scene's room is the main scene's: the side scene, whose
-        // identity equals that id, neither sees nor acts on it, and its own
-        // mint moves the old key to the main scene's place.
         for (meta, place) in [(&scene_meta, &main_place), (&side_meta, &side_place)] {
             let (status, body) = call_at(&app, &admin_key, "DELETE", PATH, meta).await;
             assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
@@ -2316,9 +2253,6 @@ mod stream_access {
             (StatusCode::OK, Some("collided-world-key"))
         );
 
-        // When the room's scene already has a key of its own, the old key
-        // cannot move: the minting scene revokes it, and the other scene's
-        // own key stays.
         let (status, body) = call_at(&app, &admin_key, "DELETE", PATH, &side_meta).await;
         assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
         settled(&pool, &place_id).await;
@@ -2386,7 +2320,6 @@ mod stream_access {
         let admin = Address::parse(&address_of(&admin_key)).unwrap();
         let mut settings = Settings::for_tests();
         settings.livekit.api_url = ingress_stub().await.0;
-        // The policy reads the world's NAME holder from `names`.
         let names = catalyst::chain_index::graph::test_support::Names::default();
         let market = catalyst::chain_index::graph::test_support::index_reading(names.clone());
         let state: SharedState = Arc::new(CommsState::new(
@@ -2412,7 +2345,6 @@ mod stream_access {
         let dir = std::env::temp_dir().join(format!("catalyst-gk-redeploy-{tag}"));
         let storage = catalyst::storage::Storage::from_config(&dir).await.unwrap();
         let parcels: ParcelSet = [Parcel::parse("0,0").unwrap()].into_iter().collect();
-        // The catalogue places, as Places lists them.
         let place = "INSERT INTO explore.place (id, base_position, raw) VALUES ($1, $2, $3::jsonb)";
         sqlx::query(place)
             .bind(Uuid::new_v4().to_string())
@@ -2421,7 +2353,6 @@ mod stream_access {
             .execute(&pool)
             .await
             .unwrap();
-        // The owner's key of the first scene, then the admin's of the second.
         let mut replaced: Option<String> = None;
         for (timestamp, minter) in [
             (1000, &owner_key),
@@ -2458,9 +2389,6 @@ mod stream_access {
                     "the replaced scene's room resolves"
                 );
                 if timestamp >= 3000 {
-                    // A revocation (3000) or a reset (4000) signed from the
-                    // scene standing there now ends the old scene's key too:
-                    // the revocation answers it, the reset finds no key.
                     let (method, expected) = match timestamp {
                         3000 => ("DELETE", StatusCode::NO_CONTENT),
                         _ => ("PUT", StatusCode::NOT_FOUND),
@@ -2479,7 +2407,6 @@ mod stream_access {
                     assert_eq!(key, (StatusCode::NOT_FOUND, false), "{timestamp}");
                 }
             }
-            // Granted once: the place keeps the admin at the next redeploy.
             if timestamp == 2000 {
                 let grant = Some(json!({ "admin": admin.as_str() }));
                 let granted =
@@ -2494,7 +2421,6 @@ mod stream_access {
             replaced = Some(room);
         }
 
-        // Genesis: the key of an admin the place keeps.
         let token = Uuid::new_v4().as_u128();
         let (x, y) = (
             (token % 301) as i32 - 150,
@@ -2527,7 +2453,6 @@ mod stream_access {
             assert_eq!(linked.0, StatusCode::OK, "{}", linked.1);
             replaced = Some((gatekeeper_scene_room("main", &scene_id), scene_id, linked.1));
         }
-        // An unpublish empties the parcel: the key of its scene ends at the next use.
         let (room, scene_id, linked) = replaced.unwrap();
         sqlx::query("INSERT INTO content.local_entities (entity_id, signer) VALUES ($1, '0x0')")
             .bind(&scene_id)
@@ -2655,7 +2580,6 @@ mod world_mint {
             return;
         };
         let pool = &db.pool;
-        // A stamped database predating World reservations has neither the table nor its step.
         sqlx::query("DROP TABLE social.world_admission_reservations")
             .execute(pool)
             .await
@@ -2754,15 +2678,11 @@ mod world_mint {
         let visitor = random_key();
 
         let open = world();
-        // A lobby is canonical only for a world the catalogue knows (dd6caa7c), so the open
-        // world gets its row, as the listed and secret worlds below do.
         sqlx::query("INSERT INTO worlds.worlds (name) VALUES ($1)")
             .bind(open.key())
             .execute(&pool)
             .await
             .unwrap();
-        // Permission/catalogue integration uses an explicit fresh complete
-        // occupancy fixture; unknown source state correctly fails admission.
         state.presence.complete_empty_fixture();
         let (status, body, _) = post(
             &app,
@@ -2775,7 +2695,6 @@ mod world_mint {
         let adapter = body["fixedAdapter"].as_str().unwrap();
         assert!(adapter.starts_with("livekit:"), "{adapter}");
         assert_eq!(room_of(adapter), format!("world-{}", open.key()));
-        // `/get-comms-adapter` requires the explorer's signed handshake, as upstream does.
         let handshake = r#"{"signer":"dcl:explorer","intent":"dcl:explorer:comms-handshake"}"#;
         state.presence.complete_empty_fixture();
         let (status, body, _) = post(
@@ -2789,7 +2708,6 @@ mod world_mint {
         )
         .await;
         assert_eq!(status, StatusCode::OK, "{body}");
-        // A world without a row is 404 (WCS InvalidWorldError), not a retryable 503.
         let unknown = world();
         for path in [
             format!("/worlds/{}/comms", unknown.display()),
@@ -2802,7 +2720,6 @@ mod world_mint {
                 format!("World \"{}\" is invalid or blocked.", unknown.display())
             );
         }
-        // Blocked (operator disable): 404 at once.
         let blocked = world();
         sqlx::query(
             "INSERT INTO worlds.worlds (name, blocked_since) VALUES ($1, timezone('UTC', now()))",
@@ -2820,7 +2737,6 @@ mod world_mint {
             (status, body["message"].as_str().or(body["error"].as_str())),
             (StatusCode::BAD_REQUEST, Some("Invalid room id requested."))
         );
-        // `comms-adapter-handler`: the metadata is checked before the room prefix.
         let (status, body, _) = post(&app, &visitor, "/get-comms-adapter/scene-x", "{}").await;
         assert_eq!(
             (status, body),
@@ -2829,7 +2745,6 @@ mod world_mint {
                 serde_json::json!({"error": "Bad request", "message": "Access denied, invalid metadata"})
             )
         );
-        // ... and its unknown world has its own 404 text (comms-adapter-handler.spec.ts).
         let (status, body, _) = post(
             &app,
             &visitor,
@@ -2847,7 +2762,6 @@ mod world_mint {
                 })
             )
         );
-        // A name that cannot be a world is an unknown world, as `isWorldValid` answers it.
         let (status, body, _) = post(&app, &visitor, "/worlds/%20padded.dcl.eth/comms", "{}").await;
         assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
         let (status, _, _) = post(
@@ -2874,7 +2788,6 @@ mod world_mint {
         .await;
         assert_eq!(status, StatusCode::UNAUTHORIZED, "not on the allow-list");
 
-        // A member of a listed community is admitted to the lobby and the scene.
         let community = Uuid::new_v4();
         sqlx::query(
             "INSERT INTO social.communities (id, name, owner_address) VALUES ($1, 'c', $2)",
@@ -2915,8 +2828,6 @@ mod world_mint {
             let (status, _, _) = post(&app, &random_key(), &path, "{}").await;
             assert_eq!(status, StatusCode::UNAUTHORIZED, "{path}: a non-member");
         }
-        // WC-09: the world's access is decided before the scene, so a caller without access
-        // learns nothing about the world's scenes (upstream `assertWorldAccess` first).
         for missing in ["bafymissing", "not-a-cid"] {
             let path = format!("/worlds/{}/scenes/{missing}/comms", listed.display());
             let (status, _, _) = post(&app, &random_key(), &path, "{}").await;
@@ -2940,8 +2851,6 @@ mod world_mint {
             "You are not allowed to access world \"{}\".",
             secret.display()
         );
-        // `comms-adapter-handler` answers a wrong secret 401 Not Authorized, and a right
-        // one clears the caller's earlier failures (`clearAttempts`).
         let adapter = format!("/get-comms-adapter/world-{}", secret.display());
         let wrong_handshake =
             r#"{"signer":"dcl:explorer","intent":"dcl:explorer:comms-handshake","secret":"wrong"}"#;
@@ -2970,13 +2879,11 @@ mod world_mint {
         }
         let (status, _, _) = post(&app, &clearing, &path, r#"{"secret":"wrong"}"#).await;
         assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
-        // WCS: three wrong secrets answer 403, the next attempt 429.
         for attempt in 0..3 {
             let (status, body, _) = post(&app, &visitor, &path, r#"{"secret":"wrong"}"#).await;
             assert_eq!(status, StatusCode::FORBIDDEN, "attempt {attempt}");
             assert_eq!(body["error"], refused.as_str(), "InvalidAccessError's text");
         }
-        // The count lives in Postgres: another replica's state sees it.
         let replica = Arc::new(mint_state(&pool, Arc::new(Presence::new())));
         let (status, _, retry) =
             post(&router(replica), &visitor, &path, r#"{"secret":"wrong"}"#).await;
@@ -2991,8 +2898,6 @@ mod world_mint {
             StatusCode::TOO_MANY_REQUESTS,
             "throttled even with the right secret"
         );
-        // WC-09: the throttle is upstream's first check on a shared-secret world, before the
-        // owner (and, below, the platform ban) is looked at.
         sqlx::query("UPDATE worlds.worlds SET owner = $2 WHERE name = $1")
             .bind(secret.key())
             .bind(address_of(&visitor).as_str())
@@ -3054,7 +2959,6 @@ mod world_mint {
         let bytes = axum::body::to_bytes(unsigned.into_body(), 1 << 16)
             .await
             .unwrap();
-        // world-comms-handler.spec.ts, comms-adapter-handler.spec.ts: the middleware's body.
         let adr44 = serde_json::json!({
             "error": "Invalid Auth Chain",
             "message": "This endpoint requires a signed fetch request. See ADR-44."
@@ -3063,7 +2967,6 @@ mod world_mint {
             serde_json::from_slice::<serde_json::Value>(&bytes).unwrap(),
             adr44
         );
-        // The room prefix is checked after the signed fetch.
         for path in ["/get-comms-adapter/scene-x".to_string(), adapter] {
             let response = app
                 .clone()
@@ -3080,7 +2983,6 @@ mod world_mint {
                 "{path}"
             );
         }
-        // A malformed link and an expired signature (world-comms-handler.spec.ts).
         let lobby = format!("/worlds/{}/comms", open.display());
         let response = app
             .clone()
@@ -3630,8 +3532,6 @@ mod relay_authority_policy {
                 .await,
             Err(DenialReason::NotAuthorized)
         );
-        // A scene ban is read on the place, the base parcel; a Genesis room
-        // no deployment stands behind is refused.
         let scene_banned = wallet();
         sqlx::query("INSERT INTO social.scene_bans (place_id, banned_address, banned_by) VALUES ($1, $2, $2)")
             .bind(&parcel)
@@ -3759,9 +3659,6 @@ mod relay_authority_policy {
             "a world without a scene has no room to admit into"
         );
 
-        // The authoritative server is a principal like any other for the
-        // access setting (the old policy ran the same check on it): admitted
-        // to the unrestricted world, refused on the allow-list it is not on.
         let server_meta = serde_json::json!({ "catalyrstAuthoritativeServer": { "wallet": authoritative.as_str() } }).to_string();
         assert_eq!(
             relay

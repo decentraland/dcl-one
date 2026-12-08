@@ -4,8 +4,8 @@ let locks = 0;
 let saved = { overflow: '', paddingRight: '' };
 
 /**
- * While `locked`, the page behind does not scroll. Surfaces that lock at the same time share one lock:
- * the first one stores the body styles and the last one to go puts them back, in any order.
+ * While `locked`, the page behind does not scroll. Surfaces locking together share one lock: the first stores the body
+ * styles and the last restores them.
  */
 export function useScrollLock(locked: boolean) {
   useLayoutEffect(() => {

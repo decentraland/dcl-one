@@ -15,16 +15,11 @@ import { NAME_PRICE_IN_WEI } from "./name";
 
 export type { NftResult };
 
-/** How a host reads a list from the node: the request as given, its status and body as text. */
 export type ListsTransport = (
   url: string,
   init: { method: "POST"; headers: Record<string, string>; signal?: AbortSignal },
 ) => Promise<{ status: number; body: string }>;
 
-/**
- * The banned-names list at `base` (the node, normalized by the host), lowercased. A non-2xx answer is an error. Upstream
- * treats a failed read as "none banned" and lets the server decide.
- */
 export async function fetchBannedNames(opts: { base: string; transport: ListsTransport; signal?: AbortSignal; strict?: boolean }): Promise<string[]> {
   const res = await opts.transport(`${opts.base}/dcl-lists/banned-names`, { method: "POST", headers: { accept: "application/json" }, signal: opts.signal });
   if (res.status < 200 || res.status >= 300) throw new Error(`The banned-names list answered ${res.status}`);
@@ -42,15 +37,10 @@ export const NAME_SORT_LABEL: Record<NameSort, string> = {
   name: "Name",
 };
 
-/** `minPrice`/`maxPrice`: MANA as typed ("12.5"), as the marketplace keeps them in its URL; "" is no bound. */
 export type NameResaleQuery = { search: string; sort: NameSort; onlyOnSale: boolean; minPrice: string; maxPrice: string; page: number };
 
 const MAX_WEI = 2n ** 256n - 1n;
 
-/**
- * A typed price bound: blank or zero is no bound (`wei: null`), a positive MANA amount whose wei fits a
- * uint256 is that wei, and anything else is not a bound at all (null).
- */
 export function parsePriceBound(text: string): { wei: bigint | null } | null {
   const t = text.trim();
   if (t === "" || /^0+(\.0*)?$/.test(t)) return { wei: null };
@@ -58,7 +48,6 @@ export function parsePriceBound(text: string): { wei: bigint | null } | null {
   return wei !== null && wei <= MAX_WEI ? { wei } : null;
 }
 
-/** A price bound as the URL may carry it: kept when it bounds anything, else dropped. */
 function priceBound(raw: string | null): string {
   const t = (raw ?? "").trim();
   return parsePriceBound(t)?.wei ? t : "";
@@ -92,7 +81,6 @@ export function nameResaleQueryToSearch(q: NameResaleQuery): string {
   return s ? `?${s}` : "";
 }
 
-/** NAMEs as the marketplace's ENS browse lists them: existing registrar tokens, most on resale. */
 export async function fetchNameResales(q: NameResaleQuery, opts: { client: ShopClient; signal?: AbortSignal }): Promise<{ results: NftResult[]; total: number }> {
   const { client } = opts;
   const query: Record<string, string | number | boolean> = {
@@ -115,13 +103,11 @@ export async function fetchNameResales(q: NameResaleQuery, opts: { client: ShopC
   return { results: body?.data ?? [], total: body?.total ?? 0 };
 }
 
-/** `name.dcl.eth` of a NAME NFT (its ENS subdomain), or its display name. */
 export function nameOf(result: NftResult): string {
   const data = result.nft.data as { ens?: { subdomain?: string } };
   return data.ens?.subdomain ?? result.nft.name;
 }
 
-/** The credits price of 100 MANA in cents (whole credits), or the reason it cannot be given. */
 export async function quoteNameCredits(client: ShopClient, signal?: AbortSignal): Promise<{ quoted: UsdCents } | { missing: MissingFact }> {
   try {
     const body = await client.credits.quotes({ amounts: [NAME_PRICE_IN_WEI] }, { signal });

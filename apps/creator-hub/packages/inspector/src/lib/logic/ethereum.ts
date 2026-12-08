@@ -43,7 +43,6 @@ export const checkAddressCheckSum = (data: string): boolean => {
   const addressHash = uint8ArrayToHexString(keccak_256(updatedData)).slice(2);
 
   for (let i = 0; i < 40; i += 1) {
-    // the nth letter should be uppercase if the nth digit of casemap is 1
     if (
       (parseInt(addressHash[i], 16) > 7 && address[i].toUpperCase() !== address[i]) ||
       (parseInt(addressHash[i], 16) <= 7 && address[i].toLowerCase() !== address[i])
@@ -72,19 +71,15 @@ export const isAddress = (value: ValidInputTypes, checkChecksum = true) => {
     valueToCheck = value;
   }
 
-  // check if it has the basic requirements of an address
   if (!/^(0x)?[0-9a-f]{40}$/i.test(valueToCheck)) {
     return false;
   }
-  // If it's ALL lowercase or ALL upppercase
   if (/^(0x|0X)?[0-9a-f]{40}$/.test(valueToCheck) || /^(0x|0X)?[0-9A-F]{40}$/.test(valueToCheck)) {
     return true;
-    // Otherwise check each case
   }
   return checkChecksum ? checkAddressCheckSum(valueToCheck) : true;
 };
 
-/** Shorten an address for display: `0x1234567890...12345678`. */
 export function formatAddress(address: string): string {
   return isAddress(address) ? `${address.slice(0, 12)}...${address.slice(-8)}` : address;
 }

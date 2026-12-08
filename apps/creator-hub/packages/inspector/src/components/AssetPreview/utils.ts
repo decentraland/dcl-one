@@ -81,12 +81,8 @@ export function toEmoteWithBlobs(file: File, resources: File[] = []): EmoteWithB
 const DETECTION_TIMEOUT = 30_000;
 
 /**
- * Whether a file is an emote, by loading it and inspecting its rig.
- *
- * The import dialog awaits one of these per selected file before it renders anything, so a load
- * that never settles would leave the modal permanently empty with nothing logged. The loader has
- * no timeout of its own, so it races one that rejects into the catch below — `false` is the safe
- * default either way, since it only means the file is treated as an ordinary model.
+ * Whether a file is an emote, by loading it and inspecting its rig. A load that never settles is
+ * raced against a timeout; `false` is the safe default.
  */
 export async function isEmote(file: File): Promise<boolean> {
   const url = URL.createObjectURL(file);
@@ -95,8 +91,7 @@ export async function isEmote(file: File): Promise<boolean> {
   let timeout: ReturnType<typeof setTimeout> | undefined;
 
   try {
-    // Inside the try: `new Engine` throws synchronously when no WebGL context can be created,
-    // which would otherwise reject the whole import dialog's detection and leave it empty.
+    // Inside the try: `new Engine` throws without a WebGL context, which would leave the dialog empty.
     engine = new Engine(document.createElement('canvas'), false);
     scene = new Scene(engine);
     const result = await Promise.race([

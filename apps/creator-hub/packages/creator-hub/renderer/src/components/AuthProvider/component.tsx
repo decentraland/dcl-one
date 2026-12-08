@@ -82,7 +82,6 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     }
   }, []);
 
-  // Stops listening for the deep-link sign-in of the current attempt, if any.
   const stopDeepLinkListener = useCallback(() => {
     deepLinkCleanupRef.current?.();
     deepLinkCleanupRef.current = null;
@@ -90,8 +89,6 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
 
   const finishSignIn = useCallback(
     async (identityId: string, verifier: string) => {
-      // This only runs while a sign in is in progress (the listener is scoped to
-      // the attempt), so we are always on the sign-in page here.
       try {
         const signer = await AuthServerProvider.applyDeepLinkIdentity(identityId, verifier);
         setWallet(signer);
@@ -140,8 +137,6 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
       requestIdRef.current = requestId;
       verifierRef.current = verifier;
 
-      // Listen for the deep link that completes this attempt. Scoped to the
-      // attempt: it fires once, then unsubscribes (also on cancel/re-entry).
       stopDeepLinkListener();
       const { cleanup } = auth.onDeepLinkSignIn(({ identityId, authRequestId }) => {
         // The dapp echoes back the id this attempt opened it with, and with no
@@ -185,17 +180,12 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     setIsSigningIn(false);
   }, [stopDeepLinkListener]);
 
-  // Re-opens the auth dapp for the in-progress sign in, e.g. if the browser
-  // failed to open the first time. Safe no-op if there is no active request.
   const reopenSignInDapp = useCallback(() => {
     if (requestIdRef.current) {
       AuthServerProvider.openAuthDapp(requestIdRef.current, true);
     }
   }, []);
 
-  // Copies the auth dapp URL for the in-progress sign in to the clipboard so the
-  // user can open it manually if the app cannot launch the browser. No-op when
-  // there is no active request.
   const copySignInUrl = useCallback(async () => {
     if (!requestIdRef.current) return;
     void analytics.track('Sign In Copy URL Action', { method: 'deeplink' });

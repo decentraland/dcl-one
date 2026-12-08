@@ -33,9 +33,7 @@ import type {
 const CHANNEL = 'renderer-boundary';
 
 enum Method {
-  /** Inspector → renderer (e.g. getPointerWorldPoint). */
   REQUEST = 'request',
-  /** Renderer → inspector (asset loading). */
   INSPECT_REQUEST = 'inspect_request',
 }
 
@@ -45,7 +43,6 @@ type Params = {
 };
 
 type Result = {
-  // The union of possible results; narrowed by the caller per request.
   [Method.REQUEST]: RendererRequestResult[RendererRequest['kind']];
   [Method.INSPECT_REQUEST]: InspectorRequestResult[InspectorRequest['kind']];
 };

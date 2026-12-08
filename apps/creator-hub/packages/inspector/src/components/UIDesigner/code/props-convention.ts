@@ -24,7 +24,6 @@ function tsKeywordToType(t: string | undefined): string | null {
   return null;
 }
 
-/** Editor prop type → the TS source text spliced into the props type literal. */
 export function propTypeToTs(type: string): string {
   return type === 'callback' ? '(value?: unknown) => void' : type;
 }
@@ -43,7 +42,6 @@ function findPropsTypeLiteral(fn: AstNode | undefined): AstNode | undefined {
   return ann?.type === 'TSTypeLiteral' ? ann : undefined;
 }
 
-/** Read the props declared by `componentName` (name + type); a non-primitive member type is reported as 'unknown'. */
 export function readPropsVariables(program: AstNode, componentName: string): PropVar[] {
   const lit = findPropsTypeLiteral(findComponentFn(program, componentName));
   if (!lit) return [];
@@ -56,7 +54,6 @@ export function readPropsVariables(program: AstNode, componentName: string): Pro
   return vars;
 }
 
-/** Ensure the component has a `props` parameter (seed an empty `props: {}` when it has none); null when it already has one or isn't found. */
 export function ensurePropsParamEdit(
   program: AstNode,
   source: string,
@@ -79,7 +76,6 @@ function paramParens(fn: AstNode, source: string): { open: number; close: number
   return { open, close };
 }
 
-/** Add a prop to `componentName`, seeding the `props: { … }` parameter when absent; every editor-declared prop is emitted optional. */
 export function addPropsProperty(
   program: AstNode,
   source: string,
@@ -112,7 +108,6 @@ function memberByName(lit: AstNode, name: string): { members: AstNode[]; index: 
   return { members, index };
 }
 
-/** Remove a prop from the props type literal, absorbing one delimiter; [] when the prop isn't found. */
 export function removePropsProperty(program: AstNode, componentName: string, name: string): Edit[] {
   const lit = findPropsTypeLiteral(findComponentFn(program, componentName));
   if (!lit) return [];
@@ -124,7 +119,6 @@ export function removePropsProperty(program: AstNode, componentName: string, nam
   return [{ start: el.start, end: members[index + 1].start, text: '' }];
 }
 
-/** Change a prop's type: rewrite its member's type-annotation span. */
 export function setPropsPropertyType(
   program: AstNode,
   componentName: string,

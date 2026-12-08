@@ -34,31 +34,24 @@ fn lines(blocks: &[Value]) -> Vec<Vec<u8>> {
 
 #[test]
 fn filters_keep_eth_get_logs_semantics() {
-    // [] asks nothing of the topics.
     let f = Filter::from_group(&group(&[A], json!([]))).unwrap();
     assert!(f.matches(A, &[]));
     assert_eq!(f.requests(10)[0].topic0, None);
-    // [null] requires a first topic, any value: the portal is asked without
-    // topic0, and the log without topics is dropped locally.
     let f = Filter::from_group(&group(&[A], json!([null]))).unwrap();
     assert_eq!(f.requests(10)[0].topic0, None);
     assert!(!f.matches(A, &[]));
     assert!(f.matches(A, &[T0.to_string()]));
-    // A trailing null requires the position to exist.
     let f = Filter::from_group(&group(&[A], json!([T0, null]))).unwrap();
     assert!(!f.matches(A, &[T0.to_string()]));
     assert!(f.matches(A, &[T0.to_string(), T1.to_string()]));
     assert!(!f.matches(A, &[T1.to_string(), T0.to_string()]));
-    // Alternatives at a position; case does not matter.
     let f = Filter::from_group(&group(&[A], json!([[T0, T1]]))).unwrap();
     assert!(f.matches(
         &A.to_uppercase().replace("0X", "0x"),
         &[T1.to_uppercase().replace("0X", "0x")]
     ));
     assert_eq!(f.requests(10)[0].topic0.as_ref().map(Vec::len), Some(2));
-    // Another address never matches.
     assert!(!f.matches(B, &[T0.to_string()]));
-    // Refused shapes.
     for topics in [
         json!([[]]),
         json!([T0, []]),
@@ -78,7 +71,6 @@ fn filters_keep_eth_get_logs_semantics() {
         Filter::from_group(&group(&["0xnope"], json!([]))),
         Err(PortalError::Unsupported(_))
     ));
-    // An empty address group asks nothing: never a request without addresses.
     let f = Filter::from_group(&group(&[], json!([T0]))).unwrap();
     assert!(f.requests(10).is_empty());
 }
@@ -101,7 +93,6 @@ fn packing_respects_every_limit_and_splitting_halves_the_batch() {
         assert!(query_body(1, 2, b).to_string().len() <= MAX_REQUEST_BYTES);
     }
     assert_eq!(batches.iter().map(Vec::len).sum::<usize>(), 3);
-    // 1,500 one-address requests: no batch over 1,000 requests.
     let many: Vec<LogRequest> = (0..1_500u64)
         .map(|i| LogRequest {
             address: vec![format!("0x{i:040x}")],
@@ -116,7 +107,6 @@ fn packing_respects_every_limit_and_splitting_halves_the_batch() {
             .iter()
             .all(|b| b.len() <= MAX_LOG_REQUESTS)
     );
-    // Halving: split by requests first, then by the largest address or topic list.
     let (l, r) = split(&many[..4]).unwrap();
     assert_eq!((l.len(), r.len()), (2, 2));
     let one = &f.requests(4)[..1];
@@ -149,7 +139,6 @@ fn bisection_preserves_wildcards_and_stops_at_singletons() {
         );
         assert!(half.bisect().is_none());
     }
-    // Address and topic2 now both have two values.
     assert_eq!(right.bisect().unwrap().0.address, right.address);
 }
 
@@ -168,7 +157,6 @@ fn a_page_counts_only_when_complete_and_never_hides_a_conflict() {
     .unwrap();
     assert_eq!(page.upper.number, 8, "the last line is the block covered");
     assert_eq!(page.headers.len(), 3);
-    // An identical repeat is one log; two different logs at (5, 0) are a conflict.
     assert_eq!(
         page.logs
             .iter()
@@ -245,7 +233,6 @@ fn readers_of_one_origin_and_credential_share_their_limiter() {
         until >= Instant::now() + Duration::from_secs(9),
         "at least the minimum cooldown"
     );
-    // A shorter hold never shortens a longer one.
     a.cool(Some(Duration::from_secs(60)));
     let long = b.state.lock().unwrap().cooldown_until.unwrap();
     assert!(long >= until + Duration::from_secs(40));

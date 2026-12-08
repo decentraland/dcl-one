@@ -26,10 +26,8 @@ function sdkSkillsUpdateId(path: string) {
   return `updateSdkSkills:${path}`;
 }
 
-// state
 export type SnackbarState = {
   notifications: Notification[];
-  /** Wallet-scoped requests in flight for the current account; only their failures are shown. */
   accountRequestIds: string[];
 };
 
@@ -44,7 +42,6 @@ const accountRequests = [
   managementActions.fetchManagedProjectsFiltered,
 ] as const;
 
-// slice
 export const slice = createSlice({
   name: 'snackbar',
   initialState,
@@ -147,7 +144,6 @@ export const slice = createSlice({
           createGenericNotification('error', t('snackbar.generic.preview_scene_failed'), {
             requestId,
             duration: 0,
-            // Show only the esbuild diagnostic, not the raw stack/paths/CLI text (#1464).
             description: sanitizePreviewError(payload.error.message),
           }),
         );
@@ -517,7 +513,6 @@ export const slice = createSlice({
   },
 });
 
-// exports
 export const actions = { ...slice.actions };
 export const reducer = slice.reducer;
 export const selectors = { ...slice.selectors };

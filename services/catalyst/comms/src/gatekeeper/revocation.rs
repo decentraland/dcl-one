@@ -57,9 +57,8 @@ impl CommsState {
                     kick(&state, &rooms, address).await;
                 }
                 RoomRevocation::WorldAccess { world } => {
-                    // The worlds edit already committed its unique revision and
-                    // cutoff. A delayed advisory wakeup must not enqueue another
-                    // revision/cutoff and revoke sessions admitted since the edit.
+                    // The worlds edit already committed its unique revision and cutoff. A delayed advisory wakeup must not
+                    // enqueue another revision or revoke sessions admitted since the edit.
                     let rooms = match state.room_service().list_rooms().await {
                         Ok(rooms) => rooms,
                         Err(error) => {
@@ -185,9 +184,8 @@ async fn complete_recheck(
     revision: uuid::Uuid,
     claimed_schedule: chrono::NaiveDateTime,
 ) -> Result<bool, sqlx::Error> {
-    // Lock first: a clock predicate on a plain UPDATE can be evaluated before
-    // waiting for another holder. Even an unchanged row must still have a live
-    // lease when the lock is acquired, including after a community LEAST wakeup.
+    // Lock first: a clock predicate on a plain UPDATE can be evaluated before waiting on another holder.
+    // Even an unchanged row must still have a live lease once the lock is held.
     Ok(sqlx::query("WITH claimed AS MATERIALIZED (SELECT world_name,next_attempt_at FROM social.world_access_rechecks WHERE world_name=$1 AND revision=$2 AND next_attempt_at=$3 FOR UPDATE) UPDATE social.world_access_rechecks q SET next_attempt_at='infinity' FROM claimed WHERE q.world_name=claimed.world_name AND claimed.next_attempt_at>timezone('UTC',clock_timestamp())")
         .bind(world).bind(revision).bind(claimed_schedule).execute(pool).await?.rows_affected() == 1)
 }
@@ -209,7 +207,6 @@ pub(crate) async fn sweep(state: &CommsState) -> anyhow::Result<()> {
     let cutoffs: Vec<(String, chrono::NaiveDateTime)> = sqlx::query_as(
         "SELECT world_name,changed_at FROM social.world_access_rechecks WHERE world_name=ANY($1::text[])")
         .bind(&names).fetch_all(&state.pool).await?;
-    // Live worlds do not wait behind inactive historical cutoffs in the due queue.
     for world in live_worlds {
         let cutoff = cutoffs
             .iter()
@@ -272,7 +269,6 @@ mod completion_tests {
     }
 
     async fn wake(pool: &sqlx::PgPool, world: &str) {
-        // Same-revision community enqueue, including after a completed revision.
         sqlx::query("UPDATE social.world_access_rechecks SET next_attempt_at=LEAST(next_attempt_at,timezone('UTC',clock_timestamp())) WHERE world_name=$1")
             .bind(world).execute(pool).await.unwrap();
     }
@@ -297,7 +293,6 @@ mod completion_tests {
                 .unwrap()
                 .is_empty()
         );
-        // This is the live-sweep read; it never decodes the infinity schedule.
         let retained: Vec<(String, chrono::NaiveDateTime)> = sqlx::query_as("SELECT world_name,changed_at FROM social.world_access_rechecks WHERE world_name=ANY($1::text[])")
             .bind(vec![world.clone()]).fetch_all(&pool).await.unwrap();
         assert_eq!(retained, vec![(world.clone(), *cutoff)]);
@@ -333,7 +328,6 @@ mod completion_tests {
         };
         let world = format!("expired-{}.dcl.eth", uuid::Uuid::new_v4());
         let revision = queue(&pool, &world).await;
-        // Capture a short lease, then let it expire without changing its schedule.
         let schedule: chrono::NaiveDateTime = sqlx::query_scalar("UPDATE social.world_access_rechecks SET next_attempt_at=timezone('UTC',clock_timestamp())+interval '50 milliseconds' WHERE world_name=$1 RETURNING next_attempt_at")
             .bind(&world).fetch_one(&pool).await.unwrap();
         sqlx::query("SELECT pg_sleep(GREATEST(0,extract(epoch FROM ($1::timestamp-timezone('UTC',clock_timestamp())))) + 0.01)")
@@ -362,7 +356,6 @@ mod completion_tests {
         };
         let world = format!("locked-{}.dcl.eth", uuid::Uuid::new_v4());
         let revision = queue(&pool, &world).await;
-        // Long enough to observe the lock wait before the lease expires.
         let schedule: chrono::NaiveDateTime = sqlx::query_scalar("UPDATE social.world_access_rechecks SET next_attempt_at=timezone('UTC',clock_timestamp())+interval '3 seconds' WHERE world_name=$1 RETURNING next_attempt_at")
             .bind(&world).fetch_one(&pool).await.unwrap();
         let mut blocker = pool.begin().await.unwrap();
@@ -413,7 +406,6 @@ mod completion_tests {
             .bind(&world).bind(revision).execute(&pool).await.unwrap();
         assert!(!complete_recheck(&pool, &world, old.1, old.3).await.unwrap());
         let claimed = claim_rechecks(&pool, Some(&world)).await.unwrap().remove(0);
-        // No completion on failed enforcement; after the lease expires a restart can retry.
         sqlx::query("UPDATE social.world_access_rechecks SET next_attempt_at=timezone('UTC',now())-interval '1 second' WHERE world_name=$1")
             .bind(&world).execute(&pool).await.unwrap();
         let restarted = claim_rechecks(&pool, Some(&world)).await.unwrap().remove(0);
@@ -516,7 +508,6 @@ mod recheck_regressions {
             .unwrap();
             assert_eq!(pending, 2, "failed policy must retain retryable schedules");
             assert!(calls.lock().is_empty());
-            // Retry the actual durable obligations on the next maintenance tick.
             sqlx::query(
                 "UPDATE social.world_access_rechecks SET next_attempt_at=timestamp '2000-01-01'",
             )
@@ -569,7 +560,6 @@ mod recheck_regressions {
             server.abort();
             let _ = server.await;
         }
-        // Close this private database's sessions even after setup or assertions panic.
         let cleanup = sqlx::query(sqlx::AssertSqlSafe(format!(
             "DROP DATABASE \"{name}\" WITH (FORCE)"
         )))
@@ -606,7 +596,6 @@ mod recheck_regressions {
                 if method == "ListRooms" {
                     return axum::Json(serde_json::json!({"rooms":[{"name":format!("world-{world}")}]}));
                 }
-                // ListParticipants runs after the retry captured its revision.
                 if newer.swap(false,Ordering::SeqCst) {
                     sqlx::query("UPDATE social.world_access_rechecks SET revision=gen_random_uuid() WHERE world_name=$1").bind(world).execute(&pool).await.unwrap();
                 }
@@ -673,7 +662,6 @@ mod recheck_regressions {
             .execute(&pool)
             .await
             .unwrap();
-        // ABA: an old completion cannot remove a newly reinserted obligation.
         let old = sqlx::query_scalar::<_, uuid::Uuid>(
             "INSERT INTO social.world_access_rechecks(world_name) VALUES($1) RETURNING revision",
         )

@@ -40,7 +40,6 @@ import styles from './MyStore.module.css'
 
 type Track = (event: string, props?: Record<string, unknown>) => void
 
-/** The four figures on top of the overview. */
 export function StoreTiles({
   stats,
   trend,
@@ -51,11 +50,9 @@ export function StoreTiles({
 }: {
   stats: StoreStats
   trend: { sold: Delta | null }
-  /** The earnings' movement in the page's currency: in dollars it compares dollars. */
   earningsDelta: Delta | null
   period: RangeKey
   running: number
-  /** Offered when the discounts have their own tab to open. */
   onOpenDiscounts?: () => void
 }) {
   const items = stats.collections.reduce((n, c) => n + c.items.length, 0)
@@ -132,7 +129,6 @@ export function StoreTiles({
   )
 }
 
-/** "MANA" after a MANA figure; nothing after dollars, whose sign is already in front. Read from the amount's own context. */
 function EarningsUnit() {
   const currency = useContext(StoreCurrencyContext)
   return currency === 'usd' ? null : <StoreTileUnit>{t('myStore.manaUnit')}</StoreTileUnit>
@@ -142,8 +138,7 @@ type BestColumn = 'name' | 'collection' | 'sold' | 'earnings'
 const BEST_PER_PAGE = 5
 
 /**
- * What is selling across the store. Over all time the best seller is the item that brought in the most; over a
- * week or a month, copies are the better read. Either way a header click overrides it.
+ * Over all time the best seller is the item that brought in the most; over a week or month, copies are the better read. A header click overrides it.
  */
 export function StoreBestSellers({
   stats,
@@ -156,7 +151,6 @@ export function StoreBestSellers({
   stats: StoreStats
   period: RangeKey
   currency: StoreCurrency
-  /** Dollars each item brought in, by item key; read only in dollars. */
   itemUsd: ReadonlyMap<string, number>
   itemHref: (contractAddress: string, itemId: string) => string
   onTrack?: Track
@@ -277,7 +271,6 @@ export function StoreBestSellers({
 
 export type StoreProfiles = ReadonlyMap<string, { name?: string | null; face?: string | null }>
 
-/** The latest sales across the store, one page at a time from the host's read. */
 export function StoreRecentSales({
   rows,
   page,
@@ -297,20 +290,15 @@ export function StoreRecentSales({
   rows: SaleRow[]
   page: number
   pages: number
-  /** The host's read: still out with no page to show, failed with none, or ready (rows, or none in the period). */
   status?: 'loading' | 'failed' | 'ready'
-  /** Asks the host to read the page again after a failure. */
   onRetry?: () => void
   onPage: (page: number) => void
   collections: StoreCollection[]
-  /** Buyers' names and faces by lowercased address. */
   profiles: StoreProfiles | undefined
-  /** While true the buyer cell holds its place instead of showing a bare address that a name then replaces. */
   profilesLoading: boolean
   rateBook: RateBook
   itemHref: (contractAddress: string, itemId: string) => string
   accountHref: (address: string) => string
-  /** The full history, where it can be filtered. */
   viewAll?: { href: string; linkComponent: StoreLinkComponent }
   onTrack?: Track
 }) {

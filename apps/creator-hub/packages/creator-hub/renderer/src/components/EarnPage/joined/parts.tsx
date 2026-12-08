@@ -44,10 +44,6 @@ const reasonLines = (reasons: string[]) => [
   ),
 ];
 
-/**
- * The look and place of EARN tooltips: over the anchor, with an arrow. Give the tooltip its anchor
- * element: it then describes that element while it is open, and adds no element around it.
- */
 export const EARN_TOOLTIP = {
   side: 'top',
   arrow: true,
@@ -91,7 +87,6 @@ function ExplainedChip({
   );
 }
 
-/** The program status of one of the user's places; the other statuses explain themselves in a tooltip. */
 export function StatusChip(props: ChipProps) {
   if (props.status === 'in_program') {
     return (
@@ -179,10 +174,6 @@ function MetricInfo({ name, tooltip }: MetricExplanation) {
   );
 }
 
-/**
- * One metric of a place: a skeleton named "Loading" while it loads, "-" named "No data" when absent.
- * @param props.info - an ⓘ button after the label: its accessible name and its tooltip.
- */
 export function MetricStat({
   icon,
   label,
@@ -211,11 +202,6 @@ export function MetricStat({
   );
 }
 
-/**
- * Opens a place in the explorer: a scene in a World of several scenes at its own position.
- * @param props.scenesInWorld - the place's World scene count, when known.
- * @param props.onJumpIn - called before the explorer opens.
- */
 export function JumpInButton({
   place,
   scenesInWorld = 0,
@@ -247,7 +233,6 @@ export type ListStateProps =
   | { kind: 'empty'; message: string }
   | { kind: 'error'; message: string; onRetry: () => void };
 
-/** A list's loading, empty or error state, centred where the rows would be. */
 export function ListState(props: ListStateProps) {
   return (
     <div
@@ -292,7 +277,6 @@ export function ListState(props: ListStateProps) {
 
 export type CycleOption = { value: string; label: string };
 
-/** The filter bar's "Cycle" select. */
 export function CycleSelect({
   value,
   options,

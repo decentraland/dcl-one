@@ -416,9 +416,7 @@ async fn measure(
         to: req.to,
         reason,
     };
-    // The projection, the dataset, the database's cursor and the RPC must
-    // name one chain before any window is read; the dataset is known
-    // before any read.
+    // Projection, dataset, database cursor and RPC must name one chain before any window is read.
     let projection = req.net.chain_id_u64();
     if req.reader.chain() != projection {
         out.refused = Some(format!(
@@ -431,9 +429,7 @@ async fn measure(
         out.uncovered.push(all("refused".into()));
         return;
     }
-    // The index's filters read the database: an unreachable one ends the
-    // run before any chain read. A cursor bound to another chain (a testnet
-    // or staging database) is refused; an unbound one is reported.
+    // An unreachable index ends the run before any chain read; a cursor on another chain is refused.
     let cursor_chain = sqlx::query_scalar::<_, Option<i64>>(
         "SELECT chain_id FROM shop.chain_cursor WHERE indexer = $1 AND network = $2",
     )
@@ -626,7 +622,6 @@ async fn compare_range(
                 outcome = Some(compare::compare(&read, &fetched, out.coverage));
                 break;
             }
-            // The portal stopped at `upper`: read the RPC again up to it.
             read = rpc_read(
                 source,
                 chain,

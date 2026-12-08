@@ -1,4 +1,3 @@
-/* The Backpack's 126px tile (design/WearableCard) drawn at the dialogs' 150px. */
 .tile {
   position: relative;
   display: block;
@@ -42,7 +41,6 @@
   color: var(--text);
 }
 
-/* The design's NewLabel: 46×22.5, 6px in from the left, 9px off the bottom. */
 .new {
   position: absolute;
   left: 6.25px;

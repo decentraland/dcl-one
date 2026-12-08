@@ -22,7 +22,6 @@ const waitForSaleStatus = (a: App, status: string) =>
     timeout: 30_000
   })
 
-/** The credits price a stored trade asks for: USD-pegged MANA, 1 credit = 0.1 USD. */
 const creditsOf = (trade: Record<string, unknown>) =>
   Number(BigInt((trade.received as Array<{ amount: string }>)[0].amount) / 10n ** 17n)
 
@@ -36,7 +35,6 @@ describe('sell an item', () => {
     const { page } = app
     await waitForSaleStatus(app, 'not_on_sale')
 
-    // First sale: the marketplace becomes a minter of the collection.
     await clickTestId(page, 'item-sale-status')
     await clickTestId(page, 'enable-sales-confirm')
     await waitForTestId(page, 'sell-item-form', 30_000)
@@ -55,7 +53,6 @@ describe('sell an item', () => {
     await clickTestId(page, 'success-modal-done')
     await waitForSaleStatus(app, 'on_sale')
 
-    // A new price cancels the old order on chain and signs a new one.
     await clickTestId(page, 'item-row-edit-price')
     await waitForTestId(page, 'update-price-form')
     await page.click(byTestId('update-price-input'), { clickCount: 3 })

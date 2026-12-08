@@ -7,7 +7,6 @@ export const useGizmoAlignment = () => {
   const [isGizmoWorldAligned, setGizmoWorldAligned] = useState(false);
   const [isGizmoWorldAlignmentDisabled, setGizmoWorldAlignmentDisabled] = useState(false);
 
-  // update world gizmo alignment only if is not disabled
   const safeSetGizmoWorldAligned = useCallback(
     (value: boolean) => {
       if (!isGizmoWorldAlignmentDisabled) {
@@ -17,7 +16,6 @@ export const useGizmoAlignment = () => {
     [isGizmoWorldAligned],
   );
 
-  // sync from renderer to hook state
   const updateState = useCallback(() => {
     if (gizmosRef.current) {
       const gizmos = gizmosRef.current;
@@ -30,7 +28,6 @@ export const useGizmoAlignment = () => {
     }
   }, [isGizmoWorldAligned, isGizmoWorldAlignmentDisabled]);
 
-  // sync from hook state to renderer
   const updateRenderer = useCallback(() => {
     if (gizmosRef.current) {
       const gizmos = gizmosRef.current;
@@ -40,7 +37,6 @@ export const useGizmoAlignment = () => {
     }
   }, [isGizmoWorldAligned]);
 
-  // bind changes on renderer to update hook state
   useSdk(
     ({ renderer }) => {
       if (!gizmosRef.current) {
@@ -52,7 +48,6 @@ export const useGizmoAlignment = () => {
     [updateState],
   );
 
-  // bind changes in hook state to update renderer
   useEffect(() => {
     updateRenderer();
   }, [updateRenderer]);

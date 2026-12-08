@@ -25,7 +25,6 @@ function deps(overrides: Partial<CreditsReviewDeps> = {}): CreditsReviewDeps {
   return {
     identity,
     isCollection: vi.fn(async (address: string) => address === COLLECTION),
-    // The buyer and the seller are plain accounts; everything else has code.
     isWithoutCode: vi.fn(async (address: string) => address === BUYER || address === SELLER),
     charge: vi.fn(async () => ({ status: "found" as const, charge: { cents: 50, lines: 1, status: "pending" } })),
     rate: vi.fn(async () => ({ rate: 25_000_000n, decimals: 8 })),
@@ -53,7 +52,6 @@ describe("creditsReview", () => {
         item: { name: "Golden Helmet" },
         chainId: POLYGON,
         purchase: { recipient: BUYER, seller: SELLER },
-        // The seller has no code now: code could be deployed there first. The buyer's own account isn't asked about.
         callbackAddresses: [SELLER],
       },
     });
@@ -76,7 +74,6 @@ describe("creditsReview", () => {
   });
 
   it("states a MANA price's charge, checked at the live rate", async () => {
-    // 10 MANA at $0.25: 25 credits, and a charge anywhere in [25, 26] credits is this item quoted a moment earlier.
     const mana = trade({ received: [{ assetType: 1n, contractAddress: POLYGON_MANA, value: 10n ** 19n, beneficiary: SELLER, extra: "0x" }] });
     const typedData = creditsTypedData(creditsCall({ externalCallData: acceptCall([mana]) }));
     expect(await review(typedData, deps({ charge: found(260) }))).toMatchObject({
@@ -102,7 +99,6 @@ describe("creditsReview", () => {
   });
 
   it("covers a store purchase, which reaches no seller", async () => {
-    // 1 MANA at $0.25 is 2.5 credits, charged as 3.
     const typedData = creditsTypedData(creditsCall({ target: COLLECTION_STORE, externalCallData: storeBuyCall() }));
     expect(await review(typedData, deps({ charge: found(30) }))).toMatchObject({
       kind: "screen",
@@ -170,7 +166,6 @@ describe("creditsReview", () => {
       expect((result as { rejection: { message: string } }).rejection.message, what).toContain(reason);
       expect(d.item, what).not.toHaveBeenCalled();
     }
-    // A charge the ledger holds as this item's, but that can't be priced without the rate: nothing to refuse, nothing vouched.
     expect(await review(manaPurchase, deps({ ...noRate, charge: found(260) }))).toEqual({
       kind: "generic",
       expiresAt: DEADLINE,
@@ -247,7 +242,6 @@ describe("fetchCollectionItem", () => {
     await expect(fetchCollectionItem(COLLECTION, "7", POLYGON, (async () => failed) as unknown as typeof fetch)).rejects.toThrow("503");
     expect(cancel).toHaveBeenCalledOnce();
 
-    // A body that keeps coming: reading stops, and the stream is cancelled, once it passes the cap.
     let pulled = 0;
     let cancelled = false;
     const endless = new ReadableStream<Uint8Array>({

@@ -83,7 +83,6 @@ class ResolveTests(unittest.TestCase):
             return result
         return wait_
 
-    # --- pull requests, from their own event ---
 
     def test_a_labelled_pull_request_tests_the_web_app_its_ci_run_built(self):
         result = inputs.resolve('pull_request', pull_request(194, SHA_PR), REPO, wait=self.wait(run(30, SHA_PR, 'pull_request')))
@@ -162,7 +161,6 @@ class ResolveTests(unittest.TestCase):
         self.assertEqual(late['run'], False)
         self.assertIn('CI run 30 has not completed', late['reason'])
 
-    # --- waiting for the commit's CI run ---
 
     def test_wait_for_ci_polls_until_the_run_completes(self):
         states = [{'workflow_runs': []},
@@ -188,14 +186,12 @@ class ResolveTests(unittest.TestCase):
             inputs.wait_for_ci(REPO, SHA_PR, 300, sleep=lambda _: None, clock=lambda: next(clock))
         self.assertEqual(caught.exception.args[0], 30)
 
-    # --- other events ---
 
     def test_events_the_workflow_does_not_list_start_nothing(self):
         for name in ('workflow_run', 'issue_comment'):
             with self.subTest(event=name):
                 self.assertEqual(inputs.resolve(name, {}, REPO)['run'], False)
 
-    # --- nightly, by hand ---
 
     def test_the_schedule_takes_mains_newest(self):
         result = inputs.resolve('schedule', {}, REPO)
@@ -238,7 +234,6 @@ class ResolveTests(unittest.TestCase):
                          (True, SHA_SUITE, f'bevy-explorer-web-{SHA_MAIN}', '20', ''))
         self.assertIn('built no web app', result['reason'])
 
-    # --- the files and the summary ---
 
     def test_changes_suite_reads_every_page_of_files(self):
         pages = {

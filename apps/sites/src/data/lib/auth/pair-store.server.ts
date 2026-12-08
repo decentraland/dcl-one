@@ -9,7 +9,6 @@ const MAX_SESSIONS = 500;
 
 type PairCompletion = { signer: string; signature: string };
 
-/** What `get` returns: the session without its poll token, which only the creator holds. */
 export type PairSessionView = {
   id: string;
   ephemeral: string;
@@ -20,7 +19,6 @@ export type PairSessionView = {
   completed: PairCompletion | null;
 };
 
-/** What `create` returns: the view plus the poll token, handed to the desktop once. */
 export type PairSession = PairSessionView & { pollToken: string };
 
 export type PairPollResult =
@@ -56,13 +54,11 @@ function tokenHash(token: string): Buffer {
   return createHash("sha256").update(token).digest();
 }
 
-/** Compares fixed-length sha256 digests, so neither the length nor the content of the token leaks. */
 function tokenMatches(token: string, storedHash: Buffer): boolean {
   const h = tokenHash(token);
   return storedHash.length === h.length && timingSafeEqual(h, storedHash);
 }
 
-/** One process only: for tests and for a Sites run without a catalyst database. */
 export function createMemoryPairStore(ttlMs = PAIR_TTL_MS): PairStore {
   type Stored = PairSessionView & { pollTokenHash: Buffer };
   const sessions = new Map<string, Stored>();
@@ -290,10 +286,6 @@ export function createPgPairStore(pool: Pool, ttlMs = PAIR_TTL_MS): PairStore {
 
 let selected: PairStore | null = null;
 
-/**
- * The PostgreSQL store when `CATALYST_DATABASE_URL` names the catalyst database (every deployment
- * with more than one replica must set it), otherwise one process's memory.
- */
 function selectStore(): PairStore {
   if (!selected) {
     if (pairingDatabaseUrl()) {

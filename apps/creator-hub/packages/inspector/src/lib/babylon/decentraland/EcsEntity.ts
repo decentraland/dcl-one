@@ -73,9 +73,6 @@ export class EcsEntity extends BABYLON.TransformNode {
     operation?.call(null, this, component);
   }
 
-  /**
-   * Returns the children that extends EcsEntity, filtering any other Object3D
-   */
   *childrenEntities(): Iterable<EcsEntity> {
     if (this._children)
       for (let i = 0; i < this._children.length; i++) {
@@ -90,18 +87,14 @@ export class EcsEntity extends BABYLON.TransformNode {
     _doNotRecurse?: boolean | undefined,
     _disposeMaterialAndTextures?: boolean | undefined,
   ): void {
-    // first dispose all components
     for (const [_, component] of this.usedComponents) {
       this.deleteComponent(component);
     }
 
-    // clean up bounding box state before disposal
     this.cleanupBoundingBox();
 
-    // then dispose the boundingInfoMesh if exists
     this.boundingInfoMesh?.dispose();
 
-    // and then proceed with the native engine disposal
     super.dispose(true, false);
   }
 
@@ -127,7 +120,6 @@ export class EcsEntity extends BABYLON.TransformNode {
   }
 
   getGroupMeshesBoundingBox() {
-    // This will get the GLTF contaier children if it exists, otherwise it will get the entity's children
     const children = this.gltfContainer
       ? this.gltfContainer.getChildMeshes(false)
       : this.getChildMeshes(false);
@@ -277,7 +269,6 @@ export class EcsEntity extends BABYLON.TransformNode {
 
     this.boundingInfoMesh.parent = this;
 
-    // Validate if the entity is outside the layout
     void validateEntityIsOutsideLayout(this);
   }
 
@@ -286,30 +277,19 @@ export class EcsEntity extends BABYLON.TransformNode {
   }
 }
 
-/**
- * Finds the closest parent that is or extends a EcsEntity
- * @param object the object to start looking
- */
 export function findParentEntity(object: BABYLON.Node): EcsEntity | null {
   return findParentEntityOfType(object, EcsEntity);
 }
 
-/**
- * Finds the closest parent that is instance of the second parameter (constructor)
- * @param object the object to start looking
- * @param desiredClass the constructor of the kind of parent we want to find
- */
 export function findParentEntityOfType<T extends EcsEntity>(
   object: BABYLON.Node,
-  desiredClass: any, // ConstructorOf<T>
+  desiredClass: any,
 ): T | null {
-  // Find the next entity parent to dispatch the event
   let parent: T | BABYLON.Node | null = object.parent;
 
   while (parent && !(parent instanceof desiredClass)) {
     parent = parent.parent;
 
-    // If the element has no parent, stop execution
     if (!parent) return null;
   }
 
@@ -317,11 +297,9 @@ export function findParentEntityOfType<T extends EcsEntity>(
 }
 
 async function validateEntityIsOutsideLayout(entity: EcsEntity) {
-  // Waits until the asset is loaded
   await entity.onAssetLoaded();
   const mesh = entity.boundingInfoMesh;
   if (mesh) {
-    // First run to initializate the bounding box visibility when the scene is already loaded
     entity.getScene().onReadyObservable.addOnce(() => {
       updateMeshBoundingBoxVisibility(entity, mesh);
     });

@@ -6,7 +6,6 @@ import type { AuthIdentity } from "../auth/types";
 import { catalystBase, getJSON } from "../catalyst/client";
 
 export type SceneRoomCredentials = { url: string; token: string };
-/** A Genesis City parcel ("1,95"). A world has no target: see `fetchSceneRoom`. */
 export type SceneRoomTarget = { location: string };
 export type SceneRoom = { mode: "scene" | "cast"; credentials: SceneRoomCredentials };
 
@@ -55,7 +54,6 @@ export function parseAdapterUrl(adapter: string): SceneRoomCredentials | null {
 
 let guest: Promise<AuthIdentity> | null = null;
 
-/** A throwaway wallet with its ephemeral key, made once per page: the gatekeeper admits any signer. */
 export function getGuestIdentity(): Promise<AuthIdentity> {
   guest ??= (async () => {
     const [{ createIdentityFromPrivateKey }, { generatePrivateKey }] = await Promise.all([import("../auth/identity"), import("viem/accounts")]);
@@ -98,14 +96,12 @@ async function fetchSceneAdapter(parcel: string, signal?: AbortSignal): Promise<
 const ANON_ADJECTIVES = ["happy", "brave", "clever", "bright", "swift", "gentle", "mighty", "calm", "wise", "bold", "eager", "noble", "proud", "quiet", "agile", "fancy", "jolly", "keen", "lively", "merry", "sharp", "warm", "wild", "cosmic", "crystal", "golden", "silver", "royal", "mystic", "ancient"];
 const ANON_NOUNS = ["rabbit", "falcon", "dolphin", "tiger", "phoenix", "dragon", "wolf", "eagle", "panda", "lion", "fox", "hawk", "owl", "bear", "deer", "raven", "snake", "shark", "whale", "panther", "jaguar", "cheetah", "lynx", "otter", "beaver", "badger", "koala", "sloth", "penguin", "octopus"];
 
-/** The cast watcher's anonymous name, drawn as the reference draws it (two `Math.random` calls). */
 export function generateRandomName(): string {
   const adjective = ANON_ADJECTIVES[Math.floor(Math.random() * ANON_ADJECTIVES.length)];
   const noun = ANON_NOUNS[Math.floor(Math.random() * ANON_NOUNS.length)];
   return `${adjective}-${noun}`;
 }
 
-/** The fallback when the scene has no room: a cast watcher token. The node answers 501, which is no room. */
 async function fetchCastWatcherToken(args: { location: string; identity: string }, signal?: AbortSignal): Promise<SceneRoomCredentials | null> {
   try {
     const response = await fetch(`${catalystBase()}${GATEKEEPER}/cast/watcher-token`, {
@@ -134,7 +130,6 @@ export async function fetchSceneRoom(target: SceneRoomTarget, signal?: AbortSign
   return cast ? { mode: "cast", credentials: cast } : null;
 }
 
-/** Messages that carry a control prefix are the explorer's own signalling, not chat. */
 const CONTROL_PREFIXES = ["␆", "␑", "␐"];
 
 function readVarint(bytes: Uint8Array, at: number): [value: number, next: number] {
@@ -149,7 +144,6 @@ function readVarint(bytes: Uint8Array, at: number): [value: number, next: number
   throw new Error("truncated varint");
 }
 
-/** The length-delimited fields of one protobuf message, by field number (the last occurrence of each). */
 function lengthDelimitedFields(bytes: Uint8Array): Map<number, Uint8Array> {
   const fields = new Map<number, Uint8Array>();
   let at = 0;

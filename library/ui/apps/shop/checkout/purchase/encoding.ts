@@ -13,15 +13,12 @@ import { COLLECTION_STORE_ABI, CREDITS_MANAGER_ABI, MARKETPLACE_ABI } from "@sho
 export { amoyGasOverrides } from "../chain/wallet";
 export { ASSET_TYPE, type ListingCoupon, type SignedTrade, type TradeAssetWire, type TradeChecksWire };
 
-/** The credit fields the CreditsManager spends: a v2 authorization's `credit`. */
 export type SpendableCredit = {
   id: string;
   amount: string;
   availableAmount: string;
-  /** Unix seconds. */
   expiresAt: number;
   signature: string;
-  /** The CreditsManager the credit was signed for (its hash binds `address(this)`). */
   contract?: string;
 };
 
@@ -31,14 +28,12 @@ export type SpendableCredit = {
  */
 export type CreditPurchase = { trade: SignedTrade; coupon?: ListingCoupon; credits: SpendableCredit[]; maxCreditedValue: string; maxUncreditedValue?: string };
 
-/** A CollectionStore mint; `priceWei` is read as late as possible, the store re-validates it on chain. */
 export type StoreItemToBuy = { collection: string; itemId: string; priceWei: string };
 
 export type StorePurchase = { item: StoreItemToBuy; credits: SpendableCredit[]; maxCreditedValue: string; chainId: number; maxUncreditedValue?: string };
 
 const ZERO32 = `0x${"0".repeat(64)}` as Hex;
 
-/** Upstream `valueForAsset`: the one field of an asset the chain reads as `value`. */
 export function valueForAsset(asset: TradeAssetWire): string {
   switch (asset.assetType) {
     case ASSET_TYPE.ERC721:
@@ -83,7 +78,6 @@ function onChainChecks(checks: TradeChecksWire) {
   };
 }
 
-/** Upstream `getOnChainTrade`: the sent assets' beneficiary is the buyer; checks normalised. */
 export function getOnChainTrade(trade: SignedTrade, buyer: string) {
   return {
     signer: trade.signer as Hex,
@@ -112,7 +106,6 @@ const STORE_BUY = getAbiItem({ abi: COLLECTION_STORE_ABI, name: "buy" });
 
 export type ExternalCallBody = { selector: Hex; data: Hex };
 
-/** `marketplace.accept(trades)` as selector + encoded arguments (the shape useCredits' external call takes). */
 export function buildAcceptCalldata(trades: SignedTrade[], buyer: string): ExternalCallBody {
   return {
     selector: toFunctionSelector(ACCEPT),
@@ -141,7 +134,6 @@ export function getOnChainCoupon(coupon: ListingCoupon, sentAssetCount = 1) {
   };
 }
 
-/** `marketplace.acceptWithCoupon(trades, coupons)`: one coupon per trade, index for index. */
 export function buildAcceptWithCouponCalldata(trades: SignedTrade[], coupons: ListingCoupon[], buyer: string): ExternalCallBody {
   if (trades.length !== coupons.length) {
     throw new Error(`acceptWithCoupon needs one coupon per trade, got ${coupons.length} for ${trades.length} trades`);
@@ -155,19 +147,16 @@ export function buildAcceptWithCouponCalldata(trades: SignedTrade[], coupons: Li
   };
 }
 
-/** Full calldata (selector included) for a direct or relayed marketplace call. */
 export function encodeMarketplaceCall(trades: SignedTrade[], buyer: string, coupons?: ListingCoupon[]): Hex {
   const body = coupons?.length ? buildAcceptWithCouponCalldata(trades, coupons, buyer) : buildAcceptCalldata(trades, buyer);
   return `${body.selector}${body.data.slice(2)}` as Hex;
 }
 
-/** Upstream `idToSalt`: a credit id as the bytes32 the manager hashes. */
 export function idToSalt(id: string): Hex {
   if (!id) return ZERO32;
   return id.startsWith("0x") ? pad(id as Hex, { size: 32 }) : pad(stringToHex(id), { size: 32 });
 }
 
-/** Upstream `itemsToBuyArg`: the buyer is every beneficiary, whoever sends the transaction. */
 export function itemsToBuyArg(items: StoreItemToBuy[], buyer: string) {
   return items.map((i) => ({
     collection: i.collection as Hex,
@@ -181,7 +170,6 @@ export function buildStoreBuyCalldata(items: StoreItemToBuy[], buyer: string): E
   return { selector: toFunctionSelector(STORE_BUY), data: encodeAbiParameters(STORE_BUY.inputs, [itemsToBuyArg(items, buyer)]) };
 }
 
-/** `CollectionStore.buy(items)` as full calldata, for the MANA rails that call the store directly. */
 export function encodeStoreBuy(items: StoreItemToBuy[], buyer: string): Hex {
   return encodeFunctionData({ abi: COLLECTION_STORE_ABI, functionName: "buy", args: [itemsToBuyArg(items, buyer)] });
 }
@@ -238,7 +226,6 @@ export function wrapInUseCredits(
   };
 }
 
-/** useCredits arguments for trades on ONE marketplace (accept, or acceptWithCoupon when discounted). */
 export function buildUseCreditsArgs(
   marketplaceAddress: string,
   trades: SignedTrade[],
@@ -252,7 +239,6 @@ export function buildUseCreditsArgs(
   return wrapInUseCredits({ target: marketplaceAddress, call, credits, maxCreditedValue }, env);
 }
 
-/** useCredits arguments for a batch of CollectionStore mints. */
 export function buildStoreUseCreditsArgs(
   collectionStoreAddress: string,
   items: StoreItemToBuy[],

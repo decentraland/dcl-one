@@ -20,10 +20,6 @@ import ChromeNavBridge from "@/features/components/chrome/ChromeNavBridge";
 
 import { ShopProviders } from "./host";
 
-// The native Shop mounts the website's page modules inside the Shop
-// frame, on the identity and wallet the Explorer hands over, with /shop's index and the old
-// /marketplace paths resolved by the website's own redirect table before anything renders.
-
 function Failure() {
   const error = useRouteError();
   const retry = useRevalidator();
@@ -42,7 +38,6 @@ function Failure() {
   );
 }
 
-/** /shop itself (v2's ?tab=) and the old /marketplace paths, resolved before anything renders. */
 function legacyRedirect({ request }: LoaderFunctionArgs) {
   const url = new URL(request.url);
   return redirect(
@@ -56,8 +51,6 @@ function nativeWalletHost(
 ): ShopWalletHost {
   return {
     identity,
-    // The Explorer declares its wallet: a provider it hands over is a web3 wallet the buyer signs with,
-    // unless it says the provider is its managed (in-app) wallet's signer.
     walletKind: identity
       ? (host.walletKind ?? (host.walletProvider ? "web3" : "managed"))
       : null,
@@ -74,7 +67,6 @@ function NativeLayout({ host }: { host: ShopHost }) {
     () => nativeWalletHost(host, identity as AuthIdentity | null),
     [host, identity],
   );
-  // Stripe and card providers open in the Explorer's own browser, never in place of the engine.
   const services = useMemo(
     () => ({ openExternal: (url: string) => host.onExternalLink(url) }),
     [host],
@@ -92,7 +84,6 @@ function NativeLayout({ host }: { host: ShopHost }) {
   );
 }
 
-/** The routes the native Shop serves: /shop (its index resolving v2's ?tab=) and the old /marketplace paths. */
 export function nativeShopRoutes(host: ShopHost): RouteObject[] {
   return [
     {

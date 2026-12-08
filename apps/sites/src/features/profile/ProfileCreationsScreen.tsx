@@ -13,7 +13,6 @@ import {
   type ShopCardCreator,
 } from "@dcl/one-ui";
 
-
 import { accountPage } from "@/core/lib/shop/redirects";
 import { shortAddress } from "@/data/lib/catalyst/format/address";
 import type { CreationsCategory } from "@/data/lib/catalyst/marketplace/profile-collectibles";
@@ -31,12 +30,10 @@ export type ProfileCreationsScreenProps = {
   onTab: (id: string) => void;
 };
 
-/** The Shop page listing everything a creator has published, the source's "View all". */
 export function creatorShopHref(address: string): string {
   return accountPage(address);
 }
 
-/** The profile's name, or its short address while it has none. */
 function displayName(profile: ProfileVM): string {
   return profile.name && profile.name !== profile.address ? profile.name : shortAddress(profile.address);
 }
@@ -59,7 +56,6 @@ function countLabel(shown: number, total: number): string {
   return total > shown ? `Showing ${shown} of ${noun(total)}` : noun(shown);
 }
 
-/** The profile's Creations tab: the wearables or emotes a member published, a page at a time. */
 export function ProfileCreationsScreen({ profile, own, tabs, onTab }: ProfileCreationsScreenProps) {
   const [category, setCategory] = useState<CreationsCategory>(DEFAULT_CREATIONS_CATEGORY);
   const query = useProfileCreations(profile.address, category);
@@ -95,7 +91,6 @@ export function ProfileCreationsScreen({ profile, own, tabs, onTab }: ProfileCre
         }
       : {
           kind: "list",
-          // The source shows no count here; it is only announced.
           count: countLabel(rows.length, catalogueTotal(query.data)),
           showCount: false,
           children: rows.map((item) => (

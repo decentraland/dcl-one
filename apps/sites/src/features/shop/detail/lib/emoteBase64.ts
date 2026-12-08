@@ -67,8 +67,7 @@ type RepresentationEntity = {
 };
 
 /**
- * The Shop's preview (wearable-preview) plays an emote from its GLB URL rather than from a base64 definition,
- * so this resolves the representation for `bodyShape` (else the first) to its content URL.
+ * Resolves the representation for `bodyShape` (else the first) to its content URL, for the Shop's preview, which plays an emote from its GLB URL.
  */
 export function emoteClipUrl(entity: RepresentationEntity, peerUrl: string, bodyShape?: string): string | null {
   const reps = entity.metadata?.emoteDataADR74?.representations ?? [];

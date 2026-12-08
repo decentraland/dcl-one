@@ -7,8 +7,7 @@ import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/
 
 import { AI_SCENE_OP_REQUEST } from '/shared/types/ipc';
 
-// An editor window that runs every scene op it is sent, so mutations from the in-app assistant
-// and from an outside agent land on one shared undo stack, as they do in the app.
+// One editor window runs every scene op, so the assistant's and an outside agent's mutations share one undo stack, as in the app.
 const windowMock = vi.hoisted(() => ({
   ops: [] as string[],
   resolve: null as null | ((id: string, ok: boolean, payload: unknown) => void),

@@ -1,10 +1,3 @@
-// from: catalyrst-v2 sites/src/data/lib/catalyst/hashing.ts (hashV1, the @dcl/hashing CIDv1 twin);
-//       dcl-catalyst-client DeploymentBuilder.buildEntity and ContentClient.deploy (as upstream shop's saveStore uses them)
-// Deploying a content entity from the browser without dcl-catalyst-client: files and the entity JSON are
-// hashed exactly as the content server re-hashes them (CIDv1, raw leaves, 256 KiB UnixFS chunks behind a
-// dag-pb root for anything larger), the entity id is signed by the session's ephemeral key on top of its
-// auth chain, and everything goes to `POST {peer}/content/entities` as multipart form data. ui3 cannot
-// import sites, so the hashing lives here too (the vectors in its test are the ones sites pins).
 
 import type { AuthIdentity, AuthLink } from "@web-core/auth/identity";
 
@@ -81,7 +74,6 @@ async function reduce(batch: readonly Node[]): Promise<Node> {
   return { cid: cid(DAG_PB, await sha256(Uint8Array.from(block))), tsize, fileSize };
 }
 
-/** @dcl/hashing `hashV1`: the content hash the content server computes for `bytes`. */
 export async function hashV1(bytes: Uint8Array): Promise<string> {
   if (bytes.length <= CHUNK) return `b${base32(cid(RAW, await sha256(bytes)))}`;
   let level: Node[] = [];
@@ -99,7 +91,6 @@ export async function hashV1(bytes: Uint8Array): Promise<string> {
 
 export type BuiltEntity = { entityId: string; files: Map<string, Uint8Array>; entity: Record<string, unknown> };
 
-/** DeploymentBuilder.buildEntity: `v3` entity JSON over the files' hashes; the JSON is itself a file. */
 export async function buildEntity(opts: {
   type: string;
   pointers: string[];
@@ -121,14 +112,12 @@ export async function buildEntity(opts: {
   return { entityId, files, entity };
 }
 
-/** `Authenticator.signPayload(identity, entityId)`: the auth chain plus the ephemeral key's signature of the id. */
 export async function signEntityId(identity: AuthIdentity, entityId: string): Promise<AuthLink[]> {
   const { privateKeyToAccount } = await import("viem/accounts");
   const signature = await privateKeyToAccount(identity.ephemeral.privateKey).signMessage({ message: entityId });
   return [...identity.authChain, { type: "ECDSA_SIGNED_ENTITY", payload: entityId, signature }];
 }
 
-/** ContentClient.deploy: multipart `entityId`, `authChain[i][…]` and one part per file named by its hash. */
 export async function deployEntity(opts: {
   contentUrl: string;
   built: BuiltEntity;

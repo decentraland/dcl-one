@@ -14,7 +14,6 @@ import unittest
 from unittest.mock import patch
 from hud_manifest_fixture import seal, SHARED, WEB, MANIFEST, corpus_files, index_corpus_payload, corpus_manifest
 
-# What the native bundle exports the movement scene from, under the Explorer source.
 MOVEMENT_SCENE_FILES = tuple('movement-scene/' + name for name in (
     'src/index.ts', 'assets/clip.glb', 'scene.json', 'package.json', 'pnpm-lock.yaml', 'pnpm-workspace.yaml',
     'tsconfig.json'))
@@ -26,7 +25,6 @@ SPEC.loader.exec_module(reader)
 CI_SPEC = importlib.util.spec_from_file_location('hud_ci', Path(__file__).parents[1] / 'bevy-ci.py')
 ci = importlib.util.module_from_spec(CI_SPEC)
 CI_SPEC.loader.exec_module(ci)
-
 
 class CheckedGraphTests(unittest.TestCase):
     def setUp(self):
@@ -193,7 +191,6 @@ class CheckedGraphTests(unittest.TestCase):
                 self.assertEqual(rebuilt(), (0, 'bundle-native'))
                 calls.unlink()
                 now(source / name)
-        # a deleted file changes only its directory
         for name in MOVEMENT_SCENE_FILES:
             with self.subTest(deleted=name):
                 (source / name).unlink()
@@ -213,12 +210,9 @@ class CheckedGraphTests(unittest.TestCase):
         run = lambda: subprocess.run(['sh', '-c', recipe], cwd=source, env=env, capture_output=True, text=True)
         rebuilt = lambda: (run().returncode, calls.exists() and calls.read_text().strip())
         scene = source.relative_to(self.root) / 'movement-scene'
-        # the scene's build writes main.crdt, at every export
         self.write(str(scene / 'main.crdt'), 'built scene')
         os.utime(source / 'movement-scene/main.crdt', (time.time() + 60, time.time() + 60))
         self.assertEqual(rebuilt(), (0, False))
-        # a missing export is made again with the scene's Git LFS files still pointers, so the
-        # bundle fails on them rather than a run going on without the scene
         (source / 'assets/movement-scene/MovementScene/about').unlink()
         self.write(str(scene / 'assets/clip.glb'),
                    'version https://git-lfs.github.com/spec/v1\noid sha256:' + 'a' * 64 + '\nsize 1\n')
@@ -227,7 +221,6 @@ class CheckedGraphTests(unittest.TestCase):
         self.assertEqual(rebuilt(), (0, 'bundle-native'))
 
     def test_native_bundle_fails_when_the_movement_scene_has_lfs_pointers(self):
-        # A pointer fails the scene's export and with it the bundle, as the shared UI's pointers do.
         source, calls, tools, recipe, env = self.native_recipe()
         tree = Path(__file__).parents[2] / 'rendering/bevy-explorer/source'
         shutil.copy(tree / 'scripts/scene-export.mjs', source / 'scripts/scene-export.mjs')
@@ -237,7 +230,6 @@ class CheckedGraphTests(unittest.TestCase):
         sdk.mkdir(parents=True)
         (sdk / 'package.json').write_text(json.dumps({'bin': {'sdk-commands': 'cli.js'}}))
         (sdk / 'cli.js').write_text(FAKE_SDK)
-        # a pnpm that installs nothing and runs the scene's package script
         pnpm = tools / 'pnpm'
         pnpm.write_text('#!/bin/sh\n[ "$1" = run ] || exit 0\n'
                         'exec sh -c "$(node -p "require(\'./package.json\').scripts[process.argv[1]]" "$2")"\n')
@@ -255,15 +247,12 @@ class CheckedGraphTests(unittest.TestCase):
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         self.assertIn('git lfs pull --include', result.stderr)
         self.assertFalse(about.exists())
-        # the same bundle with the files pulled exports the scene
         self.write(clip, 'pulled clip')
         result = run()
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertTrue(about.is_file())
 
     def test_web_dev_runs_the_movement_scene_preview_and_exports_nothing(self):
-        # The dev server starts the scene's live preview beside the bridge scene's (vite.config.ts):
-        # the recipe installs the scene for it and exports neither.
         recipe = (Path(__file__).parents[2] / 'rendering/bevy-explorer/source/justfile').read_text()
         lines = [line.strip() for line in recipe.split('\nwasm: ts-bindings _web-scene-runtime\n', 1)[1].split('\n\n', 1)[0].splitlines()]
         install = [i for i, line in enumerate(lines)
@@ -663,7 +652,6 @@ class CheckedGraphTests(unittest.TestCase):
     def test_finder_metadata_is_not_a_resolution_candidate_but_unsafe_aliases_are_refused(self):
         metadata = self.root / 'library/shop/.DS_Store'
         metadata.parent.mkdir(parents=True, exist_ok=True)
-        # Use a witnessed directory rather than introducing a new source namespace.
         metadata = self.root / Path(SHARED[0]).parent / '.DS_Store'
         expected = reader.input_hashes(self.root)
         metadata.write_text('Finder metadata')
@@ -855,9 +843,6 @@ class CheckedGraphTests(unittest.TestCase):
         with self.assertRaisesRegex(reader.ManifestError, 'Stale'):
             reader.read_manifest(self.root, revision)
 
-
-# A stand-in for a scene's installed sdk-commands: it records its arguments, and `export-static`
-# writes the realm a real export writes, naming the scene by SDK_URN or by its --baseUrl.
 FAKE_SDK = """
 const fs = require('fs'), path = require('path')
 const args = process.argv.slice(2)
@@ -872,7 +857,6 @@ if (args[0] === 'export-static') {
 const [failing, status] = (process.env.SDK_FAIL || ':0').split(':')
 process.exit(args[0] === failing ? Number(status) : 0)
 """
-
 
 @unittest.skipUnless(shutil.which('node'), 'node is not installed')
 class SceneExportTests(unittest.TestCase):
@@ -912,7 +896,6 @@ class SceneExportTests(unittest.TestCase):
              '--baseUrl', '../']])
         self.assertIn('urn:decentraland:entity:bafkreiscene?=&baseUrl=../', movement.stdout)
         self.calls.unlink()
-        # the bridge scene's content url comes from SCENE_BASE_URL, as the CDN package job sets it
         comms = 'ws-room:ws-room-service.decentraland.org/rooms/bevy-explorer-ui'
         bridge = self.export('react-web/bridge-scene', '.', 'BevyExplorerUI', '../../deploy/web/bridge-scene/static',
                              '--commsAdapter', comms, SCENE_BASE_URL='https://cdn.example/pkg/1.0.0/bridge-scene/static/')
@@ -924,8 +907,6 @@ class SceneExportTests(unittest.TestCase):
         self.assertTrue((self.source / 'deploy/web/bridge-scene/static/BevyExplorerUI/about').is_file())
 
     def test_the_bridge_scenes_package_scripts_export_through_this_script(self):
-        # The desktop bundle's export too: its content at /bridge-scene/, checked and cleaned up as
-        # the web's is. `bundle` lints, then runs export-web.
         tree = Path(__file__).parents[2] / 'rendering/bevy-explorer/source/react-web/bridge-scene'
         scripts = json.loads((tree / 'package.json').read_text())['scripts']
         comms = 'ws-room:ws-room-service.decentraland.org/rooms/bevy-explorer-ui'
@@ -950,13 +931,11 @@ class SceneExportTests(unittest.TestCase):
                     ['export-static', '--destination', str(self.source / destination), '--realmName', 'BevyExplorerUI',
                      '--baseUrl', base, '--commsAdapter', comms]])
                 self.assertTrue((self.source / destination / 'BevyExplorerUI/about').is_file())
-        # a realm that names the scene by another content url leaves no native export
         result = run('export-native', SDK_URN='urn:decentraland:entity:bafkreiscene?=&baseUrl=../')
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         self.assertFalse((self.source / 'assets/bridge-scene').exists())
 
     def test_an_export_fails_on_lfs_pointers_and_leaves_no_earlier_export(self):
-        # The engine would load the earlier export as this build's scene.
         clip = self.source / 'movement-scene/assets/clip.glb'
         clip.parent.mkdir(parents=True)
         clip.write_text('version https://git-lfs.github.com/spec/v1\noid sha256:' + 'a' * 64 + '\nsize 1\n')
@@ -982,7 +961,6 @@ class SceneExportTests(unittest.TestCase):
                                      **env)
                 self.assertEqual(result.returncode, status, result.stderr)
                 self.assertFalse(target.exists())
-
 
 if __name__ == '__main__':
     unittest.main()

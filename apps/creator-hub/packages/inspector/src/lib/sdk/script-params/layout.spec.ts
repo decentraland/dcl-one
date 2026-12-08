@@ -148,7 +148,6 @@ describe('mergeLayout', () => {
         params: {
           cfg: {
             type: 'object',
-            // stored: `enabled` edited to true, `legacy` key no longer in source, `retries` absent
             value: { enabled: true, legacy: 'x' },
             fields: {
               enabled: { type: 'boolean', value: false },

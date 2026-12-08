@@ -3,16 +3,12 @@ import type { EmailConfirmationSource } from "./notifications";
 export const ACCOUNT_BASE = "/account";
 const ACCOUNT_HOST = "account.";
 
-/** Where an emailed confirmation link lands on this site. */
 export function confirmationChallengePath(code: string, query: URLSearchParams): string {
   const qs = query.toString();
   return `${ACCOUNT_BASE}/confirm-email-challenge/${encodeURIComponent(code)}${qs ? `?${qs}` : ""}`;
 }
 
-/**
- * The gateway serves `account.<domain>/<path>` as `/account/<path>`, which the browser router cannot
- * match, so such a request moves to the same page on `<domain>`.
- */
+/** The gateway serves account.<domain>/<path> as /account/<path>, which the router cannot match, so such a request moves to the same page on <domain>. */
 export function accountHostRedirect(request: Request): string | null {
   const url = new URL(request.url);
   if (!url.hostname.startsWith(ACCOUNT_HOST) || url.hostname === ACCOUNT_HOST.slice(0, -1)) return null;
@@ -22,7 +18,6 @@ export function accountHostRedirect(request: Request): string | null {
   return url.href;
 }
 
-/** The legacy links (`/confirm-email`, `/credits-email-confirmed`) move to the challenge page when it is on. */
 export function legacyConfirmationRedirect(
   request: Request,
   code: string,
@@ -33,7 +28,6 @@ export function legacyConfirmationRedirect(
   return confirmationChallengePath(code, query);
 }
 
-/** Cloudflare Turnstile's public site key; unset runs the pages without the challenge. */
 export function turnstileSiteKey(env: Record<string, string | undefined> = process.env): string | null {
   return env.TURNSTILE_SITE_KEY?.trim() || null;
 }

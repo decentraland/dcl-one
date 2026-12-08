@@ -1,10 +1,3 @@
-// Where every old Marketplace GET page goes in the Shop (SHOP.md "Redirect old Marketplace GET pages"):
-// v2's own /marketplace/* pages and /shop?tab= tabs, and the classic
-// Marketplace UI's paths (decentraland.org/marketplace/<path>, served here under /marketplace). Each
-// target keeps the asset's identity (chain contract + item or token id), the rest of the query (return
-// destinations such as `redirectTo`, tracking such as `from`/`src`, the iOS app's `view=mobile-iap`)
-// and the hash. Only GET pages redirect: a write is never redirected and a signed API request never
-// reaches these routes. Pure, so the SSR loaders and the Explorer's native runtime share it.
 
 import { sitePath } from "../router/site-path";
 import { landAliasOptions, landIdentity, landRedirectTarget } from "./land-redirects";
@@ -38,20 +31,14 @@ export function parseAssetRef(ref: string | null | undefined): { contract: strin
 
 export { SHOP_BASE };
 
-/** The Shop page of an account: everything it has published or owns. */
 export function accountPage(address: string): string {
   return `${SHOP_BASE}/accounts/${encodeURIComponent(address.toLowerCase())}`;
 }
 
-/** The Shop page of an asset: an item page for a collection item, a token page for a registry token. */
 export function assetPage(contract: string, id: string, as: "item" | "token" = isTokenRegistry(contract) ? "token" : "item"): string {
   const c = contract.toLowerCase();
   return as === "token" || isTokenRegistry(c) ? `${SHOP_BASE}/token/${c}/${id}` : `${SHOP_BASE}/item/${c}/${id}`;
 }
-
-// ---------------------------------------------------------------------------------------------------
-// Browse filters: v2's /shop and the classic Marketplace's /browse, as the Shop's Items page reads them
-// ---------------------------------------------------------------------------------------------------
 
 const SORTS: Record<string, string> = {
   newest: "newest",
@@ -91,7 +78,6 @@ const SUBCATEGORIES: Record<string, string> = {
   miscellaneous: "Miscellaneous",
 };
 
-/** The classic Marketplace's browse `section` as the Items page's category and sub-category. */
 export function sectionCategory(section: string | null): { category?: string; subCategory?: string } {
   if (!section) return {};
   const m = /^(wearables|emotes)(?:_(.+))?$/.exec(section);
@@ -101,7 +87,6 @@ export function sectionCategory(section: string | null): { category?: string; su
   return sub ? { category, subCategory: sub } : { category };
 }
 
-/** The Items page query for a v2 /shop or classic /browse query; unknown keys are kept as they are. */
 export function itemsQuery(q: URLSearchParams): URLSearchParams {
   const out = without(q, ["tab", "section", "search", "rarity", "rarities", "sortBy", "page", "onlyOnSale", "onlySmart", "status", "assetType", "vendor", "category"]);
   const { category, subCategory } = sectionCategory(q.get("section"));
@@ -124,7 +109,6 @@ export function itemsQuery(q: URLSearchParams): URLSearchParams {
   return out;
 }
 
-/** The classic Marketplace's /browse (and the iOS app's `/` in IAP mode). */
 function browseTarget(q: URLSearchParams, hash: string): string {
   const section = q.get("section") ?? "";
   if (section === "land" || section === "parcels" || section === "estates") return landRedirectTarget("lands", q.toString()) + hash;
@@ -138,10 +122,6 @@ function browseTarget(q: URLSearchParams, hash: string): string {
   return withQuery(`${SHOP_BASE}/items`, itemsQuery(q), hash);
 }
 
-// ---------------------------------------------------------------------------------------------------
-// v2's /shop?tab= (the Shop tabs before the Shop pages)
-// ---------------------------------------------------------------------------------------------------
-
 const V2_TABS: Record<string, string> = {
   "my-assets": `${SHOP_BASE}/my-items`,
   "my-favorites": `${SHOP_BASE}/my-favorites`,
@@ -151,7 +131,6 @@ const V2_TABS: Record<string, string> = {
   cart: `${SHOP_BASE}/cart`,
 };
 
-/** `/shop` itself: v2's `?tab=` to its page, else the overview (the upstream Shop's `/` alias). */
 export function shopIndexTarget(search: string, hash = ""): string {
   const q = new URLSearchParams(search);
   const tab = q.get("tab");
@@ -161,11 +140,6 @@ export function shopIndexTarget(search: string, hash = ""): string {
   return resolveShopAlias(SHOP_BASE, withQuery("", without(q, ["tab"])), hash, landAliasOptions()) ?? `${SHOP_BASE}/overview`;
 }
 
-// ---------------------------------------------------------------------------------------------------
-// Accounts
-// ---------------------------------------------------------------------------------------------------
-
-/** The classic Marketplace's /account `section`, as the Shop page that shows it. */
 function accountSectionTarget(section: string | null): string {
   switch (section) {
     case "on_sale":
@@ -195,7 +169,6 @@ const V2_ACCOUNT_TABS: Record<string, string> = {
   bids: "bids",
 };
 
-/** /marketplace/account: v2's `?tab=&address=` or the classic `?section=`. */
 function accountTarget(q: URLSearchParams, hash: string): string {
   const address = q.get("address")?.trim();
   const tab = q.get("tab");
@@ -204,10 +177,6 @@ function accountTarget(q: URLSearchParams, hash: string): string {
   if (address && ADDRESS.test(address)) return withQuery(`${SHOP_BASE}/accounts/${address.toLowerCase()}`, rest, hash);
   return aliasTarget(accountSectionTarget(section), rest.toString(), hash);
 }
-
-// ---------------------------------------------------------------------------------------------------
-// v2's action pages, which named the asset in the query
-// ---------------------------------------------------------------------------------------------------
 
 const IDENTITY_KEYS = ["id", "nft", "item", "contractAddress", "contract", "tokenId", "itemId", "landId", "x", "y", "estateId"];
 
@@ -218,11 +187,7 @@ function tokenFromQuery(q: URLSearchParams): { contract: string; tokenId: string
   return land ? { contract: land.contract, tokenId: land.tokenId } : null;
 }
 
-/**
- * A v2 token action (`/marketplace/{sell,transfer,cancel,accept-bid,manage}`): the token's own page, else
- * `fallback`. The listing (`order`) and bid (`bid`) a link named are kept either way: the Shop pages open
- * that order's cancellation and that bid's review from them.
- */
+/** A v2 token action (`/marketplace/{sell,transfer,cancel,accept-bid,manage}`): the token's own page, else `fallback`. The order and bid a link names are kept. */
 function tokenAction(q: URLSearchParams, hash: string, action: string, fallback: string): string {
   const token = tokenFromQuery(q);
   const rest = without(q, [...IDENTITY_KEYS, "step", "owner", "wallet", "address", "creator", "ownership"]);
@@ -240,10 +205,6 @@ function assetFromQuery(q: URLSearchParams, keys: readonly string[]): { contract
   return ADDRESS.test(contract) && NUMBER.test(id) ? { contract, id } : null;
 }
 
-// ---------------------------------------------------------------------------------------------------
-// The classic Marketplace's asset paths
-// ---------------------------------------------------------------------------------------------------
-
 const TOKEN_ACTIONS = new Set(["sell", "bid", "cancel", "transfer", "manage", "bids"]);
 
 function contractsPath(segments: string[], q: URLSearchParams, hash: string): string | null {
@@ -257,16 +218,10 @@ function contractsPath(segments: string[], q: URLSearchParams, hash: string): st
   return null;
 }
 
-/** A same-site return path, or null (never another origin: `//host` and `/\host` are refused). */
-/** A sign-in return path on this site only; resolved against a placeholder origin, so absolute URLs never qualify. */
 function safeReturn(raw: string | null): string | null {
   return sitePath(raw, "https://shop.invalid");
 }
 
-/**
- * The Shop page for an old /marketplace GET page (`pathname` includes the /marketplace prefix, in any
- * case, as the classic Marketplace's router matched it); null when `pathname` is not under /marketplace.
- */
 export function marketplaceTarget(pathname: string, search = "", hash = ""): string | null {
   const m = /^\/marketplace(?=\/|$)/i.exec(pathname);
   if (!m) return null;
@@ -297,7 +252,6 @@ export function marketplaceTarget(pathname: string, search = "", hash = ""): str
 
   if (one) {
     switch (first) {
-      // The classic Marketplace's pages.
       case "lands":
       case "land":
         return landRedirectTarget("lands", search) + hash;
@@ -314,7 +268,6 @@ export function marketplaceTarget(pathname: string, search = "", hash = ""): str
         return aliasTarget(`${SHOP_BASE}/my-favorites?tab=lists`, out.toString(), hash);
       }
       case "sign-in": {
-        // The classic sign-in page returned to a path of its own app (`/account`), or a full one.
         const back = safeReturn(q.get("redirectTo"));
         if (!back) return `${SHOP_BASE}/my-items`;
         const url = new URL(back, "https://shop.invalid");
@@ -329,7 +282,6 @@ export function marketplaceTarget(pathname: string, search = "", hash = ""): str
       case "activity":
         return withQuery(`${SHOP_BASE}/activity`, q, hash);
 
-      // v2's own pages.
       case "shop":
         return shopIndexTarget(search, hash);
       case "mint":
@@ -380,16 +332,13 @@ export function marketplaceTarget(pathname: string, search = "", hash = ""): str
         return withQuery(`${SHOP_BASE}/items`, out, hash);
       }
     }
-    // v2's /marketplace/:id, the item (or registry token) its ref names.
     const ref = parseAssetRef(first);
     if (ref) return withQuery(assetPage(ref.contract, ref.id), q, hash);
   }
 
-  // Anything else keeps its path under /shop, where it is a Shop page or the Shop's not-found page.
   return withQuery(`${SHOP_BASE}/${segments.map(encodeURIComponent).join("/")}`, q, hash);
 }
 
-/** Where an old page (a /marketplace path or /shop itself) goes; null when the path is neither. */
 export function legacyShopTarget(pathname: string, search = "", hash = ""): string | null {
   if (/^\/shop\/?$/i.test(pathname)) return shopIndexTarget(search, hash);
   return marketplaceTarget(pathname, search, hash);

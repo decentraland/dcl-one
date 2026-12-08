@@ -2,22 +2,14 @@ import { queryOptions } from "@tanstack/react-query";
 
 import { withDeadline } from "../request-deadline";
 
-/**
- * The /help service status: the browser pings each public service and reports up or down per service.
- * Client-safe: no server modules.
- */
-
 export type Service = { readonly name: string; readonly url: string };
 export type ServiceState = "ok" | "down";
-/** `slow` means some services answer and some do not. */
 export type OverallState = "ok" | "slow" | "down";
 export type ServiceResult = { readonly name: string; readonly state: ServiceState };
 
-/** A service that has not answered by then counts as down. */
 export const SERVICE_PING_TIMEOUT_MS = 8_000;
 export const SERVICE_STATUS_STALE_MS = 60_000;
 
-/** The services production Sites pings (decentraland/sites src/pages/help/HelpPage.tsx). */
 export const DEFAULT_STATUS_SERVICES: readonly Service[] = [
   { name: "Catalyst EC1", url: "https://peer-ec1.decentraland.org/about" },
   { name: "Catalyst Interconnected", url: "https://interconnected.online/about" },
@@ -44,11 +36,6 @@ function isHttpsUrl(value: unknown): value is string {
   }
 }
 
-/**
- * The service list a deployment configures as JSON (`[{"name": "...", "url": "https://..."}]`). Anything else,
- * including an empty list, an entry that is not an https URL or two entries with the same name (the name identifies
- * a service in the list), falls back to the defaults.
- */
 export function parseStatusServices(raw: string | undefined): readonly Service[] {
   if (!raw || raw.trim() === "") return DEFAULT_STATUS_SERVICES;
   let parsed: unknown;
@@ -69,15 +56,11 @@ export function parseStatusServices(raw: string | undefined): readonly Service[]
   return services;
 }
 
-/** An https URL, or the default status page. */
 export function parseStatusPageUrl(raw: string | undefined): string {
   return isHttpsUrl(raw?.trim()) ? raw!.trim() : DEFAULT_STATUS_PAGE_URL;
 }
 
-/**
- * One ping: an OK answer is up; a non-OK answer, a network error or no answer within the timeout is down. The
- * body is never read, so it is cancelled. A caller's abort (the query unmounted) rejects instead of reporting down.
- */
+/** One ping: an OK answer is up; a non-OK answer, a network error or a timeout is down. A caller's abort rejects instead of reporting down. */
 export async function pingService(
   url: string,
   signal?: AbortSignal,
@@ -115,7 +98,7 @@ export const serviceStatusQuery = (services: readonly Service[], fetchImpl?: typ
   queryOptions({
     queryKey: serviceStatusKeys.all(services),
     staleTime: SERVICE_STATUS_STALE_MS,
-    // One round of pings per visit, as on decentraland.org: returning to the tab does not ping every service again.
+    // One round of pings per visit: returning to the tab does not ping again.
     refetchOnWindowFocus: false,
     queryFn: ({ signal }): Promise<ServiceResult[]> =>
       Promise.all(

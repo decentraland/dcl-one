@@ -18,7 +18,6 @@ const START_LIMIT_MS = 30_000;
 // 7 seconds of teardown.
 export const START_BUDGET_MS = START_ATTEMPTS * (START_LIMIT_MS + 27_000);
 
-/** Starts the capture browser for a suite, replacing a launch that never becomes ready. */
 export async function startCaptureBrowser(
   suite: string,
   signal: AbortSignal,
@@ -68,7 +67,6 @@ export async function startCaptureBrowser(
         (error as Error).message !== "Capture browser did not start"
       )
         throw error;
-      // openSession has already stopped this browser and printed its startup diagnostics.
       console.warn(
         `Capture browser launch ${attempt} of ${START_ATTEMPTS} was not ready; launching another`,
       );

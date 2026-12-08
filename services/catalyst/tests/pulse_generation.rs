@@ -353,14 +353,12 @@ async fn unregistered_sources_allocate_no_slots_and_complete_new_generation_recl
             )
             .await
     );
-    // A generation comparison alone and the first incomplete transfer are insufficient.
     fence.retire_obsolete_generation(&current, 128, &[]).await;
     assert_eq!(fence.selected_reconciliation_targets().len(), 1);
     assert!(fence.complete_generation_view(&current).await);
     fence.retire_obsolete_generation(&current, 128, &[]).await;
     assert_eq!(fence.selected_reconciliation_targets().len(), 1);
     tokio::time::sleep(std::time::Duration::from_millis(2100)).await;
-    // The cursor wrapped on the previous pass; ordinary bounded passes settle the target.
     fence.retire_obsolete_generation(&current, 128, &[]).await;
     fence.retire_obsolete_generation(&current, 128, &[]).await;
     assert!(fence.selected_reconciliation_targets().is_empty());
@@ -381,8 +379,6 @@ async fn unregistered_sources_allocate_no_slots_and_complete_new_generation_recl
             .unwrap(),
         0
     );
-    // A wallet that owned its row under one generation takes it back under the next,
-    // inside the lease, after its old slot retired.
     let selected =
         |source: &str| catalyst::comms::protocol::pulse::decentraland::pulse::PeerClusterSnapshot {
             selected_origin: 1,

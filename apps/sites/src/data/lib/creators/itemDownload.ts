@@ -9,7 +9,6 @@ const MALE_FOLDER = `${BodyShapeType.MALE}/`
 const FEMALE_FOLDER = `${BodyShapeType.FEMALE}/`
 const ITEM_FILES = [THUMBNAIL_PATH, IMAGE_PATH, VIDEO_PATH]
 
-/** The name the importer gives a root-level file: it flattens the models and images of a zip without body shape folders. */
 function getImportedName(path: string): string {
   return (isModelFile(path) || isImageFile(path) ? getModelFileNameFromSubfolder(path) : path).toLowerCase()
 }
@@ -19,7 +18,6 @@ const stripFolder = (path: string): string | null => {
   return folder ? path.slice(folder.length) : null
 }
 
-/** Folds `male/` and `female/` into their parent when both hold the same files, or returns null when they don't. */
 function foldBodyShapes(files: Map<string, string>): Map<string, string> | null {
   const shapes = [MALE_FOLDER, FEMALE_FOLDER].map(
     folder =>
@@ -31,10 +29,6 @@ function foldBodyShapes(files: Map<string, string>): Map<string, string> | null 
   return new Map([...[...files].filter(([path]) => stripFolder(path) === null), ...male])
 }
 
-/**
- * Maps each stored path to its path in the zip: when both body shapes hold the same files, they fold into the root
- * instead of shipping twice. `contents` is the item's path → hash map.
- */
 function getItemZipPaths(contents: Record<string, string>): Record<string, string> {
   const stored = Object.keys(contents)
   const root = stored.filter(path => stripFolder(path) === null)
@@ -66,7 +60,6 @@ export async function buildItemZip(item: Pick<Item, 'contents'>, files: Record<s
   return zip.generateAsync({ type: 'blob' })
 }
 
-/** "My Hat!" → "my-hat.zip"; falls back to the id when the name has no usable characters. */
 export function getItemZipName(item: Item): string {
   const slug = item.name
     .toLowerCase()
@@ -75,7 +68,6 @@ export function getItemZipName(item: Item): string {
   return `${slug || item.id}.zip`
 }
 
-/** Downloads a saved item's files as the zip the importer accepts back. */
 export async function downloadItem(item: Item): Promise<void> {
   downloadBlob(await buildItemZip(item, await fetchItemContents(item)), getItemZipName(item))
 }

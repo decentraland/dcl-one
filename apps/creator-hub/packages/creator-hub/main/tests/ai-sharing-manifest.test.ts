@@ -1,6 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
 
-// The same stubs as scene-mcp.test.ts: listing the tools needs no window, preview or log.
 vi.mock('electron-log/main', () => ({ default: { info: vi.fn(), warn: vi.fn(), error: vi.fn() } }));
 vi.mock('../src/modules/window', () => ({ getWindow: () => undefined }));
 vi.mock('../src/mainWindow', () => ({ MAIN_WINDOW_ID: 'main' }));
@@ -22,9 +21,8 @@ import { buildTurnRecord, type TurnCapture } from '../src/modules/ai-sharing/rec
 
 const COMMIT = '0123456789abcdef0123456789abcdef01234567';
 
-// Hashed independently (Python: json.dumps(sorted by name, sort_keys=True,
-// separators=(',', ':'), ensure_ascii=False)), so a change to the serialization fails here
-// before it splits the app's hashes from a manifest built by an older script.
+// Hashed by an independent Python json.dumps (sort_keys, compact separators, ensure_ascii=False), so a serialization
+// change fails here.
 const FIXTURE = [
   {
     name: 'b',

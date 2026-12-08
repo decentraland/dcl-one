@@ -398,8 +398,6 @@ fn parse_filters_with(
         .into_iter()
         .filter(|k| k == "place" || k == "world")
         .collect();
-    // Destination/model.ts:234,259: `only_places` is tested first, so it wins
-    // when both are set (capture `places.get_destinations.only_places_wins_over_only_worlds`).
     if truthy(pairs, "only_places") {
         kinds = vec!["place".to_string()];
     } else if truthy(pairs, "only_worlds") {
@@ -441,9 +439,7 @@ fn parse_filters_with(
         search: get(pairs, "search").map(str::to_string),
         creator_address: get(pairs, "creator_address").map(|s| s.to_lowercase()),
         sdk,
-        // Destination/model.ts:189-198: `oneOf` over like_score, updated_at,
-        // created_at (else like_score) plus the `most_active` branch;
-        // `user_visits` is `like_score` (capture `places.get_destinations.order_user_visits`).
+        // Destination/model.ts:189-198: `oneOf` over like_score, updated_at, created_at (else like_score) and the `most_active` branch; `user_visits` is `like_score`.
         order_by: PlaceOrderBy::parse_allowed(
             get(pairs, "order_by"),
             DESTINATIONS_ORDER_BY,
@@ -940,7 +936,6 @@ mod param_parity_tests {
         assert!(!f.only_places && !f.only_worlds);
         let f = filters(&[("kinds", "place"), ("only_worlds", "true")]);
         assert!(f.only_worlds && !f.only_places);
-        // Destination/model.ts:234,259: only_places is tested first.
         let f = filters(&[("only_worlds", "true"), ("only_places", "true")]);
         assert!(f.only_places && !f.only_worlds);
         let f = filters(&[]);
@@ -1075,9 +1070,7 @@ mod param_parity_tests {
         for surface in [Surface::Api, Surface::V1] {
             let bare = parse_batch_body(&serde_json::json!(["A", 7]), surface).unwrap();
             assert_eq!(bare.ids, vec!["a"]);
-            // `[]` selects nothing and lists the generic feed
-            // (`getDestinationsListById.ts:36-190`, `!!ids.length` false;
-            // `places.post_destinations.empty_array_lists_feed`).
+            // `[]` selects nothing and lists the generic feed (`getDestinationsListById.ts:36-190`, `!!ids.length` false).
             let none = parse_batch_body(&serde_json::json!([]), surface).unwrap();
             assert!(
                 none.ids.is_empty() && none.positions.is_empty() && none.world_names.is_empty()
@@ -1093,9 +1086,7 @@ mod param_parity_tests {
         assert_eq!(object.world_names, vec!["w.dcl.eth"]);
         let none = parse_batch_body(&serde_json::json!({ "ids": [42] }), Surface::V1).unwrap();
         assert!(none.ids.is_empty() && none.positions.is_empty() && none.world_names.is_empty());
-        // getDestinationsListById.ts:40-52: not an array is a 400, and so is
-        // the 101st id; the object form is `/v1/destinations`' only and keeps
-        // its own cap.
+        // getDestinationsListById.ts:40-52: a non-array or a 101st id is a 400; the object form (`/v1/destinations`) keeps its own cap.
         let not_an_array = "Invalid request body. Expected an array of destination IDs.";
         for not_array in [
             serde_json::json!({}),

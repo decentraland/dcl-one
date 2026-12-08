@@ -38,10 +38,6 @@ const VERDICTS: Record<number, Events['Creator Fund Email Code Submitted']['resu
 
 type Step = { name: 'confirm'; focus: ConfirmFocus } | { name: 'code' };
 
-/**
- * The verify wizard's second step: takes the six-digit code sent to `email`.
- * @param props.onDone - called with the snackbar message once the email is verified.
- */
 function CodeStep({
   titleId,
   email,
@@ -176,10 +172,6 @@ function CodeStep({
   );
 }
 
-/**
- * Verifies the enrollment's email in two steps: confirm or edit the email, then enter the code.
- * @param props.onDone - called with the snackbar message once the email is verified.
- */
 export function VerifyEmailModal({
   email,
   onClose,

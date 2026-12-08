@@ -34,7 +34,6 @@ const BLOCKING: readonly TranslationPath[] = [NO_ACTIVE_PLACE, DAILY_LIMIT];
 
 const INVALID_EMAIL: TranslationPath = 'earn.contact.invalid_email';
 
-/** Saves an edited email over the enrollment, keeping its names, under the current terms. */
 function useSaveEmail() {
   const dispatch = useDispatch();
   const enrollment = useSelector(state => state.creatorFund.enrollment.data);
@@ -50,12 +49,6 @@ function useSaveEmail() {
   };
 }
 
-/**
- * The verify wizard's first step: confirms the email, or edits and saves it, then sends a code.
- * A new address waits on this step while the last code's cooldown runs.
- * @param props.focus - what takes focus on mount.
- * @param props.onSent - called once a code is on its way to the email.
- */
 export function ConfirmEmailStep({
   titleId,
   email,

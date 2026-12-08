@@ -716,7 +716,6 @@ async fn the_offers_are_the_live_rows_on_both_networks() {
     fx.item_order("ethereum", BOTH, 0, CREATOR, 2, "7000000000000000000")
         .await;
     fx.item_order("ethereum", ETH, 0, CREATOR, 2, USD).await;
-    // NFT orders: in USD backed and not, on both networks; a MANA resale.
     let held = fx.token(3, 1).await;
     fx.own_nft("matic", POLY, &held, HOLDER).await;
     fx.nft_order("matic", POLY, &held, HOLDER, 2, "2000000000000000000")
@@ -741,7 +740,6 @@ async fn the_offers_are_the_live_rows_on_both_networks() {
             "9000000000000000000",
         )
         .await;
-    // Store rows.
     fx.in_store(POLY, 2, "1000000000000000000").await;
     fx.in_store(POLY, 0, "6000000000000000000").await;
 
@@ -912,7 +910,6 @@ async fn each_decided_item_column_journals_its_key_and_no_other_does() {
         assert_eq!(fx.journal().await, vec![key("matic", POLY, 0)], "{column}");
         fx.clear_journal().await;
     }
-    // A key move journals the old key and the new one.
     fx.sql(&format!("UPDATE shop.items SET item_id = 9 WHERE {target}"))
         .await;
     assert_eq!(
@@ -934,7 +931,6 @@ async fn each_decided_item_column_journals_its_key_and_no_other_does() {
         vec![key("ethereum", UNAPPROVED, 9), key("matic", UNAPPROVED, 9)]
     );
     fx.clear_journal().await;
-    // A statement over two items journals each; a no-op update nothing.
     fx.sql("UPDATE shop.items SET name = 'Both'").await;
     assert_eq!(
         fx.journal().await,
@@ -1105,7 +1101,6 @@ async fn each_network_drain_copies_what_it_consumes() {
     };
     fx.item("matic", POLY, 3, CREATOR, true).await;
     fx.item("ethereum", ETH, 3, CREATOR, true).await;
-    // First drains build both networks.
     for net in ChainNet::ALL {
         trade_listing::drain(&fx.pool, net).await.unwrap();
     }
@@ -1412,7 +1407,6 @@ async fn a_renamed_item_republishes_its_rows_at_a_new_generation() {
     let built = fx.generations().await;
     let g1 = fx.state_generation().await;
     assert!(built.iter().all(|(_, g)| *g == g1), "{built:?}");
-    // An entry that changes no row: the generation stays.
     fx.sql(&format!(
         "INSERT INTO shop.item_offer_dirty (kind, network, contract_address, item_id) VALUES ('item', 'matic', '{POLY}', 1)"
     ))
@@ -1438,7 +1432,6 @@ async fn a_renamed_item_republishes_its_rows_at_a_new_generation() {
         .await
         .unwrap();
     assert_eq!(name, "Renamed");
-    // Idle: nothing owed, nothing written.
     assert_eq!(fx.refresh().await, Refreshed::Idle);
     assert_eq!(fx.state_generation().await, g2);
     fx.drop().await;
@@ -1602,7 +1595,6 @@ async fn the_mappings_read_only_open_accepted_legs() {
         keys,
         vec![("matic".to_string(), BOTH.to_string(), "1".to_string())]
     );
-    // Once no open order sells the token, it maps nothing.
     fx.sql(&format!(
         "UPDATE shop.trades SET expires_at = '{}' WHERE id IN (SELECT trade_id FROM shop.trade_assets \
          WHERE contract_address = '{BOTH}')",

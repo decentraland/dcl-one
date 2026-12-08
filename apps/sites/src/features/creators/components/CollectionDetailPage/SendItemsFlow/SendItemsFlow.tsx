@@ -24,12 +24,6 @@ type Props = {
   onClose: () => void
 }
 
-/**
- * Send copies of the collection's items straight to wallets. Same shape as SellItemFlow: web3 wallets get
- * the whole-dialog "confirm in your wallet" status, custodial ones just see the submit button spin; a
- * failure's TRY AGAIN reopens the confirm step with everything kept. Closing with a recipient or a copy
- * entered asks first.
- */
 export function SendItemsFlow({ collection, items, session, onClose }: Props) {
   const { t } = useTranslation()
   const social = isSocialLogin(session)
@@ -40,7 +34,6 @@ export function SendItemsFlow({ collection, items, session, onClose }: Props) {
   const [step, setStep] = useState<SendStep>('select')
   const [transfers, setTransfers] = useState<TransferDraft[]>(() => [createTransfer()])
   const [reason, setReason] = useState<SellFailureReason | null>(null)
-  // Bumped when the creator backs out of a wallet prompt, so that attempt's outcome is ignored.
   const attempt = useRef(0)
 
   const send = useSendItems(session)
@@ -73,7 +66,6 @@ export function SendItemsFlow({ collection, items, session, onClose }: Props) {
         onError: cause => {
           if (attempt.current !== id) return
           const failure = toSellItemError(cause).reason
-          // Dismissing the wallet prompt is the creator changing their mind, not a failure to report.
           if (failure === 'rejected') return setView('form')
           setReason(failure)
           setView('error')

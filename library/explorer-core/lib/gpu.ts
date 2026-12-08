@@ -1,12 +1,6 @@
-// Pre-boot GPU probe. The engine (bevy / wgpu) needs a usable WebGPU adapter. A Chromium browser can
-// expose `navigator.gpu` yet still have NO usable adapter — Linux without GPU drivers, hardware
-// acceleration disabled, a blocklisted GPU, a VM / remote desktop, or headless. Booting there
-// downloads the ~105 MB WASM and then panics ("Unable to find a GPU!"), so we probe first and show a
-// friendly gate (see MobileGate `reason="gpu"`) instead of a scary post-download crash.
-//
-// The probe also keeps what the adapter says about itself (GPUAdapterInfo): on a Windows laptop the
-// browser usually runs WebGPU on the integrated GPU, and the HUD tells the player how to switch when
-// it sees one (lib/integratedGpu.ts).
+// Pre-boot GPU probe. The engine needs a usable WebGPU adapter, and a Chromium browser can expose `navigator.gpu` with none (no drivers, acceleration off, a blocklisted GPU, a VM, headless).
+// Booting there downloads the ~105 MB WASM and then panics, so the probe shows a gate (MobileGate `reason="gpu"`) first.
+// It also keeps the adapter's self-report (GPUAdapterInfo) for lib/integratedGpu.ts.
 
 const PROBE_TIMEOUT_MS = 5000
 
@@ -21,12 +15,9 @@ export interface GpuAdapterInfo {
 }
 
 export type GpuProbe =
-  /** Safe to boot the engine; `adapter` is null when the browser exposes no adapter info. */
   | { usable: true; adapter: GpuAdapterInfo | null }
-  /** WebGPU absent or `requestAdapter()` resolved null: no usable GPU. */
   | { usable: false; adapter: null }
 
-// Minimal shapes — we don't depend on @webgpu/types just for this one call.
 type AdapterLike = { info?: Partial<Record<keyof GpuAdapterInfo, unknown>> }
 type GpuLike = { requestAdapter(): Promise<AdapterLike | null> }
 

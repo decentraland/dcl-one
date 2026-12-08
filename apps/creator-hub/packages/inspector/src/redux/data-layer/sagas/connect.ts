@@ -68,10 +68,7 @@ export function* connectSaga() {
     yield put(connected({ dataLayer }));
     return;
   }
-  // Under a WS realm (Bevy) we still keep a parent-backed data-layer host alongside
-  // it, purely to serve the custom-asset library: those files live in a shared
-  // per-user dir the parent redirects to, which the realm data-layer can't see
-  // (#1554). Everything else flows through the WS data-layer below.
+  // Under a WS realm keep a parent-backed data-layer host too, for the custom-asset library: those files sit in a per-user dir the realm cannot see (#1554).
   let parentDataLayer: ParentCustomAssets | undefined;
   if (config.dataLayerRpcParentUrl) {
     const storage: Storage = yield call(wireParentBridges, config.dataLayerRpcParentUrl);

@@ -186,7 +186,6 @@ async fn lists_are_created_shared_edited_and_deleted_by_their_owner_only() {
     let app = || market_router(state.clone());
     let name = format!("Fits {}", &t[..6]);
 
-    // Create: 201 with the list; the same name again is upstream's 422.
     let (status, body) = call(
         app(),
         "POST",
@@ -252,7 +251,6 @@ async fn lists_are_created_shared_edited_and_deleted_by_their_owner_only() {
     let public = body["data"]["id"].as_str().unwrap().to_string();
     assert_eq!(body["data"]["isPrivate"], false);
 
-    // Privacy: a private list is a 404 to anyone but the owner; a public one reads for everyone.
     let (status, _) = get(app(), &format!("/v1/lists/{private}")).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
     let (status, body) = call(
@@ -292,7 +290,6 @@ async fn lists_are_created_shared_edited_and_deleted_by_their_owner_only() {
         "{body}"
     );
 
-    // Sharing: a view grant reads, an edit grant picks; the owner alone grants.
     let access = format!("/v1/lists/{private}/access");
     let (status, body) = call(
         app(),
@@ -401,7 +398,6 @@ async fn lists_are_created_shared_edited_and_deleted_by_their_owner_only() {
     );
     assert_eq!(body["message"], lists::ITEM_NOT_FOUND_MESSAGE);
 
-    // Who picked, and the item's stats: the signer first, pickedByUser only when signed.
     let (status, body) = call(
         app(),
         "GET",
@@ -445,7 +441,6 @@ async fn lists_are_created_shared_edited_and_deleted_by_their_owner_only() {
     let (status, _) = get(app(), &format!("/v1/picks/{item}/stats?power=abc")).await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
 
-    // Revoking edit takes the pick right away; the pick itself is removed by its picker.
     let (status, body) = call(
         app(),
         "DELETE",
@@ -513,7 +508,6 @@ async fn lists_are_created_shared_edited_and_deleted_by_their_owner_only() {
         (StatusCode::NOT_FOUND, Some(lists::PICK_NOT_FOUND_MESSAGE))
     );
 
-    // Update: the owner's fields and privacy; never the default list; never someone else's.
     let list_path = format!("/v1/lists/{private}");
     let new_name = format!("Fits two {}", &t[..6]);
     let (status, body) = call(
@@ -591,7 +585,6 @@ async fn lists_are_created_shared_edited_and_deleted_by_their_owner_only() {
     let (status, _) = get(app(), &list_path).await;
     assert_eq!(status, StatusCode::NOT_FOUND, "private again");
 
-    // Delete: the owner's alone; the default list never.
     let (status, _) = call(
         app(),
         "DELETE",
@@ -640,7 +633,6 @@ async fn lists_are_created_shared_edited_and_deleted_by_their_owner_only() {
             .unwrap();
     assert_eq!(acl_left, 0, "grants go with the list");
 
-    // Writes off: every mutation is the switch's 503 before any verification.
     let gated = state_without_db_settings(Settings::for_tests());
     for (method, path) in [
         ("POST", "/v1/lists".to_string()),
@@ -804,7 +796,6 @@ async fn campaigns_are_operator_data_read_publicly_with_the_builder_shape() {
         "the newest enabled campaign in its window"
     );
 
-    // Collections: only approved collections of the mirror; the Builder shape reads them back.
     let coll_path = format!("/v1/admin/campaigns/{id}/collections");
     let (status, out) = call(
         app(),
@@ -1050,7 +1041,6 @@ async fn with_the_marketplace_rollout_off_lists_bids_and_resale_orders_are_refus
     .await;
     assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
 
-    // The caller's own Favorites row is the plain favorite too, by its real id.
     let own = lists::get_or_create_default_list(&state.pool, &sf::address().to_lowercase())
         .await
         .unwrap();
@@ -1064,7 +1054,6 @@ async fn with_the_marketplace_rollout_off_lists_bids_and_resale_orders_are_refus
     .await;
     assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
 
-    // The federation log takes no bid or resale order either: refused before the signature is read.
     for path in [
         "/v1/federation/bid",
         "/v1/federation/bid/accept",
@@ -1074,7 +1063,6 @@ async fn with_the_marketplace_rollout_off_lists_bids_and_resale_orders_are_refus
         assert_eq!(status, StatusCode::FORBIDDEN, "{path}: {body}");
     }
 
-    // On again, the same list is written.
     state.set_marketplace_features(true);
     let (status, body) = call(
         app(),
@@ -1104,12 +1092,10 @@ async fn the_marketplace_flag_reads_this_nodes_overrides_and_never_writes_the_sh
         .unwrap()
     };
     let before = stored().await;
-    // A run that failed before its cleanup leaves the override behind: start from none.
     feature_flags::clear_local_flag(&pool, "dapps", key)
         .await
         .unwrap();
 
-    // No service configured: only this node's overrides count, on top of an empty document.
     feature_flags::set_local_flag(&pool, "dapps", key, true)
         .await
         .unwrap();
@@ -1140,7 +1126,6 @@ async fn the_import_check_admits_a_creators_item_order_and_keeps_a_token_in_mana
     let path = super::import::CHECK_PATH;
     let app = || market_router(state.clone());
 
-    // Before the mirrors have a pass the answer is the envelope, not a refusal.
     sqlx::query("DELETE FROM shop.mirror_state WHERE mirror IN ('collections', 'items') AND network = 'matic'").execute(&pool).await.unwrap();
     let (status, body) = call(
         app(),
@@ -1156,7 +1141,6 @@ async fn the_import_check_admits_a_creators_item_order_and_keeps_a_token_in_mana
     seed_item(&pool, &contract, "0", &creator).await;
     sqlx::query("INSERT INTO economy.price_snapshots (source, mana_usd, taken_at) VALUES ('coingecko', 0.25, timezone('UTC', now()) + interval '1 day')").execute(&pool).await.unwrap();
 
-    // By the asset: the creator's item is credit-eligible, quoted from the rate.
     let (status, body) = call(
         app(),
         "POST",
@@ -1183,7 +1167,6 @@ async fn the_import_check_admits_a_creators_item_order_and_keeps_a_token_in_mana
         "no old listing, no old price"
     );
 
-    // By the old trade: a MANA item order imports at ceil(5 MANA * 0.25 USD = 125 cents) = 13 credits.
     let marketplace = listings::offchain_marketplace_v3(137).unwrap();
     let mut trade = listings::test_support::parse(&item_order_json(&sf::address(), &contract, "0"));
     let hash = listings::signing_hash(&trade, &marketplace).unwrap();
@@ -1216,7 +1199,6 @@ async fn the_import_check_admits_a_creators_item_order_and_keeps_a_token_in_mana
     );
     assert_eq!(d["asset"]["itemId"], "0");
 
-    // Another wallet's old listing is not the signer's to import; an unknown id is a 404.
     let (status, body) = call(
         app(),
         "POST",
@@ -1245,7 +1227,6 @@ async fn the_import_check_admits_a_creators_item_order_and_keeps_a_token_in_mana
     .await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
 
-    // A token the creator owns (their own mint, already issued) is a resale: MANA only, at a current quote for its USD-pegged price.
     let token_id = "105312291668557186697918027683670432318895095400549111254310977537";
     let mut token_trade =
         listings::test_support::parse(&token_order_json(&sf::address(), &contract, token_id));
@@ -1298,7 +1279,6 @@ async fn the_import_check_admits_a_creators_item_order_and_keeps_a_token_in_mana
         "2.5 USD pegged settles for 10 MANA at 0.25: {d}"
     );
 
-    // Someone else's item, by the asset: not the creator, nothing to import.
     let (status, body) = call(
         app(),
         "POST",
@@ -1355,8 +1335,6 @@ async fn a_store_without_an_entity_is_empty_and_its_stats_read_the_mirror() {
     let (status, _) = get(app(), "/v1/stores/not-an-address").await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
 
-    // Both a single graph and two configured graphs leave unpublished
-    // sales unavailable. Published empty responses are covered by sale_routes.
     let both = super::market::tests::support::state_with_empty_readers(Some(pool.clone())).await;
     for router in [app(), market_router(both)] {
         for uri in [

@@ -4,9 +4,7 @@ import { track } from "@/core/lib/telemetry/track";
 
 import { legacyMacArch, type LegacyMacArch } from "./legacy-mac-arch";
 
-// The legacy site's `Click` for a download call to action (decentraland/sites `useDownloadClick` and
-// `useTrackClick` over `buildClickPayload`). Warehouse models read these rows by exact `place` and
-// `download_target` values, so every name and value below is the legacy one, byte for byte.
+// Mirrors the legacy `Click` for download CTAs. Warehouse reads these rows by exact `place` and `download_target` values, so names stay byte-for-byte.
 
 export type DownloadClickPlace =
   | "Landing Hero"
@@ -24,7 +22,6 @@ export type DownloadTarget = "desktop_installer" | "epic" | "app_store" | "googl
 
 export type DownloadClickOs = "Android" | "iOS" | "Windows" | "macOS";
 
-/** The control's own attributes: legacy `data-place`, `data-event` (absent where it was `Click`), `data-os`. */
 export type DownloadClick = {
   place: DownloadClickPlace;
   event?: "Download";
@@ -41,14 +38,9 @@ type DownloadClickProps = CampaignParams &
 
 export type DownloadClickOptions = {
   /**
-   * A `useDownloadClick` control (the default) is a conversion: sent on an exempt session and for a bot, as the
-   * legacy beacon did. A `useTrackClick` control (the Creator Hub download page and its success page) is not.
+   * A `useDownloadClick` control is a conversion, sent even on exempt sessions and bots as the legacy beacon did. A `useTrackClick` control is not.
    */
   conversion?: boolean;
-  /**
-   * Mints the `click_id`/`clicked_at` pair the Explorer funnel on /download_success joins on. Off for the
-   * Creator Hub, whose funnel joins on the anonymous id.
-   */
   correlate?: boolean;
 };
 
@@ -64,7 +56,6 @@ function uuid(): string {
   });
 }
 
-/** Stored for /download_success; blocked storage loses only that join, never the click. */
 function recordCorrelation(): Correlation {
   const correlation = { click_id: uuid(), clicked_at: Date.now() };
   try {
@@ -78,13 +69,9 @@ function recordCorrelation(): Correlation {
 export type DownloadClickSession = LegacySession;
 
 /**
- * Sends the legacy `Click` for a download control. Merge order is the legacy one: the URL's `utm_*`, then the
- * correlation, then the control's own attributes.
+ * Sends the legacy `Click` for a download control, merging the URL's `utm_*`, then the correlation, then the control's attributes.
  *
- * `track_deferred` is the legacy one: true when the click came before the document's analytics was ready (see
- * `legacyAnalyticsReady`). A conversion is sent at once either way, as the legacy beacon was, so its
- * `track_delivered_at` equals `track_called_at`. Any other click waits for readiness, as the legacy queue did:
- * its `track_delivered_at` is when it left, and a bot or an exempt session never sends it.
+ * `track_deferred` is true when the click came before the analytics was ready. A conversion is sent at once; any other click waits for readiness, and a bot or exempt session never sends it.
  */
 export function trackDownloadClick(
   click: DownloadClick,

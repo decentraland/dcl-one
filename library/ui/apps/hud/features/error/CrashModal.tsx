@@ -1,8 +1,4 @@
-// Full-screen crash surface: the engine panics, the engine stops responding, or react-web itself
-// throws. Sits above everything (the popup layer, login, loading) and is deliberately NOT a popup —
-// it renders in the ErrorBoundary fallback and in embedded mode, where PopupHost isn't mounted, so it
-// mounts its own scrim and focus trap. Fed by useEngineSession's fatalError or the
-// ErrorBoundary. A world-not-found is not a crash and does not come here — see openRealmError.
+// Full-screen crash surface for an engine panic or stall, or a react-web throw. Not a popup: it renders in the ErrorBoundary fallback and embedded mode, so it mounts its own scrim and focus trap. A world-not-found is not a crash; see openRealmError.
 
 import { useEffect, useRef } from 'react'
 import { createPortal } from 'react-dom'
@@ -26,21 +22,16 @@ export function CrashModal({
 }: {
   error: { message: string; source: CrashSource }
   onReload: () => void
-  /** Provided for a dismissable crash (the runtime watchdog can false-positive) — a boot/react crash
-   *  is fatal and has no way out but Reload. */
+  /** Set only for runtime crashes (the watchdog can false-positive); boot and react crashes leave only Reload. */
   onDismiss?: () => void
 }): React.JSX.Element {
   const { title, subtitle } = COPY[error.source]
   const scrimRef = useRef<HTMLDivElement>(null)
 
-  // Freeze HUD input while this is up: every global hotkey, the popup layer's Escape and its focus trap
-  // stand down, so whatever was open when the crash landed stays open, untouched and screenshottable —
-  // see inputLock. Declared before the trap below: hook effects/cleanups run in declaration order, so
-  // on unmount the lock releases first — otherwise our own cleanup would see itself still "locked" and
-  // skip restoring focus to the opener.
+  // Freeze HUD input while up (see inputLock). Declared before the focus trap so the lock releases first on unmount, and focus returns to the opener.
   useEffect(lockInput, [])
 
-  useFocusTrap(scrimRef, true) // self-contained: no PopupHost here (ErrorBoundary fallback / embedded)
+  useFocusTrap(scrimRef, true)
 
   // No Escape-to-dismiss here, unlike every popup: Escape is reflex in-world (release pointer lock,
   // close a menu), and a stray press would wipe the panic text before it's read. A dismissable crash
@@ -52,7 +43,6 @@ export function CrashModal({
   return createPortal(
     <ModalBackdrop ref={scrimRef} className={styles.scrim} tabIndex={-1} onClick={onDismiss ?? undefined}>
       <ModalShell
-        // Alert-style dialog: centered header with title-scale type, centered footer buttons.
         header={
           <div className={styles.head}>
             <h2 className={styles.title}>{title}</h2>

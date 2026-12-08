@@ -599,8 +599,7 @@ function SaleRentBox({ result, land, account, onSignIn, onChanged }: SaleRentBox
   const asset = { chainId: nft.chainId, contractAddress: nft.contractAddress, tokenId: nft.tokenId, owner: nft.owner };
   const rentalOpen = isRentalOpen(rental);
   const isOwner = isOwnedBy(asset, account, rental);
-  // Offers are locked while the Rentals contract holds the LAND (rented, or waiting to be claimed back): the activity's
-  // empty state says the same.
+  // Offers are locked while the Rentals contract holds the LAND (rented, or waiting to be claimed back); the activity's empty state says so.
   const offersLocked = partOfEstateOf(land) || isHeldByRentals(asset);
   const lockedReason = partOfEstateOf(land) ? "This parcel is part of an Estate and can't receive offers on its own." : HELD_OFFERS_LINE;
   const lockedReasonId = useId();
@@ -608,12 +607,9 @@ function SaleRentBox({ result, land, account, onSignIn, onChanged }: SaleRentBox
   const brokenListing = isEstateListingAffectedByUpgrade(land.kind === "estate" ? land.size : 0, order?.createdAt);
   const maxPrice = rental ? maxPriceOfPeriods(rental) : null;
   const [view, setView] = useState<"sale" | "rent">(!!order || !rentalOpen ? "sale" : "rent");
-  // The order the buyer opened Buy on: its network, LAND, listing and price. The dialog it opened buys only that one; when
-  // the page shows another (a replaced trade, a new price), the dialog is told (`changed`) and its token is revoked.
   const [buyingFor, setBuyingFor] = useState<string | null>(null);
   const buying = buyingFor !== null;
-  // A sale that went out (confirmed, or still confirming) has this LAND and its order read again once its dialog
-  // closes, or this box unmounts, not while it shows (refetch drops the token and would take the dialog with it).
+  // A sale that went out has this LAND and its order read again once its dialog closes or unmounts, not while it shows: a refetch would take the dialog with it.
   const { arm: readAgainOnClose, fire: readIfBought } = useReadOnClose(onChanged);
   const closeBuy = () => {
     setBuyingFor(null);

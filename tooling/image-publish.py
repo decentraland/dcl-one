@@ -13,35 +13,28 @@ PLATFORMS = {'apis': ('amd64', 'arm64'), 'sites': ('amd64', 'arm64'), 'gateway':
              'bevy-explorer-web': ('amd64', 'arm64'), 'bevy-explorer-headless': ('amd64', 'arm64'),
              'sites-polygon-credits': ('amd64', 'arm64'), 'scene-supervisor': ('amd64', 'arm64'), 'multiplayer': ('amd64', 'arm64'),
              'scene-insights': ('amd64', 'arm64')}
-# Architectures published only when their tested archive is present: the Linux ARM64 headless
-# engine until its packaging lane has passed on main once.
+# Architectures publish only when their tested archive is present (Linux ARM64 headless until its lane passes on main).
 OPTIONAL_PLATFORMS = {'bevy-explorer-headless': ('arm64',)}
-# A component built for one deployment (image-sites-polygon-credits): published into its base
-# component's repository under its own tag suffix, never under the base's tags.
+# A component built for one deployment publishes into its base's repository under its own tag suffix.
 VARIANTS = {'sites-polygon-credits': ('sites', 'polygon-credits')}
-
 
 def archive_path(root, component, arch, sha):
     if component in ('apis', 'sites', *VARIANTS):
         return root / f'apis-sites-images-{arch}' / f'{component}.tar.gz'
     return root / f'{component}-image-linux-{arch}-{sha}' / 'image.tar.gz'
 
-
 def platforms(root, component, sha):
     optional = OPTIONAL_PLATFORMS.get(component, ())
     return tuple(arch for arch in PLATFORMS[component]
                  if arch not in optional or archive_path(root, component, arch, sha).is_file())
 
-
 def run(*args, **kwargs):
     return subprocess.run(args, check=True, text=True, **kwargs)
-
 
 def repository(value):
     if not re.fullmatch(r'quay\.io/[a-z0-9][a-z0-9_-]*/[a-z0-9][a-z0-9._-]*', value):
         raise ValueError('Set each QUAY_*_REPOSITORY to quay.io/organization/repository (without a tag)')
     return value
-
 
 def release_tags(sha, ref):
     if not re.fullmatch(r'[0-9a-f]{40}', sha):
@@ -52,15 +45,13 @@ def release_tags(sha, ref):
         tags = [f'sha-{sha}', ref[10:]]
     else:
         raise ValueError('Publication is restricted to main and v* release tags')
-    # A variant shares its base's repository under a suffix: a release named like a variant tag
-    # would publish over another release's variant, and a suffixed tag must still fit Docker's 128.
+    # A variant shares its base's repository under a suffix, which must still fit Docker's 128-character tag limit.
     for _, suffix in VARIANTS.values():
         if any(tag.endswith(f'-{suffix}') for tag in tags):
             raise ValueError(f'A release tag cannot end in a variant suffix (-{suffix})')
         if any(len(f'{tag}-{suffix}') > 128 for tag in tags):
             raise ValueError(f'A release tag is too long for its -{suffix} variant (128 characters)')
     return tags
-
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
@@ -89,7 +80,6 @@ def main():
         raise ValueError('Configure the QUAY_USERNAME and QUAY_TOKEN GitHub secrets')
 
     arches = {service: platforms(args.archives, service, sha) for service in repositories}
-    # Validate every archive before the first registry mutation.
     for service in repositories:
         for arch in arches[service]:
             archive = archive_path(args.archives, service, arch, sha)
@@ -102,15 +92,13 @@ def main():
     with tempfile.TemporaryDirectory(prefix='foundation-quay-') as temporary:
         authfile = Path(temporary) / 'config.json'
         auth = base64.b64encode(f'{user}:{token}'.encode()).decode()
-        # setup-buildx-action installs the plugin in the original Docker config.
         plugin_dir = Path(os.environ.get('DOCKER_CONFIG') or Path.home() / '.docker') / 'cli-plugins'
         authfile.write_text(json.dumps({'auths': {'quay.io': {'auth': auth}},
                                        'cliPluginsExtraDirs': [str(plugin_dir)]}))
         authfile.chmod(0o600)
         env = {**os.environ, 'DOCKER_CONFIG': temporary}
         run('docker', 'buildx', 'version', env=env)
-        # Every per-architecture image first, then the moving tags: a copy that fails leaves no
-        # component's `main` (or release) moved ahead of the others.
+        # Per-architecture images first, then the moving tags: a failed copy leaves no component's main moved ahead.
         sources = {}
         for service, repo in repositories.items():
             sources[service] = []
@@ -139,7 +127,6 @@ def main():
             if summary:
                 with open(summary, 'a') as output:
                     output.write(f'- `{repo}:{service_tags[0]}` — {platform_names}\n')
-
 
 if __name__ == '__main__':
     main()

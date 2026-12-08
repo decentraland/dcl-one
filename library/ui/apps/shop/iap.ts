@@ -19,7 +19,6 @@ export function isIapMode(): boolean {
   return cached;
 }
 
-/** Test seam: forget the memoised read. */
 export function resetIapModeCache(): void {
   cached = undefined;
 }

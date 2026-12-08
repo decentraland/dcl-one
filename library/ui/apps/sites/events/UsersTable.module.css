@@ -12,7 +12,6 @@
   min-width: min(100%, 240px);
 }
 
-/* decentraland.org's TableWrapper: a dark rounded frame, a darker header row, striped rows. */
 .frame {
   overflow: hidden;
   border-radius: var(--dcl-radius-lg);
@@ -104,7 +103,6 @@
   font-size: var(--dcl-font-size-body-sm);
 }
 
-/* The rows-per-page field keeps its content's width in the pagination row. */
 .select {
   flex: none;
 }
@@ -113,7 +111,6 @@
   margin-inline: var(--dcl-space-16);
 }
 
-/* A page arrow is its button's only content: as a block it sits in the middle, not on a text baseline. */
 .pageIcon {
   display: block;
 }

@@ -269,7 +269,6 @@ describe('hasChangesSinceVerdict across runs', () => {
   })
 
   it('judges an item by the newest run that saw it, not only by the latest one', () => {
-    // The latest run only judged the updated item; the other one was judged by the first review.
     const events = [
       run('v2', 20, [{ itemId: 'i2', contentHash: 'b' }]),
       run('v1', 10, [{ itemId: 'i1', contentHash: 'a' }])
@@ -419,7 +418,6 @@ describe('getLatestVerdict', () => {
   })
 
   it('reads an item without findings as one with none, so every consumer can list them', () => {
-    // A row as an older server wrote it: the item carries no findings list.
     const items = [{ itemId: 'i1', contentHash: 'h', passed: false }] as unknown as ValidationItemResult[]
     const verdict = getLatestVerdict([event('review.automated_rejected', NOW, { verdict: 'rejected', items })])
     expect(verdict?.payload.items[0].findings).toEqual([])

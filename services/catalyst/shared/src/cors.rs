@@ -66,8 +66,7 @@ pub fn is_decentraland_origin(origin: &str) -> bool {
     let Some(host) = origin.strip_prefix("https://") else {
         return false;
     };
-    // A prefix of up to 50 host characters ending in `separator`, or none:
-    // non-empty labels of letters, digits and `-`, joined by single dots.
+    // Up to 50 host characters before `separator`: non-empty labels of letters, digits and `-`, joined by dots.
     let prefixed = |rest: Option<&str>, separator: char| {
         rest.is_some_and(|rest| {
             rest.is_empty()
@@ -116,8 +115,7 @@ async fn cors(
             .body(Body::empty())
             .expect("a constant status always builds a response");
         let h = resp.headers_mut();
-        // An unlisted origin is granted no method or header: the gateway adds
-        // `*` to an answer without an allow-origin.
+        // An unlisted origin gets no method or header; the gateway adds `*` to answers without an allow-origin.
         if origin.is_some() || !has_origin {
             h.insert(
                 header::ACCESS_CONTROL_ALLOW_METHODS,

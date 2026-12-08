@@ -114,11 +114,8 @@ async fn seed(pool: &PgPool) -> String {
     .await;
     listing("MATIC", 137, B, "0", USD).await;
     listing("ETHEREUM", 1, A, "1", "7000000000000000000").await;
-    // Resales of the keyed contract's tokens: their item is the token's high
-    // bits, item 0 here.
     market_tests::backed_resale(pool, "matic", 137, A, "1").await;
     market_tests::backed_resale(pool, "matic", 137, A, "2").await;
-    // A store row, priced in MANA.
     sqlx::query(
         "UPDATE shop.items SET search_is_store_minter = true, price = 2000000000000000000 \
          WHERE network = 'matic' AND contract_address = $1 AND item_id = 3",
@@ -209,10 +206,7 @@ async fn the_keyed_hydration_reads_the_rows_of_the_contract_scoped_one() {
         return;
     };
     seed(&pool).await;
-    // The legs are not built yet: every trade is read live.
     let live = compare_all(&pool).await;
-    // The fixture reaches the reads: every key set's listed items, the
-    // resales through the secondary read, none for the unlisted key.
     assert!(count(&live, "all | ") >= 5, "{live:?}");
     assert_eq!(count(&live, "polygon A-1, listed on Ethereum too | "), 1);
     assert_eq!(count(&live, "ethereum A-1, listed on Polygon too | "), 1);
@@ -222,11 +216,8 @@ async fn the_keyed_hydration_reads_the_rows_of_the_contract_scoped_one() {
     );
     assert_eq!(count(&live, "malformed beside B-0 | "), 1);
     assert_eq!(count(&live, "unlisted | "), 0);
-    // The legs, built, read the same rows.
     trade_listing::drain_all(&pool).await.unwrap();
     assert_eq!(compare_all(&pool).await, live);
-    // A trade written since the drain is journaled and read live beside the
-    // legs.
     market_tests::item_listing(&pool, "MATIC", 137, A, "3", USD).await;
     let journaled = compare_all(&pool).await;
     assert_eq!(compare_all(&pool).await, journaled);
@@ -278,9 +269,6 @@ async fn the_trending_rounds_read_one_snapshot() {
     let rate = ManaUsdRate::parse_usd_per_mana("0.5").unwrap();
     let clock = FeedClock::unbounded();
     let f = filters("listingType=primary&includeSocialEmotes=false");
-    // The two best sellers are not listed, and the first round's volume
-    // picks pass over A-0, so a page of one needs a second round, which
-    // reaches A-0.
     let signal = |sales: i64, volume: u128| SaleSignal { sales, volume };
     let signals: HashMap<ItemKey, SaleSignal> = [
         (key("matic", A, "7"), signal(10, 1)),
@@ -337,7 +325,6 @@ async fn the_trending_rounds_read_one_snapshot() {
     };
     assert_eq!(ids(&ranked), ids(&expected));
     tx.rollback().await.unwrap();
-    // A read after the change no longer finds A-0.
     let mut conn = pool.acquire().await.unwrap();
     let now = fetch(
         &mut conn,

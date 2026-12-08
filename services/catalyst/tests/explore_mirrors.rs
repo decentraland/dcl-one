@@ -332,13 +332,11 @@ async fn worlds_sweep_deletes_unseen_worlds_but_spares_locals_and_places() {
         .execute(&pool)
         .await
         .unwrap();
-    // This node's own row, however old, is never the mirror's to sweep.
     sqlx::query("UPDATE explore.place SET origin = 'local' WHERE id = $1")
         .bind(&local)
         .execute(&pool)
         .await
         .unwrap();
-    // A wallet liked and favorited a mirrored world, and the one that goes.
     for id in [&dropped, &kept] {
         sqlx::query(
             "WITH f AS (INSERT INTO explore.user_favorites (\"user\", entity_id) VALUES ('0xa1', $1)), \
@@ -700,8 +698,6 @@ async fn a_resumed_worlds_pass_after_a_skipped_page_is_incomplete_and_never_swee
         return;
     };
     let pool = db.pool.clone();
-    // A row of the failing first page last stamped by an earlier pass beyond
-    // the grace window: a complete pass would sweep it.
     assert!(
         places_mirror::upsert_world(&pool, &synthetic_world(0))
             .await
@@ -868,7 +864,6 @@ async fn a_complete_places_pass_replaces_the_derived_rows_keeps_worlds_and_serve
     )
     .await;
     assert_eq!(status, StatusCode::OK);
-    // A place with users lists this realm with its count, as upstream does.
     assert_eq!(
         one["data"]["realms_detail"],
         json!([{ "serverName": "main", "usersCount": 7 }])
@@ -980,8 +975,6 @@ async fn a_places_mirror_serves_its_copy_with_as_of_and_503_before_its_first_pas
             "derived rows are live: {uri}: {body}"
         );
     }
-    // The v1 reader resolves a destination its own way (and answers 404
-    // for this bare seed row); the gate let it through unstamped.
     let (status, body) = get_json_with(configured(), "GET", "/v1/destinations/derived-0-0").await;
     assert_ne!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
     assert!(body.get("as_of").is_none(), "{body}");
@@ -1147,7 +1140,6 @@ async fn a_list_before_the_first_complete_pass_serves_only_this_nodes_rows() {
         return;
     };
     let pool = db.pool.clone();
-    // The derived plaza is this node's; the world beside it was mirrored.
     seed_places(&pool).await;
     let hosted = "hosted.dcl.eth";
     sqlx::query(
@@ -1158,7 +1150,6 @@ async fn a_list_before_the_first_complete_pass_serves_only_this_nodes_rows() {
     .execute(&pool)
     .await
     .unwrap();
-    // An interrupted first pass of each mirror: rows upserted, none completed.
     let upstream = "http://127.0.0.1:9";
     for mirror in [
         places_mirror::PLACES_MIRROR,
@@ -1244,7 +1235,6 @@ async fn a_list_before_the_first_complete_pass_serves_only_this_nodes_rows() {
         );
     }
 
-    // A completed events pass serves the copy, mirrored rows included.
     mirror_state::finish_pass(
         &pool,
         events_mirror::EVENTS_MIRROR,
@@ -1533,7 +1523,6 @@ async fn events_sweep_deletes_unseen_rows_and_their_rsvps_but_spares_local_event
         .await
         .unwrap();
     }
-    // An operator's moderation of the unseen event, and of one already gone.
     sqlx::query(
         "INSERT INTO explore.event_moderation (event_id, hidden, set_by) \
          SELECT id, true, '0x00000000000000000000000000000000000000a1' FROM unnest($1::text[]) id",
@@ -1542,7 +1531,6 @@ async fn events_sweep_deletes_unseen_rows_and_their_rsvps_but_spares_local_event
     .execute(&pool)
     .await
     .unwrap();
-    // RSVPs: on each event, and on one the node no longer holds.
     sqlx::query(
         "INSERT INTO explore.event_attendance_local (event_id, signer, action) \
          SELECT id, '0x00000000000000000000000000000000000000a1', 'going' FROM unnest($1::text[]) id",
@@ -1657,7 +1645,6 @@ async fn an_unlisted_row_is_settled_by_the_upstream_detail_in_the_same_pass() {
     .execute(&pool)
     .await
     .unwrap();
-    // created by a binary from before `origin`: the default made it 'upstream'
     let legacy_id = "legacy-created";
     sqlx::query(
         "WITH e AS ( \
@@ -1772,8 +1759,6 @@ async fn an_unlisted_row_is_settled_by_the_upstream_detail_in_the_same_pass() {
     both.sort();
     assert_eq!(rsvps().await, both, "hiding keeps the RSVPs");
 
-    // Two intervals on, the guarded sweep deletes the gone row and its RSVP;
-    // the refreshed rows and the local one stay.
     assert_eq!(
         events_mirror::sweep_removed(&pool, Utc::now() - chrono::Duration::minutes(10))
             .await
@@ -2031,8 +2016,6 @@ async fn a_cancelled_events_pass_resumes_from_its_persisted_cursor() {
         return;
     };
     let pool = db.pool.clone();
-    // Upstream pages are 500 events; the fixture holds 100, so the first page is
-    // five copies under distinct ids and the second page 40 more.
     let events = fixture_events();
     let first: Vec<Value> = (0..5)
         .flat_map(|copy| {
@@ -2149,8 +2132,6 @@ async fn a_resumed_events_pass_after_a_skipped_page_is_incomplete_and_never_swee
         return;
     };
     let pool = db.pool.clone();
-    // A row of the failing first page last stamped by an earlier pass beyond
-    // the grace window: a complete pass would sweep it.
     sqlx::query(
         "INSERT INTO explore.event (id, name, raw, fetched_at) \
          VALUES ('stale', 'stale', '{}', timezone('UTC', now()) - interval '3 hours')",
@@ -2561,9 +2542,6 @@ async fn destinations_decorate_live_and_next_events_from_the_mirrored_catalogue(
         .map(|e| e["id"].as_str().unwrap())
         .collect();
     assert_eq!(ids, vec!["ev-live"], "a rejected event never lists");
-    // The old GET list ignores a `places_ids` query; the search takes the
-    // body and matches `place_id` verbatim (`Event/model.ts:268-270`): a
-    // world name or a differently cased id finds nothing.
     for (ids, total) in [
         (json!(["PLACE-1"]), 1),
         (json!(["place-1", "my-world.dcl.eth"]), 0),
@@ -2586,7 +2564,6 @@ async fn destinations_decorate_live_and_next_events_from_the_mirrored_catalogue(
         let by_place: Value = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(by_place["data"]["total"], total, "{ids} {by_place}");
     }
-    // `limit=0` answers before the only_attendee check (getEventList.ts:188,259).
     let (status, body) = get_json(&pool, "/api/events?only_attendee=true&limit=0").await;
     assert_eq!(
         (status, body["data"].clone()),
@@ -2664,8 +2641,6 @@ async fn a_local_rsvp_outside_the_upstream_preview_keeps_the_signed_delta_estima
     let Some(db) = db::scratch_database().await else {
         return;
     };
-    // The source count includes USER, but its bounded preview does not. The
-    // mirror supplies no membership fact with which to deduplicate that wallet.
     let mut event = fixture_events().remove(0);
     event["total_attendees"] = json!(100);
     event["latest_attendees"] = json!([OTHER, null]);
@@ -2802,8 +2777,6 @@ async fn starting_with_the_opt_in_adopts_the_mirrored_rows_for_their_owners_once
         Wallet::from_hex("59c6995e998f97a5a0044966f0945389dc9e86dae88c7a8412f4603b6b78690d")
             .unwrap();
     let mut events = fixture_events()[..2].to_vec();
-    // The owner's, of no community (the edit validates one it names), with
-    // an occurrence the edit's date checks accept.
     let (start, finish) = (
         Utc::now() + chrono::Duration::days(1),
         Utc::now() + chrono::Duration::days(1) + chrono::Duration::hours(2),
@@ -2869,7 +2842,6 @@ async fn starting_with_the_opt_in_adopts_the_mirrored_rows_for_their_owners_once
     let edit = json!({"name": "Edited here"});
     let path = format!("/api/events/{edited}");
 
-    // While the mirror is on, nothing changes: the owner's edit answers 409.
     let mut mirroring = settings.clone();
     mirroring.events_upstream = Some(up.source());
     let mirroring = Arc::new(ExploreState::new(pool.clone(), mirroring, None));
@@ -2884,7 +2856,6 @@ async fn starting_with_the_opt_in_adopts_the_mirrored_rows_for_their_owners_once
         2
     );
 
-    // Without the opt-in a start adopts nothing.
     drop(started(&pool, settings.clone()).await);
     assert_eq!(
         count(
@@ -2947,8 +2918,6 @@ async fn starting_with_the_opt_in_adopts_the_mirrored_rows_for_their_owners_once
         "the moderation row survives the cut-over and the delete"
     );
 
-    // The adoption is recorded: a later start changes nothing, and a pass
-    // against an upstream afterwards writes nothing.
     let mut late = events[0].clone();
     late["id"] = json!("8d3a6b4e-0f8f-4a7e-9c62-3f7b1d2e5a90");
     let up = serve_upstream("/api/events", vec![vec![late]], 500, false, vec![], None).await;
@@ -3097,7 +3066,6 @@ async fn a_worlds_pass_whose_lease_was_taken_writes_nothing_and_starts_no_remova
         "the cursor stays where the pass found it"
     );
 
-    // The places leg makes the same check.
     let up = serve_upstream(
         "/api/places",
         vec![vec![json!({"id": "stale-place", "base_position": "1,1"})]],
@@ -3173,7 +3141,6 @@ async fn an_events_page_after_the_lease_was_taken_or_the_adoption_inserts_nothin
     );
     assert_eq!(count(&pool, "SELECT count(*) FROM explore.event").await, 0);
 
-    // The same page, current this time, then the adoption.
     assert!(
         events_mirror::upsert_event(&pool, &events[0])
             .await

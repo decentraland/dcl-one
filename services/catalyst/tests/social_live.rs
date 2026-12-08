@@ -224,7 +224,6 @@ async fn seed_profile(pool: &sqlx::PgPool, w: &Wallet, name: &str, face: Option<
         "name": name, "hasClaimedName": true,
         "avatar": { "bodyShape": "urn:decentraland:off-chain:base-avatars:BaseFemale", "wearables": [], "snapshots": { "face256": face.unwrap_or("") } },
     }] } });
-    // Entity ids and content hashes are CIDs everywhere (the routes refuse anything else).
     let entity = hash_bytes_v1(format!("{metadata}{}", Uuid::new_v4()).as_bytes());
     let (id,): (i32,) = sqlx::query_as(
         "INSERT INTO content.deployments (deployer_address, version, entity_type, entity_id, entity_metadata, \
@@ -247,8 +246,6 @@ async fn seed_profile(pool: &sqlx::PgPool, w: &Wallet, name: &str, face: Option<
     }
     entity
 }
-
-// ── the socket client (the lib tests' transport, over a public URL) ─────────
 
 type WsStream =
     tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
@@ -381,7 +378,6 @@ async fn the_social_slice_end_to_end_against_a_running_node() {
     .await;
     seed_profile(&pool, &bob, &format!("bob{}", &tag[..6]), None).await;
 
-    // 1. Community: create (owner, claimed name), join, post, ban, list; every call through /social-api.
     let name = format!("live {}", &tag[..8]);
     let (body, ct) = multipart(&[
         ("name", &name),
@@ -474,7 +470,6 @@ async fn the_social_slice_end_to_end_against_a_running_node() {
     assert_eq!(status, 200, "detail: {detail}");
     assert_eq!(detail["data"]["name"], json!(name));
 
-    // 2. Two RPC WebSocket clients exchange a friend request.
     let (_alice_client, alice_social) = explorer(&node, &alice).await;
     let (_bob_client, bob_social) = explorer(&node, &bob).await;
     let mut bob_updates: Generator<FriendshipUpdate> = bob_social
@@ -566,7 +561,6 @@ async fn the_social_slice_end_to_end_against_a_running_node() {
         "the REST friends list agrees: {rest_friends}"
     );
 
-    // 3. A private-call LiveKit token through the gatekeeper, claims verified offline.
     let call_id = Uuid::new_v4();
     let (status, minted, _) = node
         .send(
@@ -630,7 +624,6 @@ async fn the_social_slice_end_to_end_against_a_running_node() {
         .await;
     assert_eq!(status, 200, "end: {ended}");
 
-    // 4. A notification delivered to Alice, listed and marked read.
     let (status, broadcast, _) = node
         .send(
             "POST",
@@ -686,7 +679,6 @@ async fn the_social_slice_end_to_end_against_a_running_node() {
         "read: {unread}"
     );
 
-    // 5. A badge preview and the profile face image.
     let (status, preview, _) = node
         .send(
             "GET",

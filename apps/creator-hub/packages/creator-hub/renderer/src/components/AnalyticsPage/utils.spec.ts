@@ -1,7 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
 
-// These formatters read their unit suffix from the catalogue; the interpolated
-// value is what is under test here.
 vi.mock('/@/modules/store/translation/utils', () => ({
   t: (key: string, values?: Record<string, unknown>) =>
     key === 'analytics.list.minutes' ? `${values?.value} min` : key,
@@ -55,7 +53,6 @@ describe('formatDecimal', () => {
 
 describe('formatMinutes', () => {
   it('should round, since minutes are converted from seconds and carry full float precision', () => {
-    // 241.34893 seconds / 60
     expect(formatMinutes(4.022482166666666)).toBe('4.02 min');
     expect(formatMinutes(18.65641928333333)).toBe('18.66 min');
   });
@@ -93,7 +90,6 @@ describe('formatPercentage', () => {
 
 describe('formatDateTime', () => {
   it('should render the date and time of the given moment', () => {
-    // Built in local time so the expectation holds in any timezone.
     const moment = new Date(2026, 11, 7, 17, 26).getTime();
     expect(formatDateTime(moment)).toBe('12/07/2026 • 5:26 PM');
   });

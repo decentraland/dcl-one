@@ -28,7 +28,6 @@ vi.mock('@babylonjs/core/Loading/sceneLoader', () => ({
 
 vi.mock('@babylonjs/loaders/glTF', () => ({}));
 
-/** A loaded container rigged to the avatar armature, which is what makes a model an emote. */
 const emoteContainer = {
   animationGroups: [{}],
   transformNodes: [{ name: 'Armature', getChildren: () => [{ name: 'Avatar_Head' }] }],

@@ -212,7 +212,6 @@ export async function backupFile(projectPath: string, relPath: string): Promise<
   await fs.copyFile(source, dest, fsConstants.COPYFILE_EXCL);
 }
 
-// Move a project file into the backup (same relative path), so revert can put it back.
 export async function stashFile(projectPath: string, relPath: string): Promise<void> {
   await backupFile(projectPath, relPath);
   await fs.rm(await resolveOnDisk(projectPath, projectPath, relPath), { force: true });

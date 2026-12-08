@@ -484,7 +484,6 @@ pub fn apply(model: &mut Model, replacements: &BTreeMap<usize, String>) -> bool 
     }
     let used = model.strings("extensionsUsed");
     let safe = used.iter().all(|e| repack_safe(e));
-    // the binary chunk is buffer 0 only when that buffer names no file
     let bin_is_buffer_0 = model
         .array("buffers")
         .first()
@@ -605,7 +604,6 @@ fn repack(model: &mut Model, freed: &BTreeSet<usize>) -> bool {
         }
     }
     if new_bin.is_empty() {
-        // a buffer's byteLength is at least 1
         new_bin = vec![0; 4];
     }
     let root = model.json.as_object_mut().expect("parse checked an object");
@@ -706,7 +704,6 @@ mod tests {
             j["extensionsRequired"],
             json!(["KHR_draco_mesh_compression", "KHR_texture_basisu"])
         );
-        // view 1 is gone: Draco's view 2 becomes 1, its bytes intact
         assert_eq!(j["bufferViews"].as_array().unwrap().len(), 2);
         assert_eq!(j["accessors"][0]["bufferView"], json!(0));
         let draco = &j["meshes"][0]["primitives"][0]["extensions"]["KHR_draco_mesh_compression"];
@@ -718,7 +715,6 @@ mod tests {
         assert_eq!(j["bufferViews"][1]["byteOffset"], json!(12));
         assert_eq!(&bin[12..20], b"DRACO!!!");
         assert!(!bin.windows(8).any(|w| w == b"PNGBYTES"));
-        // and it still parses as a GLB
         let again = Model::parse(&model.to_bytes().unwrap()).unwrap();
         assert_eq!(&again.json, j);
     }

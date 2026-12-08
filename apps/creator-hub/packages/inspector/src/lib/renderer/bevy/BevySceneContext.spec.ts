@@ -49,7 +49,6 @@ describe('BevySceneContext', () => {
       ctx.Transform.create(child, { ...IDENTITY, position: { x: 5, y: 0, z: 0 }, parent });
       await ctx.engine.update(1);
 
-      // child world = parent (10) + child local (5) = 15 on x
       expect(ctx.getEntityWorldPositions([child]).get(child)).toEqual({ x: 15, y: 0, z: 0 });
     });
   });
@@ -134,8 +133,8 @@ describe('BevySceneContext', () => {
         layout: {
           base: { x: 10, y: 20 },
           parcels: [
-            { x: 10, y: 20 }, // base parcel → (0*16+8, 0*16+8) = (8, 8)
-            { x: 11, y: 20 }, // one east → (1*16+8, 0*16+8) = (24, 8)
+            { x: 10, y: 20 },
+            { x: 11, y: 20 },
           ],
         },
       } as never);

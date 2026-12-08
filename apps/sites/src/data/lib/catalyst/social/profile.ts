@@ -89,7 +89,6 @@ export type ProfileVM = {
   hasClaimedName: boolean;
   nameColor: string;
   avatarUrl?: string;
-  /** The full-body snapshot URL, local/content-store path, data URL, or empty. */
   bodyUrl: string;
   mutualCount: number;
   bio: string;
@@ -97,14 +96,9 @@ export type ProfileVM = {
   info: ProfileInfoField[];
   links: ProfileLink[];
   equipped: unknown[];
-  /** The on-chain items the avatar wears, as item URNs (no token id), in the order worn. */
   wornCollectibles: string[];
 };
 
-/**
- * The worn wearables that are collectibles: an on-chain collection item, without the token id a
- * worn copy carries, once each. The base avatar's own parts are not collectibles.
- */
 export function wornCollectibleUrns(wearables: readonly string[] | undefined): string[] {
   const urns = new Set<string>();
   for (const worn of wearables ?? []) {
@@ -117,7 +111,6 @@ export function wornCollectibleUrns(wearables: readonly string[] | undefined): s
   }
   return [...urns];
 }
-
 
 const INFO_FIELDS: { src: keyof Avatar; key: string; label: string; icon: string }[] = [
   { src: "country", key: "country", label: "Country", icon: "globe" },
@@ -136,7 +129,6 @@ export function emptyProfile(address: string): ProfileVM {
     address: addr,
     name: addr,
     hasClaimedName: false,
-    // The same derived color the page showed before the profile loaded, from the address alone.
     nameColor: getAvatarBackgroundColor(getDisplayName(addr, false, addr)),
     bodyUrl: "",
     mutualCount: 0,
@@ -149,14 +141,12 @@ export function emptyProfile(address: string): ProfileVM {
   };
 }
 
-/** The site name a link points to, for a link saved without a title. */
 function linkSite(url: string): string {
   const host = new URL(url).hostname.replace(/^www\./, "");
   const first = host.split(".")[0] ?? host;
   return first.charAt(0).toUpperCase() + first.slice(1);
 }
 
-/** Only http(s) links reach the page: a profile's links are written by its owner. */
 function httpUrl(url: string): string | null {
   try {
     const parsed = new URL(url);
@@ -181,7 +171,6 @@ export function mapProfile(avatar: Avatar, address: string): ProfileVM {
     }
   }
 
-  // The one place a link's URL and shown title are decided: untitled links show their site's name.
   const links: ProfileLink[] = (avatar.links ?? []).flatMap((l) => {
     const url = httpUrl(l.url);
     if (!url) return [];

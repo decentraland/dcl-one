@@ -24,7 +24,6 @@ describe('createForwardEditBridge', () => {
     bridge = createForwardEditBridge({
       context: ctx,
       engineWindow,
-      // Forward immediately in tests (skip the initial-load arm delay).
       shouldForward: () => true,
       send: async (cmd, args) => {
         sent.push({ cmd, args });
@@ -51,7 +50,7 @@ describe('createForwardEditBridge', () => {
       const write = sent.find(s => s.cmd === 'set_component');
       expect(write).toBeDefined();
       expect(write!.args[0]).toBe(String(entity));
-      expect(write!.args[1]).toBe('Transform'); // core:: stripped
+      expect(write!.args[1]).toBe('Transform');
       const value = JSON.parse(write!.args[2]);
       expect(value.position).toEqual({ x: 1, y: 2, z: 3 });
     });
@@ -63,7 +62,6 @@ describe('createForwardEditBridge', () => {
       const entity = ctx.engine.addEntity();
       GltfContainer.create(entity, { src: 'assets/thing.glb', visibleMeshesCollisionMask: 3 });
       await ctx.engine.update(1);
-      // Let the sequenced async fire (scene_content → set_component) settle.
       await new Promise(r => setTimeout(r, 0));
 
       const refreshIdx = sent.findIndex(s => s.cmd === 'scene_content');
@@ -96,13 +94,11 @@ describe('createForwardEditBridge', () => {
       GltfContainer.create(entity, { src: 'assets/car.glb', visibleMeshesCollisionMask: 3 });
       ctx.Name.create(entity, { value: 'Car' });
       await ctx.engine.update(1);
-      // Let the per-entity async queue (new_entity → set_component…) drain.
       await new Promise(r => setTimeout(r, 0));
       await new Promise(r => setTimeout(r, 0));
 
       const newEntityIdx = sent.findIndex(s => s.cmd === 'new_entity');
       expect(newEntityIdx).toBeGreaterThanOrEqual(0);
-      // Instantiate at the exact inspector id, anchored by the Name component.
       const args = sent[newEntityIdx].args;
       expect(args[0]).toBe(String(ctx.Name.componentId));
       expect(args).toContain('--ids');
@@ -124,7 +120,6 @@ describe('createForwardEditBridge', () => {
       await ctx.engine.update(1);
       sent.length = 0;
 
-      // A gizmo-style move: Transform changes, no Name — must not trigger new_entity.
       ctx.Transform.getMutable(entity).position = { x: 5, y: 0, z: 5 };
       await ctx.engine.update(1);
       await new Promise(r => setTimeout(r, 0));
@@ -180,8 +175,6 @@ describe('createForwardEditBridge', () => {
       // PlayerIdentityData etc. aren't in the engine-name map; use a component
       // the context does not forward. Name component is core-schema, not core::.
       const entity = ctx.engine.addEntity();
-      // Only Transform is bound on the context; create it, then confirm the only
-      // writes are Transform ones (no stray sends for internal editor components).
       ctx.Transform.create(entity, { ...IDENTITY, position: { x: 0, y: 0, z: 0 } });
       await ctx.engine.update(1);
       expect(sent.every(s => s.args[1] === 'Transform' || s.cmd === 'delete_entity')).toBe(true);
@@ -205,7 +198,7 @@ describe('createForwardEditBridge', () => {
       const off = createForwardEditBridge({
         context: gatedCtx,
         engineWindow,
-        shouldForward: () => false, // gate closed (simulates the arm delay)
+        shouldForward: () => false,
         send: async (cmd, args) => {
           gatedSent.push({ cmd, args });
           return '';
@@ -226,7 +219,6 @@ describe('createForwardEditBridge', () => {
     it('should OR the pointer bit into visibleMeshesCollisionMask', async () => {
       const GltfContainer = components.GltfContainer(ctx.engine);
       const entity = ctx.engine.addEntity();
-      // A model authored with NO pointer collision (mask 0) — unpickable as-is.
       GltfContainer.create(entity, { src: 'assets/thing.glb', visibleMeshesCollisionMask: 0 });
       await ctx.engine.update(1);
       await new Promise(r => setTimeout(r, 0));
@@ -241,15 +233,14 @@ describe('createForwardEditBridge', () => {
     it('should preserve other collision bits already set', async () => {
       const GltfContainer = components.GltfContainer(ctx.engine);
       const entity = ctx.engine.addEntity();
-      // Authored with CL_PHYSICS (bit 2) only.
       GltfContainer.create(entity, { src: 'assets/thing.glb', visibleMeshesCollisionMask: 2 });
       await ctx.engine.update(1);
       await new Promise(r => setTimeout(r, 0));
 
       const write = sent.find(s => s.cmd === 'set_component' && s.args[1] === 'GltfContainer');
       const mask = JSON.parse(write!.args[2]).visibleMeshesCollisionMask;
-      expect(mask & 1).toBe(1); // pointer added
-      expect(mask & 2).toBe(2); // physics preserved
+      expect(mask & 1).toBe(1);
+      expect(mask & 2).toBe(2);
     });
   });
 
@@ -278,10 +269,8 @@ describe('createForwardEditBridge', () => {
       const entity = raceCtx.engine.addEntity();
       GltfContainer.create(entity, { src: 'assets/late.glb', visibleMeshesCollisionMask: 3 });
       await raceCtx.engine.update(1);
-      // Allow the bounded retry (one ~120ms delay) to elapse before asserting.
       await new Promise(r => setTimeout(r, 300));
 
-      // It refreshed more than once (waited for the file), then set the model.
       expect(refreshes).toBeGreaterThanOrEqual(2);
       const refreshIdx = raceSent.findIndex(s => s.cmd === 'scene_content');
       const setIdx = raceSent.findIndex(
@@ -301,7 +290,6 @@ describe('createForwardEditBridge', () => {
       ctx.Name.create(entity, { value: 'Trigger Area' });
       ctx.editorComponents.Placeholder.create(entity, { src: 'assets/placeholder.glb' });
       await ctx.engine.update(1);
-      // let the per-entity enqueue chain (ensureInstantiated → set) drain
       await new Promise(r => setTimeout(r, 0));
       await new Promise(r => setTimeout(r, 0));
 
@@ -668,7 +656,6 @@ describe('createForwardEditBridge', () => {
       const write = sent.find(s => s.cmd === 'set_component' && s.args[1] === 'Animator');
       expect(write).toBeDefined();
       const value = JSON.parse(write!.args[2]);
-      // The AUTHORED value (walk still playing) is restored.
       expect(value.states[0].playing).toBe(true);
     });
 
@@ -683,7 +670,6 @@ describe('createForwardEditBridge', () => {
       await new Promise(r => setTimeout(r, 0));
       sent.length = 0;
 
-      // The Animator arrives (as after a reload) with the clip playing.
       Animator.create(entity, { states: [{ clip: 'walk', playing: true, loop: true }] });
       await ctx.engine.update(1);
       await new Promise(r => setTimeout(r, 0));
@@ -696,8 +682,6 @@ describe('createForwardEditBridge', () => {
     });
 
     it('should forward an Animator PUT as-is when NOT frozen', async () => {
-      // Replace the default (frozen) bridge with a running one so only its forwards
-      // land in `sent`.
       bridge.disconnect();
       const running = createForwardEditBridge({
         context: ctx,
@@ -811,7 +795,6 @@ describe('createForwardEditBridge', () => {
       await new Promise(r => setTimeout(r, 0));
       sent.length = 0;
 
-      // The user switches the shape to a sphere in the inspector.
       MeshRenderer.createOrReplace(entity, { mesh: { $case: 'sphere', sphere: { uvs: [] } } });
       await ctx.engine.update(1);
       await new Promise(r => setTimeout(r, 0));
@@ -837,7 +820,7 @@ describe('createForwardEditBridge', () => {
       expect(write).toBeDefined();
       const value = JSON.parse(write!.args[2]);
       expect(value.mesh).toEqual({ box: { uvs: [] } });
-      expect(value.collisionMask & 1).toBe(1); // CL_POINTER → clickable
+      expect(value.collisionMask & 1).toBe(1);
     });
 
     it('should OR CL_POINTER into an authored MeshCollider (preserving its bits)', async () => {
@@ -846,7 +829,7 @@ describe('createForwardEditBridge', () => {
       const entity = ctx.engine.addEntity();
       ctx.Name.create(entity, { value: 'Cube' });
       MeshRenderer.create(entity, { mesh: { $case: 'box', box: { uvs: [] } } });
-      MeshCollider.create(entity, { mesh: { $case: 'box', box: {} }, collisionMask: 2 }); // physics
+      MeshCollider.create(entity, { mesh: { $case: 'box', box: {} }, collisionMask: 2 });
       await ctx.engine.update(1);
       await new Promise(r => setTimeout(r, 0));
       await new Promise(r => setTimeout(r, 0));
@@ -855,8 +838,8 @@ describe('createForwardEditBridge', () => {
       expect(colliders.length).toBeGreaterThanOrEqual(1);
       for (const w of colliders) {
         const v = JSON.parse(w.args[2]);
-        expect(v.collisionMask & 1).toBe(1); // pointer added
-        expect(v.collisionMask & 2).toBe(2); // physics preserved
+        expect(v.collisionMask & 1).toBe(1);
+        expect(v.collisionMask & 2).toBe(2);
       }
     });
   });
@@ -953,7 +936,6 @@ describe('createForwardEditBridge', () => {
       await new Promise(r => setTimeout(r, 0));
       await new Promise(r => setTimeout(r, 0));
 
-      // The default bridge is frozen: the edit lands paused, other fields intact.
       const frozenWrite = sent.find(s => s.cmd === 'set_component' && s.args[1] === 'AudioSource');
       expect(frozenWrite).toBeDefined();
       expect(JSON.parse(frozenWrite!.args[2])).toMatchObject({
@@ -996,7 +978,6 @@ describe('createForwardEditBridge', () => {
     const getPS = () => ctx.getForwardableComponent('core::ParticleSystem') as never;
 
     it('should forward a ParticleSystem live, collapsing the shape oneof', async () => {
-      // Running (not frozen) bridge so the authored value is forwarded as-is.
       bridge.disconnect();
       const running = createForwardEditBridge({
         context: ctx,
@@ -1027,14 +1008,14 @@ describe('createForwardEditBridge', () => {
       const PS = getPS() as { create: (e: unknown, v: unknown) => void };
       const entity = ctx.engine.addEntity();
       ctx.Name.create(entity, { value: 'Sparks' });
-      PS.create(entity, { rate: 20, playbackState: 0 }); // authored PS_PLAYING
+      PS.create(entity, { rate: 20, playbackState: 0 });
       await ctx.engine.update(1);
       await new Promise(r => setTimeout(r, 0));
       await new Promise(r => setTimeout(r, 0));
 
       const write = sent.find(s => s.cmd === 'set_component' && s.args[1] === 'ParticleSystem');
       expect(write).toBeDefined();
-      expect(JSON.parse(write!.args[2]).playbackState).toBe(1); // paused in a frozen editor
+      expect(JSON.parse(write!.args[2]).playbackState).toBe(1);
     });
 
     it('should restore the authored playbackState on unfreeze', async () => {
@@ -1052,7 +1033,7 @@ describe('createForwardEditBridge', () => {
 
       const write = sent.find(s => s.cmd === 'set_component' && s.args[1] === 'ParticleSystem');
       expect(write).toBeDefined();
-      expect(JSON.parse(write!.args[2]).playbackState).toBe(0); // resumes as authored
+      expect(JSON.parse(write!.args[2]).playbackState).toBe(0);
     });
   });
 
@@ -1106,7 +1087,6 @@ describe('createForwardEditBridge', () => {
           .map(s => [s.args[1], JSON.parse(s.args[2])]),
       );
     const clock = () => sent.filter(s => s.cmd === 'time').map(s => s.args.join(' '));
-    // `hide` follows the editor's rule: stopped and the free camera.
     const play = () => {
       frozen = false;
       stopped = false;

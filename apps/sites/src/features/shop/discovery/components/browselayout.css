@@ -1,6 +1,3 @@
-/* The Shop's one card grid (My Items' is library/ui ShopMyItemsView.module.css, the rails' rail.css): the design
-   system's shop-card is responsive from 220px to 420px wide, so columns of 220px at least share the row (the card
-   stops at 420px, ShopCard.module.css); two columns 12px apart on a phone. */
 .shop-grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
@@ -42,7 +39,6 @@
   font-size: 13px;
   color: var(--ui-muted);
 }
-/* Upstream's crumbs are buttons, which keep the browser's control font size (13.333px) over the row's 13px. */
 .shop-crumbs a {
   color: var(--ui-muted);
   font-size: 13.3333px;

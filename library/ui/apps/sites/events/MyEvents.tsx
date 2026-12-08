@@ -8,15 +8,12 @@ import type { MyEventCardProps } from './types'
 import styles from './MyEvents.module.css'
 
 type MyEventsProps = {
-  /** The member's upcoming events, soonest first, including the ones still in review. */
   cards: readonly MyEventCardProps[]
   status: 'ready' | 'loading' | 'unavailable'
-  /** Where "Create event" goes when the member has none. */
   createHref: string
   onRetry?: () => void
 }
 
-/** My Events: the member's own upcoming events, each opening its editor, or a call to create one. */
 function MyEvents({ cards, status, createHref, onRetry }: MyEventsProps) {
   const { text } = useEventsCopy()
   if (status === 'unavailable')

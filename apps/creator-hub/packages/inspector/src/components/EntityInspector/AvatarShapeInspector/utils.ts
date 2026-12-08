@@ -26,10 +26,6 @@ export const DEFAULT_SKIN_COLOR: Color3 = { r: 0.6, g: 0.462, b: 0.356 };
 export const DEFAULT_HAIR_COLOR: Color3 = { r: 0.283, g: 0.142, b: 0 };
 export const DEFAULT_EYE_COLOR: Color3 = { r: 0.6, g: 0.462, b: 0.356 };
 
-/**
- * What the avatar preview shows: the worn URNs, and the face an explorer adds to a slot the list
- * leaves empty. Scene files cannot go in the hosted preview.
- */
 export function getPreviewUrns(rows: readonly WearableRow[], bodyShape: string): string[] {
   const worn = rows.filter($ => !$.replacedBy && isWearableUrn($.value));
   const filled = new Set(rows.filter($ => !$.replacedBy).map($ => $.category));
@@ -39,7 +35,6 @@ export function getPreviewUrns(rows: readonly WearableRow[], bodyShape: string):
 }
 
 export type WearableRow = {
-  /** The item as it is in `AvatarShape.wearables`. */
   value: string;
   index: number;
   name: string;
@@ -47,9 +42,7 @@ export type WearableRow = {
   categoryLabel: string;
   source?: WearableItem['source'];
   thumbnail?: string;
-  /** Name of a later item of the same category, which the avatar wears instead. */
   replacedBy?: string;
-  /** Neither a URN nor a scene `.glb`; explorers skip it. */
   invalid: boolean;
 };
 
@@ -101,7 +94,6 @@ export function toWearableRows(
   });
 }
 
-/** The wearable each slot shows, after later items replace earlier ones. */
 export function getWornBySlot(rows: readonly WearableRow[]): Map<WearableCategory, WearableRow> {
   const worn = new Map<WearableCategory, WearableRow>();
   for (const row of rows) {
@@ -126,7 +118,6 @@ export function addWearable(
   return [...kept, item.id];
 }
 
-/** Takes the items of `category` off the avatar. */
 export function removeCategory(
   wearables: readonly string[],
   category: WearableCategory,
@@ -167,17 +158,14 @@ export async function wearItem(
   return id;
 }
 
-/** `models/jetpack_suit.glb` → `jetpack_suit`. */
 export function getFileStem(path: string): string {
   return (path.split('/').pop() ?? path).replace(/\.glb$/i, '');
 }
 
-/** `models/jetpack_suit.glb` → `jetpack_suit_upper_body.glb`: the name a slot gives a scene file. */
 export function getSlotFileName(path: string, category: WearableCategory): string {
   return `${getFileStem(path)}_${category}.glb`;
 }
 
-/** The slots that take a hair or eye colour, and which one; the face rows show a swatch for it. */
 export const SLOT_COLORS: Partial<Record<WearableCategory, 'hairColor' | 'eyeColor'>> = {
   hair: 'hairColor',
   eyebrows: 'hairColor',
@@ -185,10 +173,8 @@ export const SLOT_COLORS: Partial<Record<WearableCategory, 'hairColor' | 'eyeCol
   eyes: 'eyeColor',
 };
 
-/** The rows that show a swatch: one per colour, on the slot it is named after. */
 export const SWATCH_SLOTS: readonly WearableCategory[] = ['hair', 'eyes'];
 
-/** Eyes, eyebrows and mouth: an explorer fills them when the list leaves them out. */
 export function isMandatorySlot(category: WearableCategory): boolean {
   return FACE_SLOTS.includes(category);
 }
@@ -199,12 +185,10 @@ const BASE_EMOTES = [
   'urn:decentraland:off-chain:base-scene-emotes:',
 ];
 
-/** A wearable given by URN that isn't a base one: another creator may have published it. */
 export function isOtherCreatorsWearable(value: string): boolean {
   return isWearableUrn(value) && !value.toLowerCase().startsWith(BASE_WEARABLES);
 }
 
-/** An emote given by URN that isn't from the base collections (a built-in name is no URN). */
 export function isOtherCreatorsEmote(value: string | undefined): boolean {
   if (!value || !isWearableUrn(value)) return false;
   const urn = value.toLowerCase();
@@ -214,7 +198,6 @@ export function isOtherCreatorsEmote(value: string | undefined): boolean {
 export type SlotRow = {
   category: WearableCategory;
   label: string;
-  /** What the avatar wears in the slot, when the list has it. */
   worn?: WearableRow;
   mandatory: boolean;
 };
@@ -223,16 +206,9 @@ export type SlotGroup = {
   id: WearableCategoryGroup;
   label: string;
   slots: SlotRow[];
-  /** The group's slots that have no row yet, for its + menu. */
   addable: WearableCategoryInfo[];
 };
 
-/**
- * The panel's rows, by group: a row for each slot the avatar wears something in, for each face
- * slot when `showFaceSlots` (an NPC always has a face), and for each slot just added and not
- * chosen yet. `other` holds the list items no row shows: not wearables, unknown, or replaced by a
- * later item of their slot.
- */
 export function getSlotGroups(
   rows: readonly WearableRow[],
   { showFaceSlots, pending }: { showFaceSlots: boolean; pending: ReadonlySet<WearableCategory> },
@@ -263,7 +239,6 @@ export function removeWearableAt(wearables: readonly string[], index: number): s
   return wearables.filter((_, i) => i !== index);
 }
 
-/** `#AABBCC` → `AABBCC`, the form the avatar preview takes. */
 export function toPreviewColor(color: Color3 | undefined, fallback: Color3): string {
   return toHex(color ?? fallback).replace('#', '');
 }

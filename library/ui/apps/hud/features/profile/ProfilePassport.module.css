@@ -1,7 +1,3 @@
-/* Every length here is a pixel of the 1920x1080 canvas.
-   Layout: the avatar (or the selected badge) down the whole left
-   side, and on the right the name, the tab row and the scrolling sections. */
-/* the passport's backdrop: the passport scrim colour, unblurred */
 .scrim.scrim {
   background: none;
   backdrop-filter: none;
@@ -19,7 +15,6 @@
 .panel {
   --passport-width: 1650px;
   --passport-column: 514px;
-  /* two pixels of the screen, whatever the HUD's scale */
   --passport-overlap: calc(2px / var(--ui-scale, 1));
   /* the backdrop does not drift: a fixed gradient. The bridge scene draws the part under the avatar
      column from these (react-web/scripts/passport-backgrounds.mjs): run it again when they change. */
@@ -44,7 +39,6 @@
     radial-gradient(ellipse 56% 62% at 100% 66%, #b22d5b 0%, #b22d5b 22%, rgba(178, 45, 91, 0) 100%),
     linear-gradient(180deg, #3b055c 0%, #330444 48%, #3e0c65 100%);
 }
-/* The engine draws the avatar under the column (PassportAvatar). */
 .panel[data-live-avatar] {
   background: none;
 }
@@ -54,9 +48,7 @@
   inset: 0;
   z-index: -1;
   background: var(--passport-bg);
-  /* It starts a little inside the column. The engine's picture ends on a whole pixel and the world is drawn
-     right after it, so a background that began at the column's edge would let the world show through the
-     pixel it only half covers there. */
+  /* Starts a little inside the column, so the engine's half-covered pixel does not show the world through. */
   clip-path: inset(0 0 0 calc(var(--passport-column) - var(--passport-overlap)));
 }
 .avatarCol {
@@ -74,7 +66,6 @@
   left: 50%;
   margin: -35px 0 0 -35px;
 }
-/* Full-body avatar snapshot (catalyst body image). */
 .avatarImg {
   max-width: 100%;
   max-height: 100%;
@@ -88,13 +79,11 @@
   flex-direction: column;
 }
 
-/* --- header --------------------------------------------------------------- */
 .head {
   display: flex;
   align-items: flex-start;
   justify-content: space-between;
   padding: 24px 36px 0 0;
-  /* Fixed: a third line (mutual friends) hangs into the gap above the tabs instead of moving them. */
   height: 76px;
 }
 .nameRow {
@@ -107,7 +96,6 @@
   font-size: 26px;
   font-weight: 600;
   line-height: 1;
-  /* The player's name colour (claimed custom colour or the derived hue), set per profile. */
   color: var(--name-color);
 }
 .tag {
@@ -166,7 +154,6 @@
 .copied[data-shown] {
   display: inline-flex;
 }
-/* The dark square control: the name's pencil and each section's. */
 .squareBtn {
   flex: none;
   width: 36px;
@@ -256,7 +243,6 @@
 .headIconBtn[aria-expanded='true'] {
   background: var(--row-menu-hover);
 }
-/* One width, so swapping the label on hover moves nothing. */
 .friendBtn {
   width: 170px;
   padding: 0;
@@ -314,9 +300,6 @@
   background: rgba(22, 6, 38, 0.95);
 }
 
-/* --- tabs ----------------------------------------------------------------- */
-/* The shared underline strip, sized for the passport: 16px labels in 90px tabs on a
-   2px hairline, the selected one over a 3px brand bar. */
 .tabs.tabs {
   flex: none;
   margin: 40px 36px 0 0;
@@ -344,9 +327,6 @@
   height: 3px;
 }
 
-/* --- sections ------------------------------------------------------------- */
-/* The sections scroll under the tab row; their own bar is hidden and the outlined
-   capsule (design/ScrollThumb) is drawn in the margin right of the cards. */
 .scrollWrap {
   position: relative;
   flex: 1;
@@ -384,7 +364,6 @@
   border-radius: 20px;
   padding: 29px 40px 30px;
 }
-/* An empty tab's card takes the whole section area. */
 .cardFill {
   flex: 1;
   display: flex;
@@ -399,7 +378,6 @@
 .cardHead:not(:first-child) {
   margin-top: 31px;
 }
-/* The section's own edit affordance, level with its title at the right edge. */
 .cardEdit {
   position: absolute;
   right: 0;
@@ -425,7 +403,6 @@
   flex-wrap: wrap;
   gap: 12px;
 }
-/* --- Badges tab: the category pills, then a heading over each category's cards --- */
 .badgePills {
   display: flex;
   flex-wrap: wrap;
@@ -459,7 +436,6 @@
   line-height: 20px;
   text-transform: uppercase;
 }
-/* --- 150x213 cards, 6 per row (minmax(0, 1fr): see .equippedRow) --- */
 .badgeGrid {
   display: grid;
   grid-template-columns: repeat(6, minmax(0, 1fr));
@@ -548,7 +524,6 @@
   white-space: nowrap;
 }
 
-/* --- the selected badge, in the avatar column: the picture over its name, date and requirement --- */
 .badgeDetail {
   position: absolute;
   inset: 138px 40px 30px;
@@ -646,17 +621,12 @@
   object-fit: contain;
 }
 
-/* minmax(0, 1fr): a plain 1fr track's min size is the item's min-content, and the card's
-   nowrap name would stretch its column (uneven tiles, horizontal overflow) — clamping to 0
-   keeps all 6 columns equal and lets the name ellipsize instead. */
+/* minmax(0, 1fr): a plain 1fr track grows to the name's min-content and stretches its column; 0 keeps all six equal and lets the name ellipsize. */
 .equippedRow {
   display: grid;
   grid-template-columns: repeat(6, minmax(0, 1fr));
   gap: 28px 24px;
 }
-/* The shared equipped tile, as the passport draws it: 150px square picture in a
-   light bevel, 14px name and a square-cornered rarity tag on a wine body. Local overrides of
-   the shared EquippedItemCard, by element (see the hand-off: these belong in the component). */
 .equippedRow > div {
   border-radius: 12px;
 }
@@ -668,8 +638,6 @@
   border-radius: 12px;
   box-shadow: inset 0 0 0 2px rgba(255, 255, 255, 0.55);
 }
-/* The picture as a button (an emote's): its focus ring goes outside the picture, where the bevel and the
-   base tile's white would hide it. */
 .equippedRow > div > button:first-child:focus-visible {
   outline-offset: 2px;
 }
@@ -756,7 +724,6 @@
   text-align: center;
   color: rgba(255, 255, 255, 0.7);
 }
-/* An empty tab: an outlined glyph tile over one or two centred lines. */
 .emptyState {
   display: flex;
   flex-direction: column;
@@ -786,7 +753,6 @@
   font-weight: 500;
   line-height: 24px;
 }
-/* The one-line empty tab (Creations) carries a larger tile and sits a little above the middle. */
 .emptyIcon:has(+ .emptyText) {
   width: 70px;
   height: 70px;
@@ -798,7 +764,6 @@
   font-weight: 500;
   line-height: 26px;
 }
-/* The header's options menu (⋯): Block and Report, dropped below the button. */
 .menuWrap {
   position: relative;
 }

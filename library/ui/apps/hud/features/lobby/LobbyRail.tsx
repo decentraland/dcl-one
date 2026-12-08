@@ -21,9 +21,7 @@ export function LobbyRail({
   children
 }: {
   perPage: number
-  /** The arrows slide one card instead of a page; the wheel and the dots keep paging. */
   arrowsMoveOneCard?: boolean
-  /** A change jumps back to the first page; otherwise new cards keep the page (clamped). */
   rewindKey?: unknown
   className?: string
   label: string
@@ -54,7 +52,6 @@ export function LobbyRail({
     return () => observer.disconnect()
   }, [count])
 
-  // a new list rewinds without sliding; more or fewer cards keep the card in view
   useLayoutEffect(() => {
     setInstant(true)
     setState(RAIL_START)
@@ -113,7 +110,6 @@ export function LobbyRail({
     setState(model.dragEnd(dragOffset ?? p.start, velocity))
     setDragOffset(null)
   }
-  // a drag never ends in a click on the card under it
   const onClickCapture = (e: React.MouseEvent): void => {
     if (dragJustEnded.current) {
       e.stopPropagation()

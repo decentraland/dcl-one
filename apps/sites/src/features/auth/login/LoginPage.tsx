@@ -9,7 +9,6 @@
 import { dclLogoUrl as logo, DesktopLogin, Button } from "@dcl/one-ui";
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type FormEvent } from "react";
 
-
 import { checkClockSync } from "@/data/lib/auth/clock-sync";
 import { useAuth } from "@/data/lib/auth/context";
 import { isIdentityExpired } from "@/data/lib/auth/expiry";
@@ -75,10 +74,6 @@ export function isEmailValid(email: string): boolean {
 
 const FADE_MS = 1_000;
 
-/**
- * Two stacked layers cross-fade every five seconds. The hidden one already holds the next picture, so it has loaded by
- * its turn; the layer that faded out takes the picture after that once its fade is over.
- */
 function Backdrop() {
   const [layers, setLayers] = useState<{ front: 0 | 1; images: [number, number] }>({ front: 0, images: [0, 1] });
   useEffect(() => {
@@ -218,39 +213,20 @@ type Modal = { state: ConnectionState; detail: string | null; pairing: PairingCo
 type Client = { userAgent: string; touch: number; injected: boolean; metamask: boolean; desktopShell: boolean };
 
 export type LoginPageProps = {
-  /** The query's `redirectTo`, as given; it is checked before any use. */
   redirectTo: string | null;
-  /** The sign-in layout rollout's variant (`dapps-sign-in-primary-option`), null when off or unread. */
   layoutVariant: string | null;
-  /** Magic's publishable key for the social options; null leaves them unavailable. */
   magicApiKey: string | null;
-  /** A method the player already picked in the Explorer: started once the page knows its layout, if it offers it. */
   loginMethod?: ConnectionOption | null;
   walletSwitch?: boolean;
-  /** A link for someone without an account yet: the title asks them to create one, until they say they have one. */
   newUser?: boolean;
-  /**
-   * The mobile app's sign-in (/auth/mobile): the page signs the player in as usual, with a session of `sessionMs`, then
-   * hands it to `onSignedIn` instead of going on to the site. A signed-in visitor is not sent on, and a social sign-in
-   * carries `mobile` through the provider so /auth/callback hands its session over the same way.
-   */
   handoff?: LoginHandoff;
-  /**
-   * The sign-in relay (`/auth-api` or `AUTH_API_URL`), whose clock a new session's is checked against before going on.
-   * Without it the check is skipped.
-   */
   authApiUrl?: string | null;
 };
 
 export type LoginHandoff = {
   mobile: MobileSignIn;
   sessionMs: number;
-  /** The mobile BFF's test accounts, or null where there are none. */
   testAuth: TestAuthConfig | null;
-  /**
-   * Called with the session and how it was made (null if the page didn't make it): the success is counted only once the
-   * app has the session (MobileHandoff's `onHandedOff`).
-   */
   onSignedIn: (identity: AuthIdentity, signedIn: { type: LoginType; method: ConnectionOption } | null) => void;
 };
 
@@ -268,9 +244,6 @@ export default function LoginPage({
   const [isNewUser, setIsNewUser] = useState(newUser);
   const auth = useAuth();
   const tracker = useAuthTracker();
-  // A session made: onboarding's checkpoint 2, and the funnel's success. For the app's handoff the success waits until
-  // the app has the session, and carries the method, as upstream's mobile flow does (MobileHandoff); on the website the
-  // click carries the method.
   const handedOver = useRef<{ type: LoginType; method: ConnectionOption } | null>(null);
   const signedIn = useCallback(
     (identity: AuthIdentity, type: LoginType, method: ConnectionOption) => {
@@ -287,10 +260,8 @@ export default function LoginPage({
   const [emailBusy, setEmailBusy] = useState(false);
   const [emailError, setEmailError] = useState<string | null>(null);
   const [otpEmail, setOtpEmail] = useState<string | null>(null);
-  // Whether the code was sent by the mobile BFF for a test account, so it is answered there too.
   const [testAuthEmail, setTestAuthEmail] = useState(false);
   const walletConnect = useRef<AbortController | null>(null);
-  // Each sign-in attempt's number; closing the modal or starting another makes an older attempt's answers stale.
   const attempt = useRef(0);
 
   // The phone's own option set and the browser's wallet are the browser's to report: they settle after hydration, so
@@ -311,13 +282,11 @@ export default function LoginPage({
   // A reader who is already signed in goes straight on, as upstream sends them.
   // The store is read directly: during hydration `useAuth` still reports the server's empty session.
   useEffect(() => {
-    // The mobile app's sign-in wants a session of its own, whatever this browser holds.
     if (handoff) return;
     const identity = getIdentity();
     if (identity && !isIdentityExpired(identity)) {
       window.location.replace(safeRedirectTarget(redirectTo, new URL(window.location.href)));
     }
-    // Only the session the page opens with counts: a sign-in made here navigates on its own.
   }, []);
 
   const layout = useMemo(
@@ -333,13 +302,11 @@ export default function LoginPage({
   const target = useCallback(() => safeRedirectTarget(redirectTo, new URL(window.location.href)), [redirectTo]);
   const returnToSite = useCallback(() => window.location.assign(target()), [target]);
   const metamask = client?.metamask ?? false;
-  // A session made, but the device's clock is off from the relay's: what would have happened next waits on the warning.
   const [clockWarning, setClockWarning] = useState<{ proceed: () => void } | null>(null);
 
   const goOn = useCallback(
     (identity: AuthIdentity | null) => {
       if (handoff) {
-        // Every sign-in here makes a session of its own, so there is always one to hand over.
         if (!identity) {
           setModal({ state: "error-generic", detail: null, pairing: null });
           return;
@@ -366,10 +333,8 @@ export default function LoginPage({
         return;
       }
       setModal({ state: "validating", detail: null, pairing: null });
-      // Closing the wait, or starting another way in, moves the attempt on: this check's answer is then dropped.
       void checkClockSync(authApiUrl).then((inSync) => {
         if (attempt.current !== mine) return;
-        // Only a clock the relay disagrees with is said; one it couldn't check for (null) goes on.
         if (inSync !== false) {
           goOn(identity);
           return;
@@ -455,7 +420,6 @@ export default function LoginPage({
         return;
       }
 
-      // WalletConnect, and Coinbase without its extension: a phone wallet pairs through the code.
       const request = new AbortController();
       walletConnect.current = request;
       setModal({ state: "connecting", detail: null, pairing: null });
@@ -485,8 +449,6 @@ export default function LoginPage({
     [auth, finish, handoff, magicApiKey, sessionMs, signedIn, target, tracker],
   );
 
-  // The method picked in the Explorer, started once, as its button would; one the layout doesn't offer, or
-  // one that fails or is closed, leaves the page's own options.
   const requested = useRef(false);
   useEffect(() => {
     if (requested.current || client == null || client.desktopShell) return;
@@ -511,7 +473,6 @@ export default function LoginPage({
       setEmailError(null);
       tracker.loginClick("email", "web2");
       try {
-        // A test account of the mobile app gets its code from the mobile BFF, unless the BFF refuses the address.
         const viaTestAuth =
           !!handoff?.testAuth && isTestAuthEmail(email, handoff.testAuth) && (await sendTestAuthCode(email, handoff.testAuth));
         if (!viaTestAuth) await auth.startEmailSignIn(email);
@@ -532,10 +493,8 @@ export default function LoginPage({
   const verifyCode = useCallback(
     async (code: string) => {
       if (!otpEmail) return;
-      // Taken before the verification: a page left meanwhile does nothing with its answer.
       const mine = attempt.current;
       if (testAuthEmail && handoff?.testAuth) {
-        // The BFF answers the code with the test account's identity, signed on its side; nothing is kept here.
         const identity = await verifyTestAuthCode(otpEmail, code, handoff.testAuth);
         if (attempt.current !== mine) return;
         tracker.otpVerified();
@@ -544,7 +503,6 @@ export default function LoginPage({
         finish(identity, mine);
         return;
       }
-      // The failure itself reaches the modal, which words a network drop or a refused code apart.
       let identity: AuthIdentity | null;
       try {
         identity = await auth.verifyEmailSignIn(otpEmail, code, { expirationMs: sessionMs, rethrow: true });
@@ -565,7 +523,6 @@ export default function LoginPage({
 
   const resendCode = useCallback(async () => {
     if (!otpEmail) return;
-    // A test account's code comes from the BFF, which is also what checks it.
     if (testAuthEmail && handoff?.testAuth) {
       if (!(await sendTestAuthCode(otpEmail, handoff.testAuth))) throw new Error(t("email_login_modal.failed_resend"));
       return;
@@ -658,7 +615,6 @@ export default function LoginPage({
           email={otpEmail}
           verify={verifyCode}
           resend={async () => {
-            // Counted once a new code is on its way, as upstream does: a refused resend sends none.
             await resendCode();
             tracker.otpResent();
           }}

@@ -40,7 +40,6 @@ type SpawnPointManagerEvents = {
   visibilityChange: { index: number; name: string; visible: boolean };
 };
 
-/** Extracts position value from spawn point coordinate (midpoint for ranges) */
 function getPositionValue(coord: SceneSpawnPointCoord): number {
   if (coord.$case === 'range') {
     if (coord.value.length === 1) {
@@ -51,7 +50,6 @@ function getPositionValue(coord: SceneSpawnPointCoord): number {
   return coord.value;
 }
 
-/** Gets offset radius from spawn point coordinate range */
 function getOffsetRadius(coord: SceneSpawnPointCoord): number {
   if (coord.$case === 'range' && coord.value.length === 2) {
     return Math.abs(coord.value[1] - coord.value[0]) / 2;
@@ -59,17 +57,13 @@ function getOffsetRadius(coord: SceneSpawnPointCoord): number {
   return 0;
 }
 
-/** Rotates avatar mesh on Y-axis to face a target position (horizontal look-at) */
 function rotateAvatarToFaceTarget(avatarMesh: Mesh, spawnPos: Vector3, targetPos: Vector3): void {
   const dx = targetPos.x - spawnPos.x;
   const dz = targetPos.z - spawnPos.z;
   avatarMesh.rotation.y = Math.atan2(dx, dz);
 }
 
-/**
- * Creates a SpawnPointManager that handles visual representation of spawn points.
- * Follows the layout-manager.ts pattern (memoized per Babylon scene).
- */
+/** Visual spawn points, memoized per Babylon scene like layout-manager.ts. */
 export const createSpawnPointManager = memoize((scene: Scene) => {
   const events = createEmitter<SpawnPointManagerEvents>();
 
@@ -125,7 +119,6 @@ export const createSpawnPointManager = memoize((scene: Scene) => {
     selectedTarget = 'position';
   }
 
-  /** Creates visual for a single spawn point (async due to GLB loading) */
   async function createSpawnPointVisual(
     spawnPoint: SceneSpawnPoint,
     index: number,
@@ -254,12 +247,10 @@ export const createSpawnPointManager = memoize((scene: Scene) => {
     return selectedIndex;
   }
 
-  /** Gets transform node for gizmo attachment */
   function getSpawnPointNode(index: number): TransformNode | null {
     return getVisual(index)?.rootNode ?? null;
   }
 
-  /** Gets camera target mesh for gizmo attachment */
   function getCameraTargetNode(index: number): TransformNode | null {
     return getVisual(index)?.cameraTargetMesh ?? null;
   }

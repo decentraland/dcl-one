@@ -23,8 +23,6 @@ const BIN: &str = env!("CARGO_BIN_EXE_dcl-scene-cli");
 const EDITOR_ORIGIN: &str = "http://localhost:8734";
 const OTHER_ORIGIN: &str = "http://localhost:8735";
 
-// The messages of the `@dcl/rpc` protocol that one call needs,
-// and the two of the data layer's `GetFile`.
 const REQUEST: u32 = 1;
 const RESPONSE: u32 = 2;
 const CREATE_PORT: u32 = 5;
@@ -201,7 +199,6 @@ async fn a_parent_reads_the_ready_line_and_calls_the_data_layer() {
         );
         return;
     }
-    // A folder with a random name that only this user can read or write.
     let folder = tempfile::tempdir().unwrap();
     let scene = folder.path().join("scene");
     let init = Command::new(BIN)
@@ -320,8 +317,6 @@ async fn a_parent_reads_the_ready_line_and_calls_the_data_layer() {
         3,
     )
     .await;
-    // The vendored data-layer host answers each file read with no content, so
-    // the bytes of the answer are not compared with the file.
     GetFileResponse::decode(&answer.payload[..]).expect("the answer of GetFile");
     drop(socket);
 

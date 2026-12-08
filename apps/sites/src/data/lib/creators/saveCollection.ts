@@ -40,17 +40,14 @@ const INITIALIZE_ABI = [
   }
 ]
 
-/** Legacy getCollectionSymbol: 'DCL-' + the name minus lowercase vowels and whitespace, uppercased. */
 export function getCollectionSymbol(name: string): string {
   return 'DCL-' + name.replace(/a|e|i|o|u|\s/g, '').toUpperCase()
 }
 
-/** Placeholder URN for an unpublished collection; the real address is derived server-side. */
 export function buildDefaultCatalystCollectionURN(): string {
   return `urn:decentraland:${config.get('MATIC_URN_PROTOCOL')}:collections-v2:${zeroAddress}`
 }
 
-/** A brand-new draft collection, exactly as the legacy CreateCollectionModal builds it. */
 export function buildNewCollection(name: string, owner: string): Collection {
   const now = Date.now()
   return {
@@ -82,7 +79,6 @@ export function toInitializeItems(items: Item[]): InitializeItem[] {
 const SHOULD_COMPLETE = true
 const IS_APPROVED = false
 
-/** The ABI-encoded initialize calldata for a standard collection save. `from` is the signer. */
 export function buildCollectionInitializeData(collection: Collection, items: Item[], from: string): string {
   return encodeFunctionData({
     abi: INITIALIZE_ABI,

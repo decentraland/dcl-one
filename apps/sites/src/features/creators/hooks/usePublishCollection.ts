@@ -54,7 +54,6 @@ export function useRarities(address: string | undefined) {
   })
 }
 
-/** Approves the CollectionManager to spend `amountWei` of MANA (never unlimited) and waits until the approval is mined. */
 export function useApproveMana(session: Session | null) {
   const chainId = getMaticChainId()
   return useMutation({
@@ -70,7 +69,6 @@ export function useApproveMana(session: Session | null) {
 
 export function invalidateCollectionItems(queryClient: ReturnType<typeof useQueryClient>, collectionId: string) {
   const ofCollection = (query: Query) => query.queryKey.includes(collectionId)
-  // Linked collections page their items and curations server-side under their own keys.
   for (const domain of ['collection-items-all', 'collection', 'collection-preview', 'linked-items', 'item-curations']) {
     void queryClient.invalidateQueries(privateDomain(domain, ofCollection))
   }
@@ -100,10 +98,6 @@ export type PublishVariables = {
   email: string
 }
 
-/**
- * Runs the publish sequence for the connected wallet. On success the collection is locked in the
- * cache and the chain→server consolidation continues in the background; the caller's UI is done.
- */
 export function usePublishCollection(session: Session | null) {
   const queryClient = useQueryClient()
   const chainId = getMaticChainId()
@@ -131,8 +125,6 @@ export function usePublishCollection(session: Session | null) {
       )
     },
     onSuccess: ({ collection, txHash }, { collection: submitted, paymentMethod, fee }) => {
-      // Legacy prop names (txHash, collectionId, usedCredits, creditsAmount) so the event lines up with
-      // the same one from the old builder; `isFiat` is always false here — this app has no fiat publish.
       track('bd_publish_collection_submitted', {
         collection_id: collection.id,
         tx_hash: txHash,
@@ -170,7 +162,6 @@ export function usePublishCollection(session: Session | null) {
               used_credits: paymentMethod === 'credits'
             })
           }
-          // The modal is long gone: a lasting toast is the only way the creator learns the publish did not land.
           const key = reverted
             ? 'publish_collection_modal.consolidation.reverted'
             : 'publish_collection_modal.consolidation.sync_failed'
@@ -192,7 +183,6 @@ export function usePublishCollection(session: Session | null) {
         is_retry: isCollectionLocked(collection),
         error: errorCode(error)
       })
-      // Every publish needs the ToS record, so a failure to write it blocks creators until someone looks.
       if (error instanceof PublishCollectionError && error.reason === 'tos_failed') {
         captureError(error.cause ?? error, { flow: 'publish', step: 'tos', collectionId: collection.id })
       }
@@ -203,8 +193,7 @@ export function usePublishCollection(session: Session | null) {
 const CONSOLIDATION_TOAST_MS = 20_000
 
 /**
- * The publish's wait for its transaction to be mined, after which the site header's MANA balances are read again: a
- * publish paid in MANA moves them, and asking before it is mined would keep the old balance as fresh.
+ * Waits for the publish's transaction to be mined, then re-reads the header's MANA balances, which a MANA publish moves.
  */
 export function minedThenRefreshMana(
   queryClient: QueryClient,
@@ -235,11 +224,6 @@ export async function requestFirstReview(
   }
 }
 
-/**
- * Recovery for a publish whose consolidation never finished (tab closed before the transaction was
- * mined): once the server reports the collection published while its items still lack token ids,
- * asks builder-server to sync them — what the legacy builder did on every collection fetch.
- */
 export function useSyncPublishedItems(address: string | undefined, collection: Collection | undefined, items: Item[]) {
   const queryClient = useQueryClient()
   const collectionId = collection?.id
@@ -263,10 +247,6 @@ export function useSyncPublishedItems(address: string | undefined, collection: C
   }, [address, collectionId, urn, needsSync, opensReview, queryClient])
 }
 
-/**
- * Whether a locked draft's contract is already on chain: an earlier attempt landed but isn't indexed yet, so a retry
- * would only revert. Off for any other collection.
- */
 export function useLockedCollectionDeployed(collection: Collection | undefined) {
   const chainId = getMaticChainId()
   const contractAddress = collection && isCollectionLocked(collection) ? collection.contractAddress : undefined
@@ -278,7 +258,6 @@ export function useLockedCollectionDeployed(collection: Collection | undefined) 
   })
 }
 
-/** The files of a saved item as blobs, for the thumbnail editor; off until an item is given. */
 export function useItemContents(item: Item | null) {
   return useQuery({
     queryKey: ['item-contents', item?.id, item?.updatedAt],

@@ -1,14 +1,10 @@
-// The page's turn of a preview avatar (the Backpack's, the Shop's and the lobby's): a drag in screen pixels sets
-// a speed, the avatar coasts after the drag and stops, and stopping the turner ends it at once.
 import { describe, it, expect, vi, afterEach } from 'vitest'
 import { waitFor } from '@testing-library/react'
 import { createAvatarTurner } from '../features/engine/avatarTurner'
 
 const frame = (): Promise<void> => new Promise((r) => setTimeout(r, 40))
-/** The drag window: a drag keeps its speed this long after its last move, then the avatar coasts. */
 const DRAG_WINDOW_MS = 100
 
-/** A turner on fake time: each frame 16ms, every turn it hands on kept with the time it came. */
 function onFakeTime() {
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'requestAnimationFrame', 'cancelAnimationFrame', 'performance'] })
   const turns: Array<{ at: number; degrees: number }> = []
@@ -74,7 +70,6 @@ describe('createAvatarTurner', () => {
       const coasting = turns.filter((t) => t.at > DRAG_WINDOW_MS + 16).map((t) => Math.abs(t.degrees))
       expect(coasting.length).toBeGreaterThan(3)
       coasting.slice(1).forEach((d, i) => expect(d).toBeLessThan(coasting[i]!))
-      // and then no more
       const stoppedAt = turns.length
       run(200)
       expect(turns).toHaveLength(stoppedAt)
@@ -85,7 +80,6 @@ describe('createAvatarTurner', () => {
         const { turner, turns, run } = onFakeTime()
         turner.drag(200)
         run(DRAG_WINDOW_MS + 48)
-        // coasting: the last frames turned it less than the one before
         const last = turns.slice(-2).map((t) => Math.abs(t.degrees))
         expect(last[1]).toBeLessThan(last[0]!)
         turner.stop()

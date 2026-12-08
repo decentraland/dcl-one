@@ -1,7 +1,3 @@
-/**
- * The event administration pages' copy. decentraland.org ships these pages in English only (its
- * `whats_on_admin` strings have no translations), so they are not part of the localized messages.
- */
 export const adminCopy = {
   navigation: 'Event administration',
   tabs: { events: 'Events', pending: 'Pending Events', users: 'Users' },
@@ -80,7 +76,6 @@ export const adminCopy = {
   }
 } as const
 
-/** The grants the Users page shows and edits, in decentraland.org's column order. */
 export const ADMIN_PERMISSIONS = [
   {
     id: 'approve_own_event',
@@ -137,25 +132,15 @@ const reasonTitles = (reasons: readonly RejectReasonId[]) =>
     .map((reason) => reason.title)
     .join(', ')
 
-/** The longest note that fits in the stored reason beside the chosen reasons' titles. */
 export function rejectionNoteLimit(reasons: readonly RejectReasonId[]): number {
   const titles = reasonTitles(reasons)
   return REJECTION_REASON_MAX_LENGTH - (titles ? titles.length + NOTE_SEPARATOR.length : 0)
 }
 
-/**
- * The reason the API stores: the chosen reasons' titles, then the moderator's note (as decentraland.org).
- * The reject dialog keeps the note within `rejectionNoteLimit`, so nothing is cut here.
- */
 export function rejectionReason(reasons: readonly RejectReasonId[], notes: string): string {
   return [reasonTitles(reasons), notes.trim()].filter(Boolean).join(NOTE_SEPARATOR)
 }
 
-/**
- * A stored reason read back: the known reasons' titles it starts with, and the moderator's note after them.
- * Text that does not start with known titles (a note stored without reasons, or a reason written elsewhere)
- * is all note, so only known titles are ever presented as reasons.
- */
 export function readRejectionReason(stored: string | null | undefined): {
   reasons: string[]
   note: string
@@ -174,7 +159,6 @@ export function readRejectionReason(stored: string | null | undefined): {
 
 const MS_PER_DAY = 24 * 60 * 60 * 1000
 
-/** "Today", "Tomorrow", "In 3 Days", or the day and month ("19 NOV") further out or in the past. */
 export function relativeDateLabel(
   start: string | null | undefined,
   now: Date,

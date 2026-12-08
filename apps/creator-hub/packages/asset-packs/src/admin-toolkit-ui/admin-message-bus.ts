@@ -43,8 +43,6 @@ import type { SceneAdmin } from './ModerationControl';
 import { CAST_SRC_PREFIX, getVideoPlayers } from './VideoControl/utils';
 import { clearInterval, setInterval } from './utils';
 
-// ── Types ────────────────────────────────────────────────────────────────────
-
 /** The section of the panel that put the room's stream on a screen: its `src` is the same for both. */
 type RoomSource = 'live' | 'dcl-cast';
 const parseRoomSource = (value: unknown): RoomSource | undefined =>
@@ -68,8 +66,6 @@ interface SyncStatePayload {
 
 type MessageHandler = (payload: any, sender: string) => void;
 
-// ── Message identifiers ──────────────────────────────────────────────────────
-
 const MSG = {
   SET_VIDEO: 'admin:set-video',
   SET_ANNOUNCEMENT: 'admin:set-announcement',
@@ -82,8 +78,6 @@ const MSG = {
 const RESTART_PAUSE_SECONDS = 0.2;
 const REQUEST_RETRY_INTERVAL_MS = 1000;
 const MAX_REQUEST_ATTEMPTS = 10;
-
-// ── Public interface ─────────────────────────────────────────────────────────
 
 export interface AdminMessageBusInstance {
   emitSetVideo(entity: Entity, props: SetVideo): void;
@@ -123,8 +117,6 @@ export function getAdminMessageBus(): AdminMessageBusInstance {
   if (!instance) throw new Error('AdminMessageBus not initialized');
   return instance;
 }
-
-// ── Initialization ───────────────────────────────────────────────────────────
 
 export function initAdminMessageBus(
   engine: IEngine,
@@ -183,8 +175,6 @@ export function initAdminMessageBus(
     commsSend({ message: raw }).catch(() => {});
   }
 
-  // ── 1. Disable CRDT sync for VideoPlayer on admin-controlled entities ──────
-
   for (const vp of getVideoPlayers(engine)) {
     const entity = vp.entity as Entity;
     const sync = SyncComponents.getOrNull(entity);
@@ -220,8 +210,6 @@ export function initAdminMessageBus(
       VideoPlayer.getMutable(entity).src = src;
     }
   }
-
-  // ── 3. Register command handlers ───────────────────────────────────────────
 
   onAdminMessage(MSG.SET_VIDEO, (payload, _sender) => {
     const entity = payload.entity as Entity;
@@ -319,8 +307,6 @@ export function initAdminMessageBus(
     adminHasActed = true;
   });
 
-  // ── 4. State sync for late joiners ─────────────────────────────────────────
-
   function broadcastCurrentState() {
     const video: SyncStatePayload['video'] = [];
     for (const vp of getVideoPlayers(engine)) {
@@ -406,7 +392,6 @@ export function initAdminMessageBus(
     if (adminHasActed) broadcastCurrentState();
   });
 
-  // When an admin signals that the admin list changed, all participants refetch
   onAdminMessage(MSG.SYNC_ADMINS, (_payload, _sender) => {
     onRefetchAdmins?.();
   });
@@ -468,8 +453,6 @@ export function initAdminMessageBus(
       }
     }
   });
-
-  // ── Instance ───────────────────────────────────────────────────────────────
 
   instance = {
     emitSetVideo(entity: Entity, props: SetVideo) {

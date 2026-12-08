@@ -80,7 +80,6 @@ function rgba(hex: string, a: number) {
   return `rgba(${(v >> 16) & 0xff}, ${(v >> 8) & 0xff}, ${v & 0xff}, ${a})`;
 }
 
-// A live mint with supply left, sold by its creator for credits.
 function isBuyableFromCreator(item: CatalogItem): boolean {
   if (item.priceCredits <= 0) return false;
   return item.hasPrimaryListing === true && (item.available ?? 0) > 0;
@@ -98,7 +97,6 @@ function shuffle<T>(items: readonly T[]): T[] {
   return out;
 }
 
-// Shuffled, newer age buckets first: a fresh drop leads while every visit still varies.
 export function orderOutfitsByRecency<T extends { createdAt: number }>(outfits: readonly T[], now = Date.now()): T[] {
   const bucket = (o: T) => {
     const i = RECENCY_BUCKETS_MS.findIndex((limit) => now - o.createdAt < limit);
@@ -107,7 +105,6 @@ export function orderOutfitsByRecency<T extends { createdAt: number }>(outfits: 
   return shuffle(outfits).sort((a, b) => bucket(a) - bucket(b));
 }
 
-/** `items` is each reference's item, once (resolveOutfitItems): fewer than the outfit's references leaves it unpriced. */
 function OutfitCard({ outfit, items, resolving }: { outfit: OutfitSummary; items: CatalogItem[]; resolving: boolean }) {
   const [added, setAdded] = useState(false);
   const { from, to } = stops(outfit);
@@ -170,10 +167,7 @@ function OutfitCard({ outfit, items, resolving }: { outfit: OutfitSummary; items
 export default function OverviewOutfitsRow() {
   const outfitsQ = useShopQuery(["overview-outfits"], (signal) => fetchOutfits(signal), { staleMs: 60_000 });
   const outfits = useMemo(() => orderOutfitsByRecency(outfitsQ.data ?? []), [outfitsQ.data]);
-  // From the feed's order, not the shuffled one, so the lookup's cache key is the same on every visit.
   const ids = useMemo(() => Array.from(new Set((outfitsQ.data ?? []).flatMap((o) => o.items.map(outfitItemKey)))).sort(), [outfitsQ.data]);
-  // Every network's row: a reference names its own, or, saved without a network, the only one; one with rows on both
-  // networks names none (resolveOutfitItem), so its outfit isn't offered.
   const itemsQ = useShopQuery(ids.length ? ["overview-outfit-item-rows", ...ids] : null, (signal) => fetchCatalogRowsByIds(ids, shopReads(signal)), { staleMs: 60_000 });
   const itemFor = useCallback(
     (ref: OutfitItemRef): CatalogItem | null => {

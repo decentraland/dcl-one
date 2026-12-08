@@ -18,7 +18,6 @@ import { ProfileShell, type ProfileShellTab } from "./ProfileShell";
 
 export type ProfileOverviewScreenProps = {
   profile: ProfileVM;
-  /** Whether the wallet has a profile at all; badges are read only then. */
   hasProfile: boolean;
   own: boolean;
   tabs: ProfileShellTab[];
@@ -37,10 +36,6 @@ export function badgeItems(badges: readonly ProfileBadge[]) {
 
 const NO_WORN_ITEMS = "No equipped items yet.";
 
-/**
- * The collectibles the avatar wears, as the Shop's cards. A visitor gets each card's Buy or View in
- * Shop; on the member's own profile the card only links to the item.
- */
 function WornCollectibles({ urns, own }: { urns: readonly string[]; own: boolean }) {
   const query = useWornCollectibles(urns);
   const items = query.data;
@@ -78,7 +73,6 @@ function WornCollectibles({ urns, own }: { urns: readonly string[]; own: boolean
   );
 }
 
-/** Overview with the profile site's look: header, tab bar, avatar column, About, Links and the items worn. */
 export function ProfileOverviewScreen({ profile, hasProfile, own, tabs, onTab }: ProfileOverviewScreenProps) {
   const badges = useProfileBadges(profile.address, hasProfile);
   return (

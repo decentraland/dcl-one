@@ -1,5 +1,3 @@
-// The page's own "sign this deployment?" and "sign this undeploy?" dialogs: the editor asks, the
-// player answers here, and only a yes reaches the signer (host/host.ts).
 
 import { showDialog } from '../../design'
 import type { DeploymentRequest, UndeployRequest } from '@explorer-core/features/editorHost/host/host'
@@ -16,7 +14,6 @@ const short = (wallet: string): React.JSX.Element => (
   </dd>
 )
 
-/** Resolves true only when the player chose to sign. `server`: the host it publishes to. */
 export function confirmDeployment(request: DeploymentRequest, wallet: string, server: string): Promise<boolean> {
   return showDialog({
     title: 'Publish this scene?',
@@ -49,8 +46,6 @@ export function confirmDeployment(request: DeploymentRequest, wallet: string, se
   }).then((choice) => choice === 'sign')
 }
 
-/** Resolves true only when the player chose to sign removing the scene at `request.coordinate`,
- *  or every scene in the world when it is null. Closes, declined, when `signal` aborts. */
 export function confirmUndeploy(request: UndeployRequest, wallet: string, server: string, signal?: AbortSignal): Promise<boolean> {
   const all = request.coordinate == null
   return showDialog({

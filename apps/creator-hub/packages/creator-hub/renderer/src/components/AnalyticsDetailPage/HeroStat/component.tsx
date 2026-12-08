@@ -14,7 +14,6 @@ type Props = {
   delta?: { text: string; direction: 'up' | 'down' | 'flat' };
 };
 
-/** The figure a card leads with, plus how it moved. */
 export function HeroStat({ value, unit, delta }: Props) {
   return (
     <div className="HeroStat">

@@ -88,7 +88,6 @@ export type CaptureStart = Omit<
   'appVersion' | 'os' | 'info' | 'responseParts' | 'tools'
 >;
 
-/** Collects one turn while it runs. `finish` builds the record and queues it, once. */
 export class TurnRecorder {
   private readonly capture: TurnCapture;
   private finished = false;

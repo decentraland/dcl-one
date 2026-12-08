@@ -22,24 +22,20 @@ import tomllib
 
 ROOT = Path(__file__).resolve().parents[1]
 VENDOR = ROOT / "rendering/bevy-explorer/vendor"
-# Independent review anchors: the repository each directory comes from. A lock file that names a
-# different repository fails; changing a line here is the review of the new repository.
+# Repository each directory comes from; a lock naming another repository fails, so changing a line here is its review.
 ANCHORS = {
     "bevy_dui": "https://github.com/robtfm/bevy_dui",
     "rpc-rust": "https://github.com/decentraland/rpc-rust",
 }
 
-# The fetch and the manifest reader are the ones the ENet import is proved with.
 _SPEC = importlib.util.spec_from_file_location("enet_provenance", Path(__file__).with_name("enet-provenance.py"))
 _public = importlib.util.module_from_spec(_SPEC)
 _SPEC.loader.exec_module(_public)
 require, git_environment, parse_manifest, verify_tree = (
     _public.require, _public.git_environment, _public.parse_manifest, _public.verify_tree)
 
-
 def sha256(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
-
 
 def anchor_of(directory):
     """The recorded repository of a directory below rendering/bevy-explorer/vendor."""
@@ -47,7 +43,6 @@ def anchor_of(directory):
     require(directory.parent == VENDOR.resolve() and directory.name in ANCHORS,
             f"no recorded repository for this directory; ANCHORS in tooling/vendor-provenance.py names: {', '.join(sorted(ANCHORS))}")
     return ANCHORS[directory.name]
-
 
 def verify_directory(source, anchor, repository=None, fetch=True):
     """Every shipped file is a file of the pinned revision of the anchored repository, byte for byte.
@@ -94,13 +89,11 @@ def verify_directory(source, anchor, repository=None, fetch=True):
         verify_tree(repository or anchor, pin["revision"], manifest)
     return len(manifest) - len(omitted), size, len(manifest)
 
-
 def unrecorded(vendor=None, anchors=None):
     """Directories below the vendor directory with no anchor, and anchors with no directory."""
     vendor, anchors = vendor or VENDOR, ANCHORS if anchors is None else anchors
     present = {path.name for path in vendor.iterdir() if path.is_dir()}
     return sorted(present ^ anchors.keys())
-
 
 def main(arguments=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -126,7 +119,6 @@ def main(arguments=None):
         print(f"Verified {directory.resolve().relative_to(ROOT).as_posix()} against its lock file: "
               f"{shipped} files, {size} bytes of {anchor}@{revision}; {proof}.")
     return 0
-
 
 if __name__ == "__main__":
     try:

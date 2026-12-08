@@ -1,4 +1,3 @@
-/* The approval page's own actions: pairing a phone wallet, and what a page offers once a request is answered. */
 
 .panel {
   margin: var(--dcl-space-16) 0 var(--dcl-space-4);
@@ -11,7 +10,6 @@
   line-height: 1.5;
 }
 
-/* A live region kept mounted while it is empty, so what it says later is announced; it takes no room until then. */
 .status {
   margin: 0 0 var(--dcl-space-8);
   color: var(--dcl-neutrals-silver);
@@ -23,7 +21,6 @@
   margin: 0;
 }
 
-/* The pairing code is scanned from a screen: a white ground keeps it readable in any theme. */
 .qr {
   display: block;
   margin: 0 auto;

@@ -25,9 +25,7 @@ const pageToast = (() => {
     region.replaceChildren(el);
   };
 })();
-// The run's capability token, when the server put it in the page (a
-// same-origin navigation on a loopback host); every write sends it back as
-// the bearer, on top of the origin gate.
+// The run's capability token, when the server put it in the page (loopback navigations only); every write sends it as the bearer, on top of the origin gate.
 const pageToken = () => {
   const meta = document.querySelector('meta[name="dcl-scene-cli-token"]');
   return meta ? meta.content : '';
@@ -120,8 +118,7 @@ const pageRefreshWhen = async (ready, timeoutMs) => {
   if (document.getElementById('page-warming')) pageRefreshWhen((doc) => !doc.getElementById('page-warming'));
 })();
 
-// Check the preview itself, independently of wallet and publish requests.
-// A deadline also catches suspended servers and connections that never reject.
+// Checks the preview itself, apart from wallet and publish requests; the deadline also catches suspended servers.
 (() => {
   const status = document.getElementById('preview-connection');
   const bar = document.querySelector('.bar');
@@ -157,9 +154,7 @@ const pageRefreshWhen = async (ready, timeoutMs) => {
   check();
 })();
 
-// What `start` warned about and still holds: a failed rebuild, type errors, an
-// error the running scene threw. The terminal prints them as they happen; this
-// keeps the current ones on the page, each with its next steps.
+// What start warned about and still holds (failed rebuild, type errors, scene errors), each with its next steps. The terminal prints them as they happen.
 (() => {
   const box = document.getElementById('preview-problems');
   if (!box) return;

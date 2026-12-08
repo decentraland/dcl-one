@@ -39,7 +39,6 @@ import { friendlyError } from "@shop/checkout/lib/errors";
 import { useShopServices } from "@dcl/one-ui/apps/shop/checkout/services";
 import styles from "./CheckoutDialog.module.css";
 
-
 const TEXT = {
   balance: "My Credits Balance:",
   close: "Close",
@@ -60,11 +59,6 @@ const TEXT = {
 
 export type DialogHandle = { ref: RefObject<HTMLDivElement | null>; onKeyDown(e: KeyboardEvent): void; focus(): void };
 
-/**
- * A modal dialog's behaviour: focus moves in when it opens and back to what had it (the button that opened it) when it
- * goes, Tab and Shift+Tab stay inside, Escape asks to close (the caller refuses while a purchase runs), and while
- * `busy` the browser asks before the page is left, which would leave a purchase being sent unwatched.
- */
 export function useDialog(busy: boolean, onClose: () => void): DialogHandle {
   const ref = useRef<HTMLDivElement>(null);
   const closeRef = useRef(onClose);
@@ -91,11 +85,9 @@ export function useDialog(busy: boolean, onClose: () => void): DialogHandle {
     ref.current?.focus();
     return () => before?.focus?.();
   }, []);
-  // One handle for the dialog's life: what it holds reads the ref, so an effect depending on it runs only when it should.
   return useMemo(() => ({ ref, onKeyDown: (e: KeyboardEvent) => trapTab(ref.current, e), focus: () => ref.current?.focus() }), []);
 }
 
-/** A modal dialog keeps Tab and Shift+Tab inside it. */
 function trapTab(root: HTMLDivElement | null, e: KeyboardEvent) {
   if (e.key !== "Tab" || !root) return;
   const focusable = [...root.querySelectorAll<HTMLElement>('a[href], button:not([disabled]), input:not([disabled]), [tabindex]:not([tabindex="-1"])')];
@@ -111,14 +103,12 @@ function trapTab(root: HTMLDivElement | null, e: KeyboardEvent) {
   }
 }
 
-/** The scrim and the card. A click on the scrim closes, except while a purchase runs. */
 export function DialogShell(props: {
   dialog: DialogHandle;
   label: string;
   testId: string;
   busy: boolean;
   onClose(): void;
-  /** The processing and loading screens keep the card's full height. */
   tall?: boolean;
   phase?: string;
   method?: boolean;
@@ -134,7 +124,6 @@ export function DialogShell(props: {
   );
 }
 
-/** The title, the close button (gone while a purchase runs) and the Credits balance. */
 export function DialogHead(props: { title: string; balance: string; busy: boolean; onClose(): void; testId: string; children?: ReactNode }) {
   return (
     <div className={styles.head}>
@@ -167,7 +156,6 @@ const WarningIcon = () => (
   </svg>
 );
 
-/** The warm banner with the warning glyph. */
 export function DialogWarning({ testId, status, children }: { testId?: string; status?: boolean; children: ReactNode }) {
   return (
     <div className={styles.warning} role={status ? "status" : undefined} data-testid={testId}>
@@ -177,7 +165,6 @@ export function DialogWarning({ testId, status, children }: { testId?: string; s
   );
 }
 
-/** A link-styled button inside a banner (the way back for a wallet). */
 export function DialogTextButton({ onClick, children }: { onClick(): void; children: ReactNode }) {
   return (
     <button type="button" className={styles.warningLink} onClick={onClick}>
@@ -186,7 +173,6 @@ export function DialogTextButton({ onClick, children }: { onClick(): void; child
   );
 }
 
-/** An item: its artwork on its rarity's tile with the category flap, its name (and units), its creator and its price. */
 export function DialogAsset({
   display,
   priceCredits,
@@ -198,7 +184,6 @@ export function DialogAsset({
   priceCredits: number;
   quantity?: number;
   testId?: string;
-  /** The category flap's test id: each dialog names its own. */
   flapTestId?: string;
 }) {
   const creator = useCreatorName(display.creator);
@@ -226,7 +211,6 @@ export function DialogAsset({
   );
 }
 
-/** Several items, in a list that scrolls before the packs and buttons below it leave the screen. */
 export function DialogAssetList({ children }: { children: ReactNode }) {
   return (
     <div className={styles.scroll} data-testid="dialog-lines">
@@ -235,35 +219,15 @@ export function DialogAssetList({ children }: { children: ReactNode }) {
   );
 }
 
-/**
- * Not enough Credits and no MANA that can pay: what the buyer is short, the items, and the packs that finish the
- * purchase (all of them when none does), the cheapest of those picked. Buy leaves for the pack checkout through the
- * caller's hand-off (`onLeave`, then `onCheckout` with the order it created); a dialog closed while the checkout is
- * being created never leaves.
- */
 export function NoFundsBody(props: {
-  /** The whole Credits the buyer must add. */
   shortfall: number;
-  /** How many units the purchase holds: "this item" or "these items". */
   units: number;
-  /** The items, as `DialogAsset`s (several in a `DialogAssetList`). */
   items: ReactNode;
-  /** The cart's banner puts Learn More on a line of its own, as upstream's. */
   learnMoreBelow?: boolean;
-  /**
-   * The price is still being checked: the shortfall is the shown offer's, which the check may change (a lower price, an
-   * item gone), so no pack can be bought until the check confirms the Credits still fall short.
-   */
   checking?: boolean;
-  /** A status line above the buttons (why the purchase waits). */
   notice?: ReactNode;
   testId: string;
-  /**
-   * The buyer's confirmation the pack checkout is for (`@shop/model/review`), begun at the click: read before the order is
-   * created and again once it is. Ended by then, nothing leaves and the hand-off is dropped.
-   */
   review(): ReviewToken;
-  /** Leaves the hand-off; returns its attempt, which a failure drops. */
   onLeave(): string | null;
   onFailed(attempt: string | null): void;
   onCancel(): void;
@@ -275,8 +239,7 @@ export function NoFundsBody(props: {
   const cover = offer.packs.find((p) => p.credits >= props.shortfall) ?? offer.packs[offer.packs.length - 1];
   const [picked, setPicked] = useState<string | null>(null);
   const selectedId = picked ?? cover?.id ?? null;
-  // Only a pack the offer still holds can be bought: when a new shortfall drops the buyer's pick, nothing is selected
-  // until they pick again, rather than another pack they did not choose.
+  // Only a pack the offer still holds can be bought: a new shortfall that drops the pick selects nothing until the buyer picks again.
   const selected = offer.packs.find((p) => p.id === selectedId) ?? null;
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -306,7 +269,6 @@ export function NoFundsBody(props: {
     const leaving = props.onLeave();
     try {
       const session = await createPackCheckout(selected.id, review, client);
-      // The order's answer may come late: a dialog gone, or a review ended meanwhile, leaves for no checkout.
       if (!mounted.current || !review.live()) {
         props.onFailed(leaving);
         if (mounted.current) setBusy(false);
@@ -316,7 +278,6 @@ export function NoFundsBody(props: {
     } catch (e) {
       props.onFailed(leaving);
       if (!mounted.current) return;
-      // Ended while the order was created: the dialog already says why, and nothing is to be tried again here.
       if (e instanceof ReviewEndedError) {
         setBusy(false);
         return;
@@ -333,7 +294,6 @@ export function NoFundsBody(props: {
         <p className={styles.warningText}>
           <b>{TEXT.insufficient}</b> {TEXT.needToBuy} <b>{`${props.shortfall.toLocaleString("en-US")} Credits`}</b> {props.units > 1 ? TEXT.toPurchaseMany : TEXT.toPurchaseOne}
           {iap ? (
-            // Credits are sold in the app there: the way forward, since this dialog offers no packs.
             <>
               {props.learnMoreBelow ? <br /> : " "}
               {TEXT.inApp}
@@ -398,7 +358,6 @@ export function NoFundsBody(props: {
   );
 }
 
-/** A screen's body; `processing` centres it in the card's full height, as the loading and progress screens are. */
 export function DialogBody({ processing, testId, children }: { processing?: boolean; testId?: string; children: ReactNode }) {
   return (
     <div className={styles.body} data-processing={processing || undefined} data-testid={testId}>
@@ -407,7 +366,6 @@ export function DialogBody({ processing, testId, children }: { processing?: bool
   );
 }
 
-/** The screen's buttons, side by side, or stacked (`stack`). */
 export function DialogCtas({ stack, children }: { stack?: boolean; children: ReactNode }) {
   return (
     <div className={styles.ctas} data-stack={stack || undefined}>
@@ -418,17 +376,14 @@ export function DialogCtas({ stack, children }: { stack?: boolean; children: Rea
 
 type Variant = "gradient" | "outline" | "ruby";
 
-/** A dialog button: the gradient Buy, the outline Cancel, the ruby retry. `full` takes the row's width. */
 export function DialogButton({ variant, full, ...rest }: { variant: Variant; full?: boolean } & ButtonHTMLAttributes<HTMLButtonElement>) {
   return <button type="button" {...rest} className={styles.btn} data-variant={variant} data-full={full || undefined} />;
 }
 
-/** A link drawn as a dialog button (Try in world, Go to backpack). */
 export function DialogLinkButton({ variant, ...rest }: { variant: Variant } & AnchorHTMLAttributes<HTMLAnchorElement>) {
   return <a {...rest} className={styles.btn} data-variant={variant} />;
 }
 
-/** The first price check: a spinner in the card's full height. */
 export function LoadingBody() {
   return (
     <DialogBody processing>
@@ -437,7 +392,6 @@ export function LoadingBody() {
   );
 }
 
-/** A purchase sent and not confirmed yet: the loader, what to expect, and the screen's buttons. */
 export function PendingBody({ text, testId, children }: { text: string; testId?: string; children: ReactNode }) {
   return (
     <DialogBody testId={testId}>
@@ -450,7 +404,6 @@ export function PendingBody({ text, testId, children }: { text: string; testId?:
   );
 }
 
-/** A purchase on its way: the loader, what is happening, and a sliding bar that claims no progress it has not made. */
 export function ProcessingBody({ text }: { text: string }) {
   return (
     <DialogBody processing>
@@ -463,8 +416,6 @@ export function ProcessingBody({ text }: { text: string }) {
   );
 }
 
-/** The failure panel: the reason (or that the Credits are safe), and a retry when there is one to make. */
-/** The failure panel; `link`, a page that can clear it (another item whose purchase holds this one, say). */
 export function ErrorBody({ message, onClose, onRetry, link }: { message: string | null; onClose(): void; onRetry?: () => void; link?: { href: string; label: string } }) {
   return (
     <DialogBody>

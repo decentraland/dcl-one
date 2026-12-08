@@ -12,9 +12,6 @@ import { openFriendRequest } from '../../features/friends/FriendRequestPopup'
 vi.mock('../../features/friends/FriendRequestPopup', () => ({ openFriendRequest: vi.fn() }))
 vi.mock('../../features/friends/friendDialogs', () => ({ confirmUnblock: vi.fn(async () => true) }))
 
-// CLICK coverage: render the real components and assert each click invokes the
-// session method. Tier 1 proves every method posts the right wire message, so
-// these complete the click → API-call chain through real DOM events.
 describe('sidebar clicks', () => {
   const cases: [string, (s: EngineSession) => () => void][] = [
     ['Notifications', (s) => s.notifications.toggle],
@@ -30,7 +27,6 @@ describe('sidebar clicks', () => {
     expect(vi.mocked(pick(s))).toHaveBeenCalledTimes(1)
   })
 
-  // The pages open from a row of the panel a bar button opens (a dialog named as the button).
   const rows: [string, string, (s: EngineSession) => (...args: never[]) => void][] = [
     ['Me', 'Profile', (s) => s.profile.toggle],
     ['Discover', 'Events', (s) => s.events.toggle],
@@ -83,7 +79,6 @@ describe('sidebar clicks', () => {
   })
 
   it('every rail button has a tooltip naming it', async () => {
-    // with the chat closed: a button whose own panel is open drops its tooltip (sidebar.test.tsx)
     const s = fakeSession()
     s.chat = { ...s.chat, open: false }
     await renderSettled(<Sidebar session={s} />)

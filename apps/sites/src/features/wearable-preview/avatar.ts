@@ -23,8 +23,6 @@ const waveUrl = new URL("./emotes/wave.glb", import.meta.url).href;
 const danceUrl = new URL("./emotes/dance.glb", import.meta.url).href;
 const clapUrl = new URL("./emotes/clap.glb", import.meta.url).href;
 const dabUrl = new URL("./emotes/dab.glb", import.meta.url).href;
-// From decentraland/wearable-preview@e1572ae75425 public/emotes, like the five above: the walk-through its promo
-// tiles play (PreviewEmote.FASHION) when no emote item drives the motion.
 const fashionUrl = new URL("./emotes/fashion.glb", import.meta.url).href;
 
 function prefersReducedMotion(): boolean {
@@ -57,13 +55,8 @@ export interface AvatarSceneOptions {
   body?: string;
   urns?: string[] | string;
   outfit?: OutfitData | null;
-  /** The outfit is still being read: the scene is built now and loads no part until an outfit comes without this flag. */
   outfitPending?: boolean;
   profile?: string;
-  /**
-   * Report "empty" unless at least one requested wearable mounted: the bare body alone is not the picture asked for
-   * (a promo whose items this network cannot resolve keeps its still image instead).
-   */
   requireWearables?: boolean;
 }
 
@@ -183,7 +176,6 @@ export function createAvatarScene(
     opts.onStatus?.(next);
   };
   let disposed = false;
-  /** Aborted on dispose: every part file still downloading stops with the preview. */
   const downloads = new AbortController();
 
   const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
@@ -549,7 +541,6 @@ export function createAvatarScene(
         partCache.delete(key);
         return null;
       });
-    // A model that arrives after its part gave up is not shown: free it.
     load.then(
       (obj) => {
         if (lost && obj) disposeObject(obj);
@@ -574,7 +565,6 @@ export function createAvatarScene(
         featureCache.delete(key);
         return null;
       });
-      // Textures that arrive after their feature gave up are not shown: free them.
       load.then(
         (feat) => {
           if (!lost || !feat) return;
@@ -693,7 +683,6 @@ export function createAvatarScene(
     return loadEmote(url).then((file) => file?.clip ?? null);
   }
 
-  // The props of the emote playing, in the avatar's space, and their own mixer (kept apart from the parts').
   let props: { obj: THREE.Object3D; mixer: THREE.AnimationMixer } | null = null;
   const PROPS_KEY = "\u0000emote-props";
 
@@ -775,7 +764,6 @@ export function createAvatarScene(
     const bs = bodyShape.toLowerCase();
     const rep = reps.find((r) => (r.bodyShapes || []).some((b) => String(b).toLowerCase() === bs)) || reps[0];
     if (!entity || !rep?.mainFile) return null;
-    // fileMapFor indexes every file by its full path and by its basename.
     const hash = fileMapFor(entity).get(rep.mainFile.toLowerCase());
     return hash ? `${base}/content/contents/${hash}` : null;
   }
@@ -895,7 +883,6 @@ export function createAvatarScene(
       Promise.all(wantParts.map((p) => cachedPart(p.key, p.entity, bodyShape, files))),
       Promise.all(wantFeatures.map((f) => cachedFeature(f.key, f.entity, bodyShape, files))),
     ]);
-    // Every part of the wave has settled: nothing waits on its timer any more.
     wait.release();
     if (stale(gen)) return null;
 
@@ -934,7 +921,6 @@ export function createAvatarScene(
     }
     applyColors(colors);
     renderOnce();
-    // The body is always there; with requireWearables only a wearable counts as something shown.
     const wearablesMounted = [...mounted.values()].filter((p) => !p.isBody).length + features.size;
     return { count: opts.requireWearables ? wearablesMounted : mounted.size, bodyChanged };
   }
@@ -995,7 +981,6 @@ export function createAvatarScene(
     const gen = ++loadGen;
     settleSwap();
     if (opts.outfitPending) return Promise.resolve();
-    // Nothing is on screen to swap from: the outfit the scene waited for loads at once.
     if (awaitingOutfit) {
       awaitingOutfit = false;
       setStatus("loading");

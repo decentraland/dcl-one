@@ -4,8 +4,7 @@ import { isAnalyticsExemptPath } from "@/core/lib/telemetry/track";
 
 import { LEGAL_ALIASES, LEGAL_SIDEBAR } from "./nav";
 
-// The legacy site held back analytics for a session that started on any legal document except the
-// Credits terms. Every path the site serves a document on must agree with that.
+// The legacy site held back analytics for a session that started on any legal document except the Credits terms; every path serving one must agree.
 const TRACKED_DOCUMENTS = new Set(["credits"]);
 
 const servedPaths = [

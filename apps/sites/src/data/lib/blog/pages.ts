@@ -30,9 +30,7 @@ import {
 } from "./normalize";
 import type { BlogListData, BlogListPayload, BlogMissing, BlogPostPayload } from "./types";
 
-/** The whole loader, every CMS read included; past it the page answers 503. */
 export const BLOG_LOADER_TIMEOUT_MS = 8_000;
-/** Related posts' own budget inside the loader: past it the post renders without them. */
 export const BLOG_RELATED_TIMEOUT_MS = 1_500;
 
 export type BlogOutcome<T> =
@@ -58,7 +56,6 @@ async function guarded<T>(
   }
 }
 
-/** The categories the tabs show (the CMS's menu flag), in CMS order. */
 const menu = (categories: BlogCmsCategory[]): BlogCategory[] =>
   categories.filter((c) => c.isShownInMenu).map(({ slug, title }) => ({ slug, title }));
 
@@ -106,7 +103,6 @@ export function loadBlogCategory(request: Request, slug: string, env?: BaseEnv) 
     const categories = await cms.categories();
     const category = categories.find((c) => c.slug === slug);
     if (!category) {
-      // `/blog/<post-slug>` was a post's URL before posts moved under their category.
       const found = await cms.post(slug);
       return found?.categoryKnown ? { status: 301, location: blogPostHref(found.post.category.slug, found.post.slug) } : notFound("category");
     }
@@ -139,7 +135,6 @@ export function loadBlogAuthor(request: Request, slug: string, env?: BaseEnv) {
   });
 }
 
-/** `/blog/search?q=`: cms-server's full-text search, as decentraland/sites; an empty `q` goes to the home. */
 export function loadBlogSearch(request: Request, env?: BaseEnv) {
   const url = new URL(request.url);
   const q = parseBlogQuery(url.searchParams.get("q"));
@@ -174,11 +169,6 @@ export function loadBlogSearch(request: Request, env?: BaseEnv) {
   });
 }
 
-/**
- * `/api/blog/search?q=`: the search dropdown's first matches, read through the same memoized search
- * as the results page, so typing and then opening "See more results" asks the CMS once. A query
- * under SEARCH_MIN_LENGTH asks nothing.
- */
 export function loadBlogSearchSuggestions(request: Request, env?: BaseEnv): Promise<BlogOutcome<BlogSearchSuggestions>> {
   const query = parseBlogQuery(new URL(request.url).searchParams.get("q"));
   if (query.length < SEARCH_MIN_LENGTH) return Promise.resolve({ status: 200, payload: { query, posts: [], total: 0 } });

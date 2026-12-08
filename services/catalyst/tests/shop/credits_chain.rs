@@ -456,7 +456,6 @@ async fn the_pinned_manager_accepts_our_credit_for_a_mint_and_refuses_a_resale()
         "the test deployment has secondarySalesAllowed = false, as CONTRACTS.md requires of a manager we issue for"
     );
 
-    // ONE credit for the group, sized above the price like the batch route sizes it.
     let now = anvil
         .rpc("eth_getBlockByNumber", json!(["latest", false]))
         .await["timestamp"]
@@ -475,7 +474,6 @@ async fn the_pinned_manager_accepts_our_credit_for_a_mint_and_refuses_a_resale()
     let signature = wallet.sign_credit(&identity).unwrap();
     let price = U256::from(5u128 * MANA);
 
-    // A resale first: refused by the flag, before any order is decoded.
     let resale = ExternalCall {
         target: d.legacy,
         selector: selector("executeOrder(address,uint256,uint256)").into(),
@@ -500,7 +498,6 @@ async fn the_pinned_manager_accepts_our_credit_for_a_mint_and_refuses_a_resale()
         hex::encode(&err)
     );
 
-    // The old v2 text digest: a signature the contract does not recover to the signer.
     let old_text = format!(
         "{}{:#x}{:#x}{}{}",
         bytes32_hex(salt),
@@ -527,7 +524,6 @@ async fn the_pinned_manager_accepts_our_credit_for_a_mint_and_refuses_a_resale()
         hex::encode(&err)
     );
 
-    // The mint: accepted, MANA leaves the manager, CreditUsed names our hash.
     let receipt = anvil
         .send(
             d.buyer,
@@ -597,7 +593,6 @@ async fn the_pinned_manager_accepts_our_credit_for_a_mint_and_refuses_a_resale()
         "the beneficiary received the price from the manager's MANA"
     );
 
-    // The remainder (5 MANA of the 10 signed) is still spendable by the buyer: a second direct use goes through.
     let receipt = anvil
         .send(
             d.buyer,
@@ -614,7 +609,6 @@ async fn the_pinned_manager_accepts_our_credit_for_a_mint_and_refuses_a_resale()
         "the contract lets the buyer spend the remainder (docs/shop/CONTRACTS.md): settlement must charge it and revocation must close it"
     );
 
-    // The gate: open on this deployment, closed on a twin with secondary spending on, closed for a stranger signer.
     let http = Outbound::for_tests();
     let chain = Arc::new(ChainComponent::new(
         http.clone(),
@@ -653,7 +647,6 @@ async fn the_pinned_manager_accepts_our_credit_for_a_mint_and_refuses_a_resale()
         .await
         .unwrap_err();
     assert!(why.contains("shared upstream manager"), "{why}");
-    // Closed while the manager is paused, open again once it is unpaused.
     let receipt = anvil
         .send(d.deployer, Some(d.manager), &pauseCall {}.abi_encode())
         .await;
@@ -673,7 +666,6 @@ async fn the_pinned_manager_accepts_our_credit_for_a_mint_and_refuses_a_resale()
             .await,
         Ok(())
     );
-    // Closed when the manager can't be read: an address with no code answers no bool.
     let why = ChainGate::new(chain.clone(), CHAIN_ID)
         .check(d.buyer, wallet.signer())
         .await
@@ -683,7 +675,6 @@ async fn the_pinned_manager_accepts_our_credit_for_a_mint_and_refuses_a_resale()
         "{why}"
     );
 
-    // Revocation: revokeCredits from the revoker role, then the credit is refused.
     anvil
         .rpc(
             "anvil_setBalance",
@@ -736,7 +727,6 @@ async fn the_pinned_manager_accepts_our_credit_for_a_mint_and_refuses_a_resale()
         "revert data 0x{}",
         hex::encode(&err)
     );
-    // Re-sending the revocation (the crash-between-broadcast-and-write shape) is a no-op that succeeds.
     let tx = signer
         .send_direct_call(d.manager, revoke_calldata(identity.credit_hash()))
         .await

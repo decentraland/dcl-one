@@ -408,9 +408,6 @@ pub struct MarketplaceConfig {
 /// chain.
 #[derive(Args, Clone, Debug)]
 pub struct EconomyConfig {
-    // economy (src/shop/evm, the old catalyrst-economy env table): the
-    // meta-transaction relay policy, the broadcast paths, its signers and
-    // the NAME custody chain.
     #[arg(
         long,
         env = "MIN_SALE_VALUE_IN_WEI",
@@ -1059,8 +1056,6 @@ mod tests {
                 "usd"
             )
         );
-        // two defaults moved on purpose: 300 s staled the lane for part of every poll cycle;
-        // "secondary" was the forbidden fulfilment (credits buying resale listings, SHOP.md)
         assert_eq!(
             (
                 c.shop.marketplace_markup_bps,

@@ -317,10 +317,7 @@ pub(super) fn build_where_from(
             None => clauses.push("FALSE".to_string()),
         }
     }
-    // Which upstream table the route reads (a canonical world scene is a
-    // places-table row of this node's own): the worlds catalogue, genesis
-    // places, the whole places table, or the destinations union of genesis
-    // places and catalogue worlds (`Destination/model.ts:234-304`).
+    // Which upstream table the route reads: the worlds catalogue, genesis places, the whole places table, or the destinations union (`Destination/model.ts:234-304`).
     let scene = if scene_projection {
         " OR canonical_scene"
     } else {
@@ -412,12 +409,8 @@ pub(super) fn build_where_from(
         (None, Some(n)) => clauses.push(n),
         (None, None) => {}
     }
-    // `places-repository/component.ts:91-100`: the row's own owner, or a
-    // parcel the owner holds or operates on chain (the LAND index, bounded
-    // to the catalogue by `operated_positions_in_catalogue`; empty while the
-    // index is absent).
+    // `places-repository/component.ts:91-100`: the row's owner, or a parcel the owner holds or operates on chain (the LAND index, bounded by `operated_positions_in_catalogue`; empty while the index is absent).
     if let Some(owner) = &f.owner {
-        // The served `owner` (rows.rs): the document's, else the deployer's.
         let mut owner_clause = format!("LOWER(COALESCE(raw->>'owner', creator_address)) = ${idx}");
         binds.push(Bind::Text(owner.to_lowercase()));
         idx += 1;
@@ -433,7 +426,6 @@ pub(super) fn build_where_from(
         }
         clauses.push(owner_clause);
     } else if f.owner_filtered {
-        // The caller requested an owner but supplied no usable identity.
         clauses.push("FALSE".to_string());
     }
     if !f.categories.is_empty() {
@@ -452,8 +444,6 @@ pub(super) fn build_where_from(
         } else {
             ""
         };
-        // `places-repository/component.ts:103-105`: the major is a LIKE
-        // prefix as given.
         clauses.push(format!(
             "(raw->>'sdk' = ${0} OR raw->>'sdk' LIKE ${1}{2})",
             idx,
@@ -464,8 +454,6 @@ pub(super) fn build_where_from(
         binds.push(Bind::Text(format!("{sdk}.%")));
         idx += 2;
     }
-    // `Place/model.ts:171,323-328`: `rank > 0`, which is a match of the
-    // prefix tsquery against `textsearch`; one bind, the query string.
     if let Some(s) = &f.search {
         clauses.push(format!(
             "textsearch @@ to_tsquery('english', NULLIF(${idx}, ''))"
@@ -1236,7 +1224,6 @@ mod tests {
             ..Default::default()
         };
         assert!(build_where(&f6, false).0.contains("raw->>'sdk' IS NULL"));
-        // `places-repository/component.ts:103-105`: the prefix is the LIKE pattern as given.
         let wild = PlaceListFilters {
             sdk: Some("%_\\".to_string()),
             ..Default::default()
@@ -1263,8 +1250,6 @@ mod tests {
             Bind::Text(s) => assert_eq!(s, "0xabc"),
             _ => panic!("expected creator text bind"),
         }
-        // `only_served_creator` keeps the column leg alone, and is nothing
-        // without a creator to match.
         let served = PlaceListFilters {
             only_served_creator: true,
             ..f

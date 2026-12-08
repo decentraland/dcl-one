@@ -12,7 +12,6 @@ vi.hoisted(() =>
   }),
 );
 
-// The real transport (no mocked `page`): what a cold 404 actually puts on the wire.
 import { lookupSession, useNotFoundPageView } from "./page-view";
 
 const BROWSER_UA =
@@ -49,8 +48,6 @@ describe("a cold 404's page view on the wire", () => {
     );
 
   beforeEach(() => {
-    // Nothing baked into the bundle, and the document published the transport empty, as root.tsx's
-    // Layout does without root data.
     vi.stubEnv("VITE_SEGMENT_WRITE_KEY", "");
     vi.stubEnv("VITE_SEGMENT_API_HOST", "");
     (window as unknown as { __DCL_PUBLIC__: Record<string, string> }).__DCL_PUBLIC__ = { SEGMENT_WRITE_KEY: "", SEGMENT_API_HOST: "" };
@@ -66,7 +63,6 @@ describe("a cold 404's page view on the wire", () => {
     cleanup();
     vi.unstubAllEnvs();
     vi.unstubAllGlobals();
-    // Own properties shadow jsdom's: deleting them restores the originals.
     Reflect.deleteProperty(navigator, "userAgent");
     Reflect.deleteProperty(navigator, "sendBeacon");
     Reflect.deleteProperty(window, "__DCL_PUBLIC__");
@@ -111,7 +107,6 @@ describe("a cold 404's page view on the wire", () => {
     fetchMock.mockImplementation(() => new Promise<Response>((resolve) => (answer = resolve)));
     renderColdNotFound("/missing/no-key");
     await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
-    // Settles the page's own in-flight lookup, then lets the page act on its answer.
     await act(async () => {
       answer(Response.json({ ...session, segmentWriteKey: "", segmentApiHost: "" }));
       await lookupSession();

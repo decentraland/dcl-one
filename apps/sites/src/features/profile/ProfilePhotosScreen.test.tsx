@@ -19,7 +19,6 @@ const auth = vi.hoisted(() => {
   const listeners = new Set<() => void>();
   const store = {
     state: { identity: null, isConnected: false, address: null } as State,
-    /** Changes the signed-in state of a mounted page, as signing in in the browser does. */
     set(next: State) {
       store.state = next;
       for (const listener of listeners) listener();
@@ -99,7 +98,6 @@ function show({ own = false, path = `/profile/${A}/photos`, strict = false } = {
 type Router = ReturnType<typeof show>["router"];
 
 const tile = (n: number) => screen.findByRole("button", { name: tileName(n) });
-/** An id in the service's UUID format, for photos a link reads by id. */
 const uuid = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
 
 let user: ReturnType<typeof userEvent.setup>;
@@ -185,7 +183,6 @@ describe("ProfilePhotosScreen", () => {
       });
 
       it("should show no visibility tabs, only the profile frame's own tabs", () => {
-        // Only the profile frame's own tabs and tabpanel: no visibility switch inside it.
         expect(screen.queryByRole("tablist", { name: "Photos shown" })).toBeNull();
       });
 
@@ -355,7 +352,6 @@ describe("ProfilePhotosScreen", () => {
         });
 
         it("should switch the visibility and label the panel by the selected tab", async () => {
-          // The visibility panel, inside the profile frame's own tabpanel.
           expect(screen.getByRole("tabpanel", { name: "Public" })).toBeTruthy();
           const panel = document.getElementById(publicTab.getAttribute("aria-controls") ?? "");
           expect(panel?.getAttribute("role")).toBe("tabpanel");
@@ -394,7 +390,6 @@ describe("ProfilePhotosScreen", () => {
       let release: (value: unknown) => void;
 
       beforeEach(() => {
-        // The page first reads the public list (no identity yet), then the owner's identity arrives.
         auth.state = { identity: null, isConnected: true, address: A };
         net.fetchUserPhotos.mockImplementation((_a: string, _p: unknown, opts: { identity?: unknown }) =>
           opts.identity ? new Promise((resolve) => (release = resolve)) : Promise.resolve(page([])),
@@ -536,7 +531,6 @@ describe("ProfilePhotosScreen", () => {
           expect(within(dialog).getByRole("link", { name: "Jump in to Plaza 0 0,1" }).getAttribute("href")).toBe(playUrl({ position: "0,1" }));
           expect(within(dialog).getByRole("link", { name: "Alice" }).getAttribute("href")).toBe(`/profile/${FRIEND}`);
           expect(within(dialog).getByRole("link", { name: "0x2222…2222" })).toBeTruthy();
-          // A person without a readable wallet is named, not linked.
           expect(within(dialog).getByText("Ghost").tagName).toBe("SPAN");
           expect(within(dialog).getAllByText("guest")).toHaveLength(2);
           expect(within(dialog).getByRole("link", { name: "Download photo" }).getAttribute("href")).toBe("https://reel.example/p-0.jpg");
@@ -612,7 +606,6 @@ describe("ProfilePhotosScreen", () => {
         expect(screen.getByRole("dialog", { name: `${tileName(1)}, 2 of 3` })).toBeTruthy();
         await user.click(screen.getByRole("button", { name: "Next photo" }));
         expect(screen.getByRole("dialog", { name: `${tileName(2)}, 3 of 3` })).toBeTruthy();
-        // At the end Next stays where it is, focused, and does nothing.
         const next = screen.getByRole("button", { name: "Next photo" });
         expect(next.getAttribute("aria-disabled")).toBe("true");
         expect(document.activeElement).toBe(next);
@@ -834,7 +827,6 @@ describe("ProfilePhotosScreen", () => {
         await user.keyboard("{Shift>}{Tab}{/Shift}");
 
         expect(document.activeElement).toBe(panel);
-        // Without a parcel the place is the scene alone, not "Nowhere ,".
         expect(within(panel).getByText("Nowhere")).toBeTruthy();
         expect(within(panel).queryByText(/Nowhere ,/)).toBeNull();
       });

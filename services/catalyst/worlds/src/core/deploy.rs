@@ -292,7 +292,6 @@ pub(super) async fn refuse_if_newer_scene_on(
 }
 
 pub async fn deploy_entity(State(state): State<SharedState>, request: Request) -> Response {
-    // A partial upload's first batch is admitted at its arrival, before the body is read.
     let arrived_ms = chrono::Utc::now().timestamp_millis();
     let (parts, body) = request.into_parts();
     let (uri, headers) = (parts.uri.clone(), parts.headers.clone());
@@ -334,7 +333,6 @@ pub async fn deploy_entity(State(state): State<SharedState>, request: Request) -
         worlds_metrics::upload_rejected(worlds_metrics::ENTITIES_ROUTE, "invalid_multipart");
         return err_one(message);
     }
-    // The wire bytes received, for the timeout's account of the upload.
     let wire = Arc::new(AtomicU64::new(0));
     let counted = {
         let wire = wire.clone();
@@ -408,7 +406,6 @@ pub async fn deploy_entity(State(state): State<SharedState>, request: Request) -
     } else {
         worlds_metrics::REGULAR_MODE
     };
-    // A batch may also be declared with `?partial=true`; it must agree with the form, as upstream.
     if !is_partial && partial::query_declares_partial(&uri) {
         let resp = err_one(partial::QUERY_WITHOUT_FIELD_MESSAGE);
         worlds_metrics::deployment_processed(mode, resp.status(), Duration::ZERO);
@@ -589,7 +586,6 @@ pub(super) struct Uploads {
 
 impl Uploads {
     pub(super) fn new(files: &[SpooledFile]) -> Self {
-        // Names are unique: `read_deploy_form` refuses a repeated part name.
         let order = files.iter().map(|blob| blob.name.clone()).collect();
         let by_name = files
             .iter()
@@ -656,7 +652,6 @@ fn crypto_message(chain: &AuthChain, entity_id: &str, error: &AuthError) -> Stri
         AuthError::MalformedChain(m) if m == "invalid chain structure" => {
             "ERROR: Malformed authChain".to_string()
         }
-        // A lone SIGNER: its address is the final authority.
         AuthError::MalformedChain(_) if chain.len() == 1 => format!(
             "ERROR: Invalid final authority. Expected: {entity_id}. Current {}.",
             chain[0].payload
@@ -731,7 +726,6 @@ async fn authenticate(
         false => failed(reason),
     };
     let chain: AuthChain = serde_json::from_value(chain.clone()).map_err(|e| {
-        // The indexed fields are strings, so only a link type outside the enum fails here.
         schema(if e.to_string().contains("unknown variant") {
             "must be equal to one of the allowed values".to_string()
         } else {
@@ -941,7 +935,6 @@ pub(super) async fn validate(
             Ok(decision) => Some(decision),
             Err(AuthorityNotEstablished::RefusedLacksAuthority { detail }) => {
                 tracing::info!(world = %world, signer = %signer.as_str(), "deploy denied: {detail}");
-                // A realm-level refusal (personal worlds, no name authority) keeps its own reason.
                 return Err(if detail.starts_with("Not authorized:") {
                     failed(detail)
                 } else {
@@ -969,7 +962,6 @@ pub(super) async fn validate(
             )));
         }
     }
-    // Every publish refreshes worlds.owner to the live NAME holder.
     let name_owner = match &replacement {
         None => None,
         Some(Deploy::Owner) => Some(signer.clone()),
@@ -991,7 +983,6 @@ pub(super) async fn validate(
             }
             Err(e) => {
                 tracing::warn!(world = %world, error = %e, "deploy refused: NAME owner undetermined (fail-closed)");
-                // A grantee's lookup is answered as the permission check's.
                 return Err(authority_undetermined(&e));
             }
         },
@@ -1052,9 +1043,9 @@ pub(super) async fn validate(
         return Err(failed(file_errors.join(", ")));
     }
     let size: i64 = sizes.values().copied().fold(0, i64::saturating_add);
-    // A staging batch that skipped the permission resolves the owner here, and
-    // every publish reads the NAMEs its owner holds: a NAME authority that cannot
-    // answer is refused as the permission check refuses it.
+    // A staging batch that skipped the permission check resolves the owner here.
+    // A NAME authority that cannot answer is refused, as the permission check
+    // refuses it.
     let cap = match conn {
         Some(conn) => {
             state
@@ -1259,7 +1250,6 @@ pub(super) async fn finish_publish(
     } = validated;
     let replacement = replacement.as_ref().expect("persisted authorization");
     let name_owner = name_owner.as_ref().expect("persisted owner");
-    // A new holder's publish moved worlds.owner: re-decide the previous one now.
     if let Some(previous) = &deployed.previous_owner {
         state.policy.note_owner(world, Some(name_owner));
         state.revoke_unless_admitted(world, previous).await;
@@ -1277,7 +1267,6 @@ pub(super) async fn finish_publish(
         "POST /entities - deployed (validated + authorized + persisted)"
     );
     worlds_metrics::world_deployed(world.key());
-    // The publish may have freed space (a smaller scene replaced a larger one).
     let (quota_state, owner) = (state.clone(), name_owner.clone());
     tokio::spawn(async move {
         quota_state
@@ -1374,7 +1363,6 @@ async fn deploy_entity_inner(
         return refused;
     }
 
-    // Every upload is referenced and named by its own hash, as validation checked.
     for blob in uploads.by_name.values() {
         if let Err(e) = state.storage.store_file(&blob.hash, &blob.path).await {
             return internal(format!(
@@ -1678,7 +1666,6 @@ mod tests {
         parcels.reverse();
         let started = Instant::now();
         let error = scene_pointers_error(&scene(json!(grid), "0,0", json!(parcels)));
-        // A quadratic match of 90,601 parcels takes minutes; the budget allows a loaded host.
         assert!(started.elapsed() < Duration::from_secs(20));
         assert_eq!(error, None);
     }

@@ -1,10 +1,6 @@
-// Matches the storage format of @dcl/single-sign-on-client@0.1.0 (localStorageStoreIdentity, localStorageGetIdentity,
-// localStorageClearIdentity: `single-sign-on-<lowercased address>`, JSON, dropped once expired) and @dcl/crypto's
-// AuthIdentity (`ephemeralIdentity` with its public key), read as library/explorer-core/features/auth/sso.ts does
-// (the freshest unexpired entry is the signed-in account).
-// The session as every decentraland.org dapp keeps it, so a sign-in here is one there and the reverse. This site's
-// own record (`dcl:auth:identity:v1`) stays its source of truth: this one mirrors it, and the freshest entry is
-// adopted only while the own record is empty.
+// Matches the storage format of @dcl/single-sign-on-client@0.1.0 and @dcl/crypto's AuthIdentity, read as
+// library/explorer-core/features/auth/sso.ts does. This site's own record (`dcl:auth:identity:v1`) stays the
+// source of truth; the freshest shared entry is adopted only while that record is empty.
 
 import type { AuthIdentity, AuthLink } from "./types";
 
@@ -33,7 +29,6 @@ function storage(): Storage | null {
 
 const HEX_KEY = /^0x[0-9a-fA-F]+$/;
 
-/** This site's identity in the shape decentraland.org's dapps share, with the ephemeral key's public half. */
 export function toShared(identity: AuthIdentity, publicKey: string): SharedIdentity {
   return {
     ephemeralIdentity: {
@@ -75,8 +70,8 @@ export function fromShared(raw: unknown, now = Date.now()): AuthIdentity | null 
 let generation = 0;
 
 /**
- * Mirrors a session under its account's shared key (an expired one is not written, as upstream). A session made here
- * carries its public key and is written at once; one without it (kept before it was recorded) derives it first.
+ * Mirrors a session under its account's shared key. An expired one is not written; one without a
+ * public key derives it first.
  */
 export function storeShared(identity: AuthIdentity): void {
   const k = key(identity.signer);
@@ -100,7 +95,6 @@ export function storeShared(identity: AuthIdentity): void {
     .catch(() => {});
 }
 
-/** Ends an account's shared session, here and in every dapp on this origin. */
 export function clearShared(address: string): void {
   generation++;
   const k = key(address);
@@ -145,7 +139,6 @@ function readSession(store: Storage, k: string, now: number, prefix = SINGLE_SIG
   }
 }
 
-/** The selected account's unexpired shared session. */
 export function sharedIdentityFor(address: string, now = Date.now()): AuthIdentity | null {
   const k = key(address);
   const store = storage();

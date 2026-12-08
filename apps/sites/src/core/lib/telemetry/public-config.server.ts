@@ -1,8 +1,4 @@
-/**
- * The Sites Segment transport the browser is handed: the public write key and the optional
- * first-party proxy host (config, not secrets: both ship to every page). Unset, Sites telemetry is
- * a no-op. The root loader and `/internal/session` both read it here, so they agree.
- */
+/** The Sites Segment transport handed to the browser: public write key and optional first-party proxy host (not secrets). Unset means no-op. */
 export function sitesSegmentPublicConfig(): { segmentWriteKey: string; segmentApiHost: string } {
   return {
     segmentWriteKey: process.env.SEGMENT_WRITE_KEY || process.env.VITE_SEGMENT_WRITE_KEY || "",

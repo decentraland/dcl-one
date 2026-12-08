@@ -14,7 +14,6 @@ import { prepareForSharing, redactForSharing } from '/shared/redact';
 
 import { sha256 } from './hashes';
 
-/** What one CLI line says about the run itself, as opposed to the conversation. */
 export interface TurnInfo {
   model?: string;
   cliVersion?: string;
@@ -46,7 +45,6 @@ export function readTurnInfo(provider: AiProvider, line: string): TurnInfo | und
       const u = obj.usage;
       return {
         usage: {
-          // Claude reports cached input separately; together they are what the turn read.
           inputTokens:
             num(u.input_tokens) +
             num(u.cache_read_input_tokens) +
@@ -81,7 +79,6 @@ export function readTurnInfo(provider: AiProvider, line: string): TurnInfo | und
   return undefined;
 }
 
-/** Everything main gathers about one turn while it runs. */
 export interface TurnCapture {
   address: string;
   conversationId: string;
@@ -93,7 +90,6 @@ export interface TurnCapture {
   provider: AiProvider;
   requestedModel: string;
   systemPrompt: string;
-  // The sdk-skills commit linked into the scene for this turn; null when none was.
   skillsCommit: string | null;
   toolsHash: string;
   prompt: string;

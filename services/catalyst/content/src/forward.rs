@@ -377,9 +377,7 @@ impl Forwarder {
                 }
             };
             let outcome = if row.attempts > self.retry.max_attempts {
-                // The last allowed send never recorded its outcome (its worker
-                // died or its finish failed), or the bound was lowered: the
-                // row ends here rather than being sent past the bound.
+                // The last allowed send never recorded its outcome, or the bound was lowered: the row ends here, not past the bound.
                 Outcome::Failed(
                     "FORWARD_MAX_ATTEMPTS spent; the last send's outcome was never recorded".into(),
                 )
@@ -422,13 +420,9 @@ impl Forwarder {
         fence: Option<&crate::jobs::Fence>,
     ) -> Result<Option<Claimed>, FenceError> {
         let now = now();
-        // A worlds upstream applies the last publish it receives. While a
-        // send of one world is in flight, no other row of that world is
-        // claimed: a worker left running by a lost lease would otherwise
-        // deliver the older scene after the newer one. A claim holds the
-        // world back for [`Lane::in_flight_block_ms`] only, well inside the
-        // upstream's window: a worker that died with its claim must not keep
-        // the world's next publish waiting until its signature is too old.
+        // Upstream applies the last publish it gets. While one world's send is in flight, no other row of it is claimed,
+        // so a worker left by a lost lease cannot deliver an older scene after a newer one. The claim holds the world back for
+        // [`Lane::in_flight_block_ms`] only, well inside upstream's window.
         let one_per_world = self
             .lane
             .world_column
@@ -478,9 +472,7 @@ impl Forwarder {
             Ok(form) => form,
             Err(outcome) => return Ok(outcome),
         };
-        // Last before the POST: the reads and probes of the form can take
-        // long enough for another process to take the lease and send a newer
-        // row.
+        // Last before the POST: form reads can let another process take the lease and send a newer row.
         if let Some(fence) = fence {
             let checked = match self.pool.acquire().await {
                 Ok(mut conn) => fence.check(&mut conn).await,
@@ -549,8 +541,7 @@ impl Forwarder {
             return Err(Outcome::Failed(reason));
         }
         let hashes = content_hashes(&entity_json, &row.entity_id);
-        // A file missing here is left to the upstream: it may hold it, and
-        // its verdict on the deployment is the one that counts.
+        // A file missing here is left to upstream, whose verdict on the deployment counts.
         let mut stored = Vec::with_capacity(hashes.len());
         for hash in hashes {
             match self.storage.file_info(&hash).await {
@@ -703,7 +694,6 @@ impl Forwarder {
             .bind(state)
             .bind(next)
             .bind(error.map(capped))
-            // HTTP statuses stay below 1000.
             .bind(upstream.map(|s| i16::try_from(s).unwrap_or(i16::MAX)))
             .bind(now)
             .execute(&self.pool)
@@ -797,8 +787,6 @@ impl Forwarder {
         if !matches!(status.as_str(), "queued" | "rejected" | "failed") {
             return Ok(Requeued::Kept(status));
         }
-        // An entity the store lacks or cannot parse is queued, and its claim
-        // ends it `failed` with that reason.
         if let Ok(Some(entity)) = self.storage.retrieve(entity_id).await
             && let Ok(entity) = serde_json::from_slice::<Value>(&entity)
             && let Some(reason) = self.lane.too_old(&entity, now_ms())
@@ -823,7 +811,6 @@ impl Forwarder {
                 self.kick();
                 Ok(Requeued::Queued(row.to_json()))
             }
-            // A worker claimed it in between.
             None => Ok(self
                 .status(entity_id)
                 .await?

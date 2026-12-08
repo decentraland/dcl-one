@@ -39,7 +39,6 @@ export interface AuthIdentity {
 export interface StoredLogin {
   address: string
   identity: AuthIdentity
-  /** A guest account the HUD created (features/auth/guest.ts), not a sign-in. */
   guest?: boolean
 }
 
@@ -126,11 +125,6 @@ export function getStoredLogin(): StoredLogin | null {
   return best
 }
 
-/**
- * The stored sign-in of exactly `address`: its `single-sign-on-*` entry, or the guest's while it hasn't signed out, or
- * null. What signs as that account, whichever other sign-in this browser holds or expires later (getStoredLogin picks
- * the freshest of them all). One about to expire counts as none, as getStoredLogin treats it; it is not removed here.
- */
 export function getStoredLoginFor(address: string): StoredLogin | null {
   const owner = address.toLowerCase()
   for (let i = 0; i < localStorage.length; i++) {
@@ -167,8 +161,6 @@ export function getStoredGuestLogin(): StoredLogin | null {
   return identity ? { address: rootAddress(identity).toLowerCase(), identity, guest: true } : null
 }
 
-/** Keep an account's sign-in the way the auth site does (`single-sign-on-<address>`), as the only
- *  account signed in on this origin: the next visit, and the site's own pages, find it. */
 export function storeAccountLogin(identity: AuthIdentity): void {
   const address = rootAddress(identity).toLowerCase()
   for (let i = localStorage.length - 1; i >= 0; i--) {
@@ -185,8 +177,6 @@ export function storeGuestLogin(identity: AuthIdentity): void {
   sessionStorage.removeItem(TAB_LOGIN_KEY)
 }
 
-/** PLAY AS GUEST: the kept guest, signed out or not, signed in again; null when there is none or it
- *  expires within RELOGIN_MARGIN_MS. */
 export function resumeGuestLogin(): StoredLogin | null {
   const guest = getStoredGuestLogin()
   if (guest == null || loginExpiresSoon(guest)) return null
@@ -195,8 +185,6 @@ export function resumeGuestLogin(): StoredLogin | null {
   return guest
 }
 
-/** Keep the guest for PLAY AS GUEST without signing it in on its own, as unity-explorer does after a
- *  sign-out and when an account signs in. */
 export function signOutGuest(): void {
   if (localStorage.getItem(GUEST_IDENTITY_KEY) != null) localStorage.setItem(GUEST_SIGNED_OUT_KEY, '1')
 }
@@ -205,7 +193,6 @@ export function loginExpired(login: StoredLogin): boolean {
   return expirationMs(login.identity) <= Date.now()
 }
 
-// A login without its ephemeral private key.
 export function publicLogin(login: StoredLogin | null): StoredLogin | null {
   if (!login) return null
   const { privateKey: _, ...ephemeralIdentity } = login.identity.ephemeralIdentity
@@ -230,13 +217,10 @@ export function clearLogins(): void {
   else clearStoredLogins()
 }
 
-// The user's root (wallet) address for a stored identity = the SIGNER link payload.
 export function rootAddress(identity: AuthIdentity): string {
   return identity.authChain?.[0]?.payload ?? ''
 }
 
-/** The sign-in methods the Explorer's sign-in screen offers besides email, by the auth site's names: the
- *  site's sign-in page starts the one named in `?loginMethod=`. */
 export const LOGIN_METHODS = ['google', 'metamask', 'discord', 'apple', 'x', 'coinbase', 'wallet-connect'] as const
 export type LoginMethod = (typeof LOGIN_METHODS)[number]
 
@@ -252,15 +236,12 @@ export function authLoginUrl(redirectTo: string = location.href, attribution = a
   return `/auth/login?redirectTo=${encodeURIComponent(redirectTo)}${method}${campaign}`
 }
 
-/** `url` marked as the auth site's return, so the page it lands on knows the sign-in just happened
- *  (a new account's profile can still be syncing between catalysts). */
 export function authReturnUrl(url: string): string {
   const u = new URL(url, location.href)
   u.searchParams.set(AUTH_RETURN_PARAM, '1')
   return u.href
 }
 
-/** This load is the auth site's return. */
 export const returnedFromAuth = new URLSearchParams(location.search).has(AUTH_RETURN_PARAM)
 // this page as entered, before the attribution params were taken off its address: where the
 // sign-in returns to outside the shell (the shell keeps its own)

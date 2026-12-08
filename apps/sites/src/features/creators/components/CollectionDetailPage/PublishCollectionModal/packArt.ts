@@ -3,7 +3,6 @@ import packCoins from '../../../assets/credits/pack-coins.webp'
 import packStacks from '../../../assets/credits/pack-stacks.webp'
 import type { CreditPack } from '@/data/lib/creators/creditPacks'
 
-// The bundled renders escalate with the pack size; the catalogue's own url wins when it publishes one.
 const PACK_ART: Record<string, string> = {
   pack_5: packCoins,
   pack_10: packCoins,
@@ -16,7 +15,6 @@ export function artForPack(pack: CreditPack, index: number): string {
   return pack.artUrl ?? PACK_ART[pack.id] ?? PACK_ART_ORDER[index % PACK_ART_ORDER.length]
 }
 
-/** The bundled art of the largest pack that fits in `credits`: what a purchase of that many looks like. */
 export function artForCredits(packs: CreditPack[], credits: number): string {
   const bought = packs
     .map((pack, index) => ({ pack, index }))

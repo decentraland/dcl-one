@@ -9,7 +9,6 @@
   font-size: 12px;
 }
 
-/* Headings */
 .MarkdownRenderer h1,
 .MarkdownRenderer h2,
 .MarkdownRenderer h3,
@@ -46,7 +45,6 @@
   font-size: 0.85em;
 }
 
-/* Paragraphs and text */
 .MarkdownRenderer p {
   margin: 12px 0;
 }
@@ -59,7 +57,6 @@
   text-decoration: underline;
 }
 
-/* Lists */
 .MarkdownRenderer ul,
 .MarkdownRenderer ol {
   margin: 12px 0;
@@ -70,7 +67,6 @@
   margin-top: 4px;
 }
 
-/* Code blocks and inline code */
 .MarkdownRenderer code {
   font-family: var(--font-monospace);
   background-color: var(--background-gray);
@@ -97,7 +93,6 @@
   word-wrap: normal;
 }
 
-/* Horizontal rule */
 .MarkdownRenderer hr {
   height: 1.5px;
   border: 0;
@@ -106,7 +101,6 @@
   background-color: var(--base-14);
 }
 
-/* Blockquotes */
 .MarkdownRenderer blockquote {
   margin: 12px 0;
   padding: 8px 12px;
@@ -128,7 +122,6 @@
   text-transform: capitalize;
 }
 
-/* Tables */
 .MarkdownRenderer table {
   border-collapse: collapse;
   border-spacing: 0;
@@ -160,7 +153,6 @@
   background-color: var(--base-18);
 }
 
-/* Images & Video */
 .MarkdownRenderer img,
 .MarkdownRenderer video {
   max-width: 100%;
@@ -168,10 +160,8 @@
   margin: 12px 0;
 }
 
-/* Iframe container with responsive aspect ratio */
 .MarkdownRenderer .IframeContainer {
   position: relative;
-  /* 16:9 aspect ratio */
   aspect-ratio: 16 / 9;
   padding-bottom: 56.25%;
   height: 0;

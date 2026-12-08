@@ -19,7 +19,6 @@ export type EcsTrackerOptions = {
   events: Pick<Emitter<SdkContextEvents>, 'on' | 'off'>;
   emit: Emit;
   now?: () => number;
-  /** Structural changes (create/delete/add/remove) and selection settle over this window. */
   settleMs?: number;
   /** Value changes to one component of one entity are merged over this quiet window… */
   coalesceMs?: number;
@@ -35,8 +34,7 @@ const TOGGLES: Record<string, { on: string; off: string }> = {
   'inspector::Hide': { on: 'Hid', off: 'Showed' },
   'inspector::Lock': { on: 'Locked', off: 'Unlocked' },
 };
-// Editor bookkeeping the user never touches directly: the tree structure (reparenting
-// already shows as a Transform parent change), per-entity editor config and UI state.
+// Editor bookkeeping the user never touches: tree structure, per-entity config and UI state.
 const NOISE = new Set([
   'inspector::Nodes',
   'inspector::TransformConfig',
@@ -47,9 +45,7 @@ const NOISE = new Set([
   'inspector::CustomAsset',
 ]);
 const MAX_LISTED_ENTITIES = 3;
-// Component fields whose value is a credential: the log says they changed, never to what. The
-// per-component list covers fields whose name alone doesn't say so; the pattern catches the
-// obvious ones on any component, including a smart item added later.
+// Credential fields: the log records that they changed, never to what. Per-component lists cover names that don't say so.
 const SENSITIVE_FIELDS: Record<string, Set<string>> = {
   'asset-packs::Rewards': new Set(['dispenserKey']),
   'asset-packs::VideoControlState': new Set(['streamKey']),
@@ -64,7 +60,6 @@ export function isSensitiveField(base: string, field: string): boolean {
   );
 }
 
-/** A copy with every sensitive field blanked at any depth, for anything that renders the value. */
 export function redactValue(base: string, value: unknown): unknown {
   if (Array.isArray(value)) return value.map(item => redactValue(base, item));
   if (!value || typeof value !== 'object') return value;
@@ -141,7 +136,6 @@ function topLevelDiff(
     .join(', ');
 }
 
-/** Turns inspector-engine changes into selection, entity and component events. */
 export function trackEcs({
   engine,
   events,
@@ -213,8 +207,6 @@ export function trackEcs({
     return change;
   }
 
-  // ---- selection ----------------------------------------------------------------------
-
   function emitSelection() {
     selectionDirty = false;
     const selection = currentSelection();
@@ -245,8 +237,6 @@ export function trackEcs({
     }
     if (gizmo !== undefined) lastGizmo = gizmo;
   }
-
-  // ---- value changes ------------------------------------------------------------------
 
   function emitValue(key: string) {
     const change = values.get(key);
@@ -319,8 +309,6 @@ export function trackEcs({
     }
   }
 
-  // ---- structural changes -------------------------------------------------------------
-
   function emitEntities(verb: string, entities: Entity[], t: number, details?: string[]) {
     if (entities.length === 0) return;
     if (entities.length > MAX_LISTED_ENTITIES) {
@@ -347,8 +335,7 @@ export function trackEcs({
 
     for (const [entity, change] of Array.from(structural)) {
       const remaining = presence.get(entity)?.size ?? 0;
-      // The inspector removes an entity by deleting each of its components, so "no
-      // components left" is what a deletion looks like here, not DELETE_ENTITY.
+      // Deleting an entity removes its components one by one, so "no components left" means deleted.
       const gone =
         change.deleted || remaining === 0 || engine.getEntityState(entity) === EntityState.Removed;
       if (gone) {
@@ -400,8 +387,6 @@ export function trackEcs({
     }
     if (selectionDirty) emitSelection();
   }
-
-  // ---- the change stream --------------------------------------------------------------
 
   function onChange({ entity, operation, component, value }: SdkContextEvents['change']) {
     if (operation === CrdtMessageType.DELETE_ENTITY) {

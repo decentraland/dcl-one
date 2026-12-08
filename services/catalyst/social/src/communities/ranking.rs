@@ -251,7 +251,6 @@ pub(crate) async fn recalculate_ids(
         .iter()
         .map(|row| crate::casts::narrow_f32(score(&row.metrics)))
         .collect();
-    // The importer compares updated_at to decide which metadata edit is newer.
     sqlx::query("UPDATE social.communities c SET ranking_score=v.score
         FROM UNNEST($1::uuid[],$2::real[]) v(id,score) WHERE c.id=v.id AND c.origin='local' AND c.active AND c.ranking_score IS DISTINCT FROM v.score")
         .bind(updates).bind(scores).execute(&mut *tx).await?;

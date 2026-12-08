@@ -20,16 +20,11 @@ import styles from './MappingEditor.module.css'
 
 type Props = {
   value: Mapping | null
-  /** Fires on every edit; `mapping` is null while the draft is incomplete or invalid. */
   onChange: (mapping: Mapping | null, draft: MappingDraft) => void
   disabled?: boolean
-  /** `dark` sits the editor on the item editor's dark surfaces. */
   tone?: 'default' | 'dark'
-  /** One-line layout for table rows. */
   compact?: boolean
-  /** Shows the "what is this" tooltip next to the type select. */
   withHelp?: boolean
-  /** Names the controls as a group, so several editors on one screen (one per row) can be told apart. */
   groupLabel?: string
   testId?: string
 }
@@ -44,7 +39,6 @@ const ICONS = {
 const DIGITS_AND_SEPARATORS = /[^\d\s,;]/g
 const DIGITS = /\D/g
 
-/** Which tokens of the linked contract unlock the item: all of them, one, a list, or a range of ids. */
 export function MappingEditor({
   value,
   onChange,
@@ -56,12 +50,9 @@ export function MappingEditor({
   testId = 'mapping-editor'
 }: Props) {
   const { t } = useTranslation()
-  // A one-line field in compact rows, a textarea where there is room for a long list of ids.
   const IdsField = compact ? 'input' : 'textarea'
   const [draft, setDraft] = useState<MappingDraft>(() => toMappingDraft(value))
-  // A value coming back from the server replaces the draft only while the draft still shows the previous value: what
-  // the user typed while a save was in flight wins over that save's refetch. Drafts are compared, not mappings, so an
-  // item without one (the empty draft) also follows a mapping saved elsewhere.
+  // A server value replaces the draft only while the draft still shows the previous value, so typing during a save wins.
   const valueKey = JSON.stringify(value)
   const previousValue = useRef(value)
   useEffect(() => {

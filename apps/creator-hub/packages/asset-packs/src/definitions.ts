@@ -82,7 +82,6 @@ export const ActionSchemas = {
     interpolationType: Schemas.EnumString(InterpolationType, InterpolationType.LINEAR),
     duration: Schemas.Float,
     relative: Schemas.Boolean,
-    // For KEEP_ROTATING_ITEM
     direction: Schemas.Optional(Schemas.Vector3),
     speed: Schemas.Optional(Schemas.Float),
   }),
@@ -361,14 +360,12 @@ export type EngineComponents = {
 };
 
 export function initComponents(engine: IEngine) {
-  // Add actions from this package
   const actionTypes = Object.values(ActionType);
   for (const type of actionTypes) {
     const actionType = type as ActionType;
     addActionType(engine, actionType, ActionSchemas[actionType]);
   }
 
-  // Add counter to root entity
   const Counter = engine.getComponent(
     ComponentName.COUNTER,
   ) as LastWriteWinElementSetComponentDefinition<Counter>;

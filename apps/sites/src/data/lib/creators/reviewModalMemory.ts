@@ -10,7 +10,6 @@ function storage(): Storage | null {
   }
 }
 
-/** Whether the creator already saw the modal for this verdict or hand-off of the collection. */
 export function wasReviewModalSeen(collectionId: string, key: string): boolean {
   if (seenThisVisit.has(`${collectionId}:${key}`)) return true
   try {
@@ -20,7 +19,6 @@ export function wasReviewModalSeen(collectionId: string, key: string): boolean {
   }
 }
 
-/** Remembers the modal was shown, so reopening the page shows the next verdict only. Best effort. */
 export function markReviewModalSeen(collectionId: string, key: string): void {
   seenThisVisit.add(`${collectionId}:${key}`)
   try {

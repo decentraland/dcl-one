@@ -103,9 +103,8 @@ pub(in crate::gatekeeper) async fn delete_webhook_room(
     .map_err(|_| ApiError::internal("webhook room deletion failed"))
 }
 
-// Record the ended stream before deleting its source rows, using the provider
-// event ID as a stable ranking key. Failed DB work retains the participant
-// count and moderator state for a complete retry.
+// Record the ended stream before deleting its source rows, keyed by the provider event ID. Failed DB
+// work keeps the participant count and moderator state for a complete retry.
 async fn finish_webhook_community(
     state: &CommsState,
     community_id: CommunityId,

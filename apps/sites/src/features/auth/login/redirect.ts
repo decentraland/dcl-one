@@ -6,12 +6,10 @@ import { sitePath } from "@/core/lib/router/site-path";
 
 export const HOME = "/";
 
-/** The query's `redirectTo` as a path on this site (query and fragment kept), or `HOME` when it is not one. */
 export function safeRedirectTarget(redirectTo: string | null, here: URL): string {
   return sitePath(redirectTo, here.origin) ?? HOME;
 }
 
-/** The sign-in page's URL for a reader who should come back to `returnTo` (a path on this site). */
 export function loginPath(returnTo: string, { walletSwitch = false } = {}): string {
   return `/auth/login?redirectTo=${encodeURIComponent(returnTo)}${walletSwitch ? "&walletSwitch=1" : ""}`;
 }

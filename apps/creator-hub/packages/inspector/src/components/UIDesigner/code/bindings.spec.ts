@@ -28,9 +28,9 @@ export function onStop() {}
 export function S() { return <UiEntity /> }`;
     const surface = surfaceOf(source);
     expect(surface.variables).toEqual([
-      { name: 'score', type: 'number', expr: 'score' }, // explicit annotation
-      { name: 'title', type: 'string', expr: 'title' }, // inferred from string literal
-      { name: 'enabled', type: 'boolean', expr: 'enabled' }, // inferred from boolean literal
+      { name: 'score', type: 'number', expr: 'score' },
+      { name: 'title', type: 'string', expr: 'title' },
+      { name: 'enabled', type: 'boolean', expr: 'enabled' },
     ]);
     expect(surface.actions).toEqual([{ name: 'onStart' }, { name: 'onStop' }]);
   });
@@ -46,7 +46,6 @@ let alsoNot = 2`;
   });
 
   it('should not attach a marker across an intervening declaration', () => {
-    // The @ui-bind marker precedes `a`, not `b`.
     const source = `/** @ui-bind */
 let a = 1
 let b = 2`;

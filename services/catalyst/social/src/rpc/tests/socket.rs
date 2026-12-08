@@ -256,8 +256,6 @@ async fn an_array_of_strings_authenticates() {
     }
     let answer = first_answer(&server, &frame.to_string()).await;
     assert!(is_server_ready(&answer), "{answer:?}");
-    // The metadata alone as an array passes the pre-check; its first element
-    // is the signed `{}`, whatever follows it.
     for metadata in [
         serde_json::json!(["{}"]),
         serde_json::json!(["{}", "ignored"]),
@@ -556,8 +554,6 @@ async fn shutdown_ends_every_socket_with_1001() {
                 }
                 other => panic!("expected a close, got {other:?}"),
             }
-            // Drive the peer's queued close acknowledgement while shutdown
-            // waits for the stream transport to finish its handshake.
             socket.flush().await.unwrap();
         }
     };
@@ -728,10 +724,7 @@ async fn ordinary_large_reader_case(idle_only: bool) {
     };
     let _turn = VOICE_TABLE.lock().await;
     let settings = Settings {
-        // Queue capacity uses the raw number; the physical writer wraps to 1024.
         ws_max_backpressure_bytes: 4294968320.5,
-        // The ping queues behind the healthy 8 MiB response, so allow time for
-        // that frame to drain on a loaded runner.
         ws_idle_timeout_secs: if idle_only { 5 } else { 300 },
         ordinary_transport: crate::shared::rpc::ws::OrdinaryQueueConfig {
             retry_delay_ms: 10.0,
@@ -932,8 +925,6 @@ async fn socket_paths_preserve_source_cases_and_exact_legacy_mounted_aliases() {
                 .insert("x-original-path", original.parse().unwrap());
             signed["x-original-path"] = serde_json::json!(original);
         }
-        // Source rejects the mounted spelling. Accepting this exact alias is
-        // a compatibility extension for shipped clients, not source equality.
         let legacy_alias = case["signed_path"] == mounted;
         if legacy_alias {
             assert_eq!(case["accepted"], false, "{case}");
@@ -1006,9 +997,6 @@ async fn source_timestamp_cases_follow_the_digits_only_verdicts() {
     let now = fixture["now"].as_i64().unwrap();
     let mut refused_forms = 0;
     let mut negative_window_at_now = 0;
-    // Digit forms around the current time, which the capture does not hold: checked against
-    // the rules only.
-    // The future side runs to the whole window, as the source's.
     let at = |offset: i64| (now + offset).to_string();
     let local = [
         (at(1), "0", false),
@@ -1056,7 +1044,6 @@ async fn source_timestamp_cases_follow_the_digits_only_verdicts() {
         let parts = frame_parts(&fields, "get", SignedPath::local("/"));
         let result = crate::auth::request::verify_request_at(&parts, &options, now).await;
 
-        // Absent or empty reads as 0; the window bounds both sides, an infinite one neither.
         let text = raw.filter(|r| !r.is_empty()).unwrap_or("0");
         let digits = Some(text)
             .filter(|r| r.bytes().all(|b| b.is_ascii_digit()))
@@ -1075,7 +1062,6 @@ async fn source_timestamp_cases_follow_the_digits_only_verdicts() {
         match digits {
             None if source_accepted => refused_forms += 1,
             None => {}
-            // A negative window still passes the current time; the source refuses it.
             Some(ts) if window < 0.0 && ts == now_ms => {
                 assert!(result.is_ok() && !source_accepted, "{case} {result:?}");
                 negative_window_at_now += 1;

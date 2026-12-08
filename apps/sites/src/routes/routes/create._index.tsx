@@ -16,7 +16,6 @@ import { useAnalyticsSid, useAnalyticsUserId } from "@/core/lib/telemetry/page-v
 import { absoluteUrl, publicBase, socialMeta } from "../lib/social-meta";
 import type { Route } from "./+types/create._index";
 
-// decentraland.org serves /create from creators-website, whose shell carries this card.
 const CREATE_SOCIAL_IMAGE =
   "https://images.ctfassets.net/ea2ybdmmn1kv/3fZB29mbYNJdp7sv1y2SJ2/108e55d6d3e23cd11e7d75563d81caf5/hero.webp?fm=jpg&q=85";
 
@@ -30,7 +29,6 @@ export function meta({ matches }: Route.MetaArgs) {
   });
 }
 
-// The landing never waits long for the release: without it the hero links to the download page, which does.
 const RELEASE_WAIT_MS = 300;
 
 async function latestReleaseInTime() {
@@ -48,7 +46,6 @@ async function latestReleaseInTime() {
 }
 
 export async function loader({ request, context }: Route.LoaderArgs) {
-  // `dcl-scene-cli start` still links here with `?projectUrl=`; scenes are edited in the desktop app.
   if (new URL(request.url).searchParams.has("projectUrl")) {
     throw redirect(CREATOR_HUB_DOWNLOAD, { headers: { "Cache-Control": "private, no-store" } });
   }
@@ -71,7 +68,6 @@ export async function clientLoader(): Promise<null> {
 
 export default function CreateRoute({ loaderData }: Route.ComponentProps) {
   const userId = useAnalyticsUserId();
-  // A client navigation runs the clientLoader, which carries no sid: the root's session stands in.
   const rootSid = useAnalyticsSid();
   useHelpChat();
   return (

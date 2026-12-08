@@ -2,11 +2,8 @@ import { existsSync, readdirSync } from 'node:fs'
 
 export const PORT = Number(process.env.E2E_PORT ?? 5283)
 export const BASE = `http://localhost:${PORT}`
-/** Where the site serves the creators pages. */
 export const APP_PATH = '/create'
-/** A host nothing answers: the page's telemetry is read off the requests it makes there. */
 export const SEGMENT_HOST = 'segment.e2e.invalid'
-/** The CreditsManager a dcl-one node settles through on Amoy, which this build names as its own. */
 export const CREDITS_MANAGER = '0xb65fd692d15c30c3adcacdd5ccf80e1facecfc7c'
 
 /**

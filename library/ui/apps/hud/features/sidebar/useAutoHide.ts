@@ -19,7 +19,6 @@ export interface AutoHide {
   onPointerLeave: () => void
 }
 
-/** `hold` keeps the rail out while something anchored to it (a popover) is open. */
 export function useAutoHide(hold: boolean): AutoHide {
   const [enabled, setEnabledState] = useState(readStored)
   const [hidden, setHidden] = useState(false)
@@ -35,7 +34,6 @@ export function useAutoHide(hold: boolean): AutoHide {
     if (timer.current) clearTimeout(timer.current)
   }, [])
 
-  // A popover closing (or auto-hide turning on) with the pointer already away fires no leave.
   useEffect(() => {
     if (enabled && !hold && !inside.current) schedule(true)
   }, [enabled, hold, schedule])

@@ -1,15 +1,13 @@
 import * as THREE from "three";
 
-/** The name the file gives a node: the loader makes names unique, and keeps the file's in `userData.name`. */
 const fileName = (node: THREE.Object3D): string => {
   const given = node.userData?.name;
   return typeof given === "string" && given ? given : node.name;
 };
 
 /**
- * A model can carry several armatures whose bones share names. The loader renames the repeats, and a clip drives a
- * bone by its name, so of each name only the first under the model moves and a mesh skinned to another armature stays
- * in its bind pose. This binds every skinned mesh to those first bones, keeping the mesh's own inverse bind matrices.
+ * A model can carry several armatures with shared bone names; clips drive the first of each name. This binds every
+ * skinned mesh to those first bones, keeping its own inverse bind matrices.
  */
 export function shareSkeleton(root: THREE.Object3D): void {
   const first = new Map<string, THREE.Bone>();

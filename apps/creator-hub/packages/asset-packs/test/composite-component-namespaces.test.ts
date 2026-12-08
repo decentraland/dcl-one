@@ -4,20 +4,9 @@ import { fileURLToPath } from 'url';
 import { describe, it, expect } from 'vitest';
 
 /**
- * Coverage guard for runtime composite spawning.
- *
- * Spawning a `composite.json` at runtime requires every component it references
- * to be handled, and composites can't self-describe (almost none carry a
- * `jsonSchema`). So every component name must fall into one of:
- *
- *   - `core::` / `core-schema::`  → registered by the SDK
- *   - `asset-packs::`             → registered by `createComponents(engine)` at init
- *   - `inspector::`               → editor-only; stripped before instancing
- *                                   (see `stripComponents` in add-child.ts)
- *
- * A component in any other namespace would be neither registered nor stripped,
- * so `Composite.instance` would throw at runtime in a user's scene. This test
- * fails the build instead, forcing a decision: register it or strip it.
+ * Coverage guard for runtime composite spawning: every component name in a composite must be
+ * registered (`core::`, `core-schema::`, `asset-packs::`) or stripped (`inspector::`, see
+ * `stripComponents` in add-child.ts). Any other namespace makes `Composite.instance` throw.
  */
 const REGISTERED_PREFIXES = ['core::', 'core-schema::', 'asset-packs::'];
 const STRIPPED_PREFIXES = ['inspector::'];
@@ -38,7 +27,7 @@ describe('catalog composite component coverage', () => {
       try {
         json = JSON.parse(readFileSync(file, 'utf8'));
       } catch {
-        continue; // not every composite.json in the tree is valid JSON; skip
+        continue;
       }
       for (const component of json.components ?? []) {
         const name = component?.name ?? '';

@@ -14,7 +14,6 @@ async fn sales_replay_backfills_only_the_transaction_hash_on_a_transfer() {
         .unwrap();
     row.tx_hash = Some(format!("0x{:064x}", 2));
     row.block_time = 200;
-    // Another receiver is another log: it never supplies the hash.
     let other = nft_index::NftEvent {
         to_address: Some(DAVE.into()),
         ..row.clone()
@@ -300,8 +299,6 @@ async fn sales_accounting_publishes_one_common_prefix_and_rechecks_inputs_after_
         .await
         .unwrap()
     );
-    // A second late arrival must preserve a confirmed receipt between the
-    // old discovery boundary and the new one.
     let between = block as i64 - 2;
     sqlx::query("INSERT INTO shop.sale_execution(network,block_number,log_index,tx_hash,venue,kind,block_time,receipt_read)
         VALUES('ethereum',$1,2,$2,$3,'order',86400,true)").bind(between).bind(format!("0x{:064x}",98)).bind(ALICE).execute(&db.pool).await.unwrap();
@@ -317,7 +314,6 @@ async fn sales_accounting_publishes_one_common_prefix_and_rechecks_inputs_after_
         .await
         .unwrap()
     );
-    // The walk can advance between folds while the recent common prefix stands.
     sqlx::query("UPDATE shop.chain_cursor SET last_block=$1,last_block_hash=$2,sale_verified_through=$1 WHERE indexer='nft'")
         .bind(block as i64+5).bind(chain.hash_of(block+5)).execute(&db.pool).await.unwrap();
     assert!(
@@ -326,8 +322,6 @@ async fn sales_accounting_publishes_one_common_prefix_and_rechecks_inputs_after_
             .unwrap()
             .is_some()
     );
-    // Hold the second branch check after rows are staged and before input locks.
-    // Exercise both a same-height repair and a rewind by an independent owner.
     for change in ["proof", "revision", "rewind"] {
         let rewind = change == "rewind";
         let warm = sale_fold::snapshot(&db.pool, &[net], Utc::now())
@@ -353,7 +347,6 @@ async fn sales_accounting_publishes_one_common_prefix_and_rechecks_inputs_after_
         .await
         .unwrap();
         if change == "proof" {
-            // A proof written after selection must survive the losing transaction.
             let mut tx = db.pool.begin().await.unwrap();
             chain_walk::rewind(
                 &mut tx,
@@ -499,7 +492,6 @@ async fn sales_accounting_replays_fees_in_log_order_and_removes_empty_reorg_grou
             chain.fork(block, 0xba, vec![]);
         }
         if fork {
-            // An earlier execution survives even when two cursor revisions arrive before the fold.
             sqlx::query("INSERT INTO shop.sale_execution(network,block_number,log_index,tx_hash,venue,kind,block_time,receipt_read)
                 VALUES('ethereum',$1,0,$2,$3,'order',0,true)")
                 .bind(block as i64-1).bind(format!("0x{:064x}",5)).bind(venue).execute(&db.pool).await.unwrap();
@@ -620,8 +612,6 @@ async fn sales_accounting_replays_fees_in_log_order_and_removes_empty_reorg_grou
             }
         );
     }
-    // The canonical receipt can be complete while payment attribution is not.
-    // Two identical transfer sequences for one venue event have no unique split.
     let ambiguous_hash = format!("0x{:064x}", 77);
     let mut order = market_event(CARL, 2, 15);
     order.transaction_hash = Some(ambiguous_hash.clone());
@@ -682,7 +672,6 @@ async fn sales_history_repair_resumes_at_the_next_window_and_discovers_store_iss
         "Factory collection",
     )
     .await;
-    // A catalogue entry created after the purchase cannot attest to its issuer.
     seed_collection(
         &db.pool,
         "matic",
@@ -720,7 +709,6 @@ async fn sales_history_repair_resumes_at_the_next_window_and_discovers_store_iss
     malformed.log_index = "0x4".into();
     malformed.data = "0x12".into();
     let orphan = sales_index::tests::bought_log(&[(CARL, 5, 17, BOB)], &hash, b, 5);
-    // An ordinary catalogue exclusion in both a mixed and a standalone purchase.
     let mixed =
         sales_index::tests::bought_log(&[(CARL, 4, 63, ALICE), (DAVE, 8, 13, ALICE)], &hash, b, 3);
     let outside = sales_index::tests::bought_log(&[(DAVE, 9, 14, BOB)], &hash, b, 7);
@@ -764,8 +752,6 @@ async fn sales_history_repair_resumes_at_the_next_window_and_discovers_store_iss
             .unwrap(),
         Some(s as i64)
     );
-    // Multiple address chunks share one archive budget, even if a later
-    // chunk would ordinarily issue another request.
     let before_reads = chain.get_logs.load(Ordering::SeqCst);
     let groups = [chain_walk::LogGroup {
         addresses: vec![CARL.into(), DAVE.into()],
@@ -828,8 +814,6 @@ async fn sales_history_repair_resumes_at_the_next_window_and_discovers_store_iss
     assert_eq!(pairs, [(1, 0, "25".into()), (3, 2, "63".into())]);
     assert!(sqlx::query_scalar::<_,bool>("SELECT issue_checked AND issue_log IS NULL FROM shop.store_sale_line WHERE bought_log=5")
         .fetch_one(&db.pool).await.unwrap());
-    // A newly owed line at this height invalidates the old semantic revision,
-    // even though the cursor never moved.
     sqlx::query("UPDATE shop.store_sale_line SET issue_log=NULL WHERE bought_log=3 AND ordinal=0")
         .execute(&db.pool)
         .await
@@ -872,7 +856,6 @@ async fn sales_history_repair_resumes_at_the_next_window_and_discovers_store_iss
         proof,
         (before, before + 1, b as i64 - 1, chain.hash_of(b - 1))
     );
-    // Prove the neighbouring independent walks on the same branch.
     for name in ["nft", "trade_events"] {
         sqlx::query("INSERT INTO shop.chain_cursor(indexer,network,chain_id,start_block,last_block,last_block_hash,
             full_history,folded_block,folded_at,sale_input_version,sale_verified_through,sale_covered_rewinds)
@@ -928,8 +911,6 @@ async fn sales_history_repair_resumes_at_the_next_window_and_discovers_store_iss
         .await
         .unwrap();
         tx.commit().await.unwrap();
-        // A tip rewind withdraws the factory cursor. Only a rewind reaching
-        // the excluded purchase withdraws the sales proof.
         assert_eq!(
             crate::market::sale_fold::snapshot(&db.pool, &[net], chrono::Utc::now())
                 .await
@@ -1015,7 +996,6 @@ async fn sales_history_repair_resumes_at_the_next_window_and_discovers_store_iss
             .unwrap(),
         None
     );
-    // Historical discovery behind that attested prefix reopens the line.
     sqlx::query(
         "UPDATE shop.collections SET created_at=$2 WHERE network='matic' AND contract_address=$1",
     )
@@ -1073,8 +1053,6 @@ async fn sales_accounting_keeps_unallocated_evidence_out_of_public_totals() {
         "received":[asset("1",mana,"115",DAVE),asset("1",mana,"3",BOB),asset("2",mana,"8",ALICE),asset("1",CARL,"99",ALICE),asset("2",DAVE,"10",ALICE)],"uses":"1"}),
     );
     let mut c = db.pool.acquire().await.unwrap();
-    // Source rows remain available to the primary indexes even when their
-    // NFT contract is outside the economic catalogue.
     let mut outside = event.clone();
     outside.log_index = 9;
     outside.tx_hash = format!("0x{:064x}", 432);
@@ -1156,8 +1134,6 @@ async fn sales_accounting_keeps_unallocated_evidence_out_of_public_totals() {
     ];
     expected.sort();
     assert_eq!(diagnostics, expected);
-    // An older writer can leave these counters absent or zero, first without
-    // coverage and later by advancing the block or correcting the generation.
     let publication = || {
         sqlx::query_as::<_, (i32,i64,uuid::Uuid)>(
         "SELECT input_version,block_number,generation FROM shop.sale_publication WHERE network='ethereum'",
@@ -1216,8 +1192,6 @@ async fn sales_accounting_keeps_unallocated_evidence_out_of_public_totals() {
     assert_eq!(proceeds["data"]["sales"], 0);
     assert_eq!(proceeds["data"]["netWei"], "0");
 
-    // A single catalogue NFT has an exact price when several payments in
-    // the same currency cross from the opposite side.
     let mut bid = trade_events::decode_log(&log, 86401).unwrap().unwrap();
     bid.block_number = (b + 1) as i64;
     bid.log_index = 2;
@@ -1262,8 +1236,6 @@ async fn sales_accounting_keeps_unallocated_evidence_out_of_public_totals() {
     assert_eq!(code, StatusCode::OK, "{proceeds}");
     assert_eq!(proceeds["total"], 1);
     assert_eq!(proceeds["data"][0]["netWei"], "25");
-    // A v4 publication recorded the raw caller as the first seller. The
-    // upgrade refolds this day even though the input cursors did not advance.
     sqlx::query("UPDATE shop.sale_first_purchase SET seller=$1 WHERE seller=$2")
         .bind(ALICE)
         .bind(DAVE)
@@ -1361,7 +1333,6 @@ async fn pegged_trade_prices_follow_receipt_proof_and_repair_latest_sales() {
     let wrong_emitter = build_trade(tip, 20, 2, "2", mana, 500);
     let observed = build_trade(tip, 30, 3, "2", mana, 500);
     let delayed = build_trade(tip, 40, 4, "2", mana, 500);
-    // This leg still carries the signed USD amount and an unconverted token.
     let quoted = build_trade(tip, 50, 5, "2", ZERO, 10);
     let unsupported = build_trade(tip, 60, 6, "1", other_token, 150);
     let free = build_trade(tip, 70, 7, "1", mana, 0);
@@ -1469,8 +1440,6 @@ async fn pegged_trade_prices_follow_receipt_proof_and_repair_latest_sales() {
             .fetch_one(&db.pool)
     };
 
-    // Simulate the pre-upgrade price assignments. The latest-sale table was
-    // already MANA-only. Tokens 1 and 2 nevertheless had unproved MANA prices.
     sqlx::query(
         "UPDATE shop.sale_asset SET price=CASE token_id WHEN 6 THEN 150 WHEN 7 THEN 0 ELSE 500 END,
         currency=CASE WHEN token_id=6 THEN $3 ELSE $2 END
@@ -1497,8 +1466,6 @@ async fn pegged_trade_prices_follow_receipt_proof_and_repair_latest_sales() {
         .execute(&db.pool)
         .await
         .unwrap();
-    // An incomplete trade record cannot prove direct MANA. The settled
-    // control retains its price when the payment side is absent.
     sqlx::query(
         "UPDATE shop.trade_event SET assets=assets-(CASE WHEN log_index=20 THEN 'sent' ELSE 'received' END)
          WHERE block_number=$1 AND log_index IN (10,20,30)",
@@ -1705,8 +1672,6 @@ async fn sales_delayed_receipt_corrects_checkout_buyer_and_first_purchase_day() 
     .await
     .unwrap();
     assert_eq!(barter_fact, (true, "122".into(), 0));
-    // The swap has no receipt in the RPC fixture. Its event already supplied
-    // both token IDs, so the first fold completes it without a receipt request.
     let swap: (bool, bool, Vec<String>) = sqlx::query_as(
         "SELECT e.receipt_read,e.receipt_attempted_at IS NULL,
                 ARRAY(SELECT a.token_id::text FROM shop.sale_asset a
@@ -1719,7 +1684,6 @@ async fn sales_delayed_receipt_corrects_checkout_buyer_and_first_purchase_day() 
     .await
     .unwrap();
     assert_eq!(swap, (true, true, vec!["11".into(), "24".into()]));
-    // Older folds can leave the same swap queued.
     sqlx::query("UPDATE shop.sale_execution SET receipt_read=false WHERE network='matic' AND block_number=$1")
         .bind(swap_block as i64).execute(&db.pool).await.unwrap();
     let publish_receipt = |block: u64, token_id: u64| {
@@ -1787,8 +1751,6 @@ async fn sales_delayed_receipt_corrects_checkout_buyer_and_first_purchase_day() 
         "the mint's token is unknown"
     );
     sale_fold::pass(&db.pool, &rpc, net).await.unwrap();
-    // The retried receipt set the mint's token below the covered block: the
-    // same pass took its sale into the latest sales.
     assert_eq!(
         last_sales().await.unwrap(),
         [("123".into(), 86400, b as i64)]
@@ -1822,9 +1784,6 @@ async fn sales_delayed_receipt_corrects_checkout_buyer_and_first_purchase_day() 
     );
     let settled = generation().await.unwrap();
 
-    // The provider's remaining purchase is delivered to the same buyer on
-    // the second day. Refolding it removes the provider's final relationship
-    // and preserves the buyer's earlier first day.
     sqlx::query(
         "INSERT INTO shop.nft_event(network,block_number,log_index,block_time,kind,emitter,
          contract_address,token_id,from_address,to_address)
@@ -1837,7 +1796,6 @@ async fn sales_delayed_receipt_corrects_checkout_buyer_and_first_purchase_day() 
     .execute(&db.pool)
     .await
     .unwrap();
-    // A new swap refolds the same UTC day without revising any old receipt.
     let mut next = trade_events::decode_log(&traded(b + 2), 172800)
         .unwrap()
         .unwrap();
@@ -1909,8 +1867,6 @@ async fn incomplete_sales_evidence_keeps_the_primary_walk_live_and_the_proof_at_
             VALUES($1,'matic',137,$2,$3,$4,true,$3,timezone('UTC',now()),1,$3,0)")
             .bind(ix.indexer()).bind(ix.start_block() as i64).bind(b as i64-1).bind(chain.hash_of(b-1)).execute(&db.pool).await.unwrap();
     }
-    // A Polygon sale with its fee evidence missing must still allow a valid
-    // bid in the same window to reach the existing notice and badge readers.
     assert!(
         try_pass(&disabled, &url, &sales_index::POLYGON)
             .await
@@ -1926,8 +1882,6 @@ async fn incomplete_sales_evidence_keeps_the_primary_walk_live_and_the_proof_at_
         .unwrap(),
         1
     );
-    // Start with an unverified old window, then advance live again. A failing
-    // sales replay cannot keep either projection at its previous checkpoint.
     *chain.head.lock() += 1;
     for ix in [&sales_index::POLYGON as &dyn ChainIndex, &nft] {
         let out = try_pass(&enabled, &url, ix).await.unwrap();
@@ -1941,8 +1895,6 @@ async fn incomplete_sales_evidence_keeps_the_primary_walk_live_and_the_proof_at_
             ix.indexer()
         );
     }
-    // Once the endpoint supplies a complete window, the repair can certify
-    // the gap at the same tip.
     assert_eq!(
         sqlx::query_scalar::<_, Option<String>>(
             "SELECT from_address FROM shop.nft_event WHERE kind='order_successful'"
@@ -2327,7 +2279,6 @@ async fn a_store_purchase_and_order_in_one_receipt_settle_after_a_failed_batch()
     );
     assert_ne!(versions[1], versions[2], "corrected payments");
 
-    // The creator RPC first succeeds after the receipt is already settled.
     chain
         .creators_at_hash
         .lock()
@@ -2348,7 +2299,6 @@ async fn a_store_purchase_and_order_in_one_receipt_settle_after_a_failed_batch()
     .unwrap();
     assert_eq!(seller, ALICE);
 
-    // Keep the folded input fixed while the RPC head is outside the publication window.
     *chain.head.lock() = block + 100_000;
     crate::market::sale_fold::pass(&db.pool, &rpc, net)
         .await
@@ -2390,8 +2340,6 @@ async fn sale_ids_survive_catalogue_discovery_and_reinclusion_at_different_log_p
         full_history,folded_block,folded_at,sale_input_version,sale_verified_through,sale_covered_rewinds)
         SELECT ix,'ethereum',1,1,$1,$2,true,$1,timezone('UTC',now()),$3,$1,0 FROM unnest(ARRAY['nft','sales','trade_events']) ix")
         .bind(block as i64).bind(chain.hash_of(block)).bind(sale_history::VERSION).execute(&db.pool).await.unwrap();
-    // The venue log exists even though neither of the first two contracts
-    // is in the catalogue. Only the later LAND order is initially retained.
     sqlx::query("INSERT INTO shop.nft_event(network,block_number,log_index,block_time,kind,emitter,contract_address,token_id,from_address,to_address,amount,tx_hash)
         SELECT 'ethereum',$1,v.n,86400,'order_successful',$2,v.c,v.n,$3,$4,50,$5
         FROM (VALUES(4,$6::text),(9,$7::text)) v(n,c)")
@@ -2428,8 +2376,6 @@ async fn sale_ids_survive_catalogue_discovery_and_reinclusion_at_different_log_p
     sale_fold::pass(&db.pool, &rpc, net).await.unwrap();
     assert_eq!(read_id().await.unwrap(), expected);
 
-    // Upgrade a version-one marker with an ID numbered only over retained
-    // executions. Repair uses persisted venue rows on this unchanged tip.
     sqlx::query("UPDATE shop.sale_asset SET public_id=$1")
         .bind(format!("ethereum-{hash}-0-0"))
         .execute(&db.pool)
@@ -2466,8 +2412,6 @@ async fn sale_ids_survive_catalogue_discovery_and_reinclusion_at_different_log_p
             .unwrap();
     assert_eq!(added, format!("ethereum-{hash}-1-0"));
 
-    // With both catalogue orders retained, the old fills were 0 and 1.
-    // Moving the first to 1 has to release the second row's old unique ID.
     sqlx::query("UPDATE shop.sale_asset SET public_id=$1 WHERE contract_address=$2")
         .bind(format!("ethereum-{hash}-0-0"))
         .bind(CARL)
@@ -2487,7 +2431,6 @@ async fn sale_ids_survive_catalogue_discovery_and_reinclusion_at_different_log_p
     sale_fold::pass(&db.pool, &rpc, net).await.unwrap();
     assert_eq!(read_id().await.unwrap(), expected);
 
-    // The same transaction is re-included one block later after 30 more logs.
     sqlx::query("UPDATE shop.nft_event SET block_number=block_number+1,log_index=log_index+30 WHERE tx_hash=$1").bind(&hash).execute(&db.pool).await.unwrap();
     sqlx::query("UPDATE shop.trade_event SET block_number=block_number+1,log_index=log_index+30 WHERE tx_hash=$1").bind(&hash).execute(&db.pool).await.unwrap();
     sqlx::query("UPDATE shop.chain_cursor SET last_block=$1,last_block_hash=$2,folded_block=$1,sale_verified_through=$1,
@@ -2586,7 +2529,6 @@ async fn an_advanced_ethereum_sales_cursor_repairs_the_bid_lifecycle_after_publi
         )
         .fetch_one(&db.pool)
     };
-    // A walk that reads the lifecycle from the start owes no repair.
     assert!(publish(&wide, &url, &ix).await.published);
     let whole = vec![
         (
@@ -2605,8 +2547,6 @@ async fn an_advanced_ethereum_sales_cursor_repairs_the_bid_lifecycle_after_publi
     assert_eq!(book().await.unwrap(), whole);
     assert!(complete().await);
 
-    // The database an earlier binary walked: acceptances only, no marker,
-    // no Ethereum bid book.
     for statement in [
         "DELETE FROM shop.worker_progress WHERE worker = 'ethereum_bid_history'",
         "DELETE FROM shop.sale_event WHERE network = 'ethereum' AND kind IN ('bid_created', 'bid_cancelled')",
@@ -2615,7 +2555,6 @@ async fn an_advanced_ethereum_sales_cursor_repairs_the_bid_lifecycle_after_publi
         sqlx::query(statement).execute(&db.pool).await.unwrap();
     }
     assert!(!complete().await);
-    // A bid created after the upgrade: the forward walk and fold take it.
     chain
         .logs
         .lock()
@@ -2641,12 +2580,7 @@ async fn an_advanced_ethereum_sales_cursor_repairs_the_bid_lifecycle_after_publi
     );
     assert_eq!(book().await.unwrap(), vec![forward.clone()]);
     assert!(!complete().await);
-    // Two-block windows: the repaired creations stay out of the book until
-    // the last window refolds it.
     let small = state_over(db.pool.clone(), &url, index_settings(20, 2), false);
-    // A creation the repair cannot decode fails its window, as the forward
-    // walk fails, and the marker holds before it: the history is never
-    // called complete without that bid.
     let at = |block: u64| {
         let logs = chain.logs.lock();
         logs.iter()
@@ -2684,8 +2618,6 @@ async fn an_advanced_ethereum_sales_cursor_repairs_the_bid_lifecycle_after_publi
         "a complete repair reads nothing more"
     );
 
-    // A reorg past the repaired range drops the forward bid; the repair
-    // stays complete and the rebuilt book keeps the history.
     chain.fork(last + 1, 0xb1, vec![]);
     assert!(publish(&small, &url, &ix).await.published);
     assert_eq!(book().await.unwrap(), whole);
@@ -2848,7 +2780,6 @@ async fn forward_sales_commit_lands_between_resumable_bid_pages() {
     };
     let forward = async {
         let repair_pid = waiter(&mut guard, guard_pid).await;
-        // The timed-out four-key write and its checkpoint rolled back together.
         let before:(i64,i32,i64)=sqlx::query_as("SELECT pages,page_size,(SELECT count(*) FROM shop.nft_bid) FROM shop.ethereum_bid_refold").fetch_one(&mut *guard).await.unwrap();
         assert_eq!(before, (0, 2, 0));
         let next = crate::chain_index::rpc::BlockHeader {
@@ -2906,8 +2837,6 @@ async fn forward_sales_commit_lands_between_resumable_bid_pages() {
     .unwrap();
     drop(guard);
 
-    // A rewind invalidates the partial key range atomically. Rolling the
-    // transaction back preserves the checkpoint for the replacement owner.
     let mut rewind = pool.begin().await.unwrap();
     ethereum_bid_history::rewind(&mut rewind, tip - 1)
         .await
@@ -2931,7 +2860,6 @@ async fn forward_sales_commit_lands_between_resumable_bid_pages() {
     );
     let mut conn = pool.acquire().await.unwrap();
     assert!(!ethereum_bid_history::complete_on(&mut conn).await.unwrap());
-    // Keep the pool delay on the successor's completing pass as well.
     delayed_pass(&repair_pool, &successor).await;
     repair_pool.close().await;
     assert!(ethereum_bid_history::complete_on(&mut conn).await.unwrap());
@@ -2961,8 +2889,6 @@ async fn forward_sales_commit_lands_between_resumable_bid_pages() {
         0,
         "the reference full fold changes no key"
     );
-    // A binary predating the private checkpoint can finish the whole fold
-    // and publish the archive marker while leaving that one private row.
     assert!(
         ethereum_bid_refold::stage(&mut conn, position, tip, &hash)
             .await
@@ -3050,8 +2976,6 @@ async fn a_pass_recording_a_late_collection_retries_past_a_held_watch_fence() {
             .unwrap()
             .is_some()
     );
-    // A late collection, its backfill complete: the publication withholds
-    // until a pass covers it.
     sqlx::query("INSERT INTO shop.nft_contract(network,contract_address,walked_from_block,backfill_from_block,backfilled_to_block)
         VALUES('ethereum',$1,$2,$2::bigint-2,$2::bigint-1)").bind(BOB).bind(block as i64).execute(&db.pool).await.unwrap();
     assert!(
@@ -3137,7 +3061,6 @@ async fn an_issue_repair_retries_past_a_held_store_fence() {
     );
     issue.transaction_hash = Some(hash.clone());
     let bought = sales_index::tests::bought_log(&[(CARL, 4, 25, ALICE)], &hash, b, 1);
-    // A purchase of a listed issuer with no Issue in its transaction.
     let orphan = sales_index::tests::bought_log(&[(CARL, 5, 17, BOB)], &hash, b, 5);
     let chain = FakeChain::new(tip + 64, vec![issue, bought, orphan], 100_000, 100);
     chain.strip_timestamps.store(true, Ordering::SeqCst);
@@ -3187,7 +3110,6 @@ async fn an_issue_repair_retries_past_a_held_store_fence() {
         assert_eq!(kept, defined, "the kept issuers are their definition");
         (lines, pending)
     };
-    // The first window reaches no purchase.
     repair().await.unwrap();
     let before = state().await;
     assert_eq!(before, (0, Some((s + 10_000) as i64)));

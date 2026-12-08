@@ -5,10 +5,6 @@ import { SaleIcon } from './SaleIcon'
 import { cx } from '@/data/lib/creators/cx'
 import styles from './SaleCountdown.module.css'
 
-// Live "2d 4h" label counting down to a moment — a sale's end, or its start. Repaints on a self-adjusting
-// timer — once a minute while that moment is far off, once a second in the final hour (see countdownTickMs)
-// — so a whole grid of these doesn't re-render every second. Renders nothing once the moment has passed, or
-// when there is no moment to count to.
 export function SaleCountdown({
   until,
   className,
@@ -20,8 +16,7 @@ export function SaleCountdown({
   className?: string
   testId?: string
   iconSize?: number
-  // Forwarded so a wrapper can describe it — a Tooltip hands its trigger `aria-describedby`, and a
-  // component that swallows unknown props silently breaks that link.
+  // Forwarded so a wrapper can describe it: a Tooltip hands its trigger `aria-describedby`, which swallowed props would break.
 } & ComponentPropsWithoutRef<'span'>) {
   const { t } = useTranslation()
   const [left, setLeft] = useState(() => saleTimeLeft(until))

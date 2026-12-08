@@ -32,16 +32,12 @@ type Props = {
   item: Item
   collection: Collection
   address: string
-  /** Catalyst sync of the item; absent while unknown. */
   sync?: ItemSync
-  /** The item's primary listing, when the collection is on the market: `null` when not on sale. */
   listing?: ItemListing | null
-  /** An automated review is judging the collection's content: resetting it would change what is judged. */
   reviewLocked?: boolean
 }
 
-// The sale dialogs keep the listing they opened with: the flows themselves rewrite the listings cache
-// (drop on cancel, set on re-list), and the live prop vanishing must not unmount them mid-flow.
+// The sale dialogs keep the listing they opened with, since the flows rewrite the listings cache themselves.
 type Dialog =
   | 'move'
   | 'reset'
@@ -62,7 +58,6 @@ export function ItemActionsMenu({ item, collection, address, sync, listing, revi
   const deleteItem = useDeleteItem(address)
   const drafts = useDraftCollections(address, dialog === 'move')
 
-  // Small screens are mostly a viewer: only copying the URN and the sale actions stay available there.
   const compact = useMediaQuery(media.noActions)
 
   const canManage = canManageItem(collection, item, address)
@@ -71,8 +66,7 @@ export function ItemActionsMenu({ item, collection, address, sync, listing, revi
   const canDelete = !compact && canDeleteItem(collection, address)
   const onMarket = hasBeenApproved(collection) && !!listing && !!session
   const canListItems = useFeatureFlag(FeatureFlag.OFFCHAIN_PUBLIC_ITEM_ORDERS).enabled
-  // An off-chain order is cancelled by whoever may sell (the owner, who signed it); a legacy store
-  // price is cleared on the collection contract, which only the creator and collaborators may edit.
+  // An off-chain order is cancelled by its signer (the owner); a legacy store price is cleared by the creator or a collaborator.
   const canRemove =
     onMarket &&
     (listing.tradeId

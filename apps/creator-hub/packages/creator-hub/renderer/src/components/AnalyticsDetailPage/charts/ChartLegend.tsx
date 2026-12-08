@@ -8,7 +8,6 @@ import './styles.css';
 export type LegendEntry = {
   label: string;
   color: string;
-  /** Explains what the series counts. */
   tooltip?: string;
 };
 

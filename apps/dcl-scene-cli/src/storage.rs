@@ -344,8 +344,7 @@ pub fn open(root: &Path) -> Result<Db> {
     })?;
     conn.busy_timeout(Duration::from_secs(5))
         .context("setting the storage busy timeout")?;
-    // WAL lets the preview answer reads while the CLI writes; a database that
-    // cannot switch (a network mount, say) still works on the rollback journal.
+    // WAL lets the preview read while the CLI writes; a database that cannot switch (e.g. a network mount) keeps the rollback journal.
     let _ = conn.query_row("PRAGMA journal_mode=WAL", [], |_| Ok(()));
     conn.execute_batch(SCHEMA)
         .with_context(|| format!("preparing {}", file.display()))?;
@@ -410,8 +409,7 @@ impl Db {
         let legacy = legacy_path(root);
         let mut conn = self.conn();
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        // A second opener may have completed the import while we waited. Older
-        // initialized databases can contain newer values, settings, or deletions.
+        // A second opener may have imported while we waited; older initialized databases can hold newer values, settings or deletions.
         let initialized: bool = tx.query_row(
             "SELECT EXISTS(SELECT 1 FROM kv) OR EXISTS(SELECT 1 FROM activity) OR EXISTS(SELECT 1 FROM settings)",
             [], |row| row.get(0),
@@ -420,8 +418,6 @@ impl Db {
             None
         } else {
             match std::fs::read_to_string(&legacy) {
-                // Whitespace represents an empty store. Record completion below so
-                // subsequent openers can use the read-only marker check.
                 Ok(text) if text.trim().is_empty() => None,
                 Ok(text) => Some(text),
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
@@ -1069,7 +1065,6 @@ mod tests {
             Some(json!({ "a": [1, true, null] }))
         );
         assert_eq!(db.get(Scope::Scene, "n").unwrap(), Some(json!(7)));
-        // a second open sees the same rows: nothing lives in memory
         let again = open(&root).unwrap();
         assert_eq!(again.get(Scope::Scene, "n").unwrap(), Some(json!(7)));
         assert!(again.delete(Scope::Scene, "n", "ui").unwrap());
@@ -1193,7 +1188,6 @@ mod tests {
         );
         assert!(root.join(".dcl-one/storage.json.imported").is_file());
         assert_eq!(db.activity(5).unwrap()[0].op, "import");
-        // a corrupt legacy file is an error naming it, never silently dropped
         let root2 = tmp("legacy-bad");
         std::fs::create_dir_all(root2.join(".dcl-one")).unwrap();
         std::fs::write(legacy_path(&root2), "{ not json").unwrap();
@@ -1205,8 +1199,6 @@ mod tests {
         let legacy = legacy_path(&root2);
         let snapshot = r#"{"world":{"recovered":"original"}}"#;
         std::fs::write(&legacy, snapshot).unwrap();
-        // Fail at the last database write, after the legacy rows and activity
-        // have been staged. The next open must see neither.
         let interrupted = Connection::open(path(&root2)).unwrap();
         interrupted
             .execute_batch(
@@ -1232,7 +1224,6 @@ mod tests {
             recovered.get(Scope::Scene, "recovered").unwrap(),
             Some(json!("original"))
         );
-        // An interrupted archive rename can leave the legacy file present after commit.
         std::fs::write(&legacy, snapshot).unwrap();
         recovered
             .set(Scope::Scene, "recovered", &json!("newer"), "cli")
@@ -1245,7 +1236,6 @@ mod tests {
                 .unwrap(),
             Some(json!("newer"))
         );
-        // An already populated database from a version without the completion marker wins too.
         open(&root2)
             .unwrap()
             .set_setting("legacy_import_complete", None)
@@ -1266,7 +1256,6 @@ mod tests {
         use std::sync::{Arc, Barrier};
         let root = tmp("concurrent-quota");
         let db = open(&root).unwrap();
-        // Leave 6 KiB free. Either 4 KiB value fits individually.
         for n in 0..25 {
             db.env_set(
                 &format!("seed{n}"),

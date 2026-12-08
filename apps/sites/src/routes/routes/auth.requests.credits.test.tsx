@@ -27,7 +27,6 @@ vi.hoisted(() => {
 
 vi.mock("@/data/lib/auth/context", () => ({ useAuth: () => ({ disconnect: vi.fn(async () => {}) }) }));
 
-// When set, the clock moves to it right after the first check of the Credits call: the one made on loading the request.
 const lapse = vi.hoisted(() => ({ at: null as number | null }));
 vi.mock("../lib/auth-credits-purchase", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../lib/auth-credits-purchase")>();
@@ -146,7 +145,6 @@ function signInWithEmail() {
 }
 
 beforeEach(() => {
-  // Only the clock: the trade and the credit in the fixtures are valid around NOW_SECONDS.
   vi.useFakeTimers({ toFake: ["Date"] });
   vi.setSystemTime(NOW_SECONDS * 1000);
   localStorage.clear();
@@ -173,7 +171,6 @@ describe("a credits purchase from the Explorer", () => {
     expect(screen.getByTestId("credits-purchase-recipient").textContent).toContain(BUYER);
     expect(screen.getByTestId("callback-code-warning")).toBeTruthy();
     expect(screen.queryByRole("checkbox", { name: /I take full responsibility/ })).toBeNull();
-    // What is signed, in view: the call, the contract it is signed for, where it settles, the chain.
     const signed = [...screen.getByTestId("signed-call").querySelectorAll("div")].map((row) => [
       row.querySelector("dt")?.textContent,
       row.querySelector("dd")?.textContent,
@@ -218,7 +215,6 @@ describe("a credits purchase from the Explorer", () => {
     serve(creditsTypedData(soon));
     open();
     expect(await screen.findByText("Confirm your purchase")).toBeTruthy();
-    // Set by the countdown's effect, after the screen's first render.
     expect(await screen.findByText("Expires in 0:30")).toBeTruthy();
   });
 
@@ -273,7 +269,6 @@ describe("a credits purchase from the Explorer", () => {
   });
 
   it("is refused, never signed, on the ledger's word even when the MANA rate can't be read", async () => {
-    // A MANA price: this test's node serves no MANA/USD feed, so the charge can't be priced.
     const mana = trade({ received: [{ assetType: 1n, contractAddress: POLYGON_MANA, value: 10n ** 19n, beneficiary: SELLER, extra: "0x" }] });
     const typedData = creditsTypedData(creditsCall({ externalCallData: acceptCall([mana]) }));
     for (const ledger of [null, { usdCents: 260, lines: 1, status: "settled" }]) {
@@ -299,7 +294,6 @@ describe("a credits purchase from the Explorer", () => {
 
   it("is refused, never signed, when the credit lapses between loading the request and reviewing it", async () => {
     signInWithEmail();
-    // The credit lasts until +600 s; the request is loaded at 0 and the clock reads +600 s by the time it is reviewed.
     lapse.at = (NOW_SECONDS + 600) * 1000;
     const calls = serve(creditsTypedData());
     open();
@@ -339,13 +333,11 @@ describe("a credits purchase from the Explorer", () => {
   it("on the generic review too, signs nothing once the credit has lapsed, though the request is still alive", async () => {
     const wallet = vi.fn(async ({ method }: { method: string }) => (method === "eth_signTypedData_v4" ? SIGNATURE : [BUYER]));
     (window as { ethereum?: unknown }).ethereum = { request: wallet };
-    // No session of the buyer's: the charge can't be read, so the generic review stands.
     const soon = creditsCall({ credits: [{ value: 10n ** 19n, expiresAt: BigInt(NOW_SECONDS + 30), salt: CREDIT_SALT }] });
     const calls = serve(creditsTypedData(soon));
     open();
     const effects = await screen.findByRole("checkbox", { name: /I take full responsibility/ });
     expect(await screen.findByText("Expires in 0:30")).toBeTruthy();
-    // The credit lapses at +30 s; the request itself lasts two minutes.
     vi.setSystemTime(NOW_SECONDS * 1000 + 45_000);
     fireEvent.click(effects);
     const approve = screen.queryByRole("button", { name: "Approve in wallet" });

@@ -5,19 +5,14 @@
 import type { LoginDriver } from './engine/driver'
 import type { LaunchOptions } from './lib/webParams'
 
-/** A parameter an entry url may carry, as the entry-params dialog lists it. */
 export interface AcceptedParam {
   name: string
   doc: string
-  /** who consumes it: the engine (via the table) or this page */
   reader: 'engine' | 'page'
 }
 
-/** How this page boots, read from its entry url. */
 export interface BootMode {
-  /** explicit ?systemScene= override; null = the default bridge scene drives */
   systemScene: string | null
-  /** render only the engine — no HUD chrome, no sign-in/loading overlays */
   hideHud: boolean
   /** skip the sign-in screen: auto guest-login, no React login at all (the ui scene owns it), or the
    *  host's unattended run (`unattendedRun`) */
@@ -27,11 +22,8 @@ export interface BootMode {
 /** A run with no one at the page (react-web's benchmark autopilot): the session skips every step a
  *  person takes and leaves its sign-in, and that sign-in's failure, to the run. */
 export interface UnattendedRun {
-  /** Where the run goes, with no pre-flight: an unreachable realm fails in the engine. */
   destination: { kind: 'parcel'; x: number; y: number }
-  /** Sign in with the run's own identity. */
   login(driver: LoginDriver): Promise<void>
-  /** The sign-in failed: the run ends, and nothing returns to a sign-in screen. */
   loginFailed(driver: LoginDriver, reason: string): void
 }
 
@@ -40,41 +32,28 @@ export interface UnattendedRun {
 export interface UntrustedParam {
   name: string
   value: string
-  /** what the param would let the link do — the gate's copy */
   warning: string
 }
 
-/** How this host launches the web engine in its page. */
 export interface EngineLaunch {
-  /** The engine's launch options (src/web_options.rs, keyed by the web param table). */
   options: LaunchOptions
-  /** Where the engine's pkg/ files are fetched from. */
   engineDir: string
-  /** Page switches the host hands boot.js besides the launch options, set before it loads. */
   pageSwitches?(): void
 }
 
-/** A place to tip: a Genesis City parcel (any of the place's), or a World by its name, with the parcel of the scene when one is known. */
 export type DonatePlace = { parcel: { x: number; y: number } } | { world: string; parcel?: { x: number; y: number } }
 
-/** Tipping a place's creator in MANA, where the host's page holds a wallet that can sign (Sites /play). */
 export interface HostDonations {
-  /** Whether this session may tip here at all (the feature on, a web3 wallet sign-in); false on any failure. */
   available(): Promise<boolean>
-  /** Whether `place`'s scene names a creator to tip, other than the player; false on any failure. */
   tippable(place: DonatePlace): Promise<boolean>
-  /** Opens the host's Donate panel for `place`; the host resolves the creator and takes the amount itself. */
   open(place: DonatePlace, input?: 'pointer' | 'keyboard'): Promise<void>
-  /** Calls `fn` each time a tip is sent; returns the unsubscribe. */
   onSent(fn: () => void): () => void
 }
 
 /** One token to gift: the HUD names it and its recipient; the host checks both, reads the recipient's profile itself
  *  and signs the transfer. */
 export interface GiftRequest {
-  /** The recipient's address. */
   recipient: string
-  /** The token's full urn (the item urn and its token id). */
   urn: string
   tokenId: string
 }
@@ -83,7 +62,6 @@ export interface GiftRequest {
  *  the one it had when it was sent. */
 export interface PendingGift {
   urn: string
-  /** Seconds since the epoch, as the owned catalog reported it when it was sent. */
   transferredAt: number
 }
 
@@ -93,14 +71,11 @@ export interface PendingGift {
  */
 export type GiftTransferState = 'started' | 'sent' | 'failed' | 'cancelled'
 
-/** Sending a wearable or emote as a gift, where the host's page holds a wallet that can sign (Sites /play). */
 export interface HostGifting {
   /** Whether this session may gift here at all (the feature on, a web3 or managed sign-in, not a guest); false
    *  on any failure. */
   available(): Promise<boolean>
-  /** The tokens sent as gifts that may not have left the account yet. */
   pending(): Promise<PendingGift[]>
-  /** Starts the host's transfer of the token, which shows its own progress, success and error. */
   open(gift: GiftRequest & { transferredAt: number }): Promise<void>
   /** Calls `fn` with each token the host sent; returns the unsubscribe. */
   onSent(fn: (gift: PendingGift) => void): () => void

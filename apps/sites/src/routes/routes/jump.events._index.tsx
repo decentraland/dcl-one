@@ -18,7 +18,6 @@ import { EVENTS_SECTION, destinationMeta, eventCard, jumpCanonicalPath, sectionC
 import { absoluteUrl, publicBase } from "../lib/social-meta";
 import type { Route } from "./+types/jump.events._index";
 
-/** The card of the event the link opens; an unknown one redirects to the invalid page before this renders. */
 export function meta({ loaderData, location, matches }: Route.MetaArgs) {
   const url = absoluteUrl(publicBase(matches), jumpCanonicalPath(location.pathname, new URLSearchParams(location.search), "event"));
   return destinationMeta(loaderData ? eventCard(loaderData.shareEvent) : sectionCard(EVENTS_SECTION), { url });
@@ -27,13 +26,11 @@ export function meta({ loaderData, location, matches }: Route.MetaArgs) {
 const INVALID = "/jump/events/invalid";
 const EVENTS_HREF = "/events";
 
-/** An unknown id, a malformed position or no event at the target lands on the invalid page; a failed read is a 503. */
 export async function loader({ request }: Route.LoaderArgs) {
   const target = readJumpTarget(new URL(request.url).searchParams);
   if (!target.validRealm || !target.validId || (!target.id && !target.validPosition)) throw redirect(INVALID);
   const opts = { signal: request.signal };
   const event = await loadJumpEvent(target, opts).catch((error: unknown) => {
-    // A visitor who navigated away aborted the read: that is not an outage.
     if (request.signal.aborted) throw error;
     throw new Response("Events are temporarily unavailable", { status: 503 });
   });
@@ -41,13 +38,11 @@ export async function loader({ request }: Route.LoaderArgs) {
   let card = toEventCard(event);
   const [creator, place] = await Promise.all([
     event.user ? loadCreator(event.user, opts).catch(() => null) : null,
-    // A live event's occupancy is its scene's; the event record carries none.
     card.event?.live
       ? loadJumpPlace({ lookup: card.coordinates, realm: card.realm }, opts).catch(() => null)
       : null,
   ]);
   if (place?.user_count) card = { ...card, userCount: place.user_count };
-  // The public site origin when configured, else the origin this request reached.
   const configured = siteUrl("/");
   const shareUrl = eventShareUrl(/^https?:\/\//.test(configured) ? configured : new URL(request.url).origin, event.id, card);
   return {
@@ -67,7 +62,6 @@ export async function loader({ request }: Route.LoaderArgs) {
   };
 }
 
-/** The launch target depends on the visitor's device. */
 export function headers() {
   return { Vary: "User-Agent" };
 }

@@ -21,8 +21,6 @@ let holders = 0
 const listeners = new Set<() => void>()
 const emit = (): void => listeners.forEach((l) => l())
 
-/** Is a fatal overlay holding input? Read at call time inside key handlers — the flag flips without
- *  a React render. */
 export function isInputLocked(): boolean {
   return holders > 0
 }
@@ -41,7 +39,6 @@ export function lockInput(): () => void {
   }
 }
 
-/** Subscribe for React consumers that must re-render when the lock flips (useSyncExternalStore). */
 export function subscribeInputLock(cb: () => void): () => void {
   listeners.add(cb)
   return () => listeners.delete(cb)

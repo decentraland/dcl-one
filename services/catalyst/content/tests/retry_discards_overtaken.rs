@@ -191,12 +191,9 @@ async fn an_overtaken_failure_is_discarded_and_the_others_are_deployed() {
     let Some(node) = Node::new().await else {
         return;
     };
-    // A newer scene holds 10,10 and 10,11.
     let now = chrono::Utc::now().timestamp_millis();
     node.deploy(&scene(&["10,10", "10,11"], now)).await;
 
-    // An older failure sharing one parcel with the newer scene (the other is free), an older
-    // one on free parcels only, and one newer than the scene on a parcel it holds.
     let (overtaken, overtaken_id) = scene(&["10,10", "10,12"], now - 60_000);
     let (free, free_id) = scene(&["10,20"], now - 60_000);
     let (later, later_id) = scene(&["10,11"], now + 60_000);
@@ -258,7 +255,6 @@ async fn equal_timestamps_order_by_the_lowercased_entity_id() {
         return;
     };
     let now = chrono::Utc::now().timestamp_millis();
-    // Two pairs of scenes at one timestamp; in each, `low` sorts before `high` by id.
     let pair = |pointer: &'static str| {
         let mut both = [
             entity("scene", &[pointer], now, 1),
@@ -268,8 +264,6 @@ async fn equal_timestamps_order_by_the_lowercased_entity_id() {
         let [low, high] = both;
         (low, high)
     };
-    // On 30,30 the higher id is active, so the lower one is overtaken; on 30,31 the lower one
-    // is active, so the higher one is newer and takes the pointer.
     let (low, high) = pair("30,30");
     node.deploy(&high).await;
     let (low2, high2) = pair("30,31");
@@ -417,8 +411,6 @@ async fn mixed_case_ids_order_lowercased() {
         return;
     };
     let now = chrono::Utc::now().timestamp_millis();
-    // At one timestamp a CIDv1 (`bafy…`) sorts before a CIDv0 (`Qm…`) only once lowercased:
-    // byte order puts `Q` before `b`.
     node.deploy(&entity("scene", &["40,40"], now, 1)).await;
     let newer_v0 = entity_v0("scene", &["40,40"], now, 2);
     let active_v0 = entity_v0("scene", &["40,41"], now, 3);
@@ -447,7 +439,6 @@ async fn an_active_pointer_row_without_a_type_still_overtakes() {
     };
     let now = chrono::Utc::now().timestamp_millis();
     node.deploy(&scene(&["10,10"], now)).await;
-    // Succession reads the deployment's type, not the pointer row's.
     sqlx::query("UPDATE content.active_pointers SET entity_type = NULL WHERE pointer = '10,10'")
         .execute(&node.pool)
         .await
@@ -490,8 +481,6 @@ async fn a_stored_file_that_cannot_be_hash_checked_is_not_discarded() {
     let now = chrono::Utc::now().timestamp_millis();
     node.deploy(&scene(&["10,10"], now)).await;
     let (older, older_hash) = scene(&["10,10"], now - 60_000);
-    // A storable id of no IPFS shape (a CIDv1 is 59 characters), so the stored file cannot be
-    // checked against it.
     let id = format!("{older_hash}a");
     catalyst_storage::Storage::from_config(&node.tmp)
         .await

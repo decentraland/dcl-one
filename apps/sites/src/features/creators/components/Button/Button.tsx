@@ -16,17 +16,14 @@ export type ButtonSize = 'md' | 'sm' | 'icon' | 'compact' | 'lg' | 'hero'
 type ButtonOwnProps = {
   variant?: ButtonVariant
   size?: ButtonSize
-  /** Replaces the content with a spinner and disables the button. */
   loading?: boolean
   disabled?: boolean
   children?: ReactNode
-  /** Merged after the button's own class: layout tweaks from a consumer's module win over the foundation layer. */
   className?: string
   // Pinned explicitly so it stays typed when the polymorphic element type widens to ElementType.
   onClick?: MouseEventHandler<HTMLElement>
 }
 
-// Polymorphic: a <button> by default; `as="a"` (or a router Link) keeps the styling on a link.
 type ButtonProps<C extends ElementType> = ButtonOwnProps & { as?: C } & Omit<
     ComponentPropsWithoutRef<C>,
     keyof ButtonOwnProps | 'as'
@@ -53,7 +50,6 @@ function ButtonInner<C extends ElementType = 'button'>(
   )
 }
 
-// forwardRef erases the generic, so re-assert the polymorphic call signature.
 export const Button = forwardRef(ButtonInner) as <C extends ElementType = 'button'>(
   props: ButtonProps<C> & { ref?: ForwardedRef<Element> }
 ) => ReactElement

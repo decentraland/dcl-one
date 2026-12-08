@@ -1,8 +1,3 @@
-/* Shared full-screen menu chrome. The overlay is a reference-resolution canvas: it's sized
-   at 100%/scale and scaled back down by --ui-scale (innerHeight/1080), so every fixed-px
-   child scales with the viewport exactly like Unity's CanvasScaler ("Scale With Screen Size",
-   1080 reference). Anchored top-left so the scaled box still fills the viewport.
-   contain isolates paints from the engine's per-frame main-thread work for snappier UI. */
 .overlay {
   position: fixed;
   top: 0;
@@ -12,7 +7,6 @@
   transform: scale(var(--ui-scale));
   transform-origin: top left;
   z-index: var(--z-modal);
-  /* the dark frame's layer in the overlay */
   --menu-veil-z: 10;
   display: flex;
   flex-direction: column;
@@ -21,7 +15,6 @@
   overflow: hidden;
   contain: layout paint;
 }
-/* Fresh open fades in; a page switch (which remounts the shell) doesn't. */
 .animateIn {
   animation: menuIn var(--dur-pop) linear;
 }
@@ -33,8 +26,6 @@
     opacity: 1;
   }
 }
-/* A fresh open fades through black: the overlay fades in under an opaque veil for the first half of
-   --dur-pop, then the veil fades out over the second half. */
 .animateThroughDark {
   animation: menuIn calc(var(--dur-pop) / 2) linear;
 }
@@ -61,9 +52,6 @@
     display: none;
   }
 }
-/* Transparent-body pages (engine map / avatar preview): the overlay itself becomes a
-   pass-through hole so the scene behind receives map-drag / avatar-rotate events. The
-   top bar re-enables pointer events for its own controls. */
 .overlayPass {
   background: transparent;
   pointer-events: none;
@@ -92,7 +80,6 @@
   letter-spacing: -0.045em;
   color: var(--text);
 }
-/* off the flow, so the tabs stay centred */
 .lobby.lobby {
   position: absolute;
   left: 214px;
@@ -111,7 +98,6 @@
 .lobby.lobby:hover {
   background: var(--menu-tab-hover);
 }
-/* centred on the bar whatever sits at its ends */
 .menu {
   position: absolute;
   left: 50%;
@@ -215,26 +201,20 @@
   flex: 1;
   display: flex;
   flex-direction: column;
-  /* a share of the canvas's width, not the window's: the body is laid out before the scale */
   --menu-gutter: clamp(20px, calc(6vw / var(--ui-scale)), 120px);
   padding: 22px var(--menu-gutter);
   overflow-y: auto;
 }
-/* Engine view fills the body with no chrome; events pass through to the scene. */
 .bodyTransparent {
   padding: 0;
   overflow: hidden;
   pointer-events: none;
 }
 
-/* the shared backdrop fills the overlay under the bar; the page scrolls over it */
 .backdropSlot.backdropSlot {
   top: 70px;
 }
 
-/* Over the startup lobby: a card 190px in from the sides and 100px from top and bottom, the lobby
-   dimmed around it, and of the menu bar only the close button. A page's title row ends short of
-   that button by --menu-title-end, which the page's own header reads. */
 .card {
   left: calc(190px * var(--ui-scale));
   top: calc(100px * var(--ui-scale));

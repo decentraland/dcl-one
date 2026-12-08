@@ -13,12 +13,10 @@ import {
   fetchMutualFriendsPage,
 } from "./friends";
 
-/** The Sites root default, declared here so every friends read agrees on freshness. */
 export const FRIENDS_STALE_MS = 30_000;
 
 const mutualFriendsKey = (account: string) => ["private", normalizeAddress(account), "friends", "mutual"] as const;
 
-/** Every friends read is the signed-in member's own, so all keys sit under `["private", account, "friends", ...]`. */
 export const friendsKeys = {
   all: (account: string) => ["private", normalizeAddress(account), "friends"] as const,
   friendship: (account: string, address: string) =>
@@ -34,7 +32,6 @@ export const friendsKeys = {
   blocking: (account: string) => ["private", normalizeAddress(account), "friends", "blocking"] as const,
 };
 
-/** The identity signs each request and is never cached; the keys name only its account. */
 export const friendshipQuery = (identity: AuthIdentity, address: string) =>
   queryOptions({
     queryKey: friendsKeys.friendship(identity.signer, address),
@@ -91,10 +88,6 @@ export const blockingQuery = (identity: AuthIdentity) =>
     queryFn: ({ signal }) => fetchBlocking(identity, { signal }),
   });
 
-/**
- * What a friendship or block write changes: how the two members stand, the member's friends and
- * mutual friends, and the block lists. One helper, so no write leaves one of them stale.
- */
 export function invalidateFriendship(client: QueryClient, account: string, address: string): Promise<void> {
   return Promise.all([
     client.invalidateQueries({ queryKey: friendsKeys.friendship(account, address) }),

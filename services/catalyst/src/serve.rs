@@ -265,7 +265,6 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
 
     storage.denylist().bind_authority(pool.clone());
 
-    // ONE SyncStatus: the orchestrator writes it, /about and /status read it.
     let sync_status = Arc::new(content::SyncStatus::default());
     let content = Arc::new(content::ContentState::with_sync(
         pool.clone(),
@@ -281,9 +280,6 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
         ),
     };
 
-    // ONE outbound client: every mirror and upstream reader goes through the
-    // guard; peer sync (`content::sync::sync_http_client`) and the RPC
-    // validator have their own.
     let http_client = http::Outbound::new(http::HttpClientCfg::serve(
         config.content.connections_max_idle,
     ))
@@ -316,14 +312,8 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
     let jobs = Arc::new(jobs);
     ops::admin::fleet_jobs::spawn(&jobs, pool.clone());
     content::operator_control::spawn_cache_refresh(&jobs, content.clone());
-    // Every process mirrors the sync leader's state from the database into its
-    // own SyncStatus; the leader (the process holding the `sync` lease) writes it.
     content::sync::status_mirror::spawn_mirror(&jobs, pool.clone(), sync_status.clone());
 
-    // The snapshot generator: the time-windowed files /snapshots lists, so
-    // another catalyst can name this node in its SYNC_SOURCE. With the sync
-    // worker attached it waits for Syncing; SNAPSHOT_GENERATION_INTERVAL_HOURS=0
-    // turns the local worker off; fleet regeneration requests can still be queued.
     let snapshot_gen = content::snapshot_gen::Settings::from_hours(
         config.content.snapshot_generation_interval_hours,
     )
@@ -341,10 +331,6 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
         ),
     }
 
-    // The explore, explorer-boot, worlds and marketplace domains: every one
-    // over the same pool, client and storage; each mirror runs only when its
-    // upstream is configured, and every upstream is checked at startup to be
-    // a public endpoint that is not this node.
     let local_urls: Vec<String> = [
         config.node.public_url.clone(),
         config.node.content_url.clone(),
@@ -377,10 +363,6 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
         })
         .transpose()?;
 
-    // The content validator of the local write path (src/content/validator):
-    // the old catalyrst-validator rules over the ONE store and client, the
-    // shared EIP-1654 validator and the chain access checks over ETH_RPC_URL
-    // and RPC_ENDPOINT_POLYGON.
     let validator_settings = content::validator::Settings::parse(
         config.validator.ignore_blockchain_access_checks,
         config.writes.content_writes(),
@@ -412,9 +394,6 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
             .context("deploy access check RPCs")?;
     }
 
-    // READ_THROUGH_ENABLED: a local miss (entities, content files, profiles) is
-    // filled from SYNC_SOURCE, verified and stored as a synced deployment; a
-    // world not held is mirrored on first read when the worlds mirror is on.
     let sync_http =
         content::sync::sync_http_client(&config).context("building the sync HTTP client")?;
     let read_through = content::read_through::ReadThrough::from_config(
@@ -543,9 +522,6 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
     );
     explore.spawn_jobs(&jobs, http_client.clone());
 
-    // The explorer-api readers and mirrors, the asset-bundle CDN read-through
-    // cache (`/ab-cdn`, the old catalyrst-ab-cdn serving half) and the map
-    // metadata routes (the old catalyrst-map JSON documents).
     let api_sources = explore::api::Sources::from_config(&config);
     let mut api_settings = explore::api::Settings::from_config(&config, api_sources);
     api_settings.ab_cdn_enabled = config.ab_cdn.ab_cdn_enabled;
@@ -572,15 +548,11 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
     .await
     .context("starting the explorer-api readers and mirrors")?;
     explorer_api.attach_eip1654(eip1654.clone());
-    // An island's /about advertises its own minimap once the grid it draws is loaded.
     let grid = Arc::downgrade(&explorer_api);
     content.attach_parcel_grid(Arc::new(move || {
         grid.upgrade().is_some_and(|api| api.map.is_ready())
     }));
 
-    // The /about comms block (the old COMMS_WS_CONNECTOR_URL/COMMS_STATS_URL
-    // probes): archipelago's core status as a module call, advertised when
-    // COMMS_FIXED_ADAPTER is set.
     let about_comms = content::about_comms::Settings::resolve(content::about_comms::RawSettings {
         protocol: &config.about_comms.comms_protocol,
         fixed_adapter: config.explore.comms_fixed_adapter.as_deref(),
@@ -602,7 +574,6 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
         v4_pulse_audience: config.about_comms.comms_v4_pulse_audience.as_deref(),
         v4_island_refresh_url: config.about_comms.comms_v4_island_refresh_url.as_deref(),
     });
-    // Built before worlds so both /about routes share one SFU probe.
     let about_comms =
         about_comms.map(|settings| Arc::new(content::about_comms::AboutCommsState::new(settings)));
 
@@ -615,15 +586,11 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
     if let Some(about) = &about_comms {
         worlds_settings.sfu = about.sfu.clone();
     }
-    // Worlds' visitors use this node's content unless CONTENT_URL points elsewhere.
     if Config::non_empty(&config.node.content_url).is_none() {
         worlds_settings.content_readiness =
             worlds::about::ContentReadiness::local(sync_status.clone());
     }
     let worlds_mirror = worlds::MirrorSettings::from_config(&config, &local_urls)?;
-    // The live world presence: ONE map the gatekeeper's LiveKit webhook
-    // feeds, read by its world mints, its own routes, worlds' status and the
-    // presence archive.
     let live_presence = Arc::new(comms::presence::Presence::new());
     let worlds = Arc::new(
         worlds::WorldsState::new(
@@ -637,12 +604,6 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
     );
     worlds.spawn_jobs(&jobs);
 
-    // The market half of the data plane (README, "Data sources"): the marketplace surface over the subgraph readers and the
-    // collections/items mirrors, the LAND authorization index, the economy
-    // relay, the MANA spot archive, the rentals store and the presence
-    // archive, every one over the same pool, client and job lifecycle. The
-    // local writes among them sit behind DATA_WRITES_ENABLED
-    // (`shop::market::DataWrites`, the social switch's twin).
     shop::market::catalog::install_served_chains(&market_settings.market.indexes);
     let market = Arc::new(
         shop::market::MarketplaceState::new(
@@ -684,18 +645,8 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
     explore.places.set_land_authz(land.clone());
     explorer_api.attach_land_authz(land.clone());
     explorer_api.attach_land_market(Arc::new(adapters::ShopLandMarket(market.clone())));
-    // Its jobs start once the tile grid's sources are attached, so the first
-    // build does not record them as missing.
     explorer_api.spawn_jobs(&jobs);
 
-    // The content server's local write path (src/content/{create_entity,
-    // unpublish_scene,land_publish}): the write deployer over the ONE pool
-    // and store with the validator above, the LAND index (the unpublish
-    // route's parcel check), the shared EIP-1654 validator and the durable
-    // operator denylist (content.denylist, loaded now and reloaded every
-    // 60 s), behind CONTENT_WRITES_ENABLED. With CONTENT_FORWARD_UPSTREAM_URL
-    // every local deploy is also queued for that catalyst and sent on by the
-    // `content-forward` job (src/content/forward.rs).
     let content_forwarder = forwarder(
         "CONTENT_FORWARD_UPSTREAM_URL",
         config.writes.content_forward_upstream_url.as_deref(),
@@ -716,8 +667,6 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
     .with_denylist(content.denylist.clone())
     .with_forwarder(content_forwarder);
     content.attach_writes(config.writes.content_writes(), Arc::new(deployer));
-    // Locally published entities are handed to the asset-bundle function
-    // (`abgen-conversion` job, src/abgen.rs) while ABGEN_LAMBDA_FUNCTION is set.
     crate::abgen::start(
         &config,
         &pool,
@@ -806,8 +755,6 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
             "CONTENT_WRITES_ENABLED=false: POST /entities and DELETE /scenes/{{coord}} answer 503"
         );
     }
-    // The content history prune (src/content/history_prune.rs): behind
-    // CONTENT_HISTORY_PRUNE_ENABLED; it logs once why it is not running.
     content::history_prune::spawn(
         &jobs,
         pool.clone(),
@@ -839,7 +786,6 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
         max_gas_limit: config.economy.max_gas_limit,
         relayer_max_fee_per_gas_wei: config.economy.relayer_max_fee_per_gas_wei,
         trial_mode: config.shop.credits_trial_mode,
-        // The same list, parsed the same way, as the credits lane's (credits::Settings::parse).
         trial_buyers: config
             .shop
             .credits_trial_mode
@@ -888,7 +834,6 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
         data_writes_enabled: config.writes.data_writes_enabled,
         ops_writes_enabled: config.ops.ops_writes_enabled,
     };
-    // Names the variable, never echoes a value.
     economy_settings
         .validate()
         .context("economy configuration")?;
@@ -1053,13 +998,6 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
         );
     }
 
-    // The operator plane and the remaining services (the old
-    // catalyrst-credits, -rpc and -bvimposters units): every one over the
-    // same pool, client, blob store, validator and job lifecycle. The credits
-    // ledger is local authority behind OPS_WRITES_ENABLED (the social
-    // switch's twin).
-    // One analytics client: Social posts under `ANALYTICS_CONTEXT`, the
-    // credits revenue events under credits-server's context.
     let analytics = social_analytics(&config, &http_client)?;
     let stage5_ops = ops_states(
         &config,
@@ -1089,19 +1027,12 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
             denylist: content.denylist.clone(),
         }));
 
-    // The worlds permission core: ONE instance for the worlds product
-    // surface, the storage routes, the scene host, archipelago's ban check
-    // and comms (the local call that replaced the old permission-document
-    // HTTP hops). Its name authority is the marketplace reader.
     let personal_worlds = worlds::policy::PersonalWorldsPolicy::new(
         config.worlds.worlds_personal_worlds_max,
         config.worlds.worlds_personal_world_max_size_bytes,
         worlds::policy::MAX_SCENE_SIZE_BYTES,
     )
     .context("WORLDS_PERSONAL_WORLDS_MAX / WORLDS_PERSONAL_WORLD_MAX_SIZE_BYTES")?;
-    // The permission core below always attaches the land-authz index, whose
-    // published fold is then the only LAND authority: neither variable is
-    // read any more, so a deployment still setting one is told so.
     if comms_settings.land_operators_url.is_some() {
         tracing::warn!(
             "COMMS_LAND_OPERATORS_URL is set but not read: LAND rights come from the land-authz index alone"
@@ -1139,8 +1070,6 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
             .with_name_authority(market.authorizing_names.clone()),
     );
     worlds.attach_policy(policy.clone());
-    // A world read-through holds each mirrored scene's signer to this policy and shares the
-    // content read-through's download bound.
     if let Some(read_through) = &read_through {
         worlds.attach_read_through(worlds::WorldReadThrough {
             fills: content::read_through::Fills::new(
@@ -1163,9 +1092,6 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
         live_presence.clone(),
     )
     .await?;
-    // One process holds every connector socket: the primary mounts /ws, /ws/v4
-    // and the routes that read them, and runs the island subscriber that mints
-    // for them; an API replica keeps the feed job (/core-status, /about).
     let primary = config.node.fleet_jobs_enabled;
     if primary {
         tracing::info!(
@@ -1176,8 +1102,6 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
             "FLEET_JOBS_ENABLED=false: this process serves no /ws, /ws/v4, socket-reading connector route or /cast-presenter-service and mints no island; the primary serves them"
         );
     }
-    // The gatekeeper's room events feed the worlds access log. The badge
-    // and Credits stores enqueue their own facts before webhook acknowledgement.
     let presence_badges = config.writes.social_writes_enabled;
     let room_event_sinks: Vec<Arc<dyn comms::gatekeeper::events::RoomEventSink>> =
         vec![stage5.core.clone()];
@@ -1230,13 +1154,11 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
     } else {
         presence_badge_store
     };
-    // One referral state: comms credits `/ws` logins to it, social serves it.
     let referral = Arc::new(communities::referral::Referral::new(
         pool.clone(),
         http_client.clone(),
         referral_settings(&config),
     ));
-    // `client-login` sits behind the social writes switch; so does this credit.
     let logins: Arc<dyn comms::interfaces::LoginRecorder> = if config.writes.social_writes_enabled {
         referral.clone()
     } else {
@@ -1305,9 +1227,6 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
         .context("the Shop's MANA settlement venues")?,
     );
     shop::mana::spawn_jobs(&mana, &jobs);
-    // The Shop prices at the settlement chain's newest marketplace's own feed
-    // (`shop::mana::feed_rate`), read in the background; without an endpoint or a
-    // marketplace on that chain it keeps the spot.
     let settlement = mana.settings.collections_chain_id;
     match shop::mana::feed_rate::settlement_venue(&mana.venues, settlement) {
         Some((url, marketplace)) => shop::mana::feed_rate::install(
@@ -1391,12 +1310,9 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
     social
         .communities
         .set_voice_eviction(comms_stage.gatekeeper.clone());
-    // The shop selected the node's DCL NAME source once; without one that
-    // may authorize, a community creation or ownership transfer answers 503.
     if let Some(names) = market.authorizing_names.clone() {
         social.communities.set_name_authority(names);
     }
-    // First-wear notices name items as the shop's catalogue reads them.
     social
         .notifications
         .set_item_source(Arc::new(adapters::ShopBuyableItems(market.clone())));
@@ -1428,8 +1344,6 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
     }
     communities::ranking::spawn_jobs(&social.communities, &jobs);
     communities::compliance::spawn_job(&social.communities, &jobs);
-    // A permission, access-setting or block edit reaches the running rooms
-    // at once: the host's sockets and comms' LiveKit participants.
     if let Some(host) = &stage5.scene_host {
         stage5.core.add_revocation_sink(host.clone());
     }
@@ -1438,14 +1352,10 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
         .add_revocation_sink(Arc::new(worlds::core::CommsRoomRevocations(
             comms_stage.gatekeeper.clone(),
         )));
-    // The Registry's world manifest of a world held here comes from the worlds core.
     explorer_api.attach_world_layouts(Arc::new(adapters::WorldsLayouts(stage5.core.clone())));
-    // A community exit re-decides admission to the worlds listing it.
     social
         .communities
         .set_world_access_revocation(Arc::new(WorldsCommunityAccess(stage5.core.clone())));
-    // The presence archive reads archipelago, comms and the worlds core as
-    // module calls (the old ARCHIPELAGO_URL / COMMS_URL / WORLDS_SERVER_URL hops).
     let presence = Arc::new(presence::PresenceState::new(
         pool.clone(),
         presence::Settings::from_switches(
@@ -1564,8 +1474,6 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
         );
     }
 
-    // The local sync observation goes to the operator console; durable controls
-    // remain available even when this process runs no worker.
     let sync_control = match &sync_settings {
         Some(settings) => Some(
             worker::start(
@@ -1612,7 +1520,6 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
             None
         }
     };
-    // With sync off the read-through's undecided rows still need the retry and prune loops.
     if sync_settings.is_none()
         && let Some(read_through) = &read_through
     {
@@ -1627,10 +1534,6 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
         );
     }
 
-    // The operator console (the old catalyrst-live /admin API): SIWE sign-in
-    // over ADMIN_ADDRESSES + SESSION_SECRET, the sync controls, the cache
-    // flush, the failed-deployments re-arm/purge, the job/cache/sync/mirror
-    // reports and the ops.admin_audit log.
     let abgen = Config::non_empty(&config.admin.abgen_admin_url)
         .map(|url| {
             ops::admin::console::Abgen::parse(
@@ -1656,8 +1559,6 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
             jobs.clone(),
             sync_control,
         )
-        // The console's /admin/api/<family>/* calls into these modules in
-        // this process (the old console proxied to each over loopback HTTP).
         .with_domains(ops::admin::console::Domains {
             credits: Some(stage5_ops.credits.clone()),
             price: Some(price.clone()),
@@ -2153,8 +2054,6 @@ mod registry_mount_tests {
             Outbound::for_tests(),
             crate::shop::market::Settings::for_tests(),
         ));
-        // `serve` merges both halves into an app with a fallback of its own
-        // (the content 404); the Registry prefix keeps the gateway's.
         let app = axum::Router::new()
             .fallback(|| async { (StatusCode::IM_A_TEAPOT, "app fallback") })
             .merge(registry_profiles(market))
@@ -2211,8 +2110,6 @@ mod registry_mount_tests {
                 "{method} {path}"
             );
         }
-        // The gateway half's status-check probes, and the Registry's own CORS
-        // preflight on a route of each half.
         for (path, expected) in [
             ("/asset-bundle-registry/health/live", "alive"),
             (
@@ -2236,7 +2133,6 @@ mod registry_mount_tests {
         for path in [
             "/asset-bundle-registry/profiles/metadata",
             "/asset-bundle-registry/entities/active",
-            // A path neither half routes: the gateway half's fallback.
             "/asset-bundle-registry/nope",
         ] {
             let response = app
@@ -2514,7 +2410,6 @@ mod name_source_wiring_tests {
             Some(holder.clone())
         );
         assert!(market.authorizing_names.is_none());
-        // As `serve` builds it.
         let policy = Policy::new(
             pool.clone(),
             PersonalWorldsPolicy::disabled(),

@@ -15,7 +15,6 @@ import { isShopApiError } from "../../api/client";
 import { type ShopClient } from "../../api/shop";
 import { sameAddress } from "../../model/address";
 
-/** The global default "Favorites" list (seeded in the marketplace-server DB; same id everywhere). */
 export const DEFAULT_LIST_ID = "70ab6873-4a03-4eb2-b331-4b8be0e0b8af";
 
 export type { FavoriteList, ListPickItem };
@@ -30,7 +29,6 @@ function unwrap<T>(body: unknown, what: string): T {
   return b.data;
 }
 
-/** Upstream `favoriteKey`: the favorites key of an item, or null when it has none (a token-only row). */
 export function favoriteKey(item: { contractAddress?: string | null; itemId?: string | null }): string | null {
   if (!item.contractAddress || !item.itemId) return null;
   return `${item.contractAddress.toLowerCase()}-${item.itemId}`;
@@ -38,7 +36,6 @@ export function favoriteKey(item: { contractAddress?: string | null; itemId?: st
 
 const PAGE_SIZE = 100;
 
-/** Upstream `fetchFavoriteIds`: every favorited item id of the signed-in account's default list, newest first. */
 export async function fetchFavoriteIds(client: ShopClient, listId = DEFAULT_LIST_ID): Promise<string[]> {
   const ids: string[] = [];
   for (let offset = 0; ; offset += PAGE_SIZE) {
@@ -48,12 +45,10 @@ export async function fetchFavoriteIds(client: ShopClient, listId = DEFAULT_LIST
   }
 }
 
-/** Upstream `setFavorite`: pick or unpick an item on the default list. */
 export async function setFavorite(client: ShopClient, itemKey: string, faved: boolean): Promise<void> {
   await bulkPick(client, itemKey, faved ? [DEFAULT_LIST_ID] : [], faved ? [] : [DEFAULT_LIST_ID]);
 }
 
-/** marketplace BULK_PICK: pick into some lists and unpick from others in one request. */
 export async function bulkPick(client: ShopClient, itemKey: string, pickedFor: string[], unpickedFrom: string[]): Promise<{ pickedByUser: boolean }> {
   const body = {
     pickedFor: pickedFor.length > 0 ? pickedFor : undefined,
@@ -73,7 +68,6 @@ export async function readFavoriteStats(client: ShopClient, itemIds: string[], a
 
 export type ListsSortBy = "name" | "createdAt" | "updatedAt";
 
-/** marketplace FETCH_LISTS: the signer's lists (the default list first), optionally marking `itemId`'s membership. */
 export async function fetchLists(
   client: ShopClient,
   opts: { first?: number; skip?: number; sortBy?: ListsSortBy; sortDirection?: "asc" | "desc"; itemId?: string } = {},
@@ -92,10 +86,6 @@ export class ListNotAvailableError extends Error {
   }
 }
 
-/**
- * Whether `viewer` may see `list`: a public list is anyone's to read; a private one only its owner's or a
- * grantee's (the server marks the grant with `permission`). The default list is only ever the viewer's own.
- */
 export function canViewList(list: Pick<FavoriteList, "isPrivate" | "userAddress" | "permission" | "isDefaultList">, viewer: string | null): boolean {
   if (list.isDefaultList) return !!viewer;
   if (!list.isPrivate) return true;
@@ -128,10 +118,6 @@ export async function getList(client: ShopClient, listId: string, viewer: string
   return list;
 }
 
-/**
- * The signer's own list by id, from the signed `GET /v1/lists` (scoped to its signer). A node without the
- * single-list route (v2 today) still shows its owner their list this way; nobody else's list can surface.
- */
 async function ownList(client: ShopClient, listId: string, viewer: string): Promise<FavoriteList | null> {
   try {
     const { results } = await fetchLists(client, { first: 100 });
@@ -141,7 +127,6 @@ async function ownList(client: ShopClient, listId: string, viewer: string): Prom
   }
 }
 
-/** A list's picks, fetched only after the list itself was authorized for the viewer. */
 export async function fetchListPicks(
   client: ShopClient,
   list: FavoriteList,
@@ -158,7 +143,6 @@ export type ListDraft = { name: string; description?: string; isPrivate: boolean
 export const LIST_NAME_MAX = 32;
 export const LIST_DESCRIPTION_MAX = 100;
 
-/** The form's refusals before anything is sent (the marketplace's CreateOrEditListModal limits). */
 export function validateListDraft(draft: ListDraft): "nameRequired" | "nameTooLong" | "descriptionTooLong" | null {
   const name = draft.name.trim();
   if (!name) return "nameRequired";
@@ -167,12 +151,10 @@ export function validateListDraft(draft: ListDraft): "nameRequired" | "nameTooLo
   return null;
 }
 
-/** marketplace CREATE_LIST: the wire field is `private`. */
 export async function createList(client: ShopClient, draft: ListDraft): Promise<FavoriteList> {
   return unwrap(await client.lists.create({ name: draft.name.trim(), private: draft.isPrivate, description: draft.description }), "createList");
 }
 
-/** marketplace UPDATE_LIST: name, description, private/shared. */
 export async function updateList(client: ShopClient, listId: string, draft: Partial<ListDraft>): Promise<FavoriteList> {
   return unwrap(
     await client.lists.update(listId, { name: draft.name?.trim(), private: draft.isPrivate, description: draft.description }),
@@ -180,19 +162,16 @@ export async function updateList(client: ShopClient, listId: string, draft: Part
   );
 }
 
-/** marketplace DELETE_LIST (after DELETE_LIST_START's confirmation). The default list cannot be deleted. */
 export async function deleteList(client: ShopClient, listId: string): Promise<void> {
   if (listId === DEFAULT_LIST_ID) throw new Error("The default list cannot be deleted.");
   unwrap(await client.lists.remove(listId), "deleteList");
 }
 
-/** Who saved an item (public: the service lists the addresses). */
 export async function fetchWhoPicked(client: ShopClient, itemKey: string, opts: { first?: number; skip?: number } = {}): Promise<{ addresses: string[]; total: number }> {
   const page = unwrap<Page<{ userAddress: string }>>(await client.lists.itemPicks(itemKey, { limit: opts.first, offset: opts.skip }), "fetchWhoPicked");
   return { addresses: page.results.map((p) => p.userAddress), total: page.total };
 }
 
-/** The shareable link of a list (only meaningful for a public one). */
 export function listPath(listId: string): string {
   return `/shop/my-favorites/${encodeURIComponent(listId)}`;
 }

@@ -1,7 +1,5 @@
 // @vitest-environment jsdom
 import "../../test-setup";
-// The top creators' names: taken from the ranking when it carries their profiles, and asked of
-// /shop-api/v1/profiles/faces only for the creators it does not.
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -49,7 +47,6 @@ describe("loadTopCreators", () => {
     expect(named[MISSING]).toBe("Asked");
   });
 
-  // The rail shows only creators with a claimed NAME, so the unread one sits out; the carried one stays.
   it("keeps the rail when the creators' profiles can't be read", async () => {
     vi.stubGlobal("fetch", vi.fn(async () => new Response("{}", { status: 500 })));
     const ranked = (id: string, extra: object = {}) => ({ id, sales: 9, totalSales: 9, collections: 1, items: 3, ...extra });

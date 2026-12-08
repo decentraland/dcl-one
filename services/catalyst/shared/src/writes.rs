@@ -390,10 +390,7 @@ mod tests {
                 walk(&krate.path().join("src"), &mut files);
             }
         }
-        // Every call of a Storage writer: `store`, `store_file`, `rekey` and
-        // `create_staging_file` (and `gc::store_for_row`, which stores), its arguments read to the closing parenthesis
-        // however rustfmt wrapped them. Not a store: an accessor's (no
-        // arguments) and an atomic's (its last argument an ordering).
+        // Every Storage writer call: `store`, `store_file`, `rekey`, `create_staging_file` and `gc::store_for_row`, arguments read to the closing parenthesis. Accessors and atomics are not stores.
         let writes_blobs = |text: &str| {
             ["store(", "store_file(", "rekey(", "create_staging_file("]
                 .iter()

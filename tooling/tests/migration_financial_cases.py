@@ -7,7 +7,6 @@ import unittest.mock
 
 from tooling.tests.migration_harness import ROOT, migrate
 
-
 class FinancialMigrationCases:
     def financial_step(self, source, name):
         return next(s for s in migrate.load_source(migrate.SOURCES / source).steps if s.name == name)
@@ -170,7 +169,6 @@ class FinancialMigrationCases:
             ARRAY['0','0','0'],'signature','contract','executed','target',1,NULL,
             '2026-01-01','2026-11-01',NULL,'lessor','old-tenant');"""
         rental_load = (folder / 'rentals.load.sql').read_text()
-        # A fresh insert must create both the parent and its listing in the same CTE.
         self.sql(db, rental_stage + rental_row + rental_load)
         self.assertEqual(self.sql(db, 'SELECT tenant FROM signatures.rental_listings').strip(), 'old-tenant')
         self.sql(db, f"""UPDATE signatures.rentals SET updated_at='2026-11-10',status='claimed';
@@ -184,13 +182,10 @@ class FinancialMigrationCases:
         period_load = (folder / 'rental_periods.load.sql').read_text()
         self.sql(db, period_stage + period_row + period_load)
         self.assertEqual(self.sql(db, 'SELECT min_days,max_days,price_per_day FROM signatures.rental_periods').strip(), '2\t4\t100')
-        # A matching parent version is accepted, including an ordinary re-import.
         self.sql(db, rental_stage + rental_row.replace('2026-11-01', '2026-11-10') + rental_load)
         self.sql(db, period_stage + period_row.replace('2026-11-01', '2026-11-10') + period_load)
         self.assertEqual(self.sql(db, 'SELECT tenant FROM signatures.rental_listings').strip(), 'old-tenant')
         self.assertEqual(self.sql(db, 'SELECT price_per_day FROM signatures.rental_periods').strip(), '5')
-
-    # ── credits-server: flags, wallets, purchases ──
 
     def credits_load(self, db, step_name, rows, allow_empty=False):
         step = self.financial_step('credits-server', step_name)
@@ -234,13 +229,11 @@ class FinancialMigrationCases:
         self.assertEqual(self.sql(db, flags).strip().splitlines(),
                          [f'{imported}\tcredits-server:multi-account', f'{lifted}\tcredits-server:multi-account',
                           f'{node}\tadmin'])
-        # An operator lifts one on the node; upstream drops the other.
         self.sql(db, f"DELETE FROM credits.wallet_flags WHERE address = '{lifted}';\n"
                      f"INSERT INTO ops.admin_audit (actor, domain, action, target, at) "
                      f"VALUES ('op', 'credits', 'user.unflag', '{lifted}', '2026-02-01');\n")
         self.credits_load(db, 'wallet_flag', [row.format(a=lifted)])
         self.assertEqual(self.sql(db, flags).strip().splitlines(), [f'{node}\tadmin'])
-        # A newer upstream flag after the unflag is imported again.
         self.credits_load(db, 'wallet_flag', [row.format(a=lifted).replace('2026-01-01', '2026-03-01')])
         self.assertIn(lifted, self.sql(db, flags))
 
@@ -250,7 +243,6 @@ class FinancialMigrationCases:
         self.credits_load(db, 'wallet', [f"'{started}', false, '2025-01-01', '2026-01-01'",
                                          f"'{opted}', true, '2025-01-01', '2026-01-01'"])
         self.sql(db, f"UPDATE credits.wallets SET has_started_program = true WHERE address = '{started}';\n")
-        # Upstream: the first still has not started; the second opts out.
         self.credits_load(db, 'wallet', [f"'{started}', false, '2025-01-01', '2026-01-01'",
                                          f"'{opted}', false, '2025-01-01', '2026-02-01'"])
         self.assertEqual(self.sql(db, 'SELECT address, has_started_program FROM credits.wallets ORDER BY 1;\n')
@@ -261,7 +253,6 @@ class FinancialMigrationCases:
         address = '0x' + 'd' * 40
         self.credits_load(db, 'wallet', [f"'{address}', false, '2025-01-01', '2026-01-01'"])
         self.sql(db, f"UPDATE credits.wallets SET has_started_program = true WHERE address = '{address}';\n")
-        # Upstream starts too, with an older created_at so the upsert rewrites the row.
         self.credits_load(db, 'wallet', [f"'{address}', true, '2024-01-01', '2026-02-01'"])
         self.credits_load(db, 'wallet', [f"'{address}', false, '2024-01-01', '2026-03-01'"])
         self.assertEqual(self.sql(db, 'SELECT has_started_program FROM credits.wallets;\n').strip(), 't')
@@ -375,8 +366,6 @@ class FinancialMigrationCases:
         self.credits_load(db, 'ledger', [f"'{address}', 1, 'credits-server:enrollment-ledger', 'grant', 5, '2026-01-01'"])
         self.assertEqual(self.sql(db, 'SELECT enrolled_at::date FROM credits.wallets').strip(), '2026-01-01')
 
-    # ── credits-server: studios, operators and budgets ──
-
     STUDIO_A = '11111111-1111-1111-1111-1111111111a1'
     STUDIO_B = '11111111-1111-1111-1111-1111111111b2'
 
@@ -399,7 +388,6 @@ class FinancialMigrationCases:
     def test_when_studio_budgets_load_each_balance_should_equal_the_sum_of_its_upstream_entries(self):
         db = self.catalyst_db('credits_studio_budget')
         player = '0x' + 'f' * 40
-        # The ledger step imported the credit of the first grant (50 cents = 5 Credits), not yet the second.
         self.credits_load(db, 'ledger', [f"'{player}', 0, 'credits-server:credit:c-1', 'grant', 5, '2026-01-03'"])
         self.credits_load(db, 'studio', [self.studio_row(self.STUDIO_A, 'Alpha'), self.studio_row(self.STUDIO_B, 'Beta')])
         e = [f'22222222-2222-2222-2222-22222222222{i}' for i in range(5)]
@@ -419,11 +407,9 @@ class FinancialMigrationCases:
                          ['grant', self.sql(db, credit_id.format('c-1')).strip(), 'gift'])
         self.assertEqual(self.sql(db, entry.format(e[2])).strip().split('\t'),
                          ['adjustment', '-', '(credits-server grant of credit c-2, not imported yet)'])
-        # A replay writes nothing.
         self.credits_load(db, 'studio_budget_entry', entries)
         self.assertEqual(self.sql(db, 'SELECT count(*) FROM credits.studio_budget_entries;\n').strip(), '5')
         self.assertEqual(self.studio_balances(db), upstream)
-        # Once the ledger imports the second credit, the carried grant links to it, balance unchanged.
         self.credits_load(db, 'ledger', [f"'{player}', 0, 'credits-server:credit:c-2', 'grant', 3, '2026-01-04'"])
         self.credits_load(db, 'studio_budget_entry', entries)
         self.assertEqual(self.sql(db, entry.format(e[2])).strip().split('\t'),
@@ -457,10 +443,8 @@ class FinancialMigrationCases:
         self.credits_load(db, 'studio_operator', [row(op1), row(op2)])
         self.sql(db, f"INSERT INTO credits.studio_operators (studio_id, address, added_by) "
                      f"VALUES ('{self.STUDIO_A}', '{node_op}', 'node');\n")
-        # Upstream removed op2: it stops acting for the studio; the node's own operator stays.
         self.credits_load(db, 'studio_operator', [row(op1)])
         self.assertEqual(self.sql(db, operators).split(), [op1, node_op])
-        # The node removed op1: a later run does not add it back.
         self.sql(db, f"DELETE FROM credits.studio_operators WHERE address = '{op1}';\n")
         self.credits_load(db, 'studio_operator', [row(op1)])
         self.assertEqual(self.sql(db, operators).split(), [node_op])
@@ -616,8 +600,6 @@ class FinancialMigrationCases:
         self.assertEqual(run('studio_operator', 'address'), ['0xab' + 'c' * 38])
         self.assertEqual(run('studio_budget_entry', 'usd_cents, kind, credit_id'), ['-50', 'grant', 'c-1'])
 
-    # ── signatures-server: one open listing per asset ──
-
     def test_when_a_batch_cancels_a_listing_and_carries_its_open_replacement_it_should_land_both(self):
         db = self.fresh_db('financial_rental_replace')
         self.sql(db, (ROOT / 'schemas/32_signatures.sql').read_text())
@@ -632,7 +614,6 @@ class FinancialMigrationCases:
             return (f"INSERT INTO stage VALUES ('{rental_id}','asset',1,'ethereum',1,'2027-01-01',ARRAY['0','0','0'],"
                     f"'{signature}','contract','{status}','target',NULL,NULL,'2026-01-01','{updated}',NULL,'lessor',NULL);")
         self.sql(db, stage + row(old, 'sig-old', 'open', '2026-01-01') + load)
-        # The replacement is first in the batch, as a cursor on (updated_at, id) can order it.
         self.sql(db, stage + row(new, 'sig-new', 'open', '2026-02-01') + row(old, 'sig-old', 'cancelled', '2026-02-01')
                  + load)
         self.assertEqual(self.sql(db, 'SELECT id, status FROM signatures.rentals ORDER BY id;\n').strip().splitlines(),
@@ -692,7 +673,6 @@ class FinancialMigrationCases:
                     self.sql(db, "UPDATE signatures.rentals SET status='cancelled', cancel_reason=%s, "
                              "updated_at='2026-01-05';" % (f"'{reason}'" if reason else 'NULL'))
                     run(status, '2026-01-04', rented)
-                    # The reason is cleared and the row is the upstream version, its timestamp included.
                     self.assertEqual(state(), [status, '-', '2026-01-04', '7', '2026-01-04', 'tenant'])
 
     def test_when_a_rent_replaced_a_node_cancellation_it_should_follow_later_upstream_versions_only(self):
@@ -701,17 +681,14 @@ class FinancialMigrationCases:
         run('open', '2026-01-01')
         self.sql(db, "UPDATE signatures.rentals SET status='cancelled', cancel_reason='expired', updated_at='2026-01-06';")
         run('executed', '2026-01-03', rented)
-        # The periods step joins on the parent's upstream timestamp.
         periods = self.financial_step('signatures-server', 'rental_periods')
         self.sql(db, self.financial_stage(periods)
                  + f"INSERT INTO stage VALUES ('22222222-2222-2222-2222-222222222222','{rental_id}',1,7,100,"
                  "'sig','2026-01-03');" + (migrate.SOURCES / 'signatures-server/rental_periods.load.sql').read_text())
         self.assertEqual(self.sql(db, 'SELECT count(*) FROM signatures.rental_periods;\n').strip(), '1')
-        # Upstream versions older than the applied one stay skipped.
         for status in ('open', 'cancelled'):
             run(status, '2026-01-02')
             self.assertEqual(state()[:3], ['executed', '-', '2026-01-03'])
-        # A later upstream version lands although it predates the node's cancellation.
         run('claimed', '2026-01-04', rented)
         self.assertEqual(state()[:3], ['claimed', '-', '2026-01-04'])
 
@@ -750,8 +727,6 @@ class FinancialMigrationCases:
                     f"'{signature}','contract','open','target',NULL,NULL,'2026-01-01','{updated}',NULL,'lessor',NULL);")
         self.sql(db, stage + row(first, 'sig-1', '2026-01-01') + row(second, 'sig-2', '2026-02-01') + load)
         self.assertEqual(self.sql(db, 'SELECT id FROM signatures.rentals;\n').strip(), second)
-
-    # ── marketplace-server: trades and coupons ──
 
     MARKETPLACE_SCHEMA = '''
         CREATE SCHEMA marketplace;
@@ -795,8 +770,7 @@ class FinancialMigrationCases:
               '{contract}', '{contract}', '{{}}', 1, 100000, '0x04', ARRAY['{contract}'], '2026-01-01', '2027-01-01',
               '2026-01-01');
             INSERT INTO marketplace.coupon_state VALUES ('{coupon}', 3, false, false, '2026-01-05');""")
-        # The trades mirror already copied the trade, with assets under its own ids; the node read the
-        # coupon later than upstream did.
+        # The trades mirror copied the trade under its own ids; the node read the coupon later than upstream did.
         self.sql(tgt, f"""
             INSERT INTO shop.trades (id, network, chain_id, signature, hashed_signature, checks, signer, type,
               expires_at, effective_since, created_at, mirrored_from, mirrored_at)
@@ -823,8 +797,6 @@ class FinancialMigrationCases:
                          .strip().splitlines(),
                          [f'{sent}\t\t1000000000000000000\t', f'{received}\t\t\t7'])
         self.assertEqual(self.sql(tgt, 'SELECT uses FROM shop.coupon_state;').strip(), '5')
-
-    # ── marketplace-favorites-server: lists ──
 
     def favorites_load(self, db, step_name, rows):
         step = self.financial_step('marketplace-favorites-server', step_name)

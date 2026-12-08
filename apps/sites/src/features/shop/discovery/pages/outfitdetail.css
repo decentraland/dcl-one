@@ -52,7 +52,6 @@
   min-height: 0;
   min-width: 0;
 }
-/* Upstream's Meta is a bare <p> that keeps the browser's 1em margins: 12px above and below, on top of the gap. */
 .shop-outfit__item {
   position: relative;
   display: flex;

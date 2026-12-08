@@ -92,11 +92,6 @@ describe('collectorsOf', () => {
     expect(collectorsOf(mixed).total).toBe(1)
   })
 
-  /**
-   * Taken from a real store: 2,206 sales in a month, of which one address took 2,202. Its headline read
-   * like a thriving shop and its actual customer list was four people and a bot. This is the number that
-   * says so, and it is why the count of buyers alone is not enough.
-   */
   it('says how much of the store one buyer accounts for', () => {
     const lopsided = [
       ...Array.from({ length: 9 }, (_, i) => row({ daysAgo: i, buyer: '0xwhale' })),
@@ -108,9 +103,7 @@ describe('collectorsOf', () => {
 
 describe('topBuyers', () => {
   const rows = [
-    // Nine copies of one item, from one collection: a fan of the item.
     ...Array.from({ length: 9 }, (_, i) => row({ daysAgo: i, buyer: '0xfan', itemId: '0' })),
-    // One thing from each of three collections: a fan of the creator.
     row({ daysAgo: 1, buyer: '0xspread', itemId: '0', contractAddress: '0xaaa', price: '9000000000000000000' }),
     row({ daysAgo: 2, buyer: '0xspread', itemId: '1', contractAddress: '0xbbb', price: '9000000000000000000' }),
     row({ daysAgo: 3, buyer: '0xspread', itemId: '2', contractAddress: '0xccc', price: '9000000000000000000' })
@@ -124,7 +117,6 @@ describe('topBuyers', () => {
   })
 
   it('ranks by what they spent, since that is the figure a creator is looking for', () => {
-    // The spread buyer paid 27 against the fan's 9, so they lead despite a third of the sales.
     expect(topBuyers(rows)[0]!.spentWei).toBe(27_000_000_000_000_000_000n)
   })
 
@@ -132,11 +124,6 @@ describe('topBuyers', () => {
     expect(topBuyers(rows).find(b => b.address === '0xfan')?.lastAt).toBe(NOW)
   })
 
-  /**
-   * Taken from a real store: its four biggest "buyers" were LAND resales from 2021, up to 20,000 MANA
-   * each, which outranked every person who had bought a wearable and dated the table five years ago.
-   * A resale also carries no item, so each of those rows read "0 items" beside five figures of spend.
-   */
   it('leaves out the tokens a creator resold from their own holdings', () => {
     const withResales = [
       row({ daysAgo: 1, buyer: '0xcustomer', itemId: '0' }),

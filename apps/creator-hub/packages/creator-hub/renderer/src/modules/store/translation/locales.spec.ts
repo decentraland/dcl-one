@@ -5,13 +5,6 @@ import en from './locales/en.json';
 import es from './locales/es.json';
 import zh from './locales/zh.json';
 
-/**
- * `TranslationPath` is derived from `en.json` alone and `TranslationKeys` is a bare
- * `Record<string, string>`, so nothing type-checks the other locales against English.
- * With no `onError` on the `IntlProvider` either, a key missing here does not fall back
- * to English — react-intl renders the id, and the user reads
- * "analytics.detail.window.title" as UI text. This is the only thing that catches it.
- */
 const flatten = (
   value: unknown,
   prefix = '',
@@ -27,11 +20,6 @@ const flatten = (
   return out;
 };
 
-/**
- * The argument names a message reads, via react-intl's own parser rather than a brace
- * regex: in `{count, plural, one {scene} other {scenes}}` the only argument is `count`,
- * and the sub-messages are literals a translator is supposed to translate.
- */
 const argumentNames = (message: string): string[] => {
   const names = new Set<string>();
 

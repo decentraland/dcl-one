@@ -1,6 +1,3 @@
-// Stands in for the main-process modules that need a running Electron app (windows, the
-// Explorer gateway, logging) while the manifest script imports the tool definitions. The unit
-// tests stub the same modules. Listing the tools never calls any of this.
 const noop = () => {};
 
 export const MAIN_WINDOW_ID = 'main';

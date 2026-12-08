@@ -134,8 +134,6 @@ pub async fn get_index(
     Query(q): Query<QueryPairs>,
     headers: HeaderMap,
 ) -> AppResult<Response> {
-    // `searchParams.get`: the first of a repeated key. Unparsable values fall
-    // back to the defaults, like the old `parseInt`.
     let (limit, offset) = bound_index_params(
         query_param(&q, "limit").and_then(js_parse_int),
         query_param(&q, "offset").and_then(js_parse_int),
@@ -258,7 +256,6 @@ fn scene_summary(scene: &WorldScene, base_url: &str, now_ms: i64) -> IndexSceneS
     let timestamp = crate::core::store::entity_timestamp_ms(&scene.entity)
         .filter(|&t| t != 0)
         .unwrap_or(now_ms);
-    // `entity.metadata?.runtimeVersion`: absent when the key is, an explicit `null` kept.
     let runtime_version = scene
         .entity
         .get("metadata")
@@ -352,7 +349,6 @@ mod tests {
                 .load(std::sync::atomic::Ordering::Acquire),
             old.revision
         );
-        // The probe marks pages; it does not scan/rebuild unused catalogue pages.
         assert!(std::sync::Arc::ptr_eq(
             &state
                 .index
@@ -540,7 +536,6 @@ mod tests {
             .execute(&pool)
             .await
             .unwrap();
-        // Six listed worlds: alpha, beta, delta, gamma, zz-edge-a, zz-edge-b.
         for (limit, offset, scenes) in [
             (MAX_INDEX_LIMIT, 0, 18),
             (2, 0, 5),

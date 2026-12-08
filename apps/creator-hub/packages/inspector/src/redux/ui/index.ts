@@ -116,7 +116,6 @@ export const appState = createSlice({
   },
 });
 
-// Actions
 export const {
   toggleComponent,
   togglePanel,
@@ -135,7 +134,6 @@ export const {
   setAssetExplorerActive,
 } = appState.actions;
 
-// Selectors
 export const getHiddenComponents = (state: RootState): Record<string, boolean> =>
   state.ui.hiddenComponents;
 export const getHiddenPanels = (state: RootState): Partial<Record<PanelName, boolean>> =>
@@ -158,5 +156,4 @@ export const isScenePreviewStarted = (state: RootState): boolean => state.ui.sce
 export const getScenePreviewRuns = (state: RootState): number => state.ui.scenePreviewRuns;
 export const isAssetExplorerActive = (state: RootState): boolean => state.ui.assetExplorerActive;
 
-// Reducer
 export default appState.reducer;

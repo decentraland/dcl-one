@@ -111,14 +111,12 @@ async fn a_visiting_profile_passes_the_content_servers_own_validation() {
         let identity = Identity::visitor("validation", index as u32);
         let deployment = profile_deployment(&identity, index, now_ms());
 
-        // the route: the chain from the form's fields
         let fields: BTreeMap<String, String> = deployment.fields().into_iter().collect();
         let chain = extract_auth_chain_from_fields(&fields)
             .unwrap()
             .expect("the form carries a chain");
         let chain: AuthChain = serde_json::from_value(chain).unwrap();
 
-        // the deployer: the file the entity id names, parsed as the entity
         assert_eq!(
             dcl_auth::hash_bytes_v1(&deployment.entity),
             fields["entityId"]
@@ -130,7 +128,6 @@ async fn a_visiting_profile_passes_the_content_servers_own_validation() {
             UploadedFile::from(deployment.entity.clone()),
         )]);
 
-        // the validation of a local deployment
         let verdict = ContentValidator {
             external_calls: &Node,
             blockchain_checker: &NoChain,
@@ -150,7 +147,6 @@ async fn a_visiting_profile_passes_the_content_servers_own_validation() {
 
 #[tokio::test]
 async fn the_validation_refuses_a_profile_signed_for_another_wallet() {
-    // the same check against drift in the other direction: it does refuse what it must
     let identity = Identity::visitor("validation", 0);
     let deployment = profile_deployment(&identity, 0, now_ms());
     let other = profile_deployment(&Identity::visitor("validation", 1), 0, now_ms());

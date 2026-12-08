@@ -153,7 +153,6 @@ async fn referral_network_peer_prevents_spoofing_and_trusted_gateway_keeps_clien
             "http://{}/v1/referral-progress",
             listener.local_addr().unwrap()
         );
-        // Match serve's outer normalization and connection metadata boundary.
         let app = tower_http::normalize_path::NormalizePath::trim_trailing_slash(rig.app.clone());
         let server = tokio::spawn(async move {
             axum::serve(
@@ -290,7 +289,6 @@ async fn referral_http_response_and_committed_rejection_survive_a_stalled_slack_
     .await
     .unwrap();
     assert_eq!(state, ("rejected_ip_match".into(), "192.0.2.1".into()));
-    // The Slack body stays stalled; only controlled time moves to the effect bound.
     tokio::time::pause();
     tokio::time::advance(super::super::referral_slack::EFFECT_TIMEOUT).await;
     tokio::time::resume();
@@ -411,7 +409,6 @@ async fn authenticated_native_logins_preserve_days_threshold_identity_and_duplic
         .0,
         StatusCode::BAD_REQUEST
     );
-    // A body wallet cannot choose attribution; only the verified signer counts.
     assert_eq!(
         hit(
             &rig.app,
@@ -448,7 +445,6 @@ async fn authenticated_native_logins_preserve_days_threshold_identity_and_duplic
     .unwrap();
     assert_eq!(row.0.len(), 1);
     assert!(!row.1);
-    // Represent the next processing day while keeping the same delivery receipt.
     sqlx::query("UPDATE social.referral_progress SET login_days=ARRAY[timezone('UTC',now())::date-1] WHERE invited_user=$1").bind(&invited.address).execute(&rig.pool).await.unwrap();
     assert_eq!(
         hit(&rig.app, login_case(&invited, first, now).await)
@@ -539,7 +535,6 @@ async fn native_login_http_bounds_receipts_and_obeys_the_write_gate() {
             .0,
         StatusCode::NO_CONTENT
     );
-    // A date already counted takes no quota slot: uncount today to reach the cap.
     sqlx::query("UPDATE social.referral_progress SET login_days='{}' WHERE invited_user=$1")
         .bind(&invited.address)
         .execute(&rig.pool)
@@ -640,7 +635,6 @@ async fn native_login_contention_returns_retryable_error_without_partial_receipt
         .execute(&mut *held)
         .await
         .unwrap();
-    // Recording days and replaying an ID do not acquire the referrer lock.
     let first = Uuid::new_v4();
     let occurred = chrono::Utc::now().timestamp_millis();
     for _ in 0..2 {

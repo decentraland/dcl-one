@@ -420,7 +420,6 @@ async fn satellite_pass_mirrors_the_listed_regions_rechecks_conditionally_and_se
         "the render is in the ONE store"
     );
 
-    // `.jpg` is the suffix /about advertises for the satellite view.
     for path in [
         "/satellite/9/256/255.png",
         "/satellite/9/256/255.jpg",
@@ -479,7 +478,6 @@ async fn satellite_pass_mirrors_the_listed_regions_rechecks_conditionally_and_se
     .unwrap();
     assert_eq!(fetched_twice, 3, "checked_at moved, fetched_at did not");
 
-    // A new render replaces the blob, moves the generation and the tile.
     stub.regions.lock().insert(
         "0/0.png".into(),
         (
@@ -623,7 +621,6 @@ async fn a_failed_satellite_pass_resumes_from_its_stamps_and_pruning_has_a_fuse(
     stub.failing.lock().insert("/sat/51/0.png".into());
     let addr = serve_stub(stub.clone()).await;
     let dir = tmp_dir();
-    // The operator's opt-in for a tailnet render rig: the unguarded path.
     let mut settings = settings_at(addr);
     settings.satellite_allow_private = true;
     let node = node_at(settings, db.pool.clone(), &dir.0).await;
@@ -649,8 +646,6 @@ async fn a_failed_satellite_pass_resumes_from_its_stamps_and_pruning_has_a_fuse(
         "the index serves what landed"
     );
 
-    // The resumed pass keeps its start, skips every region stamped since and
-    // fetches only the one that failed (its thumbnail is probed as well).
     stub.failing.lock().clear();
     let before: HashMap<String, usize> = stub.hits.lock().clone();
     satellite::run_pass(&node, &ctx, t0 + chrono::Duration::seconds(5))
@@ -666,7 +661,6 @@ async fn a_failed_satellite_pass_resumes_from_its_stamps_and_pruning_has_a_fuse(
     }
     assert_eq!(node.satellite.region_count(), 6);
 
-    // An incomplete pass past the resume window starts afresh.
     stub.failing.lock().insert("/sat/0/0.png".into());
     let t1 = now() + chrono::Duration::seconds(10);
     assert!(satellite::run_pass(&node, &ctx, t1).await.is_err());
@@ -676,8 +670,6 @@ async fn a_failed_satellite_pass_resumes_from_its_stamps_and_pruning_has_a_fuse(
     let (_, started3, _, _) = pass_row(&db.pool, satellite::MIRROR).await;
     assert_eq!(started3, Some(late));
 
-    // A truncated manifest (fewer than half the held regions) prunes nothing;
-    // a manifest that dropped one region prunes it.
     *stub.manifest.lock() = json!([[0, 0], [17, 0]]);
     satellite::run_pass(&node, &ctx, now() + chrono::Duration::days(31))
         .await
@@ -701,7 +693,6 @@ async fn a_failed_satellite_pass_resumes_from_its_stamps_and_pruning_has_a_fuse(
             .unwrap();
     assert_eq!(pruned, 0);
 
-    // An empty or unreachable manifest keeps everything.
     *stub.manifest.lock() = json!([]);
     assert!(
         satellite::run_pass(&node, &ctx, now() + chrono::Duration::days(33))
@@ -770,7 +761,6 @@ async fn world_manifest_is_mirrored_verbatim_revalidated_and_never_replaced_by_a
     .unwrap();
     assert_eq!(row, (2, 1, 1, Some("\"v1\"".into())));
 
-    // Unchanged upstream: the held etag makes it a 304.
     let checked_before: chrono::NaiveDateTime =
         sqlx::query_scalar("SELECT checked_at FROM explore.world_manifest")
             .fetch_one(&db.pool)
@@ -784,7 +774,6 @@ async fn world_manifest_is_mirrored_verbatim_revalidated_and_never_replaced_by_a
             .unwrap();
     assert!(checked_after > checked_before && fetched_at < checked_after);
 
-    // Refused bodies keep the held copy and fail the pass.
     for (bad, tag) in [
         (&br#"{"occupied":[],"roads":[[1,1]]}"#[..], "\"v2\""),
         (br#"{"occupied":"x"}"#, "\"v3\""),
@@ -801,12 +790,10 @@ async fn world_manifest_is_mirrored_verbatim_revalidated_and_never_replaced_by_a
         "the refusal is recorded on the marker"
     );
 
-    // A restarted node serves the persisted copy before its first pass.
     let restarted = node_at(settings_at(addr), db.pool.clone(), &dir.0).await;
     let (status, _, body) = call(&router(restarted), "/world-manifest.json", &[]).await;
     assert_eq!((status, body.as_ref()), (StatusCode::OK, good.as_slice()));
 
-    // A lost persisted blob leaves startup available for an unconditional repair.
     let cid = crate::auth::hash::hash_bytes_v1(&good);
     let path = node.content.storage.file_path(&cid).await.unwrap().unwrap();
     tokio::fs::remove_file(path).await.unwrap();
@@ -899,7 +886,6 @@ async fn posters_read_through_once_detect_the_type_and_remember_misses() {
         ]
     );
 
-    // Not an image: refused, nothing indexed.
     assert_eq!(
         call(&app, "/poster/evil.png", &[]).await.0,
         StatusCode::BAD_GATEWAY
@@ -955,7 +941,6 @@ async fn poster_read_through_validates_avif_brands_and_persists_detected_headers
     let Some(db) = scratch_database().await else {
         return;
     };
-    // A generated 16 by 16 JPEG.
     let jpeg = base64::engine::general_purpose::STANDARD
         .decode(concat!(
             "/9j/4AAQSkZJRgABAgAAAQABAAD//gAQTGF2YzYyLjI4LjEwMAD/2wBDAAgEBAQEBAUFBQUF",
@@ -1166,8 +1151,6 @@ async fn opensea_resolves_on_chain_caches_falls_back_and_serves_stale() {
         "a fresh row asks nothing upstream"
     );
 
-    // ipfs:// metadata walks the gateways in order; the one that answered
-    // renders the images.
     let (status, _, body) = call(
         &app,
         &format!("/opensea/api/v2/chain/polygon/contract/{CONTRACT}/nfts/8"),
@@ -1205,7 +1188,6 @@ async fn opensea_resolves_on_chain_caches_falls_back_and_serves_stale() {
         "the fallback's 404 is remembered"
     );
 
-    // Not resolvable here: the fallback's 200 is served and cached as such.
     let (status, _, body) = call(
         &app,
         &format!("/opensea/api/v2/chain/matic/contract/{CONTRACT}/nfts/9"),
@@ -1224,7 +1206,6 @@ async fn opensea_resolves_on_chain_caches_falls_back_and_serves_stale() {
             .unwrap();
     assert_eq!(source, "fallback");
 
-    // A stale row whose refresh fails is served as it was.
     sqlx::query("UPDATE explore.opensea_nft SET resolved_at = resolved_at - interval '31 days' WHERE token_id = '7'").execute(&db.pool).await.unwrap();
     *stub.rpc_down.lock() = true;
     stub.fallback
@@ -1241,7 +1222,6 @@ async fn opensea_resolves_on_chain_caches_falls_back_and_serves_stale() {
         serde_json::from_slice::<Value>(&stale).unwrap()["nft"]["name"],
         "Seven"
     );
-    // ... and a stale row whose refresh succeeds is replaced.
     *stub.rpc_down.lock() = false;
     stub.metadata
         .lock()
@@ -1257,7 +1237,6 @@ async fn opensea_resolves_on_chain_caches_falls_back_and_serves_stale() {
         "Seven v2"
     );
 
-    // The expiry job drops rows past twice the freshness window.
     sqlx::query("UPDATE explore.opensea_nft SET resolved_at = resolved_at - interval '61 days' WHERE token_id = '9'").execute(&db.pool).await.unwrap();
     assert_eq!(opensea::expire(&db.pool, now()).await.unwrap(), 1);
     let left: Vec<String> =
@@ -1267,7 +1246,6 @@ async fn opensea_resolves_on_chain_caches_falls_back_and_serves_stale() {
             .unwrap();
     assert_eq!(left, vec!["7".to_string()]);
 
-    // The probes and the old unknown-route answer.
     let (status, _, body) = call(&app, "/opensea/health", &[]).await;
     assert_eq!(
         (status, serde_json::from_slice::<Value>(&body).unwrap()),
@@ -1323,7 +1301,6 @@ async fn opensea_answers_land_estates_and_items_from_this_node_first() {
         now(),
     ));
     let land_id = map::meta::encode_land_token_id(-3, 7);
-    // A LAND is named by its own data document, read through Shop's reader.
     assert!(
         node.attach_land_authz(Arc::new(crate::land_authz::LandAuthzState::new(
             db.pool.clone(),
@@ -1480,7 +1457,6 @@ async fn opensea_serves_an_unread_land_document_without_storing_it() {
     assert_eq!(stored().await, 0, "nothing stored");
     assert_eq!(stub.hits("/rpc"), 0, "no other leg asked");
 
-    // A stored answer is served instead of the unread one.
     sqlx::query(
         "INSERT INTO explore.opensea_nft (chain, contract_address, token_id, document, source, resolved_at) \
          VALUES ('ethereum', $1, $2, '{\"nft\":{\"name\":\"Stored\"}}', 'local', \

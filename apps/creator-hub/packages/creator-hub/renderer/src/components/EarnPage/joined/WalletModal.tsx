@@ -23,7 +23,6 @@ import styles from './PayoutModals.module.css';
 
 export type WalletModalVariant = 'add' | 'change';
 
-/** The Program Rules section on payouts: currency, timing, the payout wallet and how to set it. */
 const PAYOUT_RULES_URL = `${CREATOR_FUND_RULES_URL}#payout-process`;
 
 const COPY: Record<
@@ -52,7 +51,6 @@ const FAILURE_LINE: Partial<Record<Submission, TranslationPath>> = {
   no_active_place: 'earn.joined.payouts.wallet.no_active_place',
 };
 
-/** The wallet address field, focused once it mounts inside the dialog; its error line is live. */
 function WalletField({
   value,
   invalid,
@@ -109,10 +107,6 @@ function WalletField({
   );
 }
 
-/**
- * Adds or changes the payout wallet.
- * @param props.onDone - called with the snackbar message once the wallet is saved.
- */
 export function WalletModal({
   variant,
   onClose,

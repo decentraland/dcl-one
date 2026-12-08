@@ -1,10 +1,7 @@
 import { useQuery } from '@tanstack/react-query'
 import { CREDIT_PACKS, fetchCreditPacks, type CreditPack } from '@/data/lib/creators/creditPacks'
 
-/**
- * The credit-pack catalogue from the node. `packs` is null while it loads; a failed fetch falls
- * back to the bundled copy, so an outage never leaves the picker empty.
- */
+/** The credit-pack catalogue from the node; `packs` is null while loading, and a failed fetch falls back to the bundled copy. */
 export function useCreditPacks(): { packs: CreditPack[] | null; isLoading: boolean } {
   const { data, isLoading, isError } = useQuery({
     queryKey: ['credit-packs'],

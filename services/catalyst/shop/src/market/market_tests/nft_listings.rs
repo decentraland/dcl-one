@@ -200,8 +200,6 @@ async fn shallow_nft_sale_filters_use_published_land_and_names_before_paging() {
             Duration::ZERO,
         )
     };
-    // An upgraded database gains order proof at the first publication,
-    // including when the writer publishes at the same height.
     sqlx::query(
         "DELETE FROM shop.projection_write WHERE network='ethereum' AND projection='nft_order'",
     )
@@ -314,8 +312,6 @@ async fn shallow_nft_sale_filters_use_published_land_and_names_before_paging() {
         (code, page["source"].as_str()),
         (StatusCode::SERVICE_UNAVAILABLE, Some("nft-index"))
     );
-    // An unscoped non-walker still lists eligible assets with optional LAND
-    // withdrawn. The explicit LAND path itself must report that source.
     super::super::owned_items::test_support::publish(
         pool,
         &[ChainNet::Ethereum],
@@ -342,8 +338,6 @@ async fn shallow_nft_sale_filters_use_published_land_and_names_before_paging() {
     assert_eq!(code, StatusCode::SERVICE_UNAVAILABLE, "{page}");
     assert_eq!(page["source"], "land-authz-index");
 
-    // The same Polygon filter drops the unrelated Ethereum registrar but
-    // keeps an eligible collection in a mixed contract list.
     let polygon = contract_of(&tag(), 1);
     seed_item_row(pool, &polygon, "1", CREATOR).await;
     sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
@@ -372,8 +366,6 @@ async fn shallow_nft_sale_filters_use_published_land_and_names_before_paging() {
     assert_eq!(page["total"], 1);
     assert_eq!(page["data"][0]["nft"]["contractAddress"], polygon);
 
-    // Commit LAND's publication and a NAME price together when the old
-    // reader would return its last probe connection before opening the page.
     const PUBLISH: &str = "BEGIN;
          UPDATE land_authz.index_cursor SET folded_block=20,folded_at=timezone('UTC',now());
          UPDATE shop.nft_order SET price=26 WHERE order_id='legacy-name';
@@ -461,8 +453,6 @@ async fn shallow_nft_sale_filters_use_published_land_and_names_before_paging() {
     .await
     .unwrap();
 
-    // The configured trades mirror's SQL failure keeps its diagnostics in
-    // the server log and returns the generic database error to the caller.
     let mut settings = state.settings.clone();
     settings.trades_sync_upstream_url = Some(url.clone());
     let mirrored = market_router(Arc::new(super::super::MarketplaceState::new(
@@ -713,8 +703,6 @@ async fn legacy_reconciliation_withholds_only_reads_that_need_the_polygon_book()
     }
     assert_eq!(live_count().await.unwrap(), 1);
 
-    // Another real NFT fold publishes a newly transferred token while the
-    // legacy book remains partially applied at the previous height.
     sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
         "INSERT INTO shop.nft_event (network,block_number,log_index,block_time,kind,emitter,contract_address,token_id,from_address,to_address)
          VALUES ('matic',101,0,101,'transfer','{contract}','{contract}',2,'{WALLET_A}','{WALLET_B}');

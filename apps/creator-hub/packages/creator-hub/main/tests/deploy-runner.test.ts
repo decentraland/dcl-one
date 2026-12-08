@@ -10,11 +10,9 @@ import {
   type DeployRunnerEvent,
 } from '../src/modules/deploy-runner-protocol';
 
-// What the fake `sdk-commands` below records, and the error it throws when one is set.
 type FakeCli = { calls: [string, string[]][]; fail?: { name: string; message: string } };
 const globals = globalThis as typeof globalThis & { __fakeSdkCommands?: FakeCli };
 
-// The two files the runner loads from the scene's `@dcl/sdk-commands`.
 const COMPONENTS = 'exports.initComponents = async () => ({ fake: true });\n';
 const RUN_COMMAND = `exports.runSdkCommand = async (components, command, args) => {
   const cli = globalThis.__fakeSdkCommands;
@@ -33,7 +31,6 @@ describe('deploy runner', () => {
   let exit: ReturnType<typeof vi.fn>;
   let cli: FakeCli;
 
-  // Runs src/deploy-runner.ts as the Hub would, in the scene folder, and returns its outcome line.
   async function runRunner(argv: string[], env: Record<string, string> = {}) {
     vi.spyOn(process, 'cwd').mockReturnValue(scene);
     vi.spyOn(process, 'argv', 'get').mockReturnValue(['node', 'deploy-runner.js', ...argv]);

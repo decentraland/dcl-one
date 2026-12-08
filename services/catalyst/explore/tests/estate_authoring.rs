@@ -38,7 +38,6 @@ async fn request(app: &axum::Router, method: &str, path: &str, body: Value) -> V
             .unwrap(),
     )
     .unwrap();
-    // The old framework answered 201 on these writes (`created_status`).
     assert!(
         matches!(status, StatusCode::OK | StatusCode::CREATED),
         "{status}: {body}"
@@ -50,7 +49,6 @@ use sha2::Digest;
 
 #[tokio::test]
 async fn public_create_patch_and_admin_create_use_native_estate_membership() {
-    // A separate test binary has its own scratch database and native publication.
     let Some(pool) = catalyst_db::scratch::pool(4).await else {
         return;
     };
@@ -74,8 +72,7 @@ async fn public_create_patch_and_admin_create_use_native_estate_membership() {
             land_settings,
         )));
     let app = router(state.clone());
-    // The old user path answered 404 without a Catalyst profile for the signer
-    // (`withAuthProfile`); the deployers store a profile's metadata under `v`.
+    // The old user path answered 404 without a Catalyst profile for the signer (`withAuthProfile`); deployers store metadata under `v`.
     let signer = catalyst_shared::signed_fetch::test_support::address().to_ascii_lowercase();
     let entity_id = format!("bafyprofile{}", uuid::Uuid::new_v4().simple());
     sqlx::query("INSERT INTO content.deployments (deployer_address, version, entity_type, entity_id, entity_metadata, entity_timestamp, entity_pointers, local_timestamp, auth_chain) VALUES ($1, 'v3', 'profile', $2, $3::json, timezone('UTC', now()), ARRAY[$1], timezone('UTC', now()), '[]')")

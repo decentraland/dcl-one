@@ -5,10 +5,6 @@ import { AuthenticatedMessageTransport } from './transport';
 const ORIGIN = 'http://localhost:4321';
 const MESSAGE = { id: '1', type: 'request', payload: {} };
 
-/**
- * Stand-in for the inspector iframe. `contentWindow` is writable so a test can replace it the
- * way a real navigation does — the property the production bug turned on.
- */
 function fakeIframe(src: string) {
   const iframe = { src, contentWindow: null as Window | null };
   return iframe as unknown as HTMLIFrameElement & { contentWindow: Window | null };
@@ -26,7 +22,6 @@ describe('AuthenticatedMessageTransport', () => {
 
   const deliver = (data: unknown, from: unknown, origin: string) => {
     const event = new MessageEvent('message', { data, origin });
-    // happy-dom does not let `source` be set through the constructor.
     Object.defineProperty(event, 'source', { value: from });
     window.dispatchEvent(event);
   };

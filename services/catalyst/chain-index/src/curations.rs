@@ -201,7 +201,6 @@ fn live_debt(filter: &str) -> String {
 }
 
 const READY: &str = "EXISTS (SELECT FROM shop.curation_repair_projection WHERE rescue_start = $1)";
-// A receipt writer records positions without taking a lock on the event.
 const EVENTS: &str = "events AS NOT MATERIALIZED (SELECT * FROM shop.collection_event)";
 const DIRTY_COLLECTIONS: &str = "dirty AS MATERIALIZED (
     SELECT contract_address FROM shop.curation_repair_dirty
@@ -220,11 +219,8 @@ static DIRTY_DEBT: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
     )
 });
 
-// Each reader sees the publication, source changes and the corresponding dirty
-// marks in one statement, even on an autocommit connection. Declare the event
-// source and full replay before coverage so planned and prepared reads lock
-// both source relations before the marker, in source-truncation order. A
-// change in PostgreSQL lock acquisition order could deadlock with TRUNCATE.
+// Each reader sees the publication, source changes and dirty marks in one statement. Both source locks are taken before the marker,
+// in TRUNCATE's order: a different acquisition order could deadlock.
 static DEBT_CTE: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
     format!(
         "{EVENTS}, history AS NOT MATERIALIZED ({all}),

@@ -5,8 +5,8 @@ import type { AuthChain, AuthLinkType } from '@dcl/schemas';
 export type { AuthChain, AuthLink } from '@dcl/schemas';
 
 /**
- * A key pair and its address. `privateKey` and `publicKey` are hex text. The keys made here have no
- * `0x` prefix and the public key has no leading `04`; a stored identity can have the prefix.
+ * A key pair and its address, in hex text. The keys made here have no `0x` prefix and the public
+ * key no leading `04`; a stored identity may have the prefix.
  */
 export type IdentityKeys = {
   privateKey: string;
@@ -14,17 +14,12 @@ export type IdentityKeys = {
   address: string;
 };
 
-/**
- * What signs for a wallet until `expiration`: the ephemeral keys and the chain that proves the
- * wallet accepted them. The auth site makes it and `@dcl/single-sign-on-client` stores it.
- */
 export type AuthIdentity = {
   ephemeralIdentity: IdentityKeys;
   expiration: Date;
   authChain: AuthChain;
 };
 
-// The link types are written as text, so this file needs no code from `@dcl/schemas`.
 const SIGNER = 'SIGNER' as AuthLinkType.SIGNER;
 const PERSONAL_EPHEMERAL = 'ECDSA_EPHEMERAL' as AuthLinkType.ECDSA_PERSONAL_EPHEMERAL;
 const CONTRACT_WALLET_EPHEMERAL =
@@ -36,7 +31,6 @@ const PERSONAL_SIGNATURE_LENGTH = 132;
 
 const toHex = (key: string): Hex => (key.startsWith('0x') ? (key as Hex) : `0x${key}`);
 
-/** New random keys, or the keys of `privateKey`. */
 export function createIdentityKeys(privateKey: Hex = generatePrivateKey()): IdentityKeys {
   const { publicKey, address } = privateKeyToAccount(privateKey);
   return {
@@ -46,7 +40,6 @@ export function createIdentityKeys(privateKey: Hex = generatePrivateKey()): Iden
   };
 }
 
-/** Signs `message` as a wallet does for `personal_sign`. */
 export function signWithKeys(keys: Pick<IdentityKeys, 'privateKey'>, message: string) {
   return signMessage({ message, privateKey: toHex(keys.privateKey) });
 }
@@ -56,10 +49,6 @@ export function ephemeralMessage(ephemeralAddress: string, expiration: Date): st
   return `Decentraland Login\nEphemeral address: ${ephemeralAddress}\nExpiration: ${expiration.toISOString()}`;
 }
 
-/**
- * Makes an identity that expires in `minutes`. `signer` is the wallet: it gets the login message
- * and gives its signature.
- */
 export async function createIdentity(
   ownerAddress: string,
   ephemeralIdentity: IdentityKeys,
@@ -88,8 +77,8 @@ export async function createIdentity(
 }
 
 /**
- * The chain of the identity plus a link that signs `payload` with the ephemeral key. It reads the
- * identity before the first `await`, so the caller's check of the account stays valid.
+ * The identity's chain plus a link signing `payload` with the ephemeral key. It reads the identity
+ * before the first `await`, so the caller's account check stays valid.
  */
 export async function signPayload(
   identity: Pick<AuthIdentity, 'ephemeralIdentity' | 'authChain'>,

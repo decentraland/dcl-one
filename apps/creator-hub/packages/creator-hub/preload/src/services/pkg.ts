@@ -2,12 +2,6 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { type PackageJson } from '/shared/types/pkg';
 
-/**
- * Return the package json of a given module
- * @param path The path to the package json
- * @param moduleName The name of the module
- * @returns The package json object
- */
 export async function getPackageJson(
   _path: string,
   moduleName?: string | null,
@@ -23,9 +17,6 @@ export async function getPackageJson(
   }
 }
 
-/**
- * Returns the version of a given module if exists, otherwise returns null
- */
 export async function getPackageVersion(_path: string, moduleName?: string) {
   try {
     const pkg = await getPackageJson(_path, moduleName);
@@ -35,9 +26,6 @@ export async function getPackageVersion(_path: string, moduleName?: string) {
   }
 }
 
-/**
- * Returns whether or not there's a dependency on a module
- */
 export async function hasDependency(_path: string, moduleName: string) {
   const pkg = await getPackageJson(_path, undefined);
   const isDependency = !!pkg.dependencies && moduleName in pkg.dependencies;

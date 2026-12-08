@@ -10,7 +10,6 @@ import type { ListingPrice, MyAsset } from "@shop/market/lib/api";
 
 export type ManageTarget = { address?: string; contractAddress: string; tokenId?: string };
 
-/** listed: on sale at `price` (a fresh listing or a new price); removed: delisted; gone: transferred away. */
 export type ManagePatch = { kind: "listed"; price: ListingPrice; tradeId?: string } | { kind: "removed" } | { kind: "gone" };
 
 type MyAssetsPage = { items: MyAsset[]; total: number };
@@ -29,7 +28,6 @@ function applyToAsset(asset: MyAsset, patch: ManagePatch): MyAsset {
 
 const same = (a: MyAsset, contractAddress: string, tokenId: string) => a.contractAddress.toLowerCase() === contractAddress.toLowerCase() && a.tokenId === tokenId;
 
-/** Upstream `patchManageCaches`, over the owned-token, my-assets and secondary-sale-state query keys. */
 export function patchManageCaches(qc: QueryClient, target: ManageTarget, patch: ManagePatch): void {
   const { address, contractAddress, tokenId } = target;
   if (!contractAddress || !tokenId) return;

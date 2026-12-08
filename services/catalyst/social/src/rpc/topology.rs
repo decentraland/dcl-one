@@ -100,7 +100,6 @@ where
         if online {
             announced.extend(batch.iter().cloned());
         }
-        // Both statuses may have reached only some recipients before supersession.
         incomplete.extend(batch.iter().cloned());
         let mut results = stream::iter(batch.into_iter().map(|wallet| {
             let mut cursor = progress.remove(&wallet).unwrap_or_default();
@@ -369,7 +368,6 @@ mod tests {
         topology.receive(&frame(&wallets)).unwrap();
         settle().await;
         assert_eq!(active.load(Ordering::SeqCst), 4);
-        // Many newer complete snapshots coalesce while the same four operations stall.
         for n in 12..100 {
             topology.receive(&frame(&[format!("0x{n:040x}")])).unwrap();
         }
@@ -420,7 +418,6 @@ mod tests {
         topology.apply_world_event("PA_2", &wallet, false);
         settle().await;
         assert_eq!(*events.lock().unwrap(), [true, false], "in neither");
-        // No read ever confirms the next session (LiveKit unreachable): it expires.
         topology.apply_world_event("PA_3", &wallet, true);
         settle().await;
         tokio::time::advance(crate::comms::topology::WORLD_OCCUPANCY_TTL).await;

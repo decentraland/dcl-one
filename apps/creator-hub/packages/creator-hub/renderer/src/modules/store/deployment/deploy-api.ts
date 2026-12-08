@@ -26,10 +26,6 @@ export const MAX_POLL_FAILURES = 10;
 // store, whose actions and states the store logger prints to the console.
 let current: { url: string; token: string } | undefined;
 
-/**
- * Adopts the CLI main started for a deployment, keeping its cancel token. Main stops the
- * previous CLI, so the previous token goes.
- */
 export function registerDeployServer({ port, supportsDeployResource, deployToken }: DeployServer) {
   const url = getDeploymentUrl(port);
   current = url && deployToken ? { url, token: deployToken } : undefined;
@@ -59,11 +55,6 @@ const isDeployState = (value: unknown): value is DeployState =>
 
 type ServerSentEvent = { event: string; data: string };
 
-/**
- * Parses the complete events in a text/event-stream buffer.
- *
- * @returns the parsed events and the trailing text of an event that has not ended yet.
- */
 export function parseServerSentEvents(buffer: string): {
   events: ServerSentEvent[];
   rest: string;
@@ -92,10 +83,6 @@ export function parseServerSentEvents(buffer: string): {
   return { events, rest };
 }
 
-/**
- * Checks whether the CLI serves the deploy resource. Anything but a 2xx or 409 (a 4xx from a
- * CLI that predates it, a 5xx, no answer) falls back to the blocking request.
- */
 export async function isDeployResourceAvailable(url: string): Promise<boolean> {
   try {
     const resp = await fetch(`${url}/deploy`, { headers: { Accept: 'application/json' } });
@@ -115,12 +102,6 @@ async function fetchDeployState(url: string): Promise<DeployState> {
   return resp.json();
 }
 
-/**
- * Signs the deployment off to the CLI, which uploads it in the background.
- *
- * @returns the state to follow, or `null` when the CLI ignored the preference and already
- * finished the deployment synchronously.
- */
 async function startDeployment(url: string, payload: DeployPayload): Promise<DeployState | null> {
   const resp = await fetch(
     `${url}/deploy`,
@@ -172,11 +153,6 @@ async function readWithTimeout<T>(reader: ReadableStreamDefaultReader<T>, timeou
   }
 }
 
-/**
- * Follows the state over server-sent events until the stream ends.
- *
- * @returns the last state received, or `null` when the stream could not be opened.
- */
 async function streamDeployState(
   url: string,
   onState: (state: DeployState) => void,
@@ -211,7 +187,6 @@ async function streamDeployState(
   return last;
 }
 
-/** Polls the JSON state every second until it is final. */
 async function pollDeployState(
   url: string,
   onState: (state: DeployState) => void,
@@ -233,11 +208,6 @@ async function pollDeployState(
   }
 }
 
-/**
- * Follows the deployment until its final state, over the event stream and, when the stream
- * drops before the end, by polling. Gives up after `DEPLOY_REQUEST_TIMEOUT_MS` in total, the
- * same time the blocking request allows.
- */
 async function followDeployment(
   url: string,
   onState: (state: DeployState) => void,
@@ -251,13 +221,6 @@ async function followDeployment(
   return pollDeployState(url, onState, deadline);
 }
 
-/**
- * Deploys through the deploy resource, reporting every state change.
- *
- * Resolves when the entity got deployed. Throws a `DEPLOYMENT_CANCELLED` deployment error when
- * it was cancelled, a `DEPLOY_STATE_LOST` one when the outcome could not be followed (the
- * CLI may still publish it), or the CLI's error when it failed.
- */
 export async function deployWithProgress(
   url: string,
   payload: DeployPayload,
@@ -288,16 +251,8 @@ export async function deployWithProgress(
   }
 }
 
-/** Why the CLI turned a cancellation down. */
 export type CancelRejection = 'too-early' | 'unauthorized';
 
-/**
- * Asks the CLI to cancel the deployment; the final outcome arrives through the state.
- *
- * @returns `null` when the CLI took the request (or the deployment already ended), otherwise
- * why it turned it down: `too-early` while it is still removing the previous scenes,
- * `unauthorized` when it does not accept the token.
- */
 export async function requestDeploymentCancel(url: string): Promise<CancelRejection | null> {
   const deployToken = getDeployToken(url);
   const resp = await fetch(`${url}/deploy`, {

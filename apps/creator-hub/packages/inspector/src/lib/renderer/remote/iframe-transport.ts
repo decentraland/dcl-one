@@ -20,18 +20,13 @@ import { createRpcRendererTransport } from './rpc-transport';
  */
 
 export interface IframeMount {
-  /** A mini-rpc transport to the renderer context. */
   transport: Transport;
-  /** Tear down the iframe element / underlying channel. */
   dispose(): void;
 }
 
 export interface IframeTransportOptions {
-  /** URL of the renderer document to load in the iframe. */
   url: string;
-  /** Element to attach the iframe to. Defaults to document.body. */
   container?: HTMLElement;
-  /** Reject if the iframe hasn't loaded within this many ms (default 30000). */
   loadTimeoutMs?: number;
   /**
    * Override iframe + transport creation (tests inject an in-memory transport).

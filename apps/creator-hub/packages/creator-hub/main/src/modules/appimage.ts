@@ -4,13 +4,11 @@ import os from 'os';
 import path from 'path';
 import log from 'electron-log/main';
 
-/** The desktop entry that the AppImage writes for itself. The deb installs `creator-hub.desktop`. */
 export const APPIMAGE_DESKTOP_ENTRY = 'creator-hub-appimage.desktop';
 
 /**
- * A desktop entry that starts the AppImage at `appImagePath` with a `scheme://` link.
- * The desktop entry specification, "The Exec key", gives the two levels of escapes: the reserved
- * characters of a quoted argument, then the backslashes of a string value.
+ * Desktop entry that starts the AppImage at `appImagePath` for a `scheme://` link. Exec-key escapes apply twice:
+ * the quoted argument, then the string value.
  */
 export function appImageDesktopEntry(appImagePath: string, scheme: string): string {
   const exec = appImagePath
@@ -23,7 +21,6 @@ export function appImageDesktopEntry(appImagePath: string, scheme: string): stri
     'Name=Decentraland Creator Hub',
     `Exec="${exec}" %U`,
     'Terminal=false',
-    // The entry is there to open links, not to add the app to the menu.
     'NoDisplay=true',
     `MimeType=x-scheme-handler/${scheme};`,
     '',
@@ -31,9 +28,8 @@ export function appImageDesktopEntry(appImagePath: string, scheme: string): stri
 }
 
 /**
- * The path of the AppImage that this process runs from, if it runs from one. A process that an
- * AppImage starts gets the `APPIMAGE` variable of that AppImage, so the variable alone can name
- * another app: the app must also run from the folder where the AppImage is mounted.
+ * The AppImage this process runs from, if any. The APPIMAGE variable alone can name another app, so the app must
+ * also run from the folder where its AppImage is mounted.
  */
 export function runningAppImage(env: NodeJS.ProcessEnv, execPath: string): string | undefined {
   const { APPIMAGE, APPDIR } = env;
@@ -42,10 +38,8 @@ export function runningAppImage(env: NodeJS.ProcessEnv, execPath: string): strin
 }
 
 /**
- * Makes the running AppImage the handler of `scheme://` links. An AppImage is one file with no
- * install step, so no desktop entry tells the desktop which links it opens, and without one the
- * sign-in link from the browser does not come back to the app. The user can move the file, so
- * each start writes the entry again. Another installed handler (the deb) stays the default.
+ * Makes the running AppImage the handler of `scheme://` links. With no install step, a desktop entry is the only
+ * way the sign-in link reaches the app. The file can move, so each start rewrites it. An installed handler stays default.
  */
 export function registerAppImageProtocolClient(appImagePath: string, scheme: string): void {
   // A line break ends the Exec line, and the remaining text becomes other keys of the entry.
@@ -82,8 +76,8 @@ function dataHome(): string {
 }
 
 /**
- * True when a desktop entry with this file name is installed. The desktop keeps a default after
- * its entry is gone (an uninstalled deb), and links then open nothing.
+ * True when a desktop entry with this file name is installed. The desktop keeps a default after its entry is gone,
+ * and links then open nothing.
  */
 function desktopEntryExists(entry: string): boolean {
   const dataDirs = (process.env.XDG_DATA_DIRS || '/usr/local/share:/usr/share').split(':');

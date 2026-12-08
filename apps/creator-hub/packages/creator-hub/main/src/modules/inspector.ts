@@ -14,13 +14,9 @@ import {
 } from './realm-server-logs';
 import { createStaticHandler } from './static-server';
 
-// One debugger per preview (keyed by scene path), fanning its output out to every window
-// that attached — the main window's inline console AND the detached console window (#1272)
-// can both be subscribed at once, so this tracks a set of targets rather than a single one.
 type DebuggerState = {
   preview: Child;
   listener: number;
-  /** Set when the preview reuses the editor realm's Multiplayer Server (realm-server-logs.ts). */
   unsubscribeRealmServer?: () => void;
   exitHandler: () => void;
   targets: Set<WebContents>;
@@ -45,7 +41,6 @@ export function killInspectorServer() {
   }
 
   try {
-    // Close the server and handle any errors
     inspectorServer.close(err => {
       if (err) {
         log.error('Error closing inspector server:', err);
@@ -54,7 +49,6 @@ export function killInspectorServer() {
       }
     });
 
-    // Clear the reference
     inspectorServer = null;
   } catch (error) {
     log.error('Error killing inspector server:', error);
@@ -77,13 +71,9 @@ export async function start() {
 
   const origin = `localhost:${port}`;
 
-  // Cross-origin isolation headers. The Bevy engine (served same-origin from the
-  // inspector's public/bevy-engine) needs SharedArrayBuffer, which browsers only
-  // grant to a cross-origin-isolated context. These mirror what the inspector's
-  // dev build proxy sets (build.js) and what the engine's own service worker
-  // targets — COEP is `credentialless` (NOT `require-corp`) so the engine's own
-  // subresource loads aren't blocked. Harmless for the Babylon renderer, which
-  // doesn't rely on them.
+  // Cross-origin isolation headers: the Bevy engine needs SharedArrayBuffer, which needs a cross-origin-isolated context.
+  // They mirror the inspector's dev proxy (build.js) and the engine's service worker. COEP is `credentialless`, not
+  // `require-corp`, so engine subresource loads are not blocked. Harmless for the Babylon renderer.
   const headers = {
     'Cross-Origin-Opener-Policy': 'same-origin',
     'Cross-Origin-Embedder-Policy': 'credentialless',
@@ -111,17 +101,11 @@ export async function start() {
   return port;
 }
 
-// The Bevy editor-agent scene ships as a static realm at public/bevy-agent
-// (exported by the inspector build's copy-bevy-agent). Its realm manifest
-// (`bevy-agent/about`) bakes a `__ORIGIN__` placeholder into the scene's baseUrl,
-// because the server's port is only known at launch. Rewrite that one file's
-// placeholder to this server's origin on the fly; every other file is
-// content-addressed and served as-is. The agent realm is reached at
-// `/bevy-agent/bevy-agent/about` (the export nests `<realmName>/about` under the
-// served `/bevy-agent/` dir).
+// The Bevy editor-agent scene is a static realm at public/bevy-agent. Its manifest (`bevy-agent/about`) bakes a
+// `__ORIGIN__` placeholder into baseUrl, since the port is known only at launch. Rewrite that one file on the fly; every
+// other file is content-addressed. The realm is served at `/bevy-agent/bevy-agent/about`.
 const AGENT_ABOUT_PATH = '/bevy-agent/bevy-agent/about';
 
-// Resolves to false when the request is for the static handler.
 function serveBevyAgentAbout(
   inspectorPath: string,
   origin: string,
@@ -137,8 +121,6 @@ function serveBevyAgentAbout(
     try {
       contents = await readFile(aboutFile, 'utf8');
     } catch {
-      // Not exported (e.g. Bevy never built) — fall through to the static handler,
-      // which will 404 like any missing file.
       return false;
     }
     const body = Buffer.from(contents.replaceAll('__ORIGIN__', origin));
@@ -162,10 +144,6 @@ function teardownDebugger(state: DebuggerState) {
   state.preview.process.off('exit', state.exitHandler);
 }
 
-// Subscribe `sender` (the requesting window's webContents) to a preview's output. Multiple
-// windows can attach to the same preview — the first attach wires the child listener, later
-// ones just join the target set. The current backlog is RETURNED (not pushed on the channel)
-// so the renderer can replay it after registering its listener; see the backlog note below.
 export async function attachSceneDebugger(
   sender: WebContents,
   path: string,
@@ -179,7 +157,6 @@ export async function attachSceneDebugger(
   const eventName = getDebuggerChannel(path);
   const { child } = preview;
 
-  // A stale entry for a previous run of this scene points at a dead child — replace it.
   const stale = debuggers.get(path);
   if (stale && stale.preview !== child) {
     teardownDebugger(stale);
@@ -219,18 +196,10 @@ export async function attachSceneDebugger(
   }
 
   state.targets.add(sender);
-  // Prune a window that goes away without an explicit detach (e.g. the detached console
-  // window is closed), tearing the whole debugger down once nobody is left listening.
   sender.once('destroyed', () => detachSceneDebugger(sender, path));
 
-  // The logs so far, returned with the channel rather than pushed on it. Pushing here
-  // (sender.send) races the renderer's listener registration: the renderer only subscribes
-  // to `eventName` once THIS invoke resolves, so a pushed backlog arrives first and is
-  // dropped. That is invisible on the first attach (the backlog is ~empty, and live output
-  // keeps coming), but on every re-attach after "Reload scene from disk" it silently emptied
-  // the console of a still-running preview. Returning it lets the renderer replay it after it
-  // has registered, with no race.
-  // The shared server started before this preview, so its logs so far go first.
+  // Return the logs so far with the invoke, not pushed on the channel: a push races the renderer's listener, which
+  // subscribes only once this invoke resolves, so a re-attach would drop the backlog. The shared server's logs go first.
   const serverBacklog = state.unsubscribeRealmServer ? getRealmServerBacklog(path) : '';
   const backlog = [...(serverBacklog ? [serverBacklog] : []), ...child.stdall({ sanitize: false })];
 

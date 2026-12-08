@@ -401,8 +401,6 @@ async fn two_instances_send_every_money_operation_once() {
         .await;
     let relayer_key = hex::encode(PrivateKeySigner::random().to_bytes());
     let revoker_key = hex::encode(PrivateKeySigner::random().to_bytes());
-    // Each instance calls the chains on its own path, so the chains can tell
-    // which one sent what.
     let a = instance(
         &db,
         &format!("{polygon_url}/a"),
@@ -456,8 +454,6 @@ async fn two_instances_send_every_money_operation_once() {
     let users: Vec<PrivateKeySigner> = (0..RELAYS).map(|_| PrivateKeySigner::random()).collect();
     let find = |key: &str| ops.iter().find(|op| op.key == key).unwrap().clone();
 
-    // Instance A stops in the middle of a send: the NAME transfer is
-    // recorded, its send never reaches the node, and the process is gone.
     ethereum.stall_next_sends(1);
     let stopped = {
         let (op, on) = (find("transfer-2"), a.clone());
@@ -473,10 +469,7 @@ async fn two_instances_send_every_money_operation_once() {
     }
     stopped.abort();
     let _ = stopped.await;
-    // A send that finishes on its own after its caller stops learns here
-    // that the node never took it.
     ethereum.lose_stalled();
-    // A NAME buy and a NAME transfer are recorded, and their sends lost.
     ethereum.drop_next_sends(1);
     find("name-twina").post(&a).await;
     ethereum.drop_next_sends(1);
@@ -490,23 +483,12 @@ async fn two_instances_send_every_money_operation_once() {
         Recorded::read(&db.pool, "shop.broker_purchases", "name-twina", &ethereum).await,
         Recorded::read(&db.pool, "shop.name_transfers", "transfer-1", &ethereum).await,
     ];
-    // Whether two of them share a nonce depends on how the signer picks
-    // one for a send after a lost one; the checks below follow the nonces
-    // the rows store.
     let shared = shared_nonces(&recorded);
-    // Another holder of the relayer key (a stray signer, an instance on an
-    // older build) takes the NAME transfer's nonce, so at least one recorded
-    // send loses its nonce whatever the signer's nonce choice: it must wait
-    // for finality and then be released, never sent beside the outside one.
     let forced = recorded
         .iter()
         .find(|one| one.key == "transfer-1")
         .expect("the NAME transfer is recorded");
 
-    // Both instances take every request at once, beside overlapping passes.
-    // The first two NAME sends the node takes lose their answers (no relay
-    // goes to Ethereum, whose client could not tell a lost answer from a
-    // lost send).
     ethereum.lose_next_answers(2);
     for chain in [&polygon, &ethereum] {
         chain.hold_mining(true);
@@ -527,16 +509,6 @@ async fn two_instances_send_every_money_operation_once() {
     passes(&mut tasks, &a, &b);
     join(tasks).await;
 
-    // Mining has been held since the storm began, so the transactions that
-    // took recorded sends' nonces (the outside one, and on a signer that
-    // reuses a lost send's nonce, the storm's) are pending, and the node does
-    // not know the recorded ones. Re-sending those beside them would reuse
-    // the nonces, so the retries and passes look them up and leave them
-    // alone. A recorded send above a free nonce is not even looked up: the
-    // node counts nothing past a free nonce, so it cannot show who holds
-    // the recorded one. The clients retry their recorded sends oldest nonce
-    // first (only a retry re-sends a NAME buy), so every nonce below a
-    // recorded send is held when its turn comes.
     let mut oldest_first: Vec<&Recorded> = recorded.iter().collect();
     oldest_first.sort_by_key(|one| one.nonce);
     for one in oldest_first {
@@ -564,14 +536,9 @@ async fn two_instances_send_every_money_operation_once() {
         chain.hold_mining(false);
     }
 
-    // Retries and passes until every row is final; a dead send's second
-    // look comes an hour later each round.
     let mut finality_checked = false;
     for round in 0..SETTLE_ROUNDS {
         if round == UNFINAL_ROUNDS {
-            // Until now no nonce was final, so no recorded send may have been
-            // released as dead, though two of them hold one nonce of one
-            // wallet and cannot both have mined.
             for one in &recorded {
                 let (_, released) = one.state(&db.pool).await;
                 assert!(
@@ -601,8 +568,6 @@ async fn two_instances_send_every_money_operation_once() {
             }
             finality_checked = true;
         }
-        // The finality check runs even when every row settled before it,
-        // as when no recorded send lost its nonce.
         if finality_checked && ledgers(&db.pool, &users).await.unsettled.is_empty() {
             break;
         }
@@ -670,9 +635,6 @@ async fn two_instances_send_every_money_operation_once() {
         operations,
         "one mined effect per operation leg"
     );
-    // Each transaction recorded but never sent went out later from its
-    // recorded bytes if its nonce was still free, and was released as dead
-    // and replaced if another transaction took it, as the outside one did.
     assert!(
         forced.displaced(),
         "the outside transaction keeps the nonce"
@@ -691,8 +653,6 @@ async fn two_instances_send_every_money_operation_once() {
             one.key, one.nonce
         );
     }
-    // Recorded sends that share a nonce: at most one mined (none, when a
-    // later send took the nonce first), and the others were released.
     for group in &shared {
         let keys: Vec<_> = group.iter().map(|one| one.key).collect();
         assert!(

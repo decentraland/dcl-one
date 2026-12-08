@@ -127,8 +127,6 @@ const THUMB_ZOOM_MAX: i32 = 4;
 
 const MAX_SAMPLES: i32 = 3;
 
-// The engine's clear colour: every region pixel with no geometry under it is exactly
-// this, so it is keyed out while sampling and the parcel base layer shows through.
 const VOID: [u8; 4] = [15, 18, 26, 255];
 
 // Parcel base layer, drawn under the renders from the parcel grid (same data as the
@@ -476,8 +474,6 @@ impl SatelliteState {
         let (bytes, partial) = if overlap.is_empty() && base.is_none() {
             (self.empty_png.clone(), None)
         } else {
-            // One deadline for both waits: a miss behind another render of
-            // its tile does not start a second wait when that one gives up.
             let deadline = tokio::time::Instant::now() + RENDER_QUEUE_WAIT;
             let flight = self.rendering.claim(&key);
             let Ok(_rendering) = tokio::time::timeout_at(deadline, flight.lock()).await else {
@@ -651,7 +647,6 @@ fn paint_regions(out: &mut [u8], z: i32, x: i32, y: i32, regions: &[(i32, i32, A
         let ry_top = f64::from(cy + REGION_HALF + 1);
         let ry_bot = f64::from(cy - REGION_HALF);
 
-        // Bounds below 0 clamp to 0, which leaves the same (possibly empty) range.
         let ox_lo = casts::f64_u32(((rx0 - wx0) / ppp_out).floor());
         let ox_hi = casts::f64_u32(((f64::from(cx + REGION_HALF + 1) - wx0) / ppp_out).ceil());
         let ox_hi = ox_hi.min(TILE_PX);
@@ -716,7 +711,6 @@ fn paint_regions(out: &mut [u8], z: i32, x: i32, y: i32, regions: &[(i32, i32, A
                 if hit == seen || out[o + 3] == 0 {
                     out[o..o + 4].copy_from_slice(&src);
                 } else {
-                    // Coverage blend over whatever the base painted here.
                     for c in 0..4 {
                         let under = u32::from(out[o + c]);
                         let over = u32::from(src[c]);
@@ -791,8 +785,6 @@ fn paint_base(out: &mut [u8], base: &Grid, wx0: f64, wy1: f64, ppp_out: f64) {
     for oy in 0..TILE_PX {
         let world_y = wy1 - (f64::from(oy) + 0.5) * ppp_out;
         let py = casts::f64_i32(world_y.floor());
-        // Top edge of the parcel is its highest world row: the first pixel row that
-        // maps into it.
         let top_edge = grid && (casts::f64_i32((wy1 - f64::from(oy) * ppp_out).floor()) != py);
 
         if last_py != Some(py) {
@@ -1284,8 +1276,6 @@ async fn mirror_region(
             Ok(RegionOutcome::NotModified)
         }
         Conditional::Missing(status) if variant == Variant::Thumb => {
-            // Buckets may answer 403 for a missing key. Keep a recently
-            // confirmed thumbnail without making a denial a successful check.
             if status == StatusCode::FORBIDDEN {
                 let Some(row) = current else {
                     return Ok(RegionOutcome::ThumbDeniedAbsent);
@@ -1514,7 +1504,6 @@ mod tests {
         );
     }
 
-    // z=9 tiles are one parcel each; tile (256, 255) is parcel (0, 0).
     #[tokio::test]
     async fn base_layer_paints_parcels_and_leaves_the_rest_clear() {
         let (store, _tmp) = storage().await;
@@ -1544,7 +1533,6 @@ mod tests {
     }
 
     pub(crate) fn void_region_with_white_origin() -> Vec<u8> {
-        // Region (0,0) covers parcels -8..=8; paint it all VOID except one white parcel.
         let px = 17 * 4;
         let mut pm = Pixmap::new(px, px).unwrap();
         for p in pm.data_mut().as_chunks_mut::<4>().0 {
@@ -1554,7 +1542,6 @@ mod tests {
             shader: tiny_skia::Shader::SolidColor(tiny_skia::Color::WHITE),
             ..Default::default()
         };
-        // Parcel (0,0) sits 8 parcels from the region's left and top edges.
         pm.fill_rect(
             tiny_skia::Rect::from_xywh(32.0, 32.0, 4.0, 4.0).unwrap(),
             &white,
@@ -1719,7 +1706,6 @@ mod tests {
     fn a_region_declaring_more_than_the_decoded_cap_is_refused_before_decoding() {
         let mut png = void_region_with_white_origin();
         assert!(decode_region(&png).is_ok());
-        // 60000 x 60000 in the IHDR: 14.4 GB of RGBA.
         png[16..20].copy_from_slice(&60_000u32.to_be_bytes());
         png[20..24].copy_from_slice(&60_000u32.to_be_bytes());
         let refused = decode_region(&png).err().expect("an oversized region");
@@ -1800,7 +1786,6 @@ mod tests {
             .unwrap()
             .unwrap();
 
-        // Every region closes a batch.
         let mut several = SatelliteState::new(1 << 20, 64);
         several.render_batch_bytes = 1;
         several.install(rows);
@@ -1825,7 +1810,6 @@ mod tests {
             .await
             .unwrap();
         let started = tokio::time::Instant::now();
-        // Three misses on one tile wait behind each other and one deadline.
         let misses =
             futures::future::join_all((0..3).map(|_| st.tile_png(&store, 9, 256, 255, None)));
         for miss in misses.await {
@@ -1891,7 +1875,6 @@ mod tests {
     #[test]
     fn base_layer_sampling_matches_reference_across_all_zooms_and_signs() {
         let mut tiles = HashMap::new();
-        // Populate negative corners, origin cluster, positive corners, and sparse pockets.
         let regions: &[(std::ops::RangeInclusive<i32>, std::ops::RangeInclusive<i32>)] = &[
             (-256..=-240, -256..=-240),
             (-256..=-240, 240..=255),
@@ -1902,7 +1885,6 @@ mod tests {
         for (xr, yr) in regions {
             for x in xr.clone() {
                 for y in yr.clone() {
-                    // Leave gaps so both hits and misses occur within tiles.
                     if (x * 7 + y * 13).rem_euclid(5) == 0 {
                         continue;
                     }

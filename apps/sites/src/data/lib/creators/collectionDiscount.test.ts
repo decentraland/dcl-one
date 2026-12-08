@@ -25,7 +25,6 @@ const manaTrade = (itemId: string, manaWei: bigint, tradeContract = V3): ItemLis
   currency: 'mana',
   manaWei
 })
-// A collection-store price: bought through CollectionStore, which takes no coupon.
 const storePrice = (itemId: string): ItemListing => ({ itemId, currency: 'mana', manaWei: 10n * MANA })
 
 const off = { chainId: CHAIN_ID, manaListings: false }
@@ -41,7 +40,6 @@ describe('when deciding whether a new discount re-prices a listing', () => {
     expect(takesDiscount(manaTrade('0', 10n * MANA), off)).toBe(false)
   })
 
-  // That marketplace redeems through another manager, so the coupon never reaches its checkout.
   it('should leave a listing on an older marketplace alone', () => {
     expect(takesDiscount(credits('0', 50, V2), on)).toBe(false)
     expect(takesDiscount(manaTrade('0', 10n * MANA, V2), on)).toBe(false)
@@ -90,7 +88,6 @@ describe('when picking the running discount a buyer gets on a listing', () => {
     expect(runningDiscountPpm(credits('0', 50), running, off, NOW)).toBe(300_000)
   })
 
-  // Each marketplace redeems only its own manager's coupons, whatever a new discount would be signed against.
   it("should only count discounts signed with the manager the listing's marketplace trusts", () => {
     const onV2 = discount(400_000, { couponManager: managerOf(ContractName.OffChainMarketplaceV2) })
     expect(runningDiscountPpm(credits('0', 50), [onV2], off, NOW)).toBeUndefined()

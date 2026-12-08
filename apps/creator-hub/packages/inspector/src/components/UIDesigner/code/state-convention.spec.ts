@@ -11,8 +11,6 @@ import {
   setStatePropertyValue,
 } from './state-convention';
 
-// These helpers take the raw ESTree PROGRAM (not the codeToUINodes tree the
-// parse-adapter spec's `parse()` returns), so obtain it via parseSync directly.
 const prog = (source: string) => parseSync('State.tsx', source).program as any;
 
 describe('when reading the typed state convention', () => {
@@ -109,7 +107,6 @@ describe('when removing a state property', () => {
     const seeded = applyEdits(src, addStateProperty(prog(src), 'score', 'number'));
     const next = applyEdits(seeded, removeStateProperty(prog(seeded), 'score'));
     expect(readStateVariables(prog(next))).toEqual([]);
-    // Reparses cleanly (a leftover trailing comma would be a syntax error).
     expect(parseSync('State.tsx', next).errors).toHaveLength(0);
   });
 

@@ -50,7 +50,6 @@ function Harness({ onClose, closable = true, children, ...props }: HarnessProps)
 
 const opener = () => screen.getByRole('button', { name: 'Open settings' });
 const dialog = () => screen.getByRole('dialog');
-/** The dimmed area around the dialog. It has no role: a pointer reaches it, a screen reader does not. */
 const backdrop = () => dialog().parentElement as HTMLElement;
 const follows = (earlier: Element, later: Element) =>
   !!(earlier.compareDocumentPosition(later) & Node.DOCUMENT_POSITION_FOLLOWING);

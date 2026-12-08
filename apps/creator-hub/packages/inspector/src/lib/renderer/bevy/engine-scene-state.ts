@@ -9,11 +9,8 @@ import type { Entity } from '@dcl/ecs';
  * never the editor overrides queued on top of them.
  */
 export interface EngineSceneState {
-  /** Transform parent of every entity that has a Transform. */
   parents: Map<Entity, Entity>;
-  /** Entities whose AvatarAttach follows the local player (no `avatarId`). */
   localAvatarAttached: Set<Entity>;
-  /** Each entity's own VisibilityComponent value, when it has one. */
   visibility: Map<Entity, boolean>;
   /** The root entity's global lighting components, by engine name (see
    * {@link SCENE_LIGHTING_COMPONENTS}). An absent key means the scene left it unset. */
@@ -79,7 +76,6 @@ export function parseEngineSceneState(reply: string): EngineSceneState | null {
 
     const visibility = components.VisibilityComponent as { visible?: unknown } | undefined;
     if (visibility && typeof visibility === 'object') {
-      // An unset `visible` is the proto default: visible.
       state.visibility.set(entity as Entity, visibility.visible !== false);
     }
 

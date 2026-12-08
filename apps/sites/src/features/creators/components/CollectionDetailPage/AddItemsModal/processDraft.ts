@@ -1,6 +1,3 @@
-// Async half of draft creation: file loading + model analysis + manifest prefills. Results are
-// dispatched into the pure reducer; WearablePreview-dependent data (wearable metrics, auto
-// thumbnails) is filled afterwards by DraftProcessor.
 import type { WearableCategory } from '@dcl/schemas'
 import { blobToDataURL, loadVideoMetadata } from '@/data/lib/creators/media'
 import { sanitizeItemDescription, unique } from '@/data/lib/creators/itemDraft'
@@ -14,7 +11,6 @@ import { getWearableCategoryOptions, hidesForCategory } from '@/data/lib/creator
 import { resolveLinkedManifest, type LinkedManifestTarget } from '@/data/lib/creators/linkedManifest'
 import type { ItemDraft } from './AddItemsModal.state'
 
-/** The linked collection a draft is for: what its items may be and where their URN and mapping come from. */
 export type LinkedDraftTarget = LinkedManifestTarget
 
 function sanitizeRarity(rarity: string | undefined): string | null {
@@ -28,20 +24,13 @@ function sanitizePlayMode(playMode: string | undefined): EmotePlayMode | null {
   return null
 }
 
-/**
- * Loads and analyzes one dropped file into a draft patch. Throws ItemFileError for user-facing
- * import problems. The returned patch may still lack metrics/thumbnail — DraftProcessor fills
- * those through the WearablePreview iframe.
- */
 export async function processDraftFile(
   file: File,
   prefillHides?: string[],
   linked?: LinkedDraftTarget
 ): Promise<Partial<ItemDraft>> {
   const loaded = await loadItemFile(file)
-  // Linked collections hold plain wearables only (legacy: "This item type is not allowed in Linked Wearables Collections").
   if (linked && loaded.scene) throw new ItemFileError('linked_smart_wearable')
-  // A video shipped in the zip gets the same decode check as one picked in the form.
   if (loaded.contents[VIDEO_PATH]) {
     await loadVideoMetadata(loaded.contents[VIDEO_PATH]).catch(() => {
       throw new ItemFileError('invalid_video')
@@ -54,8 +43,7 @@ export async function processDraftFile(
     manifest?.category && getWearableCategoryOptions(loaded.contents).includes(manifest.category)
       ? manifest.category
       : undefined
-  // The manifest's category and hides drive the category-dependent limits (triangle budget, skin caps). Its
-  // `replaces` joins the hides, as the editor does on load. A live preview prefill never ships a manifest.
+  // The manifest's category and hides drive the category-dependent limits; `replaces` joins the hides, as the editor does on load.
   const hides =
     prefillHides ??
     hidesForCategory(wearableCategory, unique([...(manifest?.hides ?? []), ...(manifest?.replaces ?? [])]))
@@ -68,7 +56,6 @@ export async function processDraftFile(
 
   if (linked && analysis.type === ItemType.EMOTE) throw new ItemFileError('linked_emote')
   const isSmart = !!loaded.scene
-  // Emotes and smart wearables are always unisex.
   const isUnisex = analysis.type === ItemType.EMOTE || isSmart
   const patch: Partial<ItemDraft> = {
     contents: loaded.contents,
@@ -95,7 +82,6 @@ export async function processDraftFile(
   }
 
   if (linked) {
-    // A zip's wearable.json may fix the URN and the mapping; anything else gets the default "any token" mapping.
     Object.assign(patch, resolveLinkedManifest(loaded.wearable, linked))
   }
 
@@ -120,25 +106,20 @@ export async function processDraftFile(
     if (playMode) patch.playMode = playMode
   }
 
-  // The suggestion may stand in for an unusable manifest category, so self-hides are dropped against the final one.
   if (patch.hides && patch.category) patch.hides = hidesForCategory(patch.category, patch.hides)
 
   if (isImageFile(loaded.model)) {
-    // Image wearables need no 3D render: fixed metrics + canvas-padded thumbnail.
     patch.metrics = IMAGE_WEARABLE_METRICS
     Object.assign(patch, await imageThumbnailPatch(loaded.contents, loaded.model, patch.category ?? null))
-    // A zip-provided thumbnail is the creator's; only our own padding is redone on a category change.
     patch.isAutoThumbnail = !loaded.contents[THUMBNAIL_PATH]
     patch.autoThumbnailCategory = patch.category ?? null
   } else if (loaded.contents[THUMBNAIL_PATH]) {
-    // A zip-provided thumbnail wins over the auto screenshot.
     patch.thumbnail = await blobToDataURL(loaded.contents[THUMBNAIL_PATH])
   }
 
   return patch
 }
 
-/** Image wearable whose auto thumbnail was padded for a different category (the padding differs per category). */
 export function isImageThumbnailStale(draft: ItemDraft): boolean {
   return (
     draft.status === 'ready' &&
@@ -150,9 +131,8 @@ export function isImageThumbnailStale(draft: ItemDraft): boolean {
 }
 
 /**
- * Next draft for the DraftProcessor. Switching the processor mid-load throws that load away, so a
- * draft already in flight keeps its turn; otherwise the one on screen goes before the rest, and the rest
- * finish the type the iframe was last mounted for (`lastId`), since a type switch reboots the preview.
+ * Next draft for the DraftProcessor. A draft already in flight keeps its turn; otherwise the one on screen goes first,
+ * and the rest finish the type the iframe was last mounted for (`lastId`), since a type switch reboots the preview.
  */
 export function pickPreviewDraft(
   drafts: ItemDraft[],

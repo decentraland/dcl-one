@@ -11,16 +11,13 @@ import shared from '../../styles/shared.module.css'
 type Props = {
   variant: 'create' | 'rename'
   initialName?: string
-  /** Linked collections take builder-server's 42-character cap and need no uniqueness hint. */
   nameMaxLength?: number
   isPending: boolean
-  /** Raw error message from the failed save, mapped to friendly copy here. */
   error: string | null
   onSubmit: (name: string) => void
   onClose: () => void
 }
 
-/** The New Collection / Rename Collection dialog: one validated name field. */
 export function CollectionNameModal({
   variant,
   initialName = '',
@@ -33,7 +30,6 @@ export function CollectionNameModal({
   const { t } = useTranslation()
   const [name, setName] = useState(initialName)
   const [localError, setLocalError] = useState<string | null>(null)
-  // Hides a stale server error once the user starts typing a different name.
   const [editedSinceSubmit, setEditedSinceSubmit] = useState(false)
 
   const trimmed = name.trim()
@@ -42,7 +38,6 @@ export function CollectionNameModal({
     event.preventDefault()
     if (!trimmed || isPending) return
     if (nameMaxLength ? validateLinkedCollectionName(trimmed) : validateCollectionName(trimmed)) {
-      // Only invalid_character can survive here: empty is blocked above, length by maxLength.
       setLocalError(t('collection_name_modal.error_invalid_character'))
       return
     }

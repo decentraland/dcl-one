@@ -6,7 +6,6 @@ export type Flow = {
   wrap: 'nowrap' | 'wrap' | 'wrap-reverse';
 };
 
-/** Read the flow off a parent's computed flexDirection/flexWrap. */
 export function flowFrom(flexDirection: string, flexWrap: string): Flow {
   return {
     axis: flexDirection.startsWith('column') ? 'y' : 'x',

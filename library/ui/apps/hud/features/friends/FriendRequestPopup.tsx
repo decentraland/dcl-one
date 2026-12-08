@@ -1,6 +1,3 @@
-// Friend request popup: send one (with an intro message), or look at one received / sent. The
-// result screens ("Friend Request Sent To", "You And X Are Now Friends!") show only once the
-// friends service accepted the action, then close by themselves.
 import { Button, Spinner } from '@dcl/one-ui'
 import { useEffect, useRef, useState } from 'react'
 import { Avatar, ModalShell, TextArea, openPopup } from '../../design'
@@ -64,7 +61,7 @@ function FriendRequestPopup({ mode, user, onClose }: { mode: RequestMode; user: 
       onFriendEvent((e) => {
         if (e.address.toLowerCase() !== user.address.toLowerCase()) return
         if (!e.ok) {
-          if (mode === 'accept') onClose() // the failure toast says why
+          if (mode === 'accept') onClose()
           return
         }
         if (e.op === 'request') setDone('sent')
@@ -73,7 +70,6 @@ function FriendRequestPopup({ mode, user, onClose }: { mode: RequestMode; user: 
       }),
     [user.address, onClose, mode]
   )
-  // 'accept' is a one-shot: accept on open, then show the result.
   const accepted = useRef(false)
   const act = friends.act
   useEffect(() => {
@@ -86,7 +82,6 @@ function FriendRequestPopup({ mode, user, onClose }: { mode: RequestMode; user: 
     const t = setTimeout(onClose, 5000)
     return () => clearTimeout(t)
   }, [done, onClose])
-  // The sent-request cancel is two-step: a warning first, the real cancel after 3s.
   useEffect(() => {
     if (!cancelArmed) return
     const t = setTimeout(() => setCancelArmed(false), 3000)

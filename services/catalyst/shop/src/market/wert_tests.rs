@@ -804,8 +804,6 @@ async fn the_configured_budget_refills_and_reports_the_token_wait() {
     let budget = wert.signer_budget.clone();
     let app = app_with(Some(wert));
     let auth = signed_headers("post", PATH, MARKETPLACE, true).await;
-    // No database here: the spend falls back to this process's own bucket,
-    // the one the route then reads.
     let nowhere = sqlx::postgres::PgPoolOptions::new()
         .acquire_timeout(Duration::from_millis(500))
         .connect_lazy("postgres://nobody@127.0.0.1:1/nowhere")
@@ -867,7 +865,6 @@ async fn two_processes_share_one_signing_budget() {
         return;
     };
     let budget = DEFAULT_WERT_SIGN_REQUESTS_PER_MINUTE;
-    // An hour's window, so no token returns while the test runs.
     let process = || FleetLimiter::new(SIGN_SCOPE, budget.get(), Duration::from_secs(3600));
     let processes = [process(), process()];
     let wallet = format!(
@@ -881,7 +878,6 @@ async fn two_processes_share_one_signing_budget() {
         }
     }
     assert_eq!(admitted, budget.get(), "the budget, not twice it");
-    // The settings spend that scope.
     let settings = signer_budget(NonZeroU32::new(budget.get() * 60).unwrap());
     assert!(matches!(
         settings.reserve(&pool, &wallet, 1).await,

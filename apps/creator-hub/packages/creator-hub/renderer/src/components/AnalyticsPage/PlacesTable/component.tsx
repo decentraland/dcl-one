@@ -108,9 +108,8 @@ export function PlacesTable({ places, pinnedPlaceIds, onTogglePin, onSelectPlace
             </td>
             {place.hasNoData ? (
               /*
-               * The API returned nothing for this scene — either it holds no rows
-               * in today's export or this wallet may not read it, deliberately
-               * indistinguishable. Neither is an error.
+               * No rows from the API for this scene: none in today's export, or the wallet may not read it. Deliberately
+               * indistinguishable, and never an error.
                */
               <td
                 colSpan={4}

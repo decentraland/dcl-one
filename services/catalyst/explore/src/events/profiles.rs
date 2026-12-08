@@ -272,7 +272,6 @@ fn snapshot_url(
             .and_then(Value::as_str)
             .filter(|value| !value.is_empty())
     })?;
-    // `events_asset_base` is `<PUBLIC_URL>/events` (`Settings::events_asset_base_for`).
     let own = events_asset_base
         .trim_end_matches('/')
         .strip_suffix("/events")
@@ -280,7 +279,6 @@ fn snapshot_url(
     if value.contains("://") && trusted_snapshot_host(value, own) {
         return Some(value.to_owned());
     }
-    // Any other host renders from this node instead of being redirected to.
     Some(format!("{own}/profile-images/entities/{entity_id}/{file}"))
 }
 
@@ -1575,7 +1573,6 @@ mod tests {
     /// itself through `/me`.
     #[tokio::test]
     async fn profile_administration_is_for_moderators_and_edit_any_profile_grantees() {
-        // Queues moderation-outbox rows: serialized with the outbox tests.
         let _outbox = crate::moderation_hooks::TEST_LOCK.lock().await;
         let Some(pool) = crate::db::scratch::pool(4).await else {
             return;
@@ -1616,7 +1613,6 @@ mod tests {
             assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
             assert_eq!(body["error"], "Forbidden");
         }
-        // A moderator grants; the grant is live at once and lists the row.
         let editor_path = format!("/api/profiles/{}/settings", address(&editor));
         let (status, body) = call(
             &app,
@@ -1677,7 +1673,6 @@ mod tests {
             body["data"]["permissions"],
             json!(["edit_any_profile", "approve_any_event"])
         );
-        // A non-permission key is 400 for the grantee too, and changes nothing.
         let (status, answer) = call(
             &app,
             &editor,
@@ -1712,7 +1707,6 @@ mod tests {
             body["data"]["permissions"],
             json!(["edit_any_profile", "approve_any_event"])
         );
-        // Once the grant is withdrawn the old grantee is 403 again.
         let (status, body) = call(
             &app,
             &moderator,
@@ -1737,7 +1731,6 @@ mod tests {
             !listed.contains(&address(&moderator).as_str()),
             "a moderator without a row is not a row: {body}"
         );
-        // `getProfileSettings.ts:25`: no row is `data: null`; the address is lowercased.
         let target_path = format!(
             "/api/profiles/{}/settings",
             address(&target).to_uppercase().replace("0X", "0x")
@@ -1758,8 +1751,6 @@ mod tests {
             body["error"],
             "Not found \"notanaddress\" profile: invalid address"
         );
-        // `updateProfileSettings.ts:19-34`: a moderator's grant creates
-        // the row from the defaults and queues the Slack notice.
         let (status, body) = call(
             &app,
             &moderator,
@@ -1772,8 +1763,6 @@ mod tests {
         assert_eq!(body["data"]["user"], address(&target));
         assert_eq!(body["data"]["permissions"], json!(["edit_any_schedule"]));
         assert_eq!(body["data"]["use_local_time"], true);
-        // The same set again changes nothing and queues no second notice;
-        // an invalid value and a non-permission key are 400.
         let (status, _) = call(
             &app,
             &moderator,
@@ -1800,8 +1789,6 @@ mod tests {
         )
         .await;
         assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
-        // The wallet is the row's subject; a permission notice is about no
-        // event (explore-change-6).
         let hooks: Vec<(String, Value)> = sqlx::query_as(
             "SELECT subject, payload FROM explore.moderation_hooks WHERE channel='events' AND kind='profile_permissions' AND subject IN ($1,$2) ORDER BY created_at",
         )
@@ -1859,8 +1846,6 @@ mod tests {
         assert_eq!(body["data"]["use_local_time"], false);
         assert_eq!(body["data"]["notify_by_browser"], true);
         assert!(body["data"].get("subscriptions").is_none());
-        // The first write keeps the default row's epoch
-        // (`updateMyProfileSettings.ts:28-35,66-71`, `types.ts:25`).
         assert_eq!(body["data"]["created_at"], "1970-01-01T00:00:00.000Z");
         let (status, body) = call(
             &app,
@@ -1878,8 +1863,6 @@ mod tests {
         assert!(body["data"]["email_updated_at"].is_string(), "{body}");
         assert!(body["data"]["email_verified_at"].is_null());
         let first_update = body["data"]["email_updated_at"].clone();
-        // Pretend a verification happened; `email_verified: true` in a body
-        // is discarded (`updateMyProfileSettings.ts:36`).
         sqlx::query("UPDATE explore.event_profile_settings SET email_verified=true, email_verified_at=timezone('UTC',now()), notify_by_email=true WHERE \"user\"=$1")
             .bind(address(&wallet)).execute(&pool).await.unwrap();
         let (status, body) = call(
@@ -1894,7 +1877,6 @@ mod tests {
         assert_eq!(body["data"]["email_verified"], true);
         assert_eq!(body["data"]["notify_by_email"], true);
         assert_eq!(body["data"]["email_updated_at"], first_update);
-        // The same email with `email_verified: false` un-verifies it (lines 53-63).
         let (status, body) = call(
             &app,
             &wallet,
@@ -2088,7 +2070,6 @@ mod tests {
             assert_eq!(status, StatusCode::BAD_REQUEST, "{invalid} -> {body}");
             assert_eq!(body["error"], INVALID_DATA);
         }
-        // PATCH: the merged eight keys, theme persisted, `{}` accepted.
         let path = format!("/api/schedules/{id}");
         let (status, body) = call(
             &app,
@@ -2317,7 +2298,6 @@ mod tests {
             assert_eq!(status, StatusCode::BAD_REQUEST, "{invalid} -> {body}");
             assert_eq!(body["error"], INVALID_DATA);
         }
-        // Without a settings row the flag has nothing to update (model `update`).
         let subscription =
             json!({"endpoint":"https://push.example/abc","p256dh":"key","auth":"secret"});
         let (status, body) = call(&app, &wallet, "post", path, Some(&subscription)).await;

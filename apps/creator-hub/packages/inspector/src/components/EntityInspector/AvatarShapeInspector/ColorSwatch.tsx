@@ -20,7 +20,6 @@ type Props = {
   variant?: 'field' | 'swatch';
 };
 
-/** A colour of the avatar, opening the Creator Hub colour panel. */
 export function ColorSwatch({
   label,
   value,

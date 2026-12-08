@@ -8,12 +8,6 @@ import { useDispatch } from '#store';
 // One id, so repeated requests replace the notice instead of stacking copies of it.
 export const EXTERNAL_AGENT_ACCESS_NOTICE_ID = 'external-agent-access';
 
-/**
- * When an AI agent outside Creator Hub asks for access to the MCP server, ask the creator with
- * a notice that stays until they answer. Nothing is granted unless they click Allow. Checked on
- * mount too, so a request made while the window was still loading (or the Hub was closed)
- * isn't missed.
- */
 export function useExternalAgentAccess() {
   const dispatch = useDispatch();
 

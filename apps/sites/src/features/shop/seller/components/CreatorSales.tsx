@@ -41,7 +41,6 @@ const PROBLEM_TEXT: Record<SaleInputProblem, string> = {
   uses: "The unit limit is a whole number, at least 1.",
 };
 
-/** The sale price of `credits` under `pct` off, rounded up to whole credits as a charge is. */
 export function salePrice(credits: number, pct: number): number {
   const cents = discountedCents(usdCents(credits * CENTS_PER_CREDIT), (pct * COUPON_PPM) / 100);
   return cents === null ? credits : creditsCeil(cents);

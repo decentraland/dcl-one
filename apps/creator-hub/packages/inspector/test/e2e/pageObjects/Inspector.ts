@@ -21,7 +21,6 @@ class InspectorPageObject {
     );
   }
 
-  /** Returns the component value for an entity, or null if the component isn't attached. */
   async getComponent(entityId: number, componentName: string): Promise<ComponentSnapshot> {
     return page.evaluate(
       ({ id, name }: { id: number; name: string }) => {

@@ -1,7 +1,5 @@
 #!/usr/bin/env node
-// Output fixture: services/catalyst/tests/fixtures/conformance/social/voice-http-source-cases.json
-// Actual pinned HTTP controllers, schema validator and both error middlewares;
-// community domain is real with deterministic dependencies, private outcomes injected.
+// Output fixture: services/catalyst/tests/fixtures/conformance/social/voice-http-source-cases.json. Runs the pinned HTTP controllers, schema validator and error middlewares; community domain is real, private outcomes injected.
 const { requireNode26, sourceCapture } = require('./social-capture-common.cjs')
 requireNode26()
 if (!process.argv[2] || !process.argv[3]) throw Error('Usage: node tooling/social-service-voice-http-source-cases.cjs <upstream-checkout> <output.json>')

@@ -45,20 +45,17 @@ glob_regex = paths.glob_regex
 matching_paths = paths.matching_paths
 non_documentation = paths.non_documentation
 
-
 def git(*args, cwd=None, env=None, check=True, input=None):
     result = subprocess.run(['git', *args], cwd=cwd or ROOT, env=env, input=input, capture_output=True, text=True)
     if check and result.returncode:
         sys.exit(f'git {" ".join(args)} failed:\n{result.stderr}')
     return result.stdout.strip()
 
-
 def clean_env():
     """What a hook's git sets (GIT_DIR, GIT_INDEX_FILE, GIT_EXEC_PATH, ...) must not reach the worktree's commands."""
     return {k: v for k, v in os.environ.items()
             if not k.startswith('GIT_') or k.startswith('GIT_LFS_')
             or k in ('GIT_CONFIG_GLOBAL', 'GIT_CONFIG_SYSTEM', 'GIT_CONFIG_NOSYSTEM')}
-
 
 def workflow_paths(name, event='pull_request', source=None):
     """The `paths:` list of a workflow's event (as checked out for the run), or None when it runs on every change."""
@@ -92,7 +89,6 @@ def workflow_paths(name, event='pull_request', source=None):
             section = None
     return paths
 
-
 def triggered(name, changed, event='pull_request'):
     paths = workflow_paths(name, event)
     if paths is None:
@@ -102,20 +98,16 @@ def triggered(name, changed, event='pull_request'):
         matched = non_documentation(matched)
     return bool(matched)
 
-
 def touches(changed, *patterns):
     return any(fnmatch.fnmatch(f, p) for f in changed for p in patterns)
-
 
 class Step:
     def __init__(self, name, command, nix=True, tools=()):
         self.name, self.command, self.nix, self.tools = name, command, nix, tools
 
-
 # The Sites /play web host: a package of its own that Sites compiles, which also runs library/shop's and
 # library/web-core's tests (web_steps).
 PLAY_HOST = 'apps/bevy-explorer/src/play'
-
 
 def web_steps(changed_play=True):
     install = Step('web install', f'pnpm --dir {PLAY_HOST} install --frozen-lockfile --prefer-offline && '
@@ -126,24 +118,18 @@ def web_steps(changed_play=True):
     steps.append(Step('sites unit tests', 'pnpm --dir apps/sites test', tools=('pnpm',)))
     return steps
 
-
-# Without Nix, the steps that need the dev shell (Python 3.11+, bash 4+) are skipped rather than failed.
 STRUCTURE = [Step('ownership catalogue', 'python3 tooling/owners.py --check', tools=('python3',)),
              Step('module layers', 'bash services/catalyst/scripts/check-module-dag.sh', tools=('nix',))]
 # The nix shell's prebuilt V8 for catalyst's pin (flake.nix); left unset outside it.
 CATALYST_V8 = '{ [ -z "${CATALYST_RUSTY_V8_ARCHIVE:-}" ] || export RUSTY_V8_ARCHIVE="$CATALYST_RUSTY_V8_ARCHIVE"; }'
-# The development workflow's unused-dependency check, from the flake's nixpkgs.
 MACHETE = ('nix build --inputs-from . nixpkgs#cargo-machete -o .cache/cargo-machete && '
            '.cache/cargo-machete/bin/cargo-machete services/catalyst library/dcl-* apps/dcl-scene-cli')
-# sdk.yml's check for the scene CLI alone.
 SCENE_CLI_MACHETE = ('nix build --inputs-from . nixpkgs#cargo-machete -o .cache/cargo-machete && '
                      '.cache/cargo-machete/bin/cargo-machete apps/dcl-scene-cli')
 TOOLING_TESTS = Step('tooling tests', 'python3 -m unittest discover -s tooling/tests', tools=('nix',))
-# The Changes job runs these on every pull request.
 WORKFLOW_TESTS = Step('workflow tests', 'python3 -m unittest tooling.tests.test_dev_workflow tooling.tests.test_ci_local '
                       'tooling.tests.test_ui_gallery_receipt.WorkflowTest tooling.tests.test_image_cache.CompileWorkflowTest',
                       tools=('nix',))
-
 
 # What the /play web host (PLAY_HOST) builds from. Its `@dcl/one-ui` root import reaches every shared
 # component and foundation, and its Sites chrome imports reach the rest of library/ui/apps/sites;
@@ -155,7 +141,6 @@ PLAY_SOURCES = (f'{PLAY_HOST}/*', 'library/catalyst-api/*', 'library/shop/*', 'l
                'library/ui/index.ts', 'library/ui/components/*', 'library/ui/foundations/*', 'library/ui/hooks/*',
                'library/ui/apps/hud/*', 'library/ui/apps/shop/*', 'library/ui/apps/sites/*',
                'library/ui/figma/review/scripts/*')
-
 
 def pre_commit_steps(changed):
     steps = [*STRUCTURE, WORKFLOW_TESTS]
@@ -176,7 +161,6 @@ def pre_commit_steps(changed):
         steps += web_steps(changed_play=False)
     return steps
 
-
 def image_system():
     """The Linux system to build production images for: native, or (with CI_LOCAL_IMAGES=1) a remote builder."""
     if LINUX:
@@ -192,10 +176,8 @@ def image_system():
             return system
     return None
 
-
 def pre_push_steps(changed):
     steps = [*STRUCTURE, WORKFLOW_TESTS]
-    # Pull requests run it unfiltered (its CI gate always reports); what it tests is its push.paths.
     development = triggered('development.yml', changed, event='push')
     images = triggered('apis-sites-images.yml', changed)
     gateway = triggered('gateway-images.yml', changed)
@@ -213,7 +195,6 @@ def pre_push_steps(changed):
                 steps.append(Step('gateway smoke', 'docker load --input .cache/gateway-image && '
                                   'python3 infra/gateway/smoke.py --revision "$(git rev-parse HEAD)" '
                                   f'--arch {arch}', tools=('docker',)))
-    # Its full build runs in CI; locally the image's own inputs are checked to evaluate.
     if touches(changed, 'infra/packages/multiplayer.nix', 'infra/packages/default.nix',
                'infra/containers/images.nix', '.github/workflows/multiplayer-images.yml'):
         system = image_system()
@@ -274,7 +255,6 @@ def pre_push_steps(changed):
                                   'python3 tooling/image-smoke.py --revision "$(git rev-parse HEAD)"', tools=('docker',)))
     return steps
 
-
 @contextlib.contextmanager
 def locked():
     STATE.mkdir(parents=True, exist_ok=True)
@@ -304,7 +284,6 @@ def locked():
                 fcntl.flock(handle, fcntl.LOCK_EX)
         yield
 
-
 def sync_tree(treeish, commit=None):
     """Make the worktree hold exactly `treeish`; ignored build caches survive."""
     env = clean_env()
@@ -315,7 +294,6 @@ def sync_tree(treeish, commit=None):
         git('update-ref', '--no-deref', 'HEAD', commit, cwd=TREE, env=env)
     git('read-tree', '-u', '--reset', treeish, cwd=TREE, env=env)
     git('clean', '-fdq', cwd=TREE, env=env)
-
 
 def nix_env():
     """A cached `nix print-dev-env` for the worktree's flake inputs, or None without Nix."""
@@ -334,7 +312,6 @@ def nix_env():
             old.unlink()
         path.write_text(result.stdout)
     return path
-
 
 def run_steps(label, treeish, steps):
     tree = git('rev-parse', f'{treeish}^{{tree}}', cwd=TREE, env=clean_env())
@@ -379,17 +356,14 @@ def run_steps(label, treeish, steps):
         print(f'  Worktree with the failing content: {TREE}')
     return not failures
 
-
 def changed_files(*diff_args, env=None):
     return set(filter(None, git('diff', '--name-only', '--no-renames', *diff_args, env=env).splitlines()))
-
 
 def skipping():
     if os.environ.get('CI_LOCAL_SKIP') != '1':
         return False
     print('ci-local: CI_LOCAL_SKIP=1, checks skipped', file=sys.stderr)
     return True
-
 
 def pre_commit():
     if skipping():
@@ -405,7 +379,6 @@ def pre_commit():
         print('  Bypass (not recommended): CI_LOCAL_SKIP=1 git commit ..., or git commit --no-verify')
     return ok
 
-
 def changes_for_push(sha, remote_sha):
     env = clean_env()
     changed = set()
@@ -418,17 +391,14 @@ def changes_for_push(sha, remote_sha):
         changed = set(git('ls-tree', '-r', '--name-only', sha, env=env).splitlines())
     return changed
 
-
 def check_commit(sha, changed, label):
     with locked():
         sync_tree(sha, commit=sha)
         return run_steps(label, sha, pre_push_steps(changed))
 
-
 def peel(sha):
     """The commit a pushed sha names (an annotated tag's target), or '' for a deletion or a tree or blob tag."""
     return git('rev-parse', '--verify', '-q', f'{sha}^{{commit}}', check=False, env=clean_env())
-
 
 def pre_push(args):
     updates = sys.stdin.read()
@@ -446,7 +416,6 @@ def pre_push(args):
                 return False
     return subprocess.run(['git', 'lfs', 'pre-push', *args], input=updates, text=True).returncode == 0
 
-
 MARKER = '# Written by tooling/ci-local.py install, which overwrites this file.'
 HOOKS = {'pre-commit': f'#!/bin/sh\n{MARKER}\n[ -f tooling/ci-local.py ] || exit 0\n'
                        'exec python3 tooling/ci-local.py pre-commit\n',
@@ -457,7 +426,6 @@ HOOKS = {'pre-commit': f'#!/bin/sh\n{MARKER}\n[ -f tooling/ci-local.py ] || exit
                      '[ -f tooling/ci-local.py ] || exec git lfs pre-push "$@"\n'
                      'exec python3 tooling/ci-local.py pre-push "$@"\n'}
 
-
 def is_stock_lfs_hook(path):
     """git-lfs's own hook: whatever its message, line 2 only prints it and exits."""
     if not path.is_file():
@@ -467,10 +435,8 @@ def is_stock_lfs_hook(path):
         r'command -v git-lfs >/dev/null 2>&1 \|\| \{ (echo >&2 "\\n[^"$`\\]*\\n"|printf >&2 "\\n%s\\n\\n" "[^"$`\\]*"); '
         r'exit 2; \}', lines[1]) is not None)
 
-
 def hooks_path(*scope, cwd=None):
     return git('config', '-z', *scope, '--get-all', 'core.hooksPath', cwd=cwd, check=False).split('\0')[:-1]
-
 
 def install():
     # Windows ships a python3 stub that only opens the Store, so run it rather than look it up.
@@ -522,7 +488,6 @@ def install():
         print(f'ci-local: with core.hooksPath unset, git runs these hooks again: {", ".join(map(str, started))}')
     return True
 
-
 def main():
     command = sys.argv[1] if len(sys.argv) > 1 else ''
     if command == 'install':
@@ -538,7 +503,6 @@ def main():
         print(__doc__, file=sys.stderr)
         return 2
     return 0 if ok else 1
-
 
 if __name__ == '__main__':
     sys.exit(main())

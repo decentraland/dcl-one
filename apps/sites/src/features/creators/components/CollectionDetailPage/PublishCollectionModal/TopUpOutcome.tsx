@@ -18,10 +18,6 @@ type Props = {
   onDone: () => void
 }
 
-/**
- * What became of the credits bought on the way back from Stripe, stacked over the payment step: a
- * spinner while the webhook lands, then the purchase's success, pending or failure dialog.
- */
 export function TopUpOutcome({ address, orderId, onDone }: Props) {
   const { t } = useTranslation()
   const queryClient = useQueryClient()
@@ -29,19 +25,16 @@ export function TopUpOutcome({ address, orderId, onDone }: Props) {
   const { status } = outcome
   const creditsGranted = 'creditsGranted' in outcome ? outcome.creditsGranted : undefined
   const { packs } = useCreditPacks()
-  // The illustration of the pack just bought; the pending dialog knows no amount yet, so it shows the entry pack.
   const creditsArt = useMemo(() => artForCredits(packs ?? CREDIT_PACKS, creditsGranted ?? 0), [packs, creditsGranted])
 
   useEffect(() => {
     if (status === 'confirming') return
     track('bd_credits_checkout_settled', { order_id: orderId, status, credits: creditsGranted ?? null })
-    // The card was charged in every settled state but these two: the balance is worth re-reading.
     if (status !== 'abandoned' && status !== 'initiated') {
       void queryClient.invalidateQueries({ queryKey: privateKey(address, 'credits-balance') })
     }
   }, [status, creditsGranted, orderId, address, queryClient])
 
-  // Nothing was paid: the wizard is already where the creator left it.
   useEffect(() => {
     if (status === 'abandoned' || status === 'initiated') onDone()
   }, [status, onDone])

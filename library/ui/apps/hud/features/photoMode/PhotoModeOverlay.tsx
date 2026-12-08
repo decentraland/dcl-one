@@ -1,8 +1,3 @@
-// Photo mode's HUD: the screen darkened outside the photo frame, the rule-of-thirds grid, the
-// Gallery / Shoot / camera-controls row under the frame, the close button, the camera controls
-// panel, the storage-full notice, and the capture effect (a white flash, then the photo flying
-// into the Gallery button). The engine owns the camera and the capture; this reads its stream
-// and sends it the buttons. Sizes are reference pixels (1080p canvas) scaled by --ui-scale.
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { Close, ControlButton, MouseIcon, ScrollIcon } from '../../design'
 import { keyHintFor, useBindingsSnapshot, type BindingsSnapshot } from '../../lib/bindingLabels'
@@ -74,7 +69,6 @@ export function PhotoModeOverlay({ photoMode, onOpenGallery }: Props): React.JSX
   }
   const s = viewport.s
 
-  // Escape: the dispatcher peels this layer, so nothing underneath closes on the same press.
   useEffect(() => registerCancelLayer(() => setPhotoMode(false, 'shortcut')), [setPhotoMode])
 
   const [controlsOpen, setControlsOpen] = useState(false)
@@ -91,7 +85,6 @@ export function PhotoModeOverlay({ photoMode, onOpenGallery }: Props): React.JSX
   const galleryIcon = useRef<HTMLSpanElement>(null)
   const [effect, setEffect] = useState<{ seq: number; preview: string } | null>(null)
   const [fly, setFly] = useState<React.CSSProperties | null>(null)
-  // a capture from before this mount is not replayed
   const seenSeq = useRef(capture?.seq ?? 0)
   useEffect(() => {
     if (capture == null || capture.seq === seenSeq.current) return

@@ -73,8 +73,7 @@ enum BucketKey {
 #[derive(Debug)]
 struct Buckets {
     exact: HashMap<Arc<str>, Bucket>,
-    // One deadline per stored exact bucket. A new admission reclaims at
-    // most one entry and never has to scan the table.
+    // One deadline per stored exact bucket; an admission reclaims at most one entry, never scanning the table.
     deadlines: BTreeSet<(Instant, Arc<str>)>,
     overflow: Box<[Option<Bucket>]>,
     generation: u64,
@@ -166,8 +165,7 @@ impl RateLimitReceipt<'_> {
         else {
             return;
         };
-        // Elapsed refill may already have paid this charge. Credit only the
-        // part that would still be outstanding if it were the only debit.
+        // Elapsed refill may already have paid this charge: credit only what would stay outstanding as the sole debit.
         let refundable = Bucket {
             debt: cost,
             ..charged
@@ -232,7 +230,6 @@ impl RateLimiter {
             return BucketKey::Exact(key.clone());
         }
         let len = crate::casts::len_u64(buckets.overflow.len());
-        // Below the overflow length, so it fits.
         let index = crate::casts::to_usize(self.overflow_hash.hash_one(key) % len);
         let has_debt = buckets.overflow[index].is_some_and(|b| b.remaining(now, self.capacity) > 0);
         let room = buckets.exact.len() < self.max_buckets - buckets.overflow.len();

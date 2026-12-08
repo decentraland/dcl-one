@@ -46,7 +46,6 @@ export type RequestInput = {
   beforeSend?: () => void;
 };
 
-/** Errors raised before anything was handed to the transport: this client's own, or its signer's (raisedBeforeTransport). */
 const local = new WeakSet<object>();
 function raisedLocally<E>(e: E): E | Error {
   const error = e != null && typeof e === "object" ? e : new Error(String(e));
@@ -54,16 +53,13 @@ function raisedLocally<E>(e: E): E | Error {
   return error;
 }
 
-/** Whether `e` is an error this client raised itself before anything was handed to the transport: nothing was sent. */
 export function raisedBeforeTransport(e: unknown): boolean {
   return e != null && typeof e === "object" && local.has(e);
 }
 
 export type ShopApiOptions = {
-  /** Where the API is, as the host resolved it; one trailing slash is dropped. */
   base: string;
   mode: ShopApiMode;
-  /** Who signs the non-public routes; none, and a signed route fails before the transport. */
   signer?: ShopSigner | null | (() => ShopSigner | null | Promise<ShopSigner | null>);
   transport: ShopTransport;
 };
@@ -145,7 +141,6 @@ export function createShopApi(opts: ShopApiOptions): ShopApi {
         if (input.review) assertReviewLive(input.review);
         if (signer) Object.assign(headers, await signer.sign(endpoint.method, signPath, input.metadata ?? {}));
         if (input.review) assertReviewLive(input.review);
-        // The caller's last word, signed and not yet sent: a throw keeps it from going.
         if (input.beforeSend) {
           input.beforeSend();
           // The callback can end the review itself, and then the write must not go either.

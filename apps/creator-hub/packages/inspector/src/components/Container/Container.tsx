@@ -9,11 +9,6 @@ import { InfoTooltip } from '../ui/InfoTooltip';
 import MoreOptionsMenu from '../EntityInspector/MoreOptionsMenu';
 import { useComponentClipboard } from '../../hooks/sdk/useComponentClipboard';
 
-/**
- * ContainerContent is a wrapper component that allows returning both main content
- * and right content from within a field renderer, while ensuring they become
- * direct children of the Container.
- */
 export const ContainerContent: React.FC<{
   content: React.ReactNode;
   rightContent?: React.ReactNode;
@@ -32,12 +27,10 @@ const Container: React.FC<React.PropsWithChildren<Props>> = props => {
   const { children, rightContentFromChildren } = useMemo(() => {
     const childrenArray = React.Children.toArray(props.children);
 
-    // Find ContainerContent
     const containerContentIndex = childrenArray.findIndex(
       child => React.isValidElement(child) && child.type === ContainerContent,
     );
 
-    // Handle ContainerContent (it can provide both content and right content)
     if (containerContentIndex !== -1) {
       const containerContent = childrenArray[containerContentIndex];
       const otherChildren = childrenArray.filter((_, index) => index !== containerContentIndex);

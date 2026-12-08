@@ -105,7 +105,6 @@ async fn a_restart_command_that_fails_is_reported_as_the_commands_failure() {
         PulseServer::new(),
         |stack| stack.pulse_restart_command = Some(exits_with(3)),
         &pulse_enet::GRACEFUL_STOP,
-        // above what the scenario asks of its deadline, whatever the run's default is
         RunOptions {
             scenario_deadline: Duration::from_secs(400),
             ..options(1)
@@ -197,7 +196,6 @@ fn every_pulse_scenario_is_registered_with_its_tags_guards_and_summary() {
     assert_eq!(SAME_WALLET_RACE.default_repeat, 20);
     assert!(REFUSAL_CODES.hostile && RATE_LIMITS.hostile && HANDSHAKE_SWARM.hostile);
     assert!(AUTH_TIMEOUT.tags.contains(&"slow"));
-    // the registry the command line uses carries them all
     let registry = catalyst_comms_e2e::scenarios::registry();
     for scenario in &all {
         assert!(registry.iter().any(|known| known.name == scenario.name));
@@ -239,7 +237,6 @@ async fn rate_limits_pass() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn rate_limits_fail_against_a_server_with_a_loosened_input_limiter() {
     let mut server = PulseServer::new();
-    // a burst of 255 and 1000 inputs a second: the scenario's flood of 52 never reaches it
     server.gameplay_limiter = GameplayRateLimiter::new(1000, 255, 20, 16);
     let failure = failure_of(&run(server, &RATE_LIMITS, 1).await);
     assert!(failure.contains("input-over"), "{failure}");
@@ -249,7 +246,6 @@ async fn rate_limits_fail_against_a_server_with_a_loosened_input_limiter() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn rate_limits_fail_against_a_server_that_limits_too_hard() {
     let mut server = PulseServer::new();
-    // a steady 20 a second is the budget; a server that allows 5 ends the bot sending it
     server.gameplay_limiter = GameplayRateLimiter::new(5, 2, 20, 16);
     let failure = failure_of(&run(server, &RATE_LIMITS, 1).await);
     assert!(failure.contains("InputRateExceeded"), "{failure}");
@@ -257,7 +253,6 @@ async fn rate_limits_fail_against_a_server_that_limits_too_hard() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn same_wallet_race_passes_in_both_orders() {
-    // six repeats: both orders (`first_of_two` alternates) and a spread of gaps from the seed
     let result = run(PulseServer::new(), &SAME_WALLET_RACE, 6).await;
     assert_passed(&result);
     assert_eq!(result.repeats_run, 6);
@@ -303,7 +298,6 @@ async fn emote_lifecycle_passes() {
 async fn resync_requests_pass() {
     let result = run(PulseServer::new(), &RESYNC_REQUESTS, 2).await;
     assert_passed(&result);
-    // this stack names no metrics address: the report says the server's count was not checked
     let unchecked: Vec<_> = result
         .notes
         .iter()
@@ -379,7 +373,6 @@ async fn scene_listener_fails_when_the_server_does_not_admit_the_wallet() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_wallet_the_server_does_not_admit_gets_no_listener() {
-    // what the scenario relies on: the allow-list is the wallet configured, nobody else
     let key = listener_key();
     let allowed = Identity::from_wallet_key(&key, "test").unwrap();
     let stranger = Identity::derive("a stranger", 0);
@@ -424,7 +417,6 @@ async fn a_wallet_the_server_does_not_admit_gets_no_listener() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_scenario_fails_fast_when_the_server_ends_a_bot_unexpectedly() {
     let mut server = PulseServer::new();
-    // one input a second: the walker of the smoke scenario is ended on its second input
     server.gameplay_limiter = GameplayRateLimiter::new(1, 1, 1, 1);
     let started = Instant::now();
     let result = run_on(
@@ -440,7 +432,6 @@ async fn a_scenario_fails_fast_when_the_server_ends_a_bot_unexpectedly() {
     )
     .await;
     let failure = failure_of(&result);
-    // at once, not at the 120 s deadline: half of it is a margin a loaded machine keeps
     assert!(
         started.elapsed() < Duration::from_secs(60),
         "the scenario took {:?} to fail: {failure}",
@@ -455,7 +446,6 @@ async fn a_scenario_fails_fast_when_the_server_ends_a_bot_unexpectedly() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn emote_lifecycle_fails_against_a_server_that_refuses_the_emote() {
     let mut server = PulseServer::new();
-    // an emote limit shorter than the emote the scenario plays
     server.max_emote_duration_ms = 100;
     let failure = failure_of(&run(server, &EMOTE_LIFECYCLE, 1).await);
     assert!(failure.contains("InvalidEmoteField"), "{failure}");
@@ -464,7 +454,6 @@ async fn emote_lifecycle_fails_against_a_server_that_refuses_the_emote() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn realm_round_trip_fails_against_a_server_that_limits_teleports_too_hard() {
     let mut server = PulseServer::new();
-    // one discrete event at a time: the second teleport ends the traveller
     server.gameplay_limiter = GameplayRateLimiter::new(20, 16, 1, 1);
     let failure = failure_of(&run(server, &REALM_ROUND_TRIP, 1).await);
     assert!(failure.contains("DiscreteEventRateExceeded"), "{failure}");
@@ -483,8 +472,6 @@ async fn stall_and_resume_passes() {
     assert_passed(&result);
     println!("{:?}", result.notes);
 }
-
-// ---- the same scenarios over WebTransport, against the same server listening on both ----
 
 async fn run_webtransport_on(
     server: PulseServer,

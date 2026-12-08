@@ -8,14 +8,12 @@ export interface OverflowFlags {
   clipLocked: boolean;
 }
 
-/** How the two checkboxes read a UiTransform. An unset prop is Yoga's visible. */
 export function overflowFlags(transform: Record<string, unknown> | null): OverflowFlags {
   const value = ((transform ?? {}).overflow as number | undefined) ?? YGO_VISIBLE;
   const scroll = value === YGO_SCROLL;
   return { scroll, clip: scroll || value === YGO_HIDDEN, clipLocked: scroll };
 }
 
-/** The patch for toggling one box. Unticking Scroll leaves Clip ticked; the value is always written explicitly, never removed. */
 export function overflowPatch(
   flag: OverflowFlag,
   on: boolean,

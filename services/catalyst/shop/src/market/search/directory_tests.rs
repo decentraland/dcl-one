@@ -110,7 +110,6 @@ async fn seed(pool: &PgPool) {
         ),
     )
     .await;
-    // Twelve NAMEs, more than the directory keeps: two in one block, ordered by label.
     for i in 0..12_i64 {
         let network = if i % 2 == 0 { "ethereum" } else { "matic" };
         let block = if i == 3 { 2 } else { 100 - i };
@@ -174,7 +173,6 @@ async fn the_directory_reads_its_names_from_the_name_index_with_the_same_rows() 
         ),
         (json!(null), json!([]))
     );
-    // Both NAME probes read the NAME index, not the creator's holdings.
     exec(&pool, "VACUUM (ANALYZE) shop.nft").await;
     let plan: Vec<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
         "EXPLAIN (COSTS OFF) {CREATOR_DIRECTORY_SQL}"
@@ -222,7 +220,6 @@ async fn a_page_seek_names_its_creators_as_the_directory_does() {
     let recorder = super::ranked_profile_tests::profile_series();
     let series = recorder.handle();
     let _recording = dcl_metrics::set_default_local_recorder(&recorder);
-    // The seek first: with a fresh directory, the page would read it instead.
     let seek = ranked_profiles(&state, Caller::Creators, "mirror", &page)
         .await
         .expect("the seek answers");
@@ -258,13 +255,11 @@ async fn a_page_seek_names_its_creators_as_the_directory_does() {
         !seek[CASED].claimed,
         "a NAME spelled in another case is not the profile name"
     );
-    // With the directory fresh, a page reads it.
     assert_eq!(
         ranked_profiles(&state, Caller::Unified, "mirror", &page).await,
         Some(from_directory.clone())
     );
-    // With the directory past its freshness and a seek that fails, the kept
-    // copy answers. Another page, so the seek's two-second memo can't.
+    // Past its freshness with a failing seek, the kept copy answers; another page avoids the seek's two-second memo.
     state.readers.forget(Ttl::M15, &directory_key("mirror"));
     pool.close().await;
     let part = page[..3].to_vec();
@@ -276,7 +271,6 @@ async fn a_page_seek_names_its_creators_as_the_directory_does() {
             &state.denylist,
         ))
     );
-    // Kept for an hour or more, it no longer answers.
     state
         .readers
         .backdate_kept(&directory_key("mirror"), DIRECTORY_STALE_FOR);

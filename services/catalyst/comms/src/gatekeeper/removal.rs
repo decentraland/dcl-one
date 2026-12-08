@@ -90,7 +90,6 @@ pub(super) async fn scene(
     rooms: &[String],
 ) -> Result<(), sqlx::Error> {
     let root_key = key(&["scene", place, wallet]);
-    // The ban upsert and this replacement run in the same owning transaction.
     lock_root(tx, &root_key).await?;
     sqlx::query("DELETE FROM social.livekit_removal_intents WHERE root_key = $1")
         .bind(&root_key)
@@ -283,7 +282,6 @@ async fn legacy_ban_key(
             Err(crate::rooms::ResolveError::Db(error)) => {
                 Err(anyhow!("scene identity unavailable: {error:?}"))
             }
-            // An overwritten scene: no ban is read for it.
             Err(_) => Ok(None),
         };
     }
@@ -469,7 +467,6 @@ async fn discover(state: &CommsState, row: &Intent) -> Result<()> {
         if !current(&state.pool, row).await? {
             return Ok(());
         }
-        // A Cast watcher's identity is synthetic; its token carries the wallet.
         let actor = match address_from_identity(&participant.identity) {
             Some(wallet) => {
                 Address::parse(&wallet).map_err(|_| anyhow!("invalid participant wallet"))?
@@ -518,9 +515,8 @@ async fn remove(state: &CommsState, row: &Intent) -> Result<()> {
         crate::rooms::room_scope(room),
         Some(crate::rooms::RoomScope::Island(_))
     ) {
-        // Preserve the captured room-instance check before starting a policy
-        // dispatch. Independent durable closure recovery does not depend on
-        // this scheduling intent surviving a room-close event.
+        // Keep the captured room-instance check before a policy dispatch starts. Durable closure recovery
+        // does not rely on this intent surviving a room close.
         let info = state
             .room_service()
             .get_room_info(room)
@@ -589,9 +585,8 @@ async fn run_batch(state: &CommsState) -> Result<()> {
     }
     let compaction = state.island_safety.compact_settled().await;
     let recovery = resume_island_quarantines(state).await;
-    // Even selection-wide maintenance failure must give ordinary intents a
-    // chance. It is still returned after the batch; per-wallet failures log
-    // and retain their closed hazards without failing the shared job.
+    // Even a selection-wide maintenance failure must give ordinary intents a chance. It is still returned
+    // after the batch; per-wallet failures log and keep their closed hazards.
     let claimed = claim(&state.pool, None).await?;
     futures::stream::iter(claimed)
         .for_each_concurrent(super::livekit::KICK_CONCURRENCY, |row| async move {
@@ -682,7 +677,6 @@ mod tests {
         let root_key = key(&["scene", &place, &wallet]);
         let version = now_utc();
         let rooms = vec!["exact-original-room".to_owned()];
-        // A failed producer transaction must leave no orphan accepted work.
         let mut tx = pool.begin().await.unwrap();
         scene(&mut tx, &place, &wallet, version, &rooms)
             .await
@@ -711,7 +705,6 @@ mod tests {
                 .unwrap()
                 .is_empty()
         );
-        // Expiry makes abandoned work recoverable with a new claim, not lost.
         sqlx::query("UPDATE social.livekit_removal_intents SET claim_until=$2 WHERE root_key=$1")
             .bind(&root_key)
             .bind(now_utc() - chrono::Duration::seconds(1))
@@ -727,7 +720,6 @@ mod tests {
         assert!(!current(&pool, &old).await.unwrap());
         finish(&pool, &old).await.unwrap();
         assert!(current(&pool, &recovered).await.unwrap());
-        // Passing the alert threshold remains pending and releases its claim.
         let mut retry = recovered.clone();
         retry.attempts = 10;
         failed(&pool, &retry, &anyhow!("discovery unavailable"))
@@ -742,7 +734,6 @@ mod tests {
         .unwrap();
         assert_eq!(attempts, 11);
         assert!(claim_id.is_none());
-        // A new ban generation cannot be deleted or retried by the old worker.
         let newer = version + chrono::Duration::seconds(1);
         let mut tx = pool.begin().await.unwrap();
         scene(&mut tx, &place, &wallet, newer, &rooms)
@@ -1006,7 +997,6 @@ mod tests {
             .insert(room.clone(), serde_json::json!({"participants":false}));
         assert_eq!(step(&state, &root_key).await, 1);
         force_due(&pool, &root_key).await;
-        // Authority failure also preserves the root and makes no destructive call.
         state.policy = Arc::new(crate::interfaces::test_support::StubPolicy {
             blocked: Err(crate::AuthorityNotEstablished::store_unavailable(
                 "fixture",
@@ -1026,7 +1016,6 @@ mod tests {
             serde_json::json!({"participants":[{"identity":actual}]}),
         );
         assert_eq!(step(&state, &root_key).await, 0);
-        // A malformed filtered room lookup must not finish the captured target.
         fixture.lock().rooms = serde_json::json!({"rooms":null});
         assert_eq!(step(&state, &root_key).await, 2);
         force_due(&pool, &root_key).await;
@@ -1047,14 +1036,12 @@ mod tests {
             .execute(&pool)
             .await
             .unwrap();
-        // Recreate the coordinator from persisted rows, not an in-memory checkpoint.
         let (restarted, _, other_server) = sfu_fixture(pool.clone()).await;
         let mut restarted = restarted;
         restarted.livekit = state.livekit.clone();
         assert_eq!(step(&restarted, &root_key).await, 0);
         assert_eq!(fixture.lock().removed, vec![actual]);
         assert!(!current(&pool, &abandoned).await.unwrap());
-        // A confirmed protobuf empty inventory is terminal; unlike malformed data.
         operator_block(&pool, &actor).await.unwrap();
         fixture.lock().rooms = serde_json::json!({});
         assert_eq!(step(&restarted, &root_key).await, 0);
@@ -1147,7 +1134,6 @@ mod tests {
         tx.commit().await.unwrap();
         let direct = format!("{}-browser", actor.as_str().to_uppercase());
         let same_device = format!("{}-desktop", device_actor.as_str());
-        // Cast watchers: a synthetic identity, the wallet in a signed attribute.
         let watcher = format!("watch:device-room:{}", Uuid::new_v4());
         let other_watcher = format!("watch:device-room:{}", Uuid::new_v4());
         let anonymous_watcher = format!("watch:device-room:{}", Uuid::new_v4());
@@ -1196,7 +1182,6 @@ mod tests {
         let good = key(&["connection", "b", other.as_str()]);
         connection(&pool, "a", &blocked).await.unwrap();
         connection(&pool, "b", &other).await.unwrap();
-        // Both actor block checks apply; root a can never read its roster.
         {
             let mut f = fixture.lock();
             f.rooms = serde_json::json!({"rooms":[{"name":"a","sid":"A"},{"name":"b","sid":"B"}]});
@@ -1695,8 +1680,6 @@ mod tests {
         state.island_safety.elapse_quarantine_for_test(initial, 123);
         fixture.lock().failures = 1;
         connection(&pool, &voice, &other).await.unwrap();
-        // Two passes of the primary job. Each must succeed despite the
-        // uncertain island RPC (a failed pass fails the whole job).
         for _ in 0..2 {
             pass(&state)
                 .await
@@ -1747,7 +1730,6 @@ mod tests {
                 f.missing_room = true;
                 f.create_failures = usize::from(create_fails);
             }
-            // Actual primary callback is the sole final-attempt runner.
             pass(&state).await.unwrap();
             if create_fails {
                 assert!(state.island_safety.snapshot(actor.as_str()).await.is_err());
@@ -1823,10 +1805,8 @@ mod tests {
             .execute(&mut *blocker)
             .await
             .unwrap();
-        // Two passes of the primary job: the first discovers the voice room's
-        // participant, the second removes it. In each, the held wallet only
-        // times out its own lock and the pass still succeeds (a failed pass
-        // fails the whole job).
+        // Two passes of the primary job: the first discovers the voice room's participant, the second removes it.
+        // The held wallet only times out its own lock, so both passes succeed.
         for _ in 0..2 {
             pass(&state)
                 .await
@@ -1926,7 +1906,6 @@ mod tests {
             .lift_ban(&actor, "moderator")
             .await
             .unwrap();
-        // Test-only aging of known-positive history; floor remains the real cutoff.
         sqlx::query("UPDATE social.island_cleanup_dispatches SET cutoff=100,settled_at=timestamp '1970-01-01' WHERE dispatch_id=$1").bind(id).execute(&pool).await.unwrap();
         let voice = crate::rooms::private_voice_chat_room_name(&Uuid::new_v4());
         let other = wallet();
@@ -1942,7 +1921,6 @@ mod tests {
             .execute(&mut *blocker)
             .await
             .unwrap();
-        // Two passes of the primary job, as in the quarantine case above.
         for _ in 0..2 {
             pass(&state)
                 .await
@@ -2002,7 +1980,6 @@ mod tests {
         let state = Arc::new(state);
         let jobs = Jobs::new();
         spawn_jobs(&state, &jobs);
-        // Waits on the job's own state; the bound only ends a hang.
         tokio::time::timeout(Duration::from_secs(60), async {
             loop {
                 let report = jobs.report();
@@ -2119,9 +2096,8 @@ async fn begin_island_dispatch(
             return Ok(Some(dispatch));
         }
     }
-    // Wallet -> existing root -> actual target. A discovery root may already
-    // have finished while its captured targets remain; the target row lock
-    // still serializes cancellation/lift before dispatch-marker commit.
+    // Wallet -> existing root -> target. A finished discovery root may keep its captured targets; the
+    // target row lock still serializes cancellation and lift before the dispatch marker commits.
     let root:Option<Uuid>=sqlx::query_scalar("SELECT generation FROM social.livekit_removal_intents WHERE root_key=$1 AND target_key='' FOR UPDATE")
         .bind(&row.root_key).fetch_optional(&mut *lease.tx).await?;
     if root.is_some_and(|generation| generation != row.generation) {

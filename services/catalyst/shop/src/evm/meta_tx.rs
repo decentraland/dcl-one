@@ -388,7 +388,6 @@ mod tests {
         )
         .unwrap();
         assert_eq!(recover_meta_tx_signer(digest, &accepted), Ok(signer));
-        // Under the other struct the same signature names someone else.
         let other = meta_tx_digest(
             build_domain_separator(domain.name, domain.version, manager, 80002),
             U256::ZERO,
@@ -443,7 +442,6 @@ mod tests {
         )
         .unwrap();
         assert_eq!(recover_meta_tx_signer(digest, &accepted), Ok(signer));
-        // Under version "2", or the Amoy chain as the salt, the same signature names someone else.
         assert_ne!(
             recover_meta_tx_signer(digest_under("2"), &accepted),
             Ok(signer)

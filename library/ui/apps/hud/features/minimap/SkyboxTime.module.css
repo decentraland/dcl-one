@@ -1,5 +1,4 @@
-/* The minimap's Night/Day footer, 240px wide: a 28px row (the button, the time, and while open the
-   Auto switch at the right), then while open the time slider centred in the next 33px. */
+/* Night/Day footer: a 28px row, then the time slider while open. */
 .root {
   display: flex;
   flex-direction: column;
@@ -15,7 +14,6 @@
   gap: 5px;
   height: 28px;
 }
-/* the Night/Day button: the sun-and-moon art on a #3c3c3c tile */
 .button {
   display: grid;
   flex: none;
@@ -36,7 +34,6 @@
   flex: 1;
   font-variant-numeric: tabular-nums;
 }
-/* "Auto" 6px before a 32x18 switch at the row's right */
 .auto {
   gap: 6px;
   --toggle-w: 32px;
@@ -52,7 +49,6 @@
   flex: 1;
   gap: 4px;
 }
-/* the day's sky along an 11px track, see-through like Unity's */
 .slider input[type='range'] {
   height: 11px;
   border-radius: 6px;
@@ -67,7 +63,6 @@
 .slider input[type='range']::-moz-range-thumb {
   background: var(--white);
 }
-/* bare white chevrons in 12px targets */
 .slider button {
   width: 12px;
   height: 22px;

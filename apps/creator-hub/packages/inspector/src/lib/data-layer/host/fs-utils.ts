@@ -20,7 +20,6 @@ export async function getFilesInDirectory(
   ignorePatterns: string[] = [],
 ): Promise<string[]> {
   try {
-    // Create an ignore instance with the patterns
     const ig = ignore().add(ignorePatterns);
 
     const currentDirFiles = await fs.readdir(dirPath);
@@ -28,8 +27,6 @@ export async function getFilesInDirectory(
       const slashIfRequire = (dirPath.length && !dirPath.endsWith('/') && '/') || '';
       const fullPath = dirPath + slashIfRequire + currentPath.name;
 
-      // Check if this path should be ignored using the ignore library
-      // The ignore library expects paths relative to root, so use fullPath
       if (ig.ignores(fullPath)) continue;
 
       if (currentPath.isDirectory && recursive) {
@@ -88,7 +85,6 @@ export function withAssetDir(filePath: string = '') {
   return filePath ? `${DIRECTORY.ASSETS}/${filePath}` : DIRECTORY.ASSETS;
 }
 
-/** The folder holding `path`, or `''` when it has none. */
 export function getParentPath(path: string): string {
   const idx = path.lastIndexOf('/');
   return idx === -1 ? '' : path.slice(0, idx);

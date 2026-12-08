@@ -1,5 +1,3 @@
-/* Gallery, on the menu's 1920x1080 canvas: the 68px header band the menu pages share,
-   with the storage meter beside the title, then the month-grouped grid. */
 .page {
   position: relative;
   display: flex;
@@ -30,7 +28,6 @@
   color: var(--text);
 }
 
-/* Storage meter (current / max photos): the line over its bar. */
 .storage {
   display: flex;
   flex-direction: column;
@@ -84,7 +81,6 @@
   text-decoration: underline;
 }
 
-/* Clear of the section modal's close button, on its 68 px header line. */
 .compact {
   display: flex;
   flex-direction: column;

@@ -47,18 +47,15 @@ export function settingsChanges(
 const isCoordinate = (value: string) =>
   INTEGER.test(value) && Number(value) >= MIN_COORDINATE && Number(value) <= MAX_COORDINATE;
 
-/** Whether the form can be saved: no spawn at all, or both coordinates whole numbers inside the World bounds. */
 export const settingsValid = (draft: SettingsDraft) =>
   (!draft.x && !draft.y) || (isCoordinate(draft.x) && isCoordinate(draft.y));
 
-/** Seconds since midnight as HH:MM. */
 export function formatTime(seconds: number) {
   const hours = Math.floor(seconds / 3600);
   const minutes = Math.floor((seconds % 3600) / 60);
   return `${String(hours).padStart(2, '0')}:${String(minutes).padStart(2, '0')}`;
 }
 
-/** HH:MM as seconds since midnight, or null when it isn't a time of day. */
 export function parseTime(value: string): number | null {
   const match = HH_MM.exec(value.trim());
   if (!match) return null;

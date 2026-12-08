@@ -3,7 +3,6 @@
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
-// Only the unix-only provisioned-scene test reads the gate.
 #[cfg(unix)]
 mod common {
     pub mod env;
@@ -302,8 +301,6 @@ fn scene_with_a_deprecated_module_resolution_builds_with_the_vendored_toolchain(
         "{stderr}"
     );
 
-    // The next check passes the flag at once, having learnt it is needed,
-    // and says the same.
     let source = f.read("src/index.ts");
     std::fs::write(
         f.path().join("src/index.ts"),
@@ -318,7 +315,6 @@ fn scene_with_a_deprecated_module_resolution_builds_with_the_vendored_toolchain(
         stderr.contains("--ignoreDeprecations 6.0") && stderr.contains("moduleResolution=node10"),
         "{stderr}"
     );
-    // What it learnt still reports this scene's type errors.
     std::fs::write(
         f.path().join("src/index.ts"),
         format!("{source}\nexport const wrong: number = 'text'\n"),
@@ -332,7 +328,6 @@ fn scene_with_a_deprecated_module_resolution_builds_with_the_vendored_toolchain(
         "{stderr}"
     );
 
-    // A tsconfig that no longer needs the flag is checked without it.
     let fixed = f.read("tsconfig.json").replace(
         "\"moduleResolution\": \"node\"",
         "\"moduleResolution\": \"bundler\"",
@@ -922,7 +917,6 @@ fn smart_wearable_scaffold_packs_end_to_end() {
     );
 }
 
-// Unix only: the borrowed node_modules is linked in by symlink.
 #[cfg(unix)]
 #[test]
 #[ignore = "needs DCL_SCENE_CLI_TEST_SCENE: an installed scene checkout to borrow node_modules from; see docs/testing.md"]
@@ -1111,7 +1105,6 @@ fn library_scaffold_bundles_single_files_with_declarations() {
         "--single does not build the scene"
     );
 
-    // A pattern that matches nothing is an error, not an empty success.
     let out = run_with_path(&["build", "--built-in", "--dir", &dir, "--single", "lib/*.ts"]);
     assert!(!out.status.success());
     assert!(

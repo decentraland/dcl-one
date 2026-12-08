@@ -6,38 +6,19 @@ import type { EngineWindow } from './console';
 import { consoleCommand } from './console';
 
 /**
- * Live gizmo-drag preview for the Bevy renderer.
- *
- * A gizmo drag emits `previewTransforms` every frame (absolute Transforms the
- * inspector already merged, but did NOT write to the CRDT — so no undo entry per
- * frame). The Bevy engine only updates via console commands, so this pushes each
- * as `set_component <entity> Transform <json>` directly, exactly like the
- * forward-edit bridge does for committed edits. The entity therefore tracks the
- * gizmo continuously; the authoritative CRDT write still happens once, on the
- * drag-end `gizmoCommit` (which the forward-edit bridge then forwards as usual).
- *
- * The console `set_component Transform` REPLACES the whole component, which is why
- * the preview carries the full merged Transform (position + rotation + scale +
- * parent), not just the changed field — a partial write would clobber the rest.
+ * Live gizmo-drag preview: each `previewTransforms` frame is sent to the engine as
+ * `set_component <entity> Transform`. The CRDT write happens once, on drag-end `gizmoCommit`.
+ * `set_component` replaces the whole Transform, so each preview carries the full value.
  */
 
 export interface PreviewBridgeOptions {
-  /** The renderer's event emitter (source of `previewTransforms`). */
   events: Emitter<RendererEvents>;
-  /** The live engine window to send console commands to. */
   engineWindow: EngineWindow;
-  /**
-   * Test seam: send a console command. Defaults to the real `consoleCommand`
-   * against `engineWindow`. Tests inject a recorder.
-   */
   send?: (cmd: string, args: string[]) => Promise<string>;
-  /** Test seam: how a failed preview command is reported. */
   onError?: (context: string, error: unknown) => void;
 }
 
-/** Serialize a merged preview into the engine's Transform component JSON — the
- * SAME shape the forward-edit bridge sends for a committed edit (full component,
- * including parent, since `set_component` replaces the whole Transform). */
+/** Serializes a merged Transform in the same shape the forward-edit bridge sends. */
 function transformJson(t: RendererEvents['previewTransforms']['transforms'][number]): string {
   const value: Partial<TransformType> = {
     position: t.position,
@@ -48,7 +29,6 @@ function transformJson(t: RendererEvents['previewTransforms']['transforms'][numb
   return JSON.stringify(value);
 }
 
-/** Wire `previewTransforms` → engine `set_component`. Returns a disconnect fn. */
 export function createPreviewBridge(options: PreviewBridgeOptions): () => void {
   const { events, engineWindow } = options;
   const send =

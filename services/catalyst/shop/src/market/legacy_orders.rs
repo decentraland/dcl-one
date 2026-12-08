@@ -111,7 +111,6 @@ const STANDS_SQL: &str = "SELECT b.folded_through FROM shop.legacy_order_cursor 
          AND k.block_number = b.folded_through AND k.block_hash = b.through_hash \
      WHERE b.network = $1";
 
-// Read a bounded prefix of the primary key. The lane scans any remaining history.
 const CHEAP_EMPTY_SQL: &str = "
 SELECT count(*) < 513
        AND NOT coalesce(bool_or(kind IN ('order_created', 'order_successful', 'order_cancelled')), false)
@@ -521,7 +520,6 @@ mod tests {
         let Some(db) = crate::market::tests::support::OwnDb::create("legacy_orders").await else {
             return;
         };
-        // A first fold over the log up to block 20, then the rest past it.
         seed_log(&db.pool, 20).await;
         nft_cursor(&db.pool, 20, None, None).await;
         fold_matic(&db.pool, -1).await;
@@ -560,7 +558,6 @@ mod tests {
             0,
             "an unchanged order is left alone"
         );
-        // A rebuild reaches the same book.
         sqlx::query("DELETE FROM shop.legacy_order")
             .execute(&db.pool)
             .await
@@ -610,7 +607,6 @@ mod tests {
             return;
         };
         seed_log(&db.pool, 41).await;
-        // Include a second contract in the same block as an order for the first.
         sqlx::query(
             "INSERT INTO shop.nft_event (network, block_number, log_index, block_time, kind, emitter, contract_address, token_id, from_address, to_address, amount, expires_at, detail) \
              SELECT network, block_number, log_index + 1, block_time, kind, emitter, '0x00000000000000000000000000000000000000c2', token_id, from_address, to_address, amount, expires_at, \
@@ -646,11 +642,9 @@ mod tests {
                 .unwrap(),
             "an open rebuild walks alone, so a shared pass never skips its lane"
         );
-        // Another nft fold while it is open folds nothing.
         let mut tx = db.pool.begin().await.unwrap();
         assert_eq!(fold(&mut tx, ChainNet::Matic, 50).await.unwrap(), 0);
         tx.commit().await.unwrap();
-        // Materialize the initial input, then repair e's missed sale at 42.
         while build_phase(&db.pool).await != "tail" {
             assert_eq!(step_matic(&db.pool, 1).await, RebuildStep::Batched);
         }
@@ -696,8 +690,6 @@ mod tests {
         while build_phase(&db.pool).await != "repair_build" {
             assert_eq!(step_matic(&db.pool, 2).await, RebuildStep::Batched);
         }
-        // Even if another writer drains the live queue, a revision made
-        // after this replay read the token forces a second replay.
         sqlx::query(
             "UPDATE shop.nft_event SET amount = 501 WHERE network = 'matic' AND block_number = 42",
         )
@@ -772,7 +764,6 @@ mod tests {
         let mut tx = db.pool.begin().await.unwrap();
         assert_eq!(fold(&mut tx, ChainNet::Matic, 50).await.unwrap(), 0);
         tx.commit().await.unwrap();
-        // Commit the input and a materialized sale to the private build.
         let mut tx = db.pool.begin().await.unwrap();
         for _ in 0..3 {
             assert_eq!(
@@ -788,7 +779,6 @@ mod tests {
             .unwrap();
         assert_eq!(shadow, "sold");
         assert!(book(&db.pool).await.is_empty());
-        // A rewind to 30: the sale goes, and with it the token's orders.
         sqlx::query("DELETE FROM shop.nft_event WHERE network = 'matic' AND block_number > 30")
             .execute(&db.pool)
             .await
@@ -879,7 +869,6 @@ mod tests {
             .unwrap();
         assert_eq!(sold.as_deref(), Some(BUYER));
 
-        // An older writer never calls legacy_orders::rewind or writes rebuild progress.
         sqlx::query("DELETE FROM shop.nft_event WHERE network = 'matic' AND block_number > 30")
             .execute(&db.pool)
             .await
@@ -943,7 +932,6 @@ mod tests {
     }
 
     async fn deployed_full_fold(pool: &PgPool) {
-        // The deployed full fold knows only the live table and marker.
         let mut old = pool.begin().await.unwrap();
         sqlx::query("SELECT 1 FROM shop.chain_cursor WHERE indexer = 'nft' AND network = 'matic' FOR UPDATE")
             .execute(&mut *old).await.unwrap();
@@ -1031,8 +1019,6 @@ mod tests {
         );
         assert_eq!(book(&db.pool).await.len(), 2);
 
-        // The newer walk gets ahead of that publication before the lane
-        // resumes, so the lane must reconcile the newer book.
         order_event(
             &db.pool,
             51,
@@ -1079,7 +1065,6 @@ mod tests {
             .unwrap()
         );
         drop(fresh);
-        // The ordinary same-height NFT publication acknowledges the new book.
         nft_cursor(&db.pool, 51, Some(51), Some(51)).await;
         let mut fresh = db.pool.acquire().await.unwrap();
         assert!(
@@ -1446,8 +1431,6 @@ mod tests {
         let partial_book = book(&db.pool).await;
         assert_eq!(partial_book.len(), 3);
 
-        // A pass with less than one full step left must yield when the
-        // write times out, preserving both its page size and saved key.
         let applied_order = || {
             sqlx::query_scalar::<_, String>(
                 "SELECT applied_order FROM shop.legacy_order_rebuild WHERE network = 'matic'",
@@ -1475,8 +1458,6 @@ mod tests {
         assert!(book_through(&db.pool).await.is_none());
         assert!(!legacy_rows_published(&db.pool).await);
 
-        // The previous binary acknowledges every projection at the same
-        // height, even while some of this book's live rows have committed.
         nft_cursor(&db.pool, 50, Some(50), Some(50)).await;
         assert!(!legacy_rows_published(&db.pool).await);
         assert!(rebuild_pass(&db.pool, &owner, &lane).await.unwrap());
@@ -1547,7 +1528,6 @@ mod tests {
         nft_cursor(&db.pool, 50, Some(50), Some(50)).await;
         assert!(!legacy_rows_published(&db.pool).await);
 
-        // A newly walked sale changes a key already passed in the live scan.
         order_event(
             &db.pool,
             51,
@@ -1735,8 +1715,6 @@ mod tests {
         assert!(!legacy_rows_published(&db.pool).await);
         assert_eq!(build_phase(&db.pool).await, "cleanup");
 
-        // The former reader's marker proof refuses a raw same-height
-        // acknowledgement until the writer has replaced the complete book.
         nft_cursor(&db.pool, 50, Some(50), Some(50)).await;
         let mut conn = db.pool.acquire().await.unwrap();
         assert_eq!(
@@ -1783,8 +1761,6 @@ mod tests {
         fold_matic(&db.pool, -1).await;
         let live = book(&db.pool).await;
         assert_eq!(live.len(), 1);
-        // The deployed layout has the live book and its cursor but none of
-        // these objects. Simulate that layout in this isolated database.
         sqlx::raw_sql(
             "DROP TRIGGER nft_event_order_build_insert ON shop.nft_event;
              DROP TRIGGER nft_event_order_build_update ON shop.nft_event;
@@ -1881,11 +1857,8 @@ mod tests {
             vec![(id(0xa), "sold".to_string()), (id(0xc), "open".to_string())]
         );
         assert!(stands(&db.pool).await);
-        // The same branch republished: the book stands.
         nft_on(&db.pool, 0, 100, Some(100), Some(100)).await;
         assert!(stands(&db.pool).await);
-        // An earlier binary rewinds to 90 (its log and recovery points past
-        // it go) and republishes another branch at 100.
         sqlx::query("DELETE FROM shop.nft_event WHERE network = 'matic' AND block_number > 90")
             .execute(&db.pool)
             .await
@@ -1976,9 +1949,6 @@ mod tests {
         let repair = |sales: Vec<nft_index::NftEvent>| {
             let pool = db.pool.clone();
             async move {
-                // The repair's write as every binary makes it, an earlier
-                // one's included: nothing here queues the tokens but the
-                // trigger on `shop.nft_event`.
                 let mut tx = pool.begin().await.unwrap();
                 nft_index::insert_events(&mut tx, ChainNet::Matic, &sales)
                     .await

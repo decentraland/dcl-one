@@ -58,7 +58,6 @@
   color: #ecebed;
   transition: background 0.12s ease, color 0.12s ease;
 }
-/* The cart icon is a button (it opens the cart drawer): the same box as the links beside it. */
 button.shop-subnav__icon {
   padding: 0;
   border: 0;

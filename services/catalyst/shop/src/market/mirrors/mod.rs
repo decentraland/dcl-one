@@ -102,8 +102,7 @@ impl Mirror {
 
     fn interval_multiplier(self) -> u32 {
         match self {
-            // The collections walk is a whole walk (about 10^4 rows) every
-            // three items ticks: 15 min at the default 5 min interval.
+            // The collections walk (about 10^4 rows) runs every three items ticks: 15 min at the default interval.
             Mirror::Collections => 3,
             Mirror::Items => 1,
         }
@@ -344,9 +343,7 @@ pub(super) async fn catalogue_pass_hash(
         graph_head
     };
     let number = head.saturating_sub(net.confirmations());
-    // graph-node answers `hash: null` to a `_meta` pinned by block number, so
-    // the graph is asked for the configured chain's block at that height by
-    // hash: a graph on another chain has no such block, or places it elsewhere.
+    // graph-node answers `hash: null` for a `_meta` pinned by number, so the graph is asked for the block by hash; another chain's graph has no such block.
     let header = source.header(number).await?.value;
     let data = match super::readers::query(state, url,
         "query CatalogueBlock($hash: Bytes!) { _meta(block: {hash: $hash}) { block { number hash } } }",
@@ -467,8 +464,7 @@ pub(super) async fn cursor_for(
         c.chain_id = chain_id;
     }
     if pin && c.pass_block_hash.is_none() && !resume_mainnet {
-        // A new proof must start at page one. Descriptive readers can still
-        // serve the previous complete copy until the replacement publishes.
+        // A new proof starts at page one; descriptive readers serve the previous complete copy until the replacement publishes.
         c.restart_pagination();
     }
     Ok(c)
@@ -768,8 +764,7 @@ pub async fn run_tick(
         let Some(url) = network.url(&state.index) else {
             continue;
         };
-        // A network the collections index owns is not mirrored (its pages
-        // would not be written either: `collections::upsert`).
+        // Networks the collections index owns are not mirrored (`collections::upsert` would not write their pages either).
         if let Some(net) = super::chain_walk::ChainNet::parse(network.db_name()) {
             let mut conn = state.pool.acquire().await?;
             if super::collections_projection::owned(&mut conn, net).await? {
@@ -1175,7 +1170,6 @@ pub(crate) mod tests {
             return;
         };
         let url = "https://subgraph.example/matic";
-        // The successor's row: a complete pass, and a new one under way.
         let mut newer = Cursor::fresh(Mirror::Items, Network::Matic, url);
         newer.pass_started_at = Some(now_utc());
         newer.last_complete_pass_at = Some(now_utc());
@@ -1185,7 +1179,6 @@ pub(crate) mod tests {
         let stored = load(&pool, Mirror::Items, Network::Matic).await.unwrap();
 
         let fence = superseded_fence(&pool, "items-mirror").await;
-        // The stale pass's copy: read before the successor completed.
         let mut stale = Cursor::fresh(Mirror::Items, Network::Matic, url);
         stale.pass_started_at = Some(now_utc());
         stale.cursor_id = Some("0xolder".into());

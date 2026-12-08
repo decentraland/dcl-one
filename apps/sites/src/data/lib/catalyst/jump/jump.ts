@@ -8,7 +8,6 @@ export type ParsedPosition = { coordinates: [number, number]; isValid: boolean }
 /** The places and events services accept up to three digits per side (explore `POSITION_PATTERN`). */
 const COORDINATE = /^-?\d{1,3}$/;
 
-/** "x,y" and "x.y" are the same pair: the dot is a separator, not a decimal. */
 export function parsePosition(value: string): ParsedPosition {
   const tokens = value.split(/[,.]/).map((token) => token.trim());
   if (tokens.length !== 2 || !tokens.every((token) => COORDINATE.test(token))) {
@@ -27,17 +26,11 @@ export function isEnsRealm(value: string | undefined): value is `${string}.eth` 
 }
 
 export type JumpTarget = {
-  /** The pair to show and travel to; `0,0` when the link carries none. */
   coordinates: [number, number];
-  /** False when the link carries a position that is not a coordinate pair. */
   validPosition: boolean;
-  /** False when the link names a realm that is neither `main` nor a World name. */
   validRealm: boolean;
-  /** False when the link carries an event id that is not a UUID, which the events service rejects. */
   validId: boolean;
-  /** The pair to look up, or undefined for a World link without one (the World-level record). */
   lookup: [number, number] | undefined;
-  /** A lowercase World name, or undefined for Genesis City. */
   realm: string | undefined;
   id: string | null;
 };
@@ -48,10 +41,8 @@ export type JumpTarget = {
  * an unrelated Genesis City card nor points the explorer at a realm of its choosing.
  */
 export function readJumpTarget(params: URLSearchParams): JumpTarget {
-  // An empty `position=` is the default, as an empty `realm=` is.
   const rawPosition = params.get("position")?.trim() || null;
   const parsed = parsePosition(rawPosition ?? DEFAULT_POSITION);
-  // An empty `realm=` is the default, as the source and the explorer read it.
   const realmParam = (params.get("realm")?.trim() || params.get("world")?.trim() || DEFAULT_REALM).toLowerCase();
   const realm = isEnsRealm(realmParam) ? realmParam : undefined;
   const id = params.get("id")?.trim() ?? "";
@@ -69,7 +60,6 @@ export function readJumpTarget(params: URLSearchParams): JumpTarget {
 export type JumpCard = {
   kind: "place" | "event";
   title: string;
-  /** The wallet behind the creator name, when there is one. */
   creatorAddress?: string;
   creatorName: string;
   image?: string;
@@ -77,7 +67,6 @@ export type JumpCard = {
   coordinates: [number, number];
   realm?: string;
   userCount: number;
-  /** Event only. */
   event?: {
     id: string;
     startAt: string | null;
@@ -125,7 +114,6 @@ export function toPlaceCard(place: JumpPlaceRecord): JumpCard {
   };
 }
 
-/** A parcel or World with no catalogue entry still gets a card to jump from. */
 export function genericPlaceCard(coordinates: [number, number], realm: string | undefined): JumpCard {
   return { kind: "place", title: realm ?? "", creatorName: "Unknown", coordinates, realm, userCount: 0 };
 }
@@ -140,7 +128,6 @@ export type JumpEventRecord = {
   coordinates: [number, number];
   user: string | null;
   user_name: string | null;
-  /** The share card's `{name} at {scene}`. */
   scene_name?: string | null;
   total_attendees: number;
   live: boolean;
@@ -157,7 +144,6 @@ export function eventRealm(event: { world?: boolean; server?: string | null }): 
   return isEnsRealm(realm) ? realm : undefined;
 }
 
-/** A deleted event never advertises itself as live or ended. */
 export function toEventCard(event: JumpEventRecord): JumpCard {
   const deleted = event.deleted_by_user || event.deleted_by_admin;
   return {
@@ -187,7 +173,6 @@ export function eventHasEnded(finishAt: string | null | undefined, now = Date.no
   return !Number.isNaN(at) && now > at;
 }
 
-/** A start time in the given zone, or the runtime's own when none is given. Null for a missing or bad date. */
 export function formatEventStart(iso: string | null, timeZone?: string): string | null {
   if (!iso) return null;
   const date = new Date(iso);
@@ -207,12 +192,10 @@ export function formatLocation([x, y]: [number, number]): string {
   return `${x}, ${y}`;
 }
 
-/** Where Jump In goes: the explorer entry with the target's realm and parcel. */
 export function jumpTravelHref(card: Pick<JumpCard, "coordinates" | "realm">): string {
   return sceneTravelHref(card.realm ?? null, card.coordinates.join(","));
 }
 
-/** The link an event is shared and added to calendars with; the id keeps it on this event when others share its parcel. */
 export function eventShareUrl(origin: string, eventId: string, card: Pick<JumpCard, "coordinates" | "realm">): string {
   const url = new URL("/jump/events", origin);
   url.searchParams.set("id", eventId);
@@ -225,7 +208,6 @@ function calendarStamp(date: Date): string {
   return date.toISOString().replace(/[-:]/g, "").replace(/\.\d{3}/, "");
 }
 
-/** Google Calendar's template link; null when the event has no valid start and finish. */
 export function googleCalendarUrl(
   event: { title: string; description?: string; startAt: string | null; finishAt: string | null },
   shareUrl: string,

@@ -139,16 +139,11 @@ describe('when a new install starts', () => {
 describe('writeConfig', () => {
   const DISCOVERED_EDITOR: EditorConfig = {
     name: 'VSCode',
-    // What editor discovery actually stores on macOS: the inner Mach-O, not the `.app`.
     path: '/Applications/Visual Studio Code.app/Contents/MacOS/Electron',
     isDefault: true,
     hidden: false,
   };
 
-  /**
-   * Loads a fresh module and lets it merge defaults into the store, so a test can seed
-   * `storedConfig` afterwards and still be reading the shape the app would have.
-   */
   async function load() {
     const module = await import('../src/modules/config');
     await module.getConfig();

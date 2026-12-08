@@ -69,12 +69,10 @@ export class PositionGizmo implements IGizmoTransformer {
         continue;
       }
 
-      // Apply offsets
       for (const [axis, value] of Object.entries(axes) as [Vector3Axis, number][]) {
         mesh.position[axis] = value;
       }
 
-      // Check if they stuck
       for (const [axis, value] of Object.entries(axes) as [Vector3Axis, number][]) {
         if (Math.abs(mesh.position[axis] - value) > tolerance) {
           allReady = false;
@@ -172,7 +170,7 @@ export class PositionGizmo implements IGizmoTransformer {
 
   private resetGizmoRotation(gizmoNode: TransformNode): void {
     if (gizmoNode.rotationQuaternion) {
-      gizmoNode.rotationQuaternion.set(0, 0, 0, 1); // Quaternion.Identity()
+      gizmoNode.rotationQuaternion.set(0, 0, 0, 1);
     }
   }
 
@@ -318,11 +316,9 @@ export class PositionGizmo implements IGizmoTransformer {
     parent: TransformNode,
     state: EntityState,
   ): void {
-    // Check if we already computed the inverse matrix for this parent
     let parentWorldMatrixInverse = this.parentMatrixCache.get(parent);
 
     if (!parentWorldMatrixInverse) {
-      // Cache miss - compute and store the inverse matrix
       const parentWorldMatrix = parent.getWorldMatrix();
       parentWorldMatrixInverse = parentWorldMatrix.clone().invert();
       this.parentMatrixCache.set(parent, parentWorldMatrixInverse);

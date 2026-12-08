@@ -200,7 +200,6 @@ impl Credits {
                 }
             })
             .collect();
-        // An additive block: it never breaks the purchase history.
         let gifts = match self.gifts(address, gifts_limit, gifts_offset).await {
             Ok(gifts) => gifts,
             Err(e) => {
@@ -252,7 +251,6 @@ impl Credits {
             .iter()
             .map(|r| {
                 let usd_cents: i64 = r.get("usd_cents");
-                // Whole Credits as an integer, as credits-server's JSON has them.
                 let credits = if usd_cents % 10 == 0 {
                     serde_json::Number::from(usd_cents / 10)
                 } else {

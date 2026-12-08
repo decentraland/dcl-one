@@ -4,16 +4,12 @@ import userEvent from '@testing-library/user-event'
 import { ProfileCardPresentation } from '../features/chat/ProfileCardPresentation'
 import { PopupHost, resetPopups } from '../design'
 
-// The popup store is a module singleton — clear it between tests so open dialogs don't leak.
 afterEach(resetPopups)
 
-// DOMAIN: profile-card — the shared popover (chat / friends / world avatar click): the
-// relationship-driven friendship button and the menu items.
 const ALICE = { address: '0xalice', name: 'Alice' }
 
 function renderCard(props: Partial<React.ComponentProps<typeof ProfileCardPresentation>> = {}): { onClose: () => void } {
   const onClose = vi.fn()
-  // PopupHost renders the imperative confirm (Block) opened via showConfirm.
   render(
     <>
       <ProfileCardPresentation user={ALICE} x={20} y={20} me={{ address: '0xme' }} onClose={onClose} {...props} />
@@ -59,9 +55,6 @@ describe('profile-card actions', () => {
   })
 })
 
-// A community card's member menu (context 'community'), as unity-explorer's: View Profile and Chat,
-// the owner's or moderators' actions, then Block and Report; no Mention; the header button only for
-// a friend.
 describe('profile-card as the community member menu', () => {
   const handlers = { onViewProfile: vi.fn(), onMessage: vi.fn(), onMention: vi.fn(), onBlock: vi.fn(), onReport: vi.fn(), onAddFriend: vi.fn(), onUnfriend: vi.fn() }
   const rows = (): string[] => screen.getAllByRole('button').map((b) => b.textContent ?? '').filter((t) => !/Copy|^0x/.test(t) && t !== 'Alice')
@@ -94,7 +87,6 @@ describe('profile-card as the community member menu', () => {
     const transfer = vi.fn()
     renderCard({ ...handlers, context: 'community', communityActions: [{ label: 'Make Community Owner', icon: null, onClick: transfer, disabledReason: 'Needs a NAME.' }] })
     const row = screen.getByRole('button', { name: 'Make Community Owner' })
-    // greyed but focusable, its reason both on hover and to assistive tech
     expect(row).toHaveAttribute('aria-disabled', 'true')
     expect(row).toHaveAccessibleDescription('Needs a NAME.')
     expect(screen.getByRole('tooltip')).toHaveTextContent('Needs a NAME.')

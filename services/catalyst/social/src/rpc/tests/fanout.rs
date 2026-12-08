@@ -68,7 +68,7 @@ async fn restarting_a_real_broker_recovers_a_ring_without_reconnecting_the_calle
         assert!(endpoint.ip().is_loopback());
         media.livekit.client_url = format!("ws://{endpoint}");
         media.livekit.api_url = format!("http://{endpoint}");
-        media.livekit.api_secret = "secret".to_owned(); // livekit-server --dev
+        media.livekit.api_secret = "secret".to_owned();
     }
     let key = media.livekit.api_key.clone();
     let secret = media.livekit.api_secret.clone();
@@ -131,7 +131,6 @@ async fn restarting_a_real_broker_recovers_a_ring_without_reconnecting_the_calle
         .expect("both links observe broker state");
     };
     wait(true).await;
-    // Social's cold-start admission observes the first ready link asynchronously.
     tokio::time::timeout(Duration::from_secs(3), async {
         while !receiver.state.initial_fanout_ready() || !caller_node.state.initial_fanout_ready() {
             tokio::task::yield_now().await;
@@ -335,8 +334,6 @@ async fn two_replicas_route_mutations_and_preserve_large_community_snapshots() {
     assert!(matches!(&*receive(&mut remote).await,SocialEvent::Block(u) if u.address==a));
     silent(&mut local).await;
     silent(&mut public).await;
-    // A long legitimate profile is fetched at RPC delivery, outside the bus
-    // envelope, while the raw address event also remains available for JSON.
     let profile = seed_profile(&pool, &a, "Current remote profile").await;
     let picture = "https://profiles.example/".to_string() + &"u".repeat(140_000);
     let metadata = serde_json::json!({"v":{"avatars":[{"userId":a,"name":"Current remote profile","hasClaimedName":true,"avatar":{"snapshots":{"face256":picture}}}]}});
@@ -382,7 +379,6 @@ async fn two_replicas_route_mutations_and_preserve_large_community_snapshots() {
     assert_eq!(request.message.unwrap().chars().count(), 256);
     cancel.cancel();
     drop_profile(&pool, &a, &profile).await;
-    // Topology is already derived independently in every serve: it must not be rebroadcast.
     left.ctx.pubsub().publish(
         &b,
         SocialEvent::FriendConnectivity(FriendConnectivityUpdate::default()),
@@ -407,7 +403,6 @@ async fn two_replicas_route_mutations_and_preserve_large_community_snapshots() {
         matches!(&*receive(&mut public).await,SocialEvent::CommunityVoice(u) if u.community_image==first.community_image && !u.is_member)
     );
     silent(&mut excluded).await;
-    // The immutable cache holds both queued START snapshots across END/new START.
     let second = started(community, "second", Some("v".repeat(140_000)));
     let event_one = Event::community_voice(Scope::All, None, &first).unwrap();
     let event_two = Event::community_voice(Scope::All, None, &second).unwrap();
@@ -458,7 +453,6 @@ async fn two_replicas_route_mutations_and_preserve_large_community_snapshots() {
         let _ = receive(&mut public).await;
         let _ = receive(&mut excluded).await;
     }
-    // A public hint never overrides a privacy change at delivery.
     sqlx::query("UPDATE social.communities SET private=true WHERE id=$1")
         .bind(community)
         .execute(&pool)
@@ -509,7 +503,6 @@ async fn accept_announces_online_friends_on_every_replica() {
         _ => None,
     };
     let online = ConnectivityStatus::Online as i32;
-    // Only the requester is online in the second case: it hears nothing.
     for accepter_online in [true, false] {
         let (requester, accepter) = (addr("acc-req"), addr("acc-acc"));
         seed_profiles(&left.ctx, &[&requester, &accepter]).await;
@@ -573,7 +566,6 @@ async fn accept_announces_online_friends_on_every_replica() {
             }),
         )
         .await;
-        // The requester's announcement is the last one delivered on each replica.
         for receiver in [&mut accepter_left, &mut accepter_right] {
             assert_eq!(
                 connectivity(&*receive(receiver).await),
@@ -582,7 +574,6 @@ async fn accept_announces_online_friends_on_every_replica() {
             silent(receiver).await;
         }
         for receiver in [&mut requester_left, &mut requester_right] {
-            // Wait until the receiver goes quiet, independent of announcement order.
             let mut heard = Vec::new();
             while let Ok(Ok(event)) =
                 tokio::time::timeout(Duration::from_millis(300), receiver.recv()).await
@@ -636,7 +627,6 @@ async fn notification_generation_survives_context_restart_and_expires_like_sourc
     db.record_voice_notification(community, &community.to_string(), Scope::All)
         .await
         .unwrap();
-    // A new process sees the persisted public scope and emits ENDED once.
     let restarted = replica(&pool);
     let mut rx = restarted.ctx.pubsub().subscribe(&public);
     restarted

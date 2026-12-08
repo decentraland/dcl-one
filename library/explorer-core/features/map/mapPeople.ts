@@ -29,7 +29,6 @@ export const nearbyPlayers = {
   receive(list: MapPlayer[]): void {
     players.set(list)
   },
-  /** Wire the engine in; null when it goes away. */
   setTransport(send: ((on: boolean) => void) | null): void {
     watch = send
     if (send == null) players.set([])
@@ -40,7 +39,6 @@ export const nearbyPlayers = {
   }
 }
 
-/** Counts the player's teleports, so what was read for the old place can be read again. */
 export const travelCount = {
   subscribe: travels.subscribe,
   getSnapshot: travels.getSnapshot,

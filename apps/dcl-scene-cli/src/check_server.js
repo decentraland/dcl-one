@@ -1,12 +1,7 @@
-// The preview's type checker: one node process that keeps tsc loaded and the
-// last program in memory, so a re-check parses and checks only what an edit
-// touched. It runs tsc's own command line (`executeCommandLine`) with the
-// arguments a spawned tsc would get, so the report is tsc's, byte for byte.
-//
-// Last argument: the scene's typescript/lib/tsc.js. One JSON request per stdin line,
-// `{"id": n, "args": [...]}`; one JSON reply per stdout line, `{"id": n,
-// "code": exit status, "out": report}`. The first line out is `{"ready":
-// true}` or `{"unsupported": why}`; the process ends when stdin closes.
+// The preview's type checker: one node process keeps tsc and the last program loaded, so a re-check only parses what an edit touched.
+// Runs tsc's own command line (executeCommandLine), so each report is tsc's, byte for byte.
+// The last argument is the scene's typescript/lib/tsc.js. Protocol: one JSON request per stdin line {id, args}; one reply per stdout line {id, code, out}.
+// The first stdout line is {ready} or {unsupported}; the process ends when stdin closes.
 "use strict";
 const fs = require("node:fs");
 const path = require("node:path");
@@ -15,9 +10,7 @@ const { createRequire } = require("node:module");
 
 const say = (message) => fs.writeSync(1, JSON.stringify(message) + "\n");
 
-// tsc 5.x and 6.x are one bundled script ending in this call; the script is
-// compiled without it, with `serve` (below) in its scope instead. 7.x's
-// tsc.js launches a native binary and has no such line.
+// tsc 5.x and 6.x are one bundled script ending in this call, compiled without it, with serve in scope instead. 7.x launches a native binary with no such line.
 const ENTRY = "executeCommandLine(sys, noop, sys.args);";
 const NEEDS = [
   "executeCommandLine",
@@ -53,7 +46,6 @@ return (${probe}) && {
 function serve(ts) {
   let out = "";
   let code = 0;
-  /** The last run's builder program and the options and arguments it ran with. */
   let last = null;
   let lastArgs = "";
   let building = null;
@@ -74,9 +66,7 @@ function serve(ts) {
     parsed.clear();
   };
 
-  // A dependency is trusted by size and mtime; the scene's own files are
-  // re-read, since two saves inside one tick of a coarse clock can share
-  // both.
+  // Dependencies are trusted by size and mtime; the scene's own files are re-read, since two saves in one coarse clock tick can share both.
   const fresh = (fileName, entry, host) => {
     if (fileName.includes("/node_modules/")) {
       const stat = fs.statSync(fileName, { bigint: true, throwIfNoEntry: false });

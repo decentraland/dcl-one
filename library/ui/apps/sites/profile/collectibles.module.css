@@ -1,5 +1,4 @@
-/* The collectible grid uses two columns before the desktop breakpoint and a 250px column
- * floor on desktop. NAME rows use compact tiles and the shared button styles. */
+/* Collectible grid: two columns before desktop, a 250px column floor on desktop; NAME rows use compact tiles. */
 .root {
   width: 100%;
 }
@@ -134,7 +133,6 @@
   }
 }
 
-/* A flex cell, so its card stretches to the row's height. */
 .item {
   display: flex;
   min-width: 0;

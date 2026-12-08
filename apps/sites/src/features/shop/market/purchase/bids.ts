@@ -19,23 +19,16 @@ import { sendCall, waitForReceipt, walletAccount, type WaitOptions } from "../li
 
 export type BidTarget = { contractAddress: string; chainId: ChainId } & ({ tokenId: string } | { itemId: string });
 
-/** The progress a bid placement reports, so the page can say which wallet prompt is which. */
 export type BidPhase = "approving" | "signing" | "publishing";
 
 export const DEFAULT_BID_DAYS = 30;
 
-/** marketplace `isBidTrade`: an off-chain bid carries its trade id. */
 export function isBidTrade(bid: Bid): boolean {
   return typeof bid.tradeId === "string" && bid.tradeId.length > 0;
 }
 
-/**
- * PLACE_BID: allow the marketplace to take the bid's MANA when it is accepted, sign the bid trade, post it.
- * Returns the stored trade.
- */
 export async function placeBid(opts: {
   provider: Eip1193Provider;
-  /** The confirmation this is for (`@shop/model/review`): read right before each wallet or relay action. */
   review: ReviewToken;
   target: BidTarget;
   priceWei: bigint;
@@ -60,14 +53,8 @@ export async function placeBid(opts: {
   return postTrade(trade, { review: opts.review });
 }
 
-/**
- * ACCEPT_BID: the owner sends the token and receives the bid's MANA. An off-chain bid needs the marketplace
- * approved for the collection first (once); a legacy bid is accepted by transferring the token to the Bid
- * contract with the bid id as data.
- */
 export async function acceptBid(opts: {
   provider: Eip1193Provider;
-  /** The confirmation this is for (`@shop/model/review`): read right before each wallet or relay action. */
   review: ReviewToken;
   bid: Bid;
   onSubmitted?: (hash: string) => void;
@@ -93,7 +80,6 @@ export async function acceptBid(opts: {
   return waitForReceipt(bid.chainId, hash, "Accepting the bid", opts.wait);
 }
 
-/** CANCEL_BID: only the bidder cancels; an off-chain bid's signature is invalidated on the marketplace. */
 export async function cancelBid(opts: { provider: Eip1193Provider; review: ReviewToken; bid: Bid; wait?: WaitOptions }): Promise<string> {
   const { bid } = opts;
   const bidder = await walletAccount(opts.provider);
@@ -117,7 +103,6 @@ export function checkFingerprint(bid: Pick<Bid, "fingerprint">, fingerprint: str
   return true;
 }
 
-/** The bid's MANA, exactly; null for a malformed row. */
 export function bidPrice(bid: Pick<Bid, "price">) {
   return parseManaWei(bid.price);
 }

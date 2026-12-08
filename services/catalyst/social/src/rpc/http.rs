@@ -35,8 +35,6 @@ type Answer = Result<Response, CommError>;
 
 const ADDRESS_PATTERN: &str = "^0x[a-fA-F0-9]{40}$";
 
-// Source router registration order, including HEAD inherited from GET. Native
-// federation/admin extensions are deliberately absent from this application view.
 const SOURCE_HTTP_ROUTES: &[(&str, &[&str])] = &[
     ("/v1/communities/:address/managed", &["HEAD", "GET"]),
     ("/v1/communities/:id", &["HEAD", "GET"]),
@@ -630,7 +628,6 @@ pub(crate) fn body(
                     "must be equal to one of the allowed values".into(),
                 ));
             }
-            // AJV counts code points (`ucs2length`).
             Kind::Text { max } if text.chars().count() > *max => {
                 return Err(invalid(
                     field,
@@ -670,7 +667,6 @@ pub(crate) fn body(
     Ok(object)
 }
 
-// ajv-formats default/full email regexp used by the source schema middleware.
 fn schema_email(text: &str) -> bool {
     let Some((local, domain)) = text.split_once('@') else {
         return false;
@@ -693,8 +689,6 @@ fn schema_email(text: &str) -> bool {
 pub(crate) fn text<'a>(object: &'a Map<String, Value>, name: &str) -> Option<&'a str> {
     object.get(name).and_then(Value::as_str)
 }
-
-// ---- friends -------------------------------------------------------------
 
 async fn get_friends(
     AxumState(state): AxumState<Shared>,
@@ -911,8 +905,6 @@ async fn remove_friend(
     no_content()
 }
 
-// ---- blocks --------------------------------------------------------------
-
 async fn get_blocked_users(
     AxumState(state): AxumState<Shared>,
     headers: HeaderMap,
@@ -993,8 +985,6 @@ async fn get_blocking_status(
         json!({ "blockedUsers": blocked_users, "blockedByUsers": blocked_by_users }),
     )
 }
-
-// ---- settings ------------------------------------------------------------
 
 const PRIVATE_MESSAGES_PRIVACY: &[&str] = &["all", "only_friends"];
 const BLOCKED_USERS_MESSAGES_VISIBILITY: &[&str] = &["show_messages", "do_not_show_messages"];
@@ -1098,8 +1088,6 @@ async fn get_private_messages_settings(
     data(StatusCode::OK, json!(settings))
 }
 
-// ---- private voice chats -------------------------------------------------
-
 async fn start_private_voice_chat(
     AxumState(state): AxumState<Shared>,
     headers: HeaderMap,
@@ -1198,8 +1186,6 @@ async fn end_private_voice_chat(
         .map_err(refused)?;
     no_content()
 }
-
-// ---- community voice chats -----------------------------------------------
 
 async fn start_community_voice_chat(
     AxumState(state): AxumState<Shared>,

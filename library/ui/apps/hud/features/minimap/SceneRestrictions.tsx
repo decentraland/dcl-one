@@ -1,6 +1,3 @@
-// What restricts the player in the scene they stand in, in the minimap header: a mark for a scene
-// or world ban, and an icon for what the scene turns off, shown only while something is
-// restricted, each with its explanation on hover.
 
 import { BanIcon, Info } from '../../design'
 import type { SceneBanScope } from '@explorer-core/engine/generated'

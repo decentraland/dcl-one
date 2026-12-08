@@ -49,11 +49,7 @@ export class CreditsServerError extends Error {
 /** The node's credits, on every host. */
 export const creditsUrl = () => `${catalystUrl()}/credits`
 
-/**
- * Whether a publication fee can be paid with the node's credits here.
- * @returns true only where the page's own node also serves the builder, since the node co-signs the call of a
- *   draft it holds; on a Decentraland host the drafts live in the environment's builder, so the fee is paid in MANA
- */
+/** Whether a publication fee can be paid with the node's credits here: only where the page's node also serves the builder, since it co-signs calls of drafts it holds. On a Decentraland host the fee is paid in MANA. */
 export const creditsCanPayPublication = (host = typeof window === 'undefined' ? '' : window.location.host) =>
   !isDecentralandHost(host)
 

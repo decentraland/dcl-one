@@ -4,13 +4,7 @@ import { parseProfileEnvelope, profileFaceUrl } from "./profile";
 
 export type MemberProfile = { name: string; picture: string | null; claimed: boolean | null };
 
-/**
- * The node's batch of profiles for a name and a face: `/lambdas/profiles`' answer (`{ ids }` in,
- * `[{ timestamp, avatars }]` out), claimed-name check included, with every avatar's items left out,
- * so it reads no item ownership.
- */
 export const PROFILE_FACES_PATH = "/shop-api/v1/profiles/faces";
-/** The same answer with the items, which every node serves. */
 export const PROFILES_PATH = "/lambdas/profiles";
 
 /**
@@ -33,7 +27,6 @@ export async function fetchCommunityProfiles(addresses: string[], opts: RequestO
     const ids = addresses.slice(i, i + 100);
     const batch = await postProfileFaces((path) => sendJSON<unknown[]>(path, { ...opts, body: { ids } }));
     for (const envelope of batch ?? []) {
-      // One unreadable profile must not cost the rest of its batch their names.
       let avatars;
       try {
         avatars = parseProfileEnvelope(envelope).avatars;

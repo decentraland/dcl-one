@@ -1,5 +1,3 @@
-// A synthetic cms-server for tests: the response shapes of GET /blog/{posts,categories,authors} and
-// /assets/{id}, with made-up content. Install it with `installFakeCms()`.
 import { vi } from "vitest";
 
 import { resetBlogCms } from "./cms";
@@ -77,7 +75,6 @@ export const CMS_ASSETS: CmsEntry[] = [
   asset("cat-image", "Category"),
 ];
 
-/** Newest first: the first post (with a picture), a second in the same category without one, then 9 announcements. */
 export const CMS_POSTS: CmsEntry[] = [
   post({ id: "p1", slug: "first-post", title: "First Post", category: "cat-platform", author: "author-jane", image: "hero-1", date: "2026-07-02T10:00-07:00", body: FIRST_POST_BODY }),
   post({ id: "p2", slug: "second-post", title: "Second Post", category: "cat-platform", author: "author-sam", date: "2026-07-01T09:00:00Z" }),
@@ -88,7 +85,6 @@ export const CMS_POSTS: CmsEntry[] = [
 
 export type FakeCmsFailure = "status" | "json" | "network" | "hang";
 
-/** What a test changes in the fake CMS: its content (read on every request) and which requests hang. */
 export type FakeCmsOptions = {
   posts?: () => CmsEntry[];
   categories?: () => CmsEntry[];
@@ -100,7 +96,6 @@ const json = (body: unknown, status = 200) => new Response(JSON.stringify(body),
 
 const slugOf = (entries: CmsEntry[], id: string) => entries.find((e) => e.sys.id === id)?.fields?.id;
 
-/** Answers a cms-server request, or fails it as `fail` says. */
 export function fakeCmsFetch(fail?: FakeCmsFailure, options: FakeCmsOptions = {}) {
   const posts = options.posts ?? (() => CMS_POSTS);
   const categories = options.categories ?? (() => CMS_CATEGORIES);
@@ -145,7 +140,6 @@ export function fakeCmsFetch(fail?: FakeCmsFailure, options: FakeCmsOptions = {}
   });
 }
 
-/** Points BLOG_CMS_URL at the fake CMS and stubs fetch; returns the fetch mock. Clears the CMS memos. */
 export function installFakeCms(fail?: FakeCmsFailure, options?: FakeCmsOptions) {
   resetBlogCms();
   vi.stubEnv("BLOG_CMS_URL", CMS_BASE);
@@ -154,6 +148,5 @@ export function installFakeCms(fail?: FakeCmsFailure, options?: FakeCmsOptions) 
   return fetchMock;
 }
 
-/** The URLs the fake CMS was asked for, in order. */
 export const requestedUrls = (fetchMock: ReturnType<typeof fakeCmsFetch>) =>
   fetchMock.mock.calls.map(([input]) => (typeof input === "string" ? input : input instanceof URL ? input.href : input.url));

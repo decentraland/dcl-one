@@ -17,16 +17,12 @@
   }
 }
 
-/* Portalled to <body>, outside every page's border-box scope (.shop-pdp * and the like), which upstream's
-   global reset gives every element: without it the thumbnail's and the avatar's borders add to their width. */
 .root *,
 .root *::before,
 .root *::after {
   box-sizing: border-box;
 }
 
-/* A full-viewport modal <dialog> in the top layer, above the site nav and the mobile filter sheet; the z-index is for
-   a browser without modal dialogs. The scrim is its backdrop. A closed dialog keeps the browser's `display: none`. */
 .root {
   position: fixed;
   inset: 0;
@@ -52,7 +48,6 @@
   background: transparent;
 }
 
-/* The page behind does not scroll. */
 :root:has(.root:modal) {
   overflow: hidden;
 }
@@ -163,7 +158,6 @@
   color: rgba(255, 255, 255, 0.7);
 }
 
-/* The design's translucent mint, laid over white so the purple panel does not tint it. */
 .banner {
   display: flex;
   align-items: flex-start;
@@ -257,7 +251,7 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  padding-right: 28px; /* clear the delete button */
+  padding-right: 28px;
 }
 
 .by {
@@ -267,7 +261,6 @@
   color: var(--dcl-text-primary);
 }
 
-/* Under .panel .info to outrank DetailCreator's own small size (.root[data-size="sm"] .name, line-height 1.2). */
 .panel .info .by [data-testid='creator-name'],
 .panel .info .by [data-testid='creator-display'] {
   font-size: 12px;
@@ -389,7 +382,6 @@
   color: var(--dcl-text-primary);
 }
 
-/* The two CTAs side by side, each taking half the row. */
 .ctas {
   display: flex;
   align-items: center;
@@ -401,7 +393,6 @@
   min-width: 0;
 }
 
-/* checkoutCtaCss: primary advances (the buy gradient, solid red on hover), glass dismisses. */
 .cta {
   display: flex;
   align-items: center;

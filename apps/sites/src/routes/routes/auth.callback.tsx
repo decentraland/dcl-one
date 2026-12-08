@@ -22,8 +22,8 @@ export function meta(_args: Route.MetaArgs) {
 }
 
 /**
- * Never cached, and never inside another page: a mobile app's social sign-in ends here with the confirmation that
- * releases its session, which another site must not be able to lay its own buttons over.
+ * Never cached, and never inside another page: the confirmation that releases a mobile app's social sign-in session
+ * must not be laid over by another site's buttons.
  */
 export function headers(): Record<string, string> {
   return {
@@ -34,10 +34,8 @@ export function headers(): Record<string, string> {
 }
 
 export function loader({ request }: Route.LoaderArgs) {
-  // Magic's publishable key: public by design, but deployment configuration, so it comes from the environment.
   return {
     magicApiKey: process.env.MAGIC_API_KEY || null,
-    // where a mobile app's social sign-in posts its session for the app
     authApiUrl: resolveAuthApiUrl(process.env.AUTH_API_URL, new URL(request.url).host),
   };
 }
@@ -99,11 +97,6 @@ function extractToken(authResultRaw: string): string | null {
   }
 }
 
-/**
- * Two sign-ins return here: Magic's (Google, Apple, Discord, X), which carries its target in `state`, and the in-app
- * wallet's, whose links carry `next` (and `authResult` once it succeeded). A return with either of the in-app ones is
- * the in-app wallet's, so a cancelled one keeps its own message and page.
- */
 export default function AuthCallbackRoute() {
   const { magicApiKey, authApiUrl } = useLoaderData<typeof loader>();
   const [params] = useSearchParams();
@@ -161,7 +154,6 @@ function InAppCallback() {
         walletAddress: address,
       });
       if (identity) {
-        // Sets the verified-wallet cookie; the navigation that follows reloads root's data with it.
         await postAuthCallback({ token });
         navigate(next, { replace: true });
       } else {

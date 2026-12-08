@@ -518,9 +518,8 @@ pub(crate) fn check_structure(
     if !is_valid_auth_chain(chain) {
         return Err(AuthError::MalformedChain("invalid chain structure".into()));
     }
-    // SIGNER, then ephemeral delegations, then one last signed link: an entity, or the
-    // ephemeral link an identity chain ends on. A SIGNER alone is unsigned, and a signed
-    // entity mid-chain would hand its payload a delegation with no expiration.
+    // SIGNER, then ephemeral delegations, then one signed link: an entity or the ephemeral link a chain ends on. A
+    // SIGNER alone is unsigned, and a signed entity mid-chain would hand its payload a delegation with no expiration.
     if chain.len() < 2 {
         return Err(AuthError::MalformedChain(
             "auth chain has no signed link after the SIGNER".into(),

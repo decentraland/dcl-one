@@ -22,7 +22,6 @@ import {
 
 type Listener = { handler: (data?: string) => void; type: StreamType };
 
-// Fake bin.Child that delivers each printed chunk to the listeners of its stream.
 function createFakeChild(args: string[] = []) {
   const listeners: (Listener | undefined)[] = [];
   const printed: string[] = [];

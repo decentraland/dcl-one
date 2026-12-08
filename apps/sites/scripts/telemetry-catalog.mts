@@ -454,7 +454,7 @@ function buildContract({ events }: HarvestResult): {
 }
 
 function contractJson(data: HarvestResult): string {
-  return JSON.stringify(buildContract(data), null, 2) + "\n";
+  return JSON.stringify(buildContract(data)) + "\n";
 }
 
 function contractWrite(data: HarvestResult): void {

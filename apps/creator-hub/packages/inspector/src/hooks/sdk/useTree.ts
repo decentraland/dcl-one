@@ -23,7 +23,6 @@ import { useSdk } from './useSdk';
 /* istanbul ignore next */
 export const useTree = () => {
   const sdk = useSdk();
-  // Generate a tree if the sdk is available, or an empty tree otherwise
   const getTree = useCallback(() => {
     if (sdk) {
       const {
@@ -180,7 +179,7 @@ export const useTree = () => {
 
       if (!node) return;
 
-      node.open = open; // mutate collapsed prop
+      node.open = open;
       sdk.operations.updateValue(Nodes, ROOT, { value: nodes });
       await sdk.operations.dispatch();
       handleUpdate();
@@ -206,11 +205,8 @@ export const useTree = () => {
   const canDrag = isNotRoot;
   const canReorder = useCallback(
     (source: Entity, target: Entity, type: DropType) => {
-      // can't reorder ROOT entity
       if (isRoot(source)) return false;
-      // can't reorder an entity before the ROOT entity
       if (isRoot(target) && type === 'before') return false;
-      // can't reorder entity in target "inside" target
       if (findParent(tree, source) === target && type === 'inside') return false;
       return true;
     },

@@ -52,17 +52,14 @@ RUST_INPUTS = ('services/catalyst/**', 'apps/dcl-scene-cli/Cargo.toml', 'library
 # Not listed: the engine workspace's manifests, which the ENet pin check reads. The engine's Test Suite
 # runs the same check (dev-regressions.py --bevy-artifacts) on a pull request that changes them.
 RUST_ROOTS = ('services/catalyst', 'library', 'apps/dcl-scene-cli', 'schemas')
-# Paths the scene CLI writes inside a scene project. They are not this repository's folders.
 SCENE_PROJECT = ('.claude/',)
 PATH_NAME = '[A-Za-z0-9_.@+-]'
-
 
 def load_ci_local():
     spec = importlib.util.spec_from_file_location('ci_local', Path(__file__).with_name('ci-local.py'))
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
-
 
 def needs_macos(changed, ci):
     macos = [ci.glob_regex(p) for p in MACOS]
@@ -72,7 +69,6 @@ def needs_macos(changed, ci):
         if any(r.match(path) for r in macos) or not any(r.match(path) for r in linux):
             return True, f'macOS input changed: {path}'
     return False, 'Only Linux-covered inputs changed' if relevant else 'No watched inputs changed'
-
 
 def rust_source_references(head):
     """The repository paths that Rust sources name, comments included. A path covers the files below it.
@@ -105,7 +101,6 @@ def rust_source_references(head):
             references.update((path, path.rstrip('.')))
     return references
 
-
 def needs_rust(changed, head, ci):
     """(Rust, reason): True when a changed file is an input of the Rust tests or a Rust source names it.
 
@@ -126,13 +121,11 @@ def needs_rust(changed, head, ci):
             return True, f'A Rust source names a changed file: {path}'
     return False, 'No changed file is an input of the Rust tests'
 
-
 def watched_changes(changed, ci):
     """The changed paths the workflow tests: its push.paths, which pull requests no longer filter on."""
     changed = ci.non_documentation(changed)
     triggers = ci.workflow_paths(WORKFLOW, event='push', source=ROOT)
     return ci.matching_paths(changed, triggers)
-
 
 def plan(event, base, head):
     """(macOS, reason, run, Rust, Rust reason).
@@ -157,7 +150,6 @@ def plan(event, base, head):
     except Exception as exc:
         return True, f'Comparison unavailable: {exc}', True, True, 'Comparison unavailable'
 
-
 # Explicit backend implementation boundaries, not every file under catalyst.
 # Shared types, configuration, manifests, schemas and unknown crates keep full CI.
 BACKEND_CRATES = frozenset({
@@ -167,7 +159,6 @@ BACKEND_CRATES = frozenset({
 FRONTEND_ROOTS = ('apps/sites', 'apps/bevy-explorer/src/play', 'library')
 SOURCE_EXTENSIONS = ('ts', 'tsx', 'js', 'jsx', 'mts', 'mjs', 'cts', 'cjs', 'json')
 BACKEND_REFERENCE = re.compile(r'services/catalyst(?:/[A-Za-z0-9_.@+-]+)*')
-
 
 def backend_source(path):
     parts = PurePosixPath(path).parts
@@ -180,7 +171,6 @@ def backend_source(path):
     return (len(parts) >= 5 and parts[2] in BACKEND_CRATES
             and parts[3] in ('src', 'tests'))
 
-
 def ensure_commit(sha):
     if not re.fullmatch(r'[0-9a-f]{40}', sha or '') or sha == '0' * 40:
         raise ValueError('Missing comparison commit')
@@ -189,7 +179,6 @@ def ensure_commit(sha):
     if not found:
         subprocess.run(['git', 'fetch', '--no-tags', '--depth=1', 'origin', sha],
                        cwd=ROOT, check=True, timeout=60)
-
 
 def frontend_backend_references(head):
     """Inspect committed frontend sources and helpers, including source-reading tests.
@@ -230,7 +219,6 @@ def frontend_backend_references(head):
             references.add(path.rstrip('.'))
     return references
 
-
 def web_plan(event, base, head):
     if event != 'pull_request':
         return {'run-web-unit-tests': True, 'reason': 'Full frontend units outside pull requests'}
@@ -270,7 +258,6 @@ def web_plan(event, base, head):
         print(f'Conservative frontend selection: {exc}')
         return {'run-web-unit-tests': True, 'reason': 'Comparison unavailable; run full frontend units'}
 
-
 def write_outputs(values):
     print(json.dumps(values, sort_keys=True))
     if os.environ.get('GITHUB_OUTPUT'):
@@ -281,7 +268,6 @@ def write_outputs(values):
     if os.environ.get('GITHUB_STEP_SUMMARY'):
         with open(os.environ['GITHUB_STEP_SUMMARY'], 'a') as summary:
             summary.write(f"Frontend unit tests: {values['reason']}.\n")
-
 
 def platform_main():
     parser = argparse.ArgumentParser(description=__doc__)
@@ -295,7 +281,6 @@ def platform_main():
     macos, reason, run, rust, rust_reason = plan(event, args.base or 'HEAD^1', args.head)
     print(f'run={str(run).lower()} macos={str(macos).lower()}: {reason}')
     print(f'rust={str(rust).lower()}: {rust_reason}')
-    # The label already adds macOS, and a pull request without Rust tests has none to add.
     if macos and run and rust and event == 'pull_request' and os.environ.get('CI_MACOS_LABEL') != 'true':
         print(f'::notice::{reason}. Add the ci:macos label to run the Rust tests on macOS before the merge.')
     if os.environ.get('GITHUB_STEP_SUMMARY'):
@@ -306,7 +291,6 @@ def platform_main():
         with open(os.environ['GITHUB_OUTPUT'], 'a') as output:
             output.write(f'run={str(run).lower()}\nrust={str(rust).lower()}\n')
 
-
 def web_main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--base', default=os.environ.get('BASE_SHA', ''))
@@ -314,13 +298,11 @@ def web_main():
     args = parser.parse_args()
     write_outputs(web_plan(os.environ.get('GITHUB_EVENT_NAME', ''), args.base, args.head))
 
-
 def main():
     if len(sys.argv) > 1 and sys.argv[1] == 'plan':
         platform_main()
     else:
         web_main()
-
 
 if __name__ == '__main__':
     main()

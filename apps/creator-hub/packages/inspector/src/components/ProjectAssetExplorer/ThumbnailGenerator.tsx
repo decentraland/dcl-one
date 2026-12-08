@@ -10,9 +10,7 @@ import { useAppDispatch } from '../../redux/hooks';
 import { transformBase64ResourceToBinary, withAssetDir } from '../../lib/data-layer/host/fs-utils';
 
 type Props = {
-  /** Model paths (relative to `assets/`) that have no thumbnail yet, in priority order. */
   queue: string[];
-  /** Called once per path once it has been processed, successfully or not. */
   onProcessed: (path: string, success: boolean) => void;
 };
 
@@ -21,16 +19,13 @@ const SIZE = 300;
 // A texture the data layer never answers for would otherwise hold the queue forever.
 const JOB_TIMEOUT_MS = 20_000;
 
-/** Renders models one at a time into a canvas and hands back each one as a PNG data URL. */
 type ThumbnailRenderer = {
   render: (path: string) => Promise<string | undefined>;
   dispose: () => void;
 };
 
 type Job = {
-  /** Set when the caller stopped waiting; the job must not touch the scene after that. */
   abandoned: boolean;
-  /** Takes the job's model out of the shared scene, while it is in there. */
   detach?: () => void;
 };
 
@@ -54,13 +49,8 @@ function withTimeout<T>(work: Promise<T>, onTimeout: () => void): Promise<T> {
 }
 
 /**
- * Thumbnails are drawn by the inspector's own Babylon engine, not by the remote wearable-preview
- * frame the import dialog uses. The frame has no file resolver of its own, so Babylon's glTF loader
- * rejects every texture URI that contains `..` as invalid (`GLTFLoader._ValidateUri`), and the
- * frame then never reports back; the optimizer writes exactly such URIs when it moves textures into a
- * shared folder (`../Images/<pack>/x.png`). The viewer's resolver answers those URIs before the
- * loader validates them, and a single long-lived engine also keeps the thumbnails off the browser's
- * WebGL context cap, which one short-lived preview frame per model kept pushing against.
+ * Drawn by the inspector's own Babylon engine: its resolver answers `../` texture URIs that the glTF
+ * loader would reject, and one long-lived engine stays under the WebGL context cap.
  */
 function createThumbnailRenderer(canvas: HTMLCanvasElement): ThumbnailRenderer {
   const engine = new Engine(canvas, true, {
@@ -109,9 +99,7 @@ function createThumbnailRenderer(canvas: HTMLCanvasElement): ThumbnailRenderer {
   };
 
   return {
-    // Jobs share one scene, so they must never overlap: a job that is no longer wanted still runs
-    // to completion before the next one starts. A timeout is the one exception: it takes the stuck
-    // job's model out of the scene and marks the job abandoned, so it leaves the scene alone.
+    // Jobs share one scene and never overlap. Only a timeout bypasses this: it removes the stuck model and abandons the job.
     render: path => {
       const job: Job = { abandoned: false };
       const result = chain.then(() => {
@@ -138,13 +126,6 @@ function createThumbnailRenderer(canvas: HTMLCanvasElement): ThumbnailRenderer {
   };
 }
 
-/**
- * Generates thumbnails for 3D models that don't have one yet, one model at a time, in an
- * offscreen canvas. It never blocks the UI: the explorer keeps showing a placeholder icon for the
- * tile until the saved thumbnail shows up in the thumbnails list. A model that cannot be drawn is
- * reported as processed so the explorer stops waiting for it, and when no WebGL context can be
- * created at all every queued model is reported that way at once rather than one timeout at a time.
- */
 export function ThumbnailGenerator({ queue, onProcessed }: Props) {
   const dispatch = useAppDispatch();
   const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -181,7 +162,6 @@ export function ThumbnailGenerator({ queue, onProcessed }: Props) {
     let cancelled = false;
     renderer.render(current).then(
       thumbnail => {
-        // Saved even when the queue has moved on: the thumbnail is keyed by path and still valid.
         if (thumbnail) {
           dispatch(
             saveThumbnail({

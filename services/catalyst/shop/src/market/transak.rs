@@ -410,7 +410,6 @@ async fn token(
                     Ok(token)
                 }
                 Err(failure) => {
-                    // The claim stays until the retry time: the others back off too.
                     let _ = sqlx::query(
                         "UPDATE shop.transak_access_token \
                          SET refreshing_until = timezone('UTC', now()) + make_interval(secs => $1)",
@@ -423,7 +422,6 @@ async fn token(
                 }
             };
         }
-        // Another replica holds the claim: wait for its token.
         if tokio::time::Instant::now() >= deadline {
             return Err("another replica is refreshing the Transak token".to_string());
         }

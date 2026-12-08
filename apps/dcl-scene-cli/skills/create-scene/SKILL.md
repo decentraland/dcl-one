@@ -37,7 +37,8 @@ Before writing scene code, check the asset catalog for free models that match th
 4. Download selected models into the scene's `assets/Models/` directory:
    ```bash
    mkdir -p assets/Models
-   curl -o assets/Models/arcade_machine.glb "https://models.dclregenesislabs.xyz/blobs/bafybei..."
+   # id() and BLOB come from the catalog line; the catalog header defines them
+   curl -o assets/Models/arcade_machine.glb "https://models.dclregenesislabs.xyz/blobs/$(id BLOB)"
    ```
 
 > **Important**: `GltfContainer` only works with local files. Never use external URLs for the model `src` field.

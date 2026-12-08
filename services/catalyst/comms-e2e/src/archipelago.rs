@@ -481,7 +481,6 @@ impl ArchipelagoBot {
     /// Ends the socket now.
     pub fn close(self) {
         self.shared.record("close requested", ());
-        // the socket task also ends, with the same close frame, when the bot is dropped
         let _ = self.commands.send(Command::Close);
     }
 }
@@ -700,7 +699,6 @@ mod tests {
         assert!(message("livekit:ws://host?x=1").contains("no access token"));
         assert!(message("livekit:ws://host?access_token=abc").contains("three parts"));
         assert!(message("livekit:ws://host?access_token=a.!!.c").contains("base64"));
-        // a token without a room is refused, and the message holds no token
         let no_room = format!(
             "livekit:ws://host?access_token=a.{}.c",
             base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(br#"{"sub":"x","exp":1}"#)
@@ -711,7 +709,6 @@ mod tests {
 
     #[tokio::test]
     async fn a_wss_address_is_dialed_with_tls() {
-        // a port that takes the connection and closes it: the TLS handshake fails there
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
         tokio::spawn(async move {

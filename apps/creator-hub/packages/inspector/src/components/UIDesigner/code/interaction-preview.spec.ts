@@ -24,8 +24,6 @@ describe('when checking the preview against the generated runtime helper', () =>
   });
 });
 
-// A node as the parse adapter produces it: its own bags ARE the base layer, and
-// `interaction.states` holds every layer (base included).
 function node(): CodeUINode {
   return {
     entity: 1 as never,
@@ -100,14 +98,12 @@ describe('when resolving an interaction preview', () => {
   });
 
   it('should preserve structural fields the layers never carry', () => {
-    // uiTransform.parent drives canvas layout and exists only on the node.
     const out = resolveInteractionPreview(node(), ['press']);
     expect(out.uiTransform).toEqual({ width: 90, parent: 7 });
   });
 
   it('should apply later layers over earlier ones', () => {
     const out = resolveInteractionPreview(node(), ['active', 'hover']);
-    // hover comes after active, so blue wins over red.
     expect((out.uiBackground as any).color).toEqual({ r: 0, g: 0, b: 1, a: 1 });
   });
 

@@ -32,10 +32,8 @@ type ReadMethod = "eth_call" | "eth_getTransactionReceipt" | "eth_getBlockByNumb
 
 let rpcId = 0;
 
-/** The relay's network names (src/ops/rpc: `POST /rpc/{network}`). */
 const RPC_NETWORK: Record<number, string> = { 1: "mainnet", 11155111: "sepolia", 137: "polygon", 80002: "amoy" };
 
-/** Reads through the node's read-only JSON-RPC relay for `chainId` (rpc.decentraland.org's contract). */
 export function rpcReader(chainId: number, opts: { base?: string; fetchImpl?: typeof fetch } = {}): ChainReader & { request(method: ReadMethod, params: unknown[], signal?: AbortSignal): Promise<unknown> } {
   const network = RPC_NETWORK[chainId];
   if (!network) throw new RangeError(`No read relay for chain ${chainId}`);
@@ -69,7 +67,6 @@ export function rpcReader(chainId: number, opts: { base?: string; fetchImpl?: ty
   };
 }
 
-/** Reads through the buyer's own wallet, which must already be on `chainId`. */
 export function walletReader(provider: Eip1193Provider, chainId: number): ChainReader {
   return {
     chainId,
@@ -89,7 +86,6 @@ export class TxRevertedError extends Error {
   }
 }
 
-/** The transaction was handed to the network but has not confirmed within the wait: it may still land. */
 export class TxPendingError extends Error {
   override name = "TxPendingError";
   constructor(readonly txHash: string) {
@@ -103,7 +99,6 @@ export type TxRequest = {
   to: string;
   data: Hex;
   value?: bigint;
-  /** The confirmation this transaction is for (`@shop/model/review`): read right before the wallet is asked. */
   review: ReviewToken;
 };
 
@@ -187,7 +182,6 @@ export async function ensureAllowance(
     reader?: ChainReader;
     onStage?(stage: ApprovalStage): void;
     wait?: Parameters<typeof waitForReceipt>[2];
-    /** The confirmation the approval is for: read right before the wallet is asked. */
     review: ReviewToken;
   },
 ): Promise<string | null> {
@@ -208,7 +202,6 @@ export async function ensureAllowance(
   return hash;
 }
 
-/** Makes sure `operator` may move every token of `registry` the owner holds (ERC-721 setApprovalForAll). */
 export async function ensureOperatorApproval(
   provider: Eip1193Provider,
   opts: {
@@ -219,7 +212,6 @@ export async function ensureOperatorApproval(
     reader?: ChainReader;
     onStage?(stage: ApprovalStage): void;
     wait?: Parameters<typeof waitForReceipt>[2];
-    /** The confirmation the approval is for: read right before the wallet is asked. */
     review: ReviewToken;
   },
 ): Promise<string | null> {
@@ -254,12 +246,10 @@ function explorerHost(chainId: number): string {
   );
 }
 
-/** A block explorer link for a transaction. */
 export function txHref(chainId: number, hash: string): string {
   return `${explorerHost(chainId)}/tx/${hash}`;
 }
 
-/** A block explorer link for a contract or account. */
 export function addressHref(chainId: number, address: string): string {
   return `${explorerHost(chainId)}/address/${address}`;
 }

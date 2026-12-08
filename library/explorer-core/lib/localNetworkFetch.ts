@@ -18,7 +18,6 @@ export interface LnaRequestInit extends RequestInit {
 }
 
 const LOOPBACK = /^(localhost|127(\.\d{1,3}){3}|\[::1\])$/i
-// RFC1918 + link-local — Chrome's non-loopback "local" address space.
 const LOCAL = /^(10|192\.168|172\.(1[6-9]|2\d|3[01])|169\.254)(\.\d{1,3}){1,3}$/
 
 export function targetAddressSpaceOf(url: string): TargetAddressSpace | null {
@@ -26,7 +25,7 @@ export function targetAddressSpaceOf(url: string): TargetAddressSpace | null {
   try {
     host = new URL(url, location.href).hostname
   } catch {
-    return null // unparseable — let fetch produce its own error
+    return null
   }
   if (LOOPBACK.test(host)) return 'loopback'
   if (LOCAL.test(host) || host.toLowerCase().endsWith('.local')) return 'local'

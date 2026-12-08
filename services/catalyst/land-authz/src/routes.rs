@@ -169,7 +169,6 @@ async fn user_lands_permissions(
         return not_ready();
     };
     let store = state.store();
-    // A negative bound counts from the end of the list: its length first.
     let window = match p.sql_window() {
         Some(window) => Ok(window),
         None => store
@@ -237,7 +236,6 @@ async fn parcel_permissions(
         Ok(c) => c,
         Err(resp) => return *resp,
     };
-    // `EthAddress.validate`: `^0x[a-fA-F0-9]{40}$`, so `0X…` is refused.
     if !(address.starts_with("0x") && is_address(&address)) {
         return bad_request("Address must be a valid Ethereum address");
     }
@@ -289,7 +287,6 @@ async fn user_lands_access(
     if !is_address(&address) {
         return bad_request("Address must be a valid Ethereum address");
     }
-    // No body is no rentals; a body is JSON whatever its content type says.
     let body: LandsAccessRequest = if body.iter().all(u8::is_ascii_whitespace) {
         LandsAccessRequest::default()
     } else {

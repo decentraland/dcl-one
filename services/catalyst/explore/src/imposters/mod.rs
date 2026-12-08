@@ -406,9 +406,7 @@ pub async fn imposter(
             )
             .await
     } else {
-        // No upstream, or a tile outside the bake bounds (never fetched): the
-        // store alone, so a tile baked meanwhile is never hidden behind a
-        // remembered miss.
+        // No upstream, or a tile outside the bake bounds: the store alone, so a tile baked meanwhile is never hidden behind a remembered miss.
         Ok(state.supply.get_stored(&key.rel()).await)
     };
     match served {
@@ -445,7 +443,6 @@ async fn spec(state: &Shared, level: &str, file: &str) -> Response {
             tracing::warn!(%level, %file, "stored zip missing spec member");
             StatusCode::NOT_FOUND.into_response()
         }
-        // Bytes that are no readable zip are a bad entry: evicted.
         Err(e) => {
             tracing::warn!(%level, %file, error = %format!("{e:#}"), "stored zip unreadable, evicting");
             state.supply.discard(&key, &key.rel());
@@ -556,15 +553,12 @@ mod tests {
 
     #[cfg(unix)]
     async fn bake_state(dir: &TempDir, bin: String, max_failures: u32) -> (Shared, Jobs) {
-        // a realm that is ready: the bake waits for `/about` to answer 200
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let server = format!("http://{}", listener.local_addr().unwrap());
         let realm = Router::new().route("/about", get(|| async { "{}" }));
         tokio::spawn(async move { axum::serve(listener, realm).await });
         let mut settings = Settings::for_tests(dir.0.join("root"));
         settings.bake = Some(bake::BakeConfig {
-            // Through sh, not exec: exec of the just-written script fails with
-            // ETXTBSY while a sibling test's forked child still holds its write fd.
             wrapper: "/bin/sh".into(),
             bin,
             server,
@@ -572,7 +566,6 @@ mod tests {
             sdk6_adaption_layer: String::new(),
             timeout: Duration::from_secs(20),
             queue_depth: 1,
-            // A replica's marker reaches the baker by this poll, not a notify.
             poll: Duration::from_millis(100),
         });
         settings.bake_max_failures = max_failures;
@@ -764,7 +757,6 @@ mod tests {
         );
         assert!(stored.exists());
 
-        // Bytes that are no readable zip are bad: evicted.
         std::fs::write(&stored, b"not a zip").unwrap();
         assert_eq!(
             path(&fresh().await.unwrap()).await.status(),
@@ -779,7 +771,6 @@ mod tests {
             base: "https://bevy-imposters.dclregenesislabs.xyz".to_string(),
             realm: "https://realm-provider.decentraland.org/main".to_string(),
         };
-        // The engine's vector is not level-aligned, so the key is built directly.
         let key = ImposterKey {
             tile: key::TileKey {
                 level: 3,
@@ -820,7 +811,6 @@ mod tests {
                     let counted = counted.clone();
                     async move {
                         counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                        // the realm arrives double-encoded: decoded once, still encoded
                         assert_eq!(
                             realm,
                             "https%3A%2F%2Frealm-provider-ea.decentraland.org%2Fmain%2Fabout"

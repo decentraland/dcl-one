@@ -171,7 +171,6 @@ impl From<AuthorityNotEstablished> for ApiError {
                 store,
                 reason_for_operators,
             } => {
-                // Upstream's 401 when the permission lookup throws.
                 tracing::error!(store, reason = %reason_for_operators, "world storage: authority undetermined");
                 ApiError::NotAuthorized(
                     "Unauthorized: Failed to verify world permissions".to_string(),
@@ -204,7 +203,6 @@ impl IntoResponse for ApiError {
             ApiError::NotAuthorized(m) => ErrorBody::labeled("Not Authorized", m),
             ApiError::NotFound(m) => ErrorBody::labeled("Not Found", m),
             ApiError::LengthRequired(m) => {
-                // The unread body stays on the socket; upstream closes it too.
                 return (
                     status,
                     [(CONNECTION, "close")],

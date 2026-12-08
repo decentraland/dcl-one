@@ -361,7 +361,6 @@ async fn a_miss_is_copied_verified_as_a_synced_deployment_then_served_locally() 
     let ids = node.active(json!({"ids": [by_id.id]})).await;
     assert_eq!(ids, vec![by_id.id.clone()]);
 
-    // Stored as sync stores it: the row, its pointer, the files; nothing marks it local.
     let (deployer, pointers, auth_chain): (String, Vec<String>, Value) = sqlx::query_as(
         "SELECT deployer_address, entity_pointers, auth_chain FROM content.deployments WHERE entity_id = $1",
     )
@@ -389,7 +388,6 @@ async fn a_miss_is_copied_verified_as_a_synced_deployment_then_served_locally() 
     assert_eq!(active, by_pointer.id);
     assert!(node.holds(&by_pointer.id).await && node.holds(&by_pointer.file_hash).await);
 
-    // Served locally from now on: no further upstream call.
     let (calls, content_calls) = (fake.active_calls(), fake.content_calls());
     assert_eq!(calls, 2);
     let (status, body) = node
@@ -422,11 +420,9 @@ async fn a_profile_past_the_sync_age_limit_is_reachable_through_the_profile_look
     let fake = start_fake().await;
     require_test_db!(Some(node) = Node::new("profile", &fake, HANG_GUARD, false).await);
     let address = format!("0x{}{}", unique(), &unique()[..8]);
-    // 2020-01-01: older than any SYNC_PROFILE_MAX_AGE_DAYS a sync would have kept.
     let profile = Fixture::new("profile", &address, 1_577_836_800_000);
     fake.publish(&profile, &signed_chain(&profile.id).await);
 
-    // The call `/lambdas/profiles` makes (the shop's profile reads).
     let docs = node
         .read_through
         .active_docs(false, std::slice::from_ref(&address))
@@ -436,8 +432,6 @@ async fn a_profile_past_the_sync_age_limit_is_reachable_through_the_profile_look
     assert_eq!(docs[0].id, profile.id);
     assert_eq!(node.deployments(&profile.id).await, 1);
 
-    // A listed entity is left out of the answer, and its pointer counts as
-    // answered: hidden, never asked of the sources again.
     let calls = fake.active_calls();
     node.storage
         .denylist()
@@ -510,7 +504,6 @@ async fn an_entity_whose_signature_does_not_verify_is_refused_and_nothing_is_sto
     require_test_db!(Some(node) = Node::new("forged-sig", &fake, HANG_GUARD, true).await);
     let other = Fixture::new("wearable", &pointer(), now_ms());
     let fx = Fixture::new("wearable", &pointer(), now_ms());
-    // A real signature, over another entity.
     fake.publish(&fx, &signed_chain(&other.id).await);
 
     assert!(node.active(json!({"ids": [fx.id]})).await.is_empty());
@@ -524,7 +517,6 @@ async fn an_entity_whose_signature_does_not_verify_is_refused_and_nothing_is_sto
 async fn an_entity_the_content_validator_refuses_is_not_copied_and_nothing_is_stored() {
     let fake = start_fake().await;
     require_test_db!(Some(node) = Node::validated("invalid", &fake, HANG_GUARD, true).await);
-    // Correctly signed, but a wearable with no thumbnail on an off-chain pointer.
     let fx = Fixture::new("wearable", &pointer(), now_ms());
     fake.publish(&fx, &signed_chain(&fx.id).await);
 
@@ -539,7 +531,6 @@ async fn an_entity_the_content_validator_refuses_is_not_copied_and_nothing_is_st
 async fn an_entity_refused_once_its_content_is_in_leaves_no_entity_file() {
     let fake = start_fake().await;
     require_test_db!(Some(node) = Node::validated("refused-late", &fake, HANG_GUARD, true).await);
-    // Valid until its 1.1 MB file is downloaded: outfits allow 1 MB.
     let file = vec![b'x'; 1_100_000];
     let file_hash = hash_bytes_v1(&file);
     let entity = json!({
@@ -612,7 +603,6 @@ async fn a_sync_hold_taken_during_the_deployment_lookup_keeps_the_refused_file()
         .store(&fx.id, fx.bytes.clone().into())
         .await
         .unwrap();
-    // Every connection taken, so the eviction parks in its deployment lookup.
     let mut taken = Vec::new();
     for _ in 0..node.pool.options().get_max_connections() {
         taken.push(node.pool.acquire().await.unwrap());
@@ -758,7 +748,6 @@ async fn a_file_the_peers_lack_is_read_from_a_file_source_which_is_never_asked_f
     assert!(node.holds(&hash).await);
     assert_eq!((peers.content_calls(), worlds.content_calls()), (1, 1));
 
-    // A file that does not hash to its name is refused from a file source as from a peer.
     let planted = hash_bytes_v1(format!("asked {}", unique()).as_bytes());
     worlds
         .state
@@ -770,7 +759,6 @@ async fn a_file_the_peers_lack_is_read_from_a_file_source_which_is_never_asked_f
     assert_eq!(status, StatusCode::NOT_FOUND);
     assert!(!node.holds(&planted).await);
 
-    // Entities are asked of the peers alone.
     let fx = Fixture::new("wearable", &pointer(), now_ms());
     worlds.publish(&fx, &signed_chain(&fx.id).await);
     assert!(
@@ -856,7 +844,6 @@ async fn a_miss_the_sources_cannot_fill_is_not_asked_again_while_cached() {
             .is_empty()
     );
     assert_eq!(fake.active_calls(), 1);
-    // The upstream gets it now; the cached miss still answers without asking.
     fake.publish(&fx, &signed_chain(&fx.id).await);
     assert!(
         node.active(json!({"pointers": [fx.pointer]}))
@@ -932,7 +919,6 @@ async fn a_reader_answers_the_miss_at_the_guard_and_the_fill_still_lands() {
     fake.publish(&fx, &signed_chain(&fx.id).await);
     fake.state.gate.send_replace(false);
 
-    // The upstream holds until after this answer, so the answer is the guard's.
     assert!(
         node.active(json!({"pointers": [fx.pointer]}))
             .await
@@ -1112,7 +1098,6 @@ async fn upstream_json_reads_refuse_a_redirect() {
         .connect_lazy("postgres://nobody@127.0.0.1:1/nowhere")
         .unwrap();
     for path in ["/entities/active", "/audit/scene/{id}"] {
-        // A same-origin target on a configured source: only the refusal stops it.
         let (port, hits) = crate::sync_test_support::redirecting_peer(path, |port| {
             format!("http://localhost:{port}/target")
         })
@@ -1207,7 +1192,6 @@ async fn active_entity_docs_reads_local_or_through_without_the_callers_denylist(
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_sync_leaders_held_entity_commits_with_its_file_despite_another_process() {
     use crate::db::scratch::{OwnedDatabase, Schema};
-    // Its own database: the store lock is per database, and no other test may hold it.
     require_test_db!(Some(db) = OwnedDatabase::new("refused-two", Schema::Full, 4).await);
     let other = crate::db::connect_pool(
         &db.url,

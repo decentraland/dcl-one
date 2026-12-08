@@ -1,12 +1,3 @@
-// The passport's avatar, drawn live by the engine in the passport's left column.
-//
-// The bridge scene draws it under the page (passportPreview), over its own copy of the panel's background,
-// so every layer of the page over the column is cut open: the panel's background (ProfilePassport's
-// `data-live-avatar`), the passport's scrim and whatever is under it (lib/engineWindow). A cover in the
-// panel's own colours stays over the column until the scene says the avatar is drawn. When it cannot be
-// drawn (no engine, a look that fails to load) the column shows the picture the passport has instead.
-//
-// One avatar is live at a time, the topmost passport's: a passport under another shows its picture.
 
 import { useContext, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import { Spinner } from '@dcl/one-ui'
@@ -19,13 +10,10 @@ import { setEngineWindow } from '../../lib/engineWindow'
 import cursorRotate from '../../assets/passport/cursor-rotate.png'
 import styles from './PassportAvatar.module.css'
 
-/** Longer than the scene takes to answer (passportPreview's LOAD_SECONDS, then DRAWN_FRAMES): a scene that
- *  never answers leaves the picture. */
+/** Longer than the scene takes to answer: a scene that never answers leaves the picture. */
 const ANSWER_TIMEOUT_MS = 15000
-/** Screen pixels the opening under the panel runs past the column's right edge. */
 const WINDOW_BLEED = 8
 
-// The avatars asking to be shown, oldest first: the last one is live.
 let claims: number[] = []
 let nextId = 1
 const listeners = new Set<() => void>()
@@ -38,7 +26,6 @@ const top = (): number => claims[claims.length - 1] ?? 0
 
 let live: { id: number; send: (msg: PassportPreviewMessage) => void } | null = null
 
-/** Play an emote on the passport avatar on show, if one is. */
 export function playPassportEmote(urn: string): void {
   live?.send({ kind: 'passportPreviewEmote', id: live.id, urn })
 }
@@ -50,8 +37,6 @@ const cancelFrame = (id: number): void => {
   else clearTimeout(id)
 }
 
-/** Resolves once the entrance animations of the element's ancestors (the popup scaling in) have ended:
- *  its box on screen is not the final one before. */
 async function settled(el: HTMLElement): Promise<void> {
   const running: Animation[] = []
   for (let node: HTMLElement | null = el; node != null; node = node.parentElement) {
@@ -71,14 +56,10 @@ export function PassportAvatar({
 }: {
   look: AvatarLook
   name: string
-  /** The panel's background on show, which the scene draws under the avatar. */
   background: PassportBackground
   wave: boolean
-  /** Shown instead when the avatar cannot be drawn. */
   picture: ReactNode
-  /** Whether the engine's avatar is in the column: the panel leaves its background open over it. */
   onLive: (live: boolean) => void
-  /** Whether the avatar is drawn and on show: an emote can play on it. */
   onReady: (ready: boolean) => void
 }): React.JSX.Element {
   const { passportPreview } = useSession()
@@ -136,7 +117,6 @@ export function PassportAvatar({
       if (!(box.width > 0 && box.height > 0)) return
       const rect = { x: box.left, y: box.top, width: box.width, height: box.height }
       const panel = el.closest<HTMLElement>('[data-passport-panel]')
-      // the column's outer corners are the panel's own rounded ones, at the HUD's scale
       const radius = panel != null ? (parseFloat(getComputedStyle(panel).borderTopLeftRadius) || 0) * (box.width / (el.offsetWidth || box.width)) : 0
       reported = true
       send.current({ kind: 'passportPreview', open: { id, look: lookRef.current, rect, dpr: window.devicePixelRatio || 1, background: backgroundRef.current, wave: waveRef.current } })
@@ -189,7 +169,6 @@ export function PassportAvatar({
   )
 }
 
-/** The scene works out the turn and the coasting from the drag's speed, so this only reports the drag. */
 function TurnSurface({ id, name, send }: { id: number; name: string; send: (msg: PassportPreviewMessage) => void }): React.JSX.Element {
   const self = useRef<HTMLDivElement>(null)
   const cursor = useRef<HTMLImageElement>(null)

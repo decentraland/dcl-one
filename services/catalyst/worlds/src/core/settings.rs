@@ -229,10 +229,9 @@ pub async fn update_world_settings(
             declared,
         ))
     })??;
-    // The gatekeeper reads a signed realm name as the world it names (a bare
-    // label as `<label>.dcl.eth`: the Unity explorer signs the realm name
-    // alone), so an override naming another world held here would send this
-    // world's visitors to that world's room. `/about` repeats the check.
+    // The gatekeeper reads a signed realm name as the world it names, so an
+    // override naming another world held here would send this world's visitors
+    // to that room. `/about` repeats the check.
     if let Some(name) = input.realm_name_override.as_deref()
         && crate::queries::override_names_another_world(
             &state.pool,
@@ -271,7 +270,6 @@ pub async fn update_world_settings(
             input.thumbnail_hash = Some(crate::auth::hash_bytes_v1(&bytes));
             (state.storage.as_ref(), bytes::Bytes::from(bytes))
         });
-        // The two spawn refusals are the store's only 400s: upstream's `ValidationError`s.
         let (settings, _old_spawn) = store::update_world_settings(&state.pool, &world, &signer, holder.as_ref(), &input, thumbnail)
             .await
             .map_err(|e| match e.is_bad_request() {
@@ -419,7 +417,6 @@ async fn parse_multipart(
         if part_count > upload_limits::MAX_MULTIPART_PARTS {
             return Err(too_large(upload_limits::TOO_MANY_PARTS_MESSAGE).into());
         }
-        // A name seen before is refused unless both are fields of a repeatable name.
         match seen.insert(name.clone(), is_file) {
             Some(was_file)
                 if is_file || was_file || !REPEATABLE_FIELDS.contains(&name.as_str()) =>
@@ -590,7 +587,6 @@ async fn parse_multipart(
         };
     }
 
-    // Catalyst-only field (no upstream counterpart): only an empty first value is skipped.
     if let Some(value) = first_nonempty(&fields, "realm_name_override") {
         input.realm_name_override_provided = true;
         input.realm_name_override = if value == "null" {
@@ -735,7 +731,6 @@ mod tests {
         assert_eq!(v["show_in_places"], serde_json::json!(true));
         assert_eq!(v["settings_version"], serde_json::json!(0));
         assert!(v["access_type"].is_null());
-        // `toSnakeCaseSettings` leaves NULL text and categories out.
         for key in [
             "title",
             "description",

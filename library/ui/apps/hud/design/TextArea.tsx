@@ -1,6 +1,3 @@
-// TextArea — the shared InputExplorerNames in its HUD look, over several lines (the passport's About Me), with
-// the kit's uncontrolled mode. Pairs with CharCounter when a `maxLength` is set: the counter is the only
-// warning a user gets before the browser silently stops accepting characters. Its stylesheet only stacks the two.
 
 import { useState } from 'react'
 import { CharCounter, InputExplorerNames } from '@dcl/one-ui'
@@ -11,7 +8,6 @@ export interface TextAreaProps extends Omit<React.TextareaHTMLAttributes<HTMLTex
   defaultValue?: string
   onChange?: (value: string) => void
   variant?: 'dark' | 'light'
-  /** Show a `current/max` counter under the field. Needs `maxLength` to have a max to count to. */
   counter?: boolean
 }
 

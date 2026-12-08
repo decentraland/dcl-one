@@ -1,14 +1,11 @@
-/* Two classes: over the rules of the text field. */
 .descriptionInput.descriptionInput {
   min-height: 168px;
 }
 
-/* The element that opens the select on the press: it has no box. */
 .pressTarget {
   display: contents;
 }
 
-/* Three classes: over the border, the focus ring and the font of the Select atom. */
 .domainSelect.domainSelect.domainSelect {
   display: flex;
   width: 100%;
@@ -30,7 +27,6 @@
   height: 100%;
   padding: 13px 39px 13px 15px;
   border: 1px solid var(--palette-whiteTransparent-blurry);
-  /* A button does not take the letter spacing of its parent. */
   letter-spacing: inherit;
 }
 
@@ -48,7 +44,6 @@
   color: inherit;
 }
 
-/* The box of the chevron, 7px high. No transform centers it: the half pixel stays as it was. */
 .domainSelect.domainSelect.domainSelect > span[aria-hidden="true"] {
   top: calc(50% - 3.5px);
   right: 16px;
@@ -60,27 +55,23 @@
   transform: rotate(180deg);
 }
 
-/* The list is 4px under the field without this margin. */
 .domainMenu {
   margin-top: -4px;
   letter-spacing: 0.00938em;
 }
 
-/* No room under the field: the list stays under it and moves up over it, 16px from the window edge. */
 .domainMenu[data-placement^="top"] {
   top: auto;
   bottom: 16px;
   margin-top: 0;
 }
 
-/* Under the open list: the page takes no hover and no click, and a press on it closes the list. */
 .menuBackdrop {
   position: fixed;
   inset: 0;
   z-index: calc(var(--z-overlay) - 1);
 }
 
-/* Four selectors: over the rows of the ViewBar list. */
 .domainMenu.domainMenu [role="option"]:global(.Danger) {
   color: var(--error);
 }
@@ -199,7 +190,6 @@
   gap: 10px;
 }
 
-/* Two classes: over the padding and the colour of the IconButton atom. */
 .setName.setName button {
   padding: 5px;
   margin: -5px;

@@ -3,9 +3,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-// The toolchain installer writes under app.getPath('userData') and runs the bundled npm through
-// bin.run; point the first at a temp dir and replace the second with a fake npm that lays down
-// what a real `npm ci` would, so the tests exercise the real fs logic without a network.
+// The installer writes under userData and runs the bundled npm: a temp dir for userData, and a fake npm that lays down
+// what `npm ci` would, so the real fs logic runs offline.
 const mocks = vi.hoisted(() => ({
   userData: '',
   run: vi.fn(),
@@ -120,10 +119,8 @@ describe('optimizer tools', () => {
     });
 
     it('should give up on an install that never finishes, and kill it', async () => {
-      // A registry stall left the modal on "Downloading…" with nothing to cancel it.
       vi.useFakeTimers();
       try {
-        // Like bin.kill(): the child's wait() settles once it is dead.
         let die!: () => void;
         const kill = vi.fn(async () => die());
         mocks.run.mockImplementation(() => ({

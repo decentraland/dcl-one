@@ -1,5 +1,5 @@
-// /discord: decentraland.org's hCaptcha-gated invite generator runs on a
-// Foundation lambda this node does not have; the reference's public link serves instead.
+// /discord: serves the reference's public invite link, since decentraland.org's hCaptcha-gated generator needs a
+// Foundation lambda this node does not have.
 import { redirect } from "react-router";
 
 const DISCORD_URL = "https://dcl.gg/discord";

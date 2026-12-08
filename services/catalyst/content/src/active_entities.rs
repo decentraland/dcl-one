@@ -187,7 +187,6 @@ async fn active_scenes_response(state: &SharedState, headers: &HeaderMap) -> App
             scenes.retain(|scene| queries::non_denylisted(&scene.id, &state.denylist));
             let body =
                 serde_json::to_vec(&scenes).map_err(|e| AppError::Internal(e.to_string()))?;
-            // the tag rides in front of the body, so the memo keeps one value per entry
             let mut memo = to_etag(&hex::encode(Sha256::digest(&body))).into_bytes();
             memo.extend_from_slice(&body);
             Ok::<_, AppError>(Bytes::from(memo))
@@ -403,7 +402,6 @@ mod tests {
         assert!(!selector_use_ids("pointer=0,0&pointer=").unwrap());
         assert!(selector_use_ids("id=a&id=").unwrap());
         assert!(!selector_use_ids("pointer=&pointer=").unwrap());
-        // A lone empty `id` is absent, so the pointers select.
         assert!(!selector_use_ids("pointer=0,0&id=").unwrap());
     }
 

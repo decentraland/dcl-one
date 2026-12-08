@@ -179,14 +179,12 @@ async fn both_upgrades_wait_for_initial_social_subscription_without_slots_or_aut
         "subscriptions-pending",
     ] {
         assert_eq!(source_case(stage)["state"]["listen_count"], 0);
-        // A connected link alone does not install the subscription readiness fence.
         bus.connected
             .store(stage == "subscriptions-pending", Ordering::Release);
         for path in ["/social-rpc", "/social-rpc/v1/stream"] {
             let mut request = format!("ws://{}{path}", server.addr)
                 .into_client_request()
                 .unwrap();
-            // This would be an auth refusal if the upgrade gate ran after auth.
             request
                 .headers_mut()
                 .insert("x-identity-timestamp", "invalid".parse().unwrap());
@@ -289,7 +287,6 @@ async fn both_upgrades_wait_for_initial_social_subscription_without_slots_or_aut
     let update: serde_json::Value = serde_json::from_str(&update).unwrap();
     assert_eq!(update["type"], "event");
     assert_eq!(update["data"]["address"], address);
-    // An outage after initial readiness does not revoke admission or existing sockets.
     assert_eq!(
         source_case("outage-after-ready")["state"]["listen_count"],
         1
@@ -393,7 +390,6 @@ async fn an_open_private_subscription_recovers_a_pending_ring_after_broker_loss(
         event["data"],
         serde_json::json!({"status":"requested","callId":id,"callerAddress":caller})
     );
-    // Neither a delayed live hint nor another reconnect may ring the same socket twice.
     server
         .state
         .ctx
@@ -408,7 +404,6 @@ async fn an_open_private_subscription_recovers_a_pending_ring_after_broker_loss(
             .is_err()
     );
 
-    // The second call loses only its publishing link. Both recipient sockets stay open.
     publisher.set_link(false);
     let finish = async |id| {
         ops::end_private_voice_chat(&origin.state.ctx, &caller, id)
@@ -417,7 +412,6 @@ async fn an_open_private_subscription_recovers_a_pending_ring_after_broker_loss(
     };
     finish(id).await;
     let next = start().await;
-    // Both the end and the new request failed publication while the receiver stayed ready.
     assert!(
         crate::shared::test_wait::until(async || publisher
             .disconnected_publishes
@@ -500,8 +494,6 @@ async fn a_restored_social_link_keeps_its_hint_and_page_across_readiness_changes
     let before = recipient_link.ready_checks.load(Ordering::SeqCst);
     publisher_link.set_link(false);
     publisher_link.set_link(true);
-    // This subscription revision invalidates readiness after the transport has
-    // signalled restoration. Completing the revision emits no second signal.
     publisher_link.ready.store(false, Ordering::Release);
     assert!(
         crate::shared::test_wait::until(async || publisher_link
@@ -519,7 +511,6 @@ async fn a_restored_social_link_keeps_its_hint_and_page_across_readiness_changes
         .await,
         "peer missed the restored publisher's hint"
     );
-    // Now invalidate the recipient's readiness during the SQL page itself.
     recipient_link.ready.store(false, Ordering::Release);
     drop(held);
     assert!(
@@ -606,7 +597,6 @@ async fn reconnect_only_recovers_current_unanswered_calls() {
         silent.push((terminal, stream));
     }
 
-    // Fill the first page so only the second page can deliver the pending call.
     let idle: Vec<_> = (silent.len()..256)
         .map(|_| {
             receiver
@@ -623,7 +613,6 @@ async fn reconnect_only_recovers_current_unanswered_calls() {
     let id = ops::start_private_voice_chat(&origin.ctx, &addr("caller"), &callee)
         .await
         .unwrap();
-    // The seven starts and three terminal updates passed the disconnected receiver.
     assert!(crate::shared::test_wait::until(async || broker.published().len() == 10).await);
     link.set_link(true);
     let ring = tokio::time::timeout(Duration::from_secs(5), pending.recv())
@@ -729,7 +718,6 @@ async fn closing_a_real_socket_with_a_withheld_ack_releases_its_staged_ring() {
     });
     assert!(crate::shared::test_wait::until(async || sub.staged_candidate().is_some()).await);
     let staged = sub.staged_candidate().unwrap();
-    // Dropping the client closes its real WebSocket while the server is waiting for its ACK.
     drop(client);
     assert!(
         crate::shared::test_wait::until(async || server.state.ctx.live_connections() == 0).await
@@ -744,7 +732,6 @@ async fn closing_a_real_socket_with_a_withheld_ack_releases_its_staged_ring() {
 
 #[tokio::test]
 async fn a_healthy_live_ring_reaches_the_private_stream_without_a_recovery_read() {
-    // Every SQL acquire fails on this server. Only a reconnect candidate needs a row.
     let server = spawn_server(None, 5).await;
     let bus = Arc::new(InProcessBus::default());
     server.state.start_fanout(&server.jobs, bus.clone());

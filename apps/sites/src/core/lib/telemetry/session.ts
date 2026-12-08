@@ -70,12 +70,9 @@ export function createSid(): string {
   return sid;
 }
 
-/** The anonymous id the legacy sites and shop (analytics.js) kept for a visitor. */
 const LEGACY_ANONYMOUS_ID_COOKIE = "ajs_anonymous_id";
-/** A UUID or another plain id: anything else in the cookie is not adopted. */
 const LEGACY_ANONYMOUS_ID = /^[A-Za-z0-9-]{8,64}$/;
 
-/** The legacy anonymous id, URI-decoded and without the JSON quotes analytics.js may store it with. */
 export function readLegacyAnonymousId(request: Request): string | null {
   let id = parseCookies(request.headers.get("cookie"))[LEGACY_ANONYMOUS_ID_COOKIE]?.trim();
   if (!id) return null;
@@ -149,10 +146,8 @@ export function clearVerifiedWalletCookie(): string {
 
 export type RequestSession = { sid: string; created: boolean };
 
-/** The session of the request being served, set once by `sessionMiddleware` before any loader runs. */
 export const requestSessionContext = createContext<RequestSession | null>(null);
 
-/** The cookies a response carries for its session: a new sid, or moving a split cookie to the shared domain. */
 export function sidCookieHeaders(request: Request, session: RequestSession): string[] {
   const domain = sharedSidDomain(request);
   if (session.created) return [serializeSidCookie(session.sid, { domain })];
@@ -166,14 +161,12 @@ function withCookies(response: Response, cookies: string[]): Response {
     for (const cookie of cookies) response.headers.append("Set-Cookie", cookie);
     return response;
   } catch {
-    // A response with immutable headers (a fetched one, for example) is copied first.
     const copy = new Response(response.body, response);
     for (const cookie of cookies) copy.headers.append("Set-Cookie", cookie);
     return copy;
   }
 }
 
-/** Set by a route whose responses a shared cache may store (see `markPublicResponse`). */
 export const publicResponseContext = createContext<boolean>(false);
 
 /**
@@ -197,7 +190,6 @@ export function isPublicResponsePath(pathname: string): boolean {
   return PUBLIC_RESPONSE_PATH.test(pathname);
 }
 
-/** `public` or `s-maxage`: either lets a shared cache store the response. */
 function isPublic(response: Response): boolean {
   return /(^|,)\s*(public|s-maxage)\b/i.test(response.headers.get("Cache-Control") ?? "");
 }
@@ -240,12 +232,10 @@ export function ownedSessionCookies(
   return cookies.length > 0 ? cookies.map((cookie) => ["Set-Cookie", cookie]) : undefined;
 }
 
-/** The session id page data may carry: none on a response a shared cache may store. */
 export function pageSid(request: Request, context: Readonly<RouterContextProvider>): string | null {
   return context.get(publicResponseContext) ? null : requestSession(request, context).sid;
 }
 
-/** A page loader's session. Under `markPublicResponse` it throws: shared page data must carry no sid. */
 export function sidLoader(request: Request, context: Readonly<RouterContextProvider>) {
   if (context.get(publicResponseContext)) throw new Error("sidLoader called on a publicly cacheable response");
   const { sid, created, ownsCookie } = requestSession(request, context);

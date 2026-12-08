@@ -14,18 +14,13 @@ import type { AgentToPage, BusEnvelope } from '@dcl/inspector-bevy-protocol';
  * bridges (each `new BroadcastChannel(name)` receives messages independently).
  */
 export interface HoverHint {
-  /** Input key label to show in the badge, e.g. "E". */
   key: string;
-  /** The item's hover text, e.g. "Press". Author-controlled — rendered as text. */
   text: string;
 }
 
 export interface HoverHintBridgeOptions {
-  /** Viewport container the engine iframe lives in; the prompt overlays it. */
   container: HTMLElement;
-  /** Look up the hint for a hovered entity (0 or non-interactable → null). */
   resolve: (entity: number) => HoverHint | null;
-  /** Test seam: the channel to listen on. Defaults to a real BroadcastChannel. */
   channel?: { onmessage: ((ev: { data: unknown }) => void) | null; close(): void };
 }
 
@@ -40,7 +35,6 @@ function toHoverMsg(data: unknown): Extract<AgentToPage, { kind: 'hover' }> | nu
   return null;
 }
 
-/** Layout `display` each element uses while shown — see `setShown`. */
 const HINT_DISPLAY = 'flex';
 const BADGE_DISPLAY = 'inline-flex';
 

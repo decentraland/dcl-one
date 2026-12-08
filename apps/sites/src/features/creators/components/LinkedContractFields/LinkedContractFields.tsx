@@ -21,7 +21,6 @@ const CONTRACT_CHECK_DEBOUNCE_MS = 1000
 export type LinkedContractFieldsValue = {
   network: ContractNetwork | null
   address: string
-  /** Null until a full address sits on a picked network; 'ok' is what a submit needs. */
   check: LinkedContractCheck | 'checking' | null
 }
 
@@ -32,7 +31,6 @@ type Props = {
   onChange: (value: LinkedContractFieldsValue) => void
 }
 
-/** The NFT contract's network and address, checked on chain after a pause in typing (the legacy create modal's fields). */
 export function LinkedContractFields({ value, onChange }: Props) {
   const { t } = useTranslation()
   const { network, address, check } = value
@@ -50,7 +48,6 @@ export function LinkedContractFields({ value, onChange }: Props) {
     [networks, t]
   )
 
-  // Only the fields re-run the check; the parent's onChange is read through a ref so it never does.
   useEffect(() => {
     clearTimeout(checkTimer.current)
     const run = ++checkRun.current
@@ -61,7 +58,6 @@ export function LinkedContractFields({ value, onChange }: Props) {
     onChangeRef.current({ network, address, check: 'checking' })
     checkTimer.current = setTimeout(() => {
       void checkLinkedContract(network, address).then(result => {
-        // A keystroke that landed while the check ran is kept; its own effect run re-checks.
         const latest = valueRef.current
         if (run === checkRun.current && latest.network === network && latest.address === address) {
           onChangeRef.current({ network, address, check: result })

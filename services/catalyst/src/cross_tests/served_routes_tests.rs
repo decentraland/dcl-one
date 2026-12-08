@@ -345,8 +345,6 @@ impl Rig {
 
     async fn get(&self, module: &str, mount: &str, path: &str) -> (StatusCode, Bytes) {
         let mut response = self.request(module, mount, path).await;
-        // A hash the denylist withholds answers 404 without a redirect; any
-        // other image name redirects to the protected byte route.
         if module == "camera_reel"
             && response.status() != StatusCode::NOT_FOUND
             && let Some(name) = path
@@ -580,7 +578,6 @@ async fn every_blob_route_refuses_a_withheld_hash_and_a_withheld_entity() {
     let routes = enumerate(&corpus);
     let served = blob_routes(&corpus);
 
-    // Phase 1: nothing listed; the seeded routes serve the bytes.
     for (module, mount, path) in &served {
         let (status, body) = rig.get(module, mount, path).await;
         assert_eq!(
@@ -590,7 +587,6 @@ async fn every_blob_route_refuses_a_withheld_hash_and_a_withheld_entity() {
         );
     }
 
-    // Phase 2: the hash on the operator's half; no route hands the bytes out.
     denylist.operator_insert(&corpus.hash);
     for (module, mount, path) in &routes {
         let (status, body) = rig.get(module, mount, path).await;
@@ -629,7 +625,6 @@ async fn every_blob_route_refuses_a_withheld_hash_and_a_withheld_entity() {
         "the builder's existence probe of a withheld hash"
     );
 
-    // Phase 3: the profile entity alone; its images refuse, the rest serve again.
     assert!(denylist.operator_remove(&corpus.hash));
     denylist.operator_insert(&corpus.entity);
     for (module, mount, path) in &served {
@@ -655,7 +650,6 @@ async fn every_blob_route_refuses_a_withheld_hash_and_a_withheld_entity() {
         }
     }
 
-    // Phase 4: the camera reel's half withholds the same way.
     assert!(denylist.operator_remove(&corpus.entity));
     denylist.add(&corpus.hash);
     for (module, mount, path) in &served {

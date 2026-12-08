@@ -15,7 +15,6 @@ interface Comment {
   end: number;
 }
 
-/** A bound variable the template can reference: `name` inside `{{ }}`, `expr` the code it resolves to. */
 export interface BoundVar {
   name: string;
   expr: string;
@@ -145,7 +144,6 @@ function codeToTemplate(body: AstNode, source: string, vars: BoundVar[]): string
   return dedent(out);
 }
 
-/** Read every @ui-action handler as a `{{ var }}`-template body, templatizing references against `vars`. */
 export function readActions(
   program: AstNode,
   comments: Comment[] | undefined,
@@ -166,13 +164,11 @@ export function readActions(
   return actions;
 }
 
-/** Whether every `{{ … }}` in the template holds a single identifier (or `props.<name>`), so it resolves to valid code. */
 export function isValidTemplate(text: string): boolean {
   const stripped = text.replace(/\{\{\s*(?:props\.)?[A-Za-z_$][\w$]*\s*\}\}/g, '');
   return !stripped.includes('{{') && !stripped.includes('}}');
 }
 
-/** Resolve a `{{ var }}` template to code, mapping each placeholder to its variable's expression. */
 export function templateToBody(template: string, vars: BoundVar[]): string {
   const byName = new Map(vars.filter(v => !v.expr.startsWith('props.')).map(v => [v.name, v.expr]));
   let code = template.replace(/\{\{\s*((?:props\.)?[A-Za-z_$][\w$]*)\s*\}\}/g, (_m, ref: string) =>
@@ -184,7 +180,6 @@ export function templateToBody(template: string, vars: BoundVar[]): string {
   return code;
 }
 
-/** Splice a handler's body with `code`, re-indented one level; an empty body collapses to `{}`. */
 export function setActionBodyEdit(program: AstNode, name: string, code: string): Edit[] {
   const body = findActionBody(program, name);
   if (!body) return [];
@@ -201,7 +196,6 @@ export function setActionBodyEdit(program: AstNode, name: string, code: string):
   return [{ start: body.start + 1, end: body.end - 1, text }];
 }
 
-/** Remove an entire @ui-action function declaration, including its leading marker comment and a preceding blank line. */
 export function removeActionDecl(
   program: AstNode,
   name: string,
@@ -235,7 +229,6 @@ function hasUiActionType(program: AstNode): boolean {
   return false;
 }
 
-/** The `type UiAction = { state; props; value? }` scaffold edit, or null if already present. */
 export function uiActionTypeEdit(program: AstNode, componentName: string): Edit | null {
   if (hasUiActionType(program)) return null;
   const at = afterImports(program as { body?: AstNode[] });
@@ -263,7 +256,6 @@ function walkCalls(root: AstNode, cb: (call: AstNode) => void): void {
   visit(root);
 }
 
-/** Rewrite legacy positional @ui-action handlers to the args-object contract, seeding the `UiAction` type and a `props` param when missing; idempotent. */
 export function migrateActionsToArgsObject(
   program: AstNode,
   comments: Comment[] | undefined,

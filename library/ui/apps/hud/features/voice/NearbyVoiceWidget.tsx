@@ -28,24 +28,17 @@ export function NearbyVoiceWidget({
   talkKey,
   onClose
 }: {
-  /** The sidebar voice button the popover sits beside. */
   anchor: HTMLElement | null
   hearing: boolean
   onHearingChange: (on: boolean) => void
-  /** 0–100. */
   volume: number
   onVolumeChange: (volume: number) => void
-  /** The mic is open. */
   speaking: boolean
-  /** A press of the talk key is holding the mic open: its release closes it. */
   keyHeld: boolean
-  /** Voice is being picked up right now. */
   talking: boolean
   micAvailable: boolean
-  /** The scene the player stands in turns nearby voice off. */
   blocked: boolean
   onSpeakToggle: () => void
-  /** The push-to-talk key's label, when it has one. */
   talkKey?: string
   onClose: () => void
 }): React.JSX.Element {
@@ -60,7 +53,6 @@ export function NearbyVoiceWidget({
     // bottom is the button's (the CSS hangs the panel above `top`), kept on screen.
     const unit = r.height / 42
     setTop(Math.min(r.bottom, window.innerHeight - 8 * unit))
-    // 12px right of the button
     setLeft(r.right + 12 * unit)
   }, [anchor])
 

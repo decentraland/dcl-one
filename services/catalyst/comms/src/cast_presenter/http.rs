@@ -221,10 +221,8 @@ pub async fn create_presentation(
         .and_then(|v| v.to_str().ok())
         .unwrap_or_default()
         .to_string();
-    // A multipart upload is read under a permit, held until the answer.
     let mut _upload = None;
     let parsed = if content_type.contains("application/json") {
-        // The body as received: Content-Length can be absent or wrong.
         let Ok(body) = axum::body::to_bytes(request.into_body(), MAX_JSON_BODY_SIZE).await else {
             return too_large(MAX_JSON_BODY_SIZE);
         };
@@ -237,7 +235,6 @@ pub async fn create_presentation(
         if declared.is_some_and(|len| len > MAX_FILE_SIZE as u64) {
             return too_large(MAX_FILE_SIZE);
         }
-        // Full: answered before the upload is read.
         if presenter.at_capacity() {
             return create_failure(presenter.capacity_error());
         }
@@ -286,7 +283,6 @@ pub async fn create_presentation(
         ));
     }
     if file_type == FileType::Pptx {
-        // Not rendered by this node yet: answered as a slide upstream cannot render.
         tracing::warn!("PPTX presentations are not rendered by this node");
         return error(
             StatusCode::UNPROCESSABLE_ENTITY,

@@ -1,6 +1,3 @@
-// The real place detail for the real-browser test (library/ui/test/hud-place-live-tip.browser.build.test.ts): a live
-// place opened through the popup host, which scales itself by the HUD's --ui-scale, under the scale the Play hosts install
-// and a session that holds only what the detail reads.
 import { createRoot } from 'react-dom/client'
 import { installHudScale } from '@explorer-core/lib/hudScale'
 import '../../../../foundations/foundations.css'

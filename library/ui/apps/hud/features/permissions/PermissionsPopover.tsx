@@ -1,13 +1,3 @@
-// Permissions popover beside the sidebar permissions button, for the scene the player stands in:
-// what the scene is doing to the player now ("In force now": a held camera, a hidden avatar,
-// changed movement), the player's "This visit" answers, then the stored rules for the scene, the
-// realm and everywhere. An "In force now" row opens the review on the scene's rule, so what a
-// default allowed without asking can be refused from here.
-// A row the scene has run into this visit is highlighted — the answer or the rule in force for the
-// type — so a silent refusal points at what caused it; a dismissed prompt's refusal has no row and
-// shows nothing. Clicking a row clears that answer or rule at once and opens the review dialog on
-// its level, so dismissing leaves it cleared. Closes on an outside click or Escape, like the
-// nearby-voice popover.
 
 import { showConfirm } from '../../design'
 import { useRailPopover } from '../sidebar/useRailPopover'
@@ -21,7 +11,6 @@ const VALUE_LABEL = { Allow: 'always', Deny: 'never', Ask: 'ask' } as const
 
 type Level = 'visit' | 'scene' | 'realm' | 'global'
 
-/** Which row decides `ty` for the scene: a visit answer, else the first level with a rule. */
 function levelInForce(ty: string, visit: VisitAnswer[], rules: PermissionRules | null): Level | null {
   if (visit.some((v) => v.ty === ty)) return 'visit'
   if (rules == null) return null
@@ -43,11 +32,9 @@ export function PermissionsPopover({
   resetDefaults,
   onClose
 }: {
-  /** The sidebar permissions button the popover sits beside. */
   anchor: HTMLElement | null
   visit: VisitAnswer[]
   triggered: TriggeredPermission[]
-  /** The permission types acting on the player now. */
   inForce: string[]
   rules: PermissionRules | null
   sceneName: string
@@ -56,8 +43,6 @@ export function PermissionsPopover({
   resetDefaults: () => void
   onClose: () => void
 }): React.JSX.Element {
-  // Centred on the button like the voice popover, then kept on screen as the list grows with the
-  // scene's answers and rules.
   const { ref, style } = useRailPopover(anchor, onClose)
 
   const review = (subject: PermissionSubject, initial?: PermissionRuleLevel, storedOnly?: boolean): void => {

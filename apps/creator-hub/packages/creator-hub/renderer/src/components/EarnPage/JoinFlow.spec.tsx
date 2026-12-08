@@ -57,8 +57,8 @@ const renderFlow = () => {
 };
 
 /*
- * The steps below find their controls by label and text, not by role and name: computing every
- * accessible name in the modal made each full flow take over 5 s on a loaded CI runner.
+ * The steps find their controls by label and text, not by role and name: computing every accessible name in the modal
+ * made each flow take over 5 s on a loaded CI runner.
  */
 async function acceptTerms() {
   fireEvent.click(await screen.findByLabelText(/I have read/));

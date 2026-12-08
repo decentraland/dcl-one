@@ -1,9 +1,3 @@
-// Real engine session driver.
-//   - Login ACTIONS go over engine-native console commands (no scene needed):
-//     /login_guest, /login_previous, /logout  (agent_commands.rs)
-//   - STREAMS/events (scene loading, player-ready, chat, chat visibility) arrive
-//     from the super-user bridge scene over the `bevy-ui-bridge` BroadcastChannel
-//     and are delivered through ONE generic `on(msg => …)` subscription.
 
 import { encodeIdentity, getLogin, rootAddress, type AuthIdentity, type StoredLogin } from '../features/auth/sso'
 import { trackGuestWalletCreation } from '../features/auth/guestWalletEvent'
@@ -15,7 +9,6 @@ import type { EngineRpc, LaunchHostOptions } from './engineRpc'
 import { BridgeChannel } from './bridgeChannel'
 import { bridgeChannelName, type PageToScene, type SceneToPage } from './protocol'
 
-// Two thirdweb round-trips.
 const CREATE_GUEST_TIMEOUT_MS = 30_000
 
 export class EngineDriver implements LoginDriver {
@@ -33,8 +26,7 @@ export class EngineDriver implements LoginDriver {
   }
 
   async getPreviousLogin(): Promise<{ userId: string | null }> {
-    // The engine has no console command to query a saved login, but a same-domain SSO identity
-    // in localStorage is exactly that — a previous login we can hand back via `/login_identity`.
+    // The engine has no console command to query a saved login, but a same-domain SSO identity in localStorage is exactly that — a previous login we can hand back via `/login_identity`.
     const login = await getLogin()
     return { userId: login ? rootAddress(login.identity) : null }
   }
@@ -48,9 +40,7 @@ export class EngineDriver implements LoginDriver {
     await this.rpc.command('/login_guest')
   }
 
-  // The shell creates the guest account and keeps it, key included, like a sign-in; the engine
-  // gets the public identity and signs through the shell. Outside the shell (a credentialless
-  // embed) there is nowhere to keep it, so the guest is a throwaway one.
+  // The shell creates the guest account and keeps it, key included, like a sign-in; the engine gets the public identity and signs through the shell.
   async loginPersistentGuest(pick?: NewAccountPick): Promise<string | void> {
     if (!inShell) return this.loginGuest()
     const login = await trackGuestWalletCreation(() => shellRequest<GuestLogin>('createGuest', undefined, CREATE_GUEST_TIMEOUT_MS))
@@ -58,8 +48,6 @@ export class EngineDriver implements LoginDriver {
     return rootAddress(login.identity)
   }
 
-  // The shell makes the thirdweb calls and keeps the account's key, like a sign-in page's; the app
-  // gets the public identity. Outside the shell there is nowhere to keep it.
   readonly emailAvailable = inShell
   async emailSendCode(email: string): Promise<void> {
     if (!inShell) throw new Error('email sign-in needs the Explorer page')
@@ -76,15 +64,13 @@ export class EngineDriver implements LoginDriver {
   }
 
   async loginCancel(): Promise<void> {
-    // SSO login is a redirect/console-command; there is no in-engine flow to cancel.
   }
 
   async logout(forget?: boolean): Promise<void> {
     await this.rpc.command(forget === true ? '/logout --forget' : '/logout')
   }
 
-  // The engine fetches the profile from the catalyst it boots with, the one the auth site deploys a
-  // new account's to and the page asks before signing in (useStoredProfile).
+  // The engine fetches the profile from the catalyst it boots with, the one the auth site deploys a new account's to and the page asks before signing in (useStoredProfile).
   async loginWithIdentity(identity: AuthIdentity, defaultOnError?: boolean, guest?: boolean, pick?: NewAccountPick): Promise<void> {
     const flag =
       (defaultOnError === true ? ' --default-on-error' : '') +
@@ -93,8 +79,6 @@ export class EngineDriver implements LoginDriver {
     await this.rpc.command(`/login_identity ${encodeIdentity(identity)}${flag}`)
   }
 
-  // "Jump in": reuse the SSO identity via `/login_identity`; if none is stored, fall back to
-  // the engine's own saved login.
   async jumpIn(defaultOnError?: boolean): Promise<string | void> {
     const login = await getLogin()
     if (login == null) {
@@ -132,8 +116,7 @@ export class EngineDriver implements LoginDriver {
   }
 
   engineReady(): boolean {
-    // Ready-to-launch (WASM compiled + GPU warm), not console-ready — the console only comes up after
-    // launch.
+    // Ready-to-launch (WASM compiled + GPU warm), not console-ready — the console only comes up after launch.
     return this.rpc.readyToLaunch()
   }
 
@@ -158,8 +141,6 @@ export class EngineDriver implements LoginDriver {
   }
 
   launch(realm?: string, position?: string, host?: LaunchHostOptions): void {
-    // the page's analytics session and campaign id ride along so engine events carry them too,
-    // and from here on the page's events leave through the engine's console
     this.rpc.launch(realm, position, { ...host, ...launchAnalytics() })
     attachEngine((line) => this.rpc.command(line))
   }

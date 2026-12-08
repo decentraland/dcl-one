@@ -330,7 +330,6 @@ pub(crate) async fn read_ids<R>(
 where
     R: for<'r> sqlx::FromRow<'r, sqlx::postgres::PgRow> + Keyed + Send + Unpin,
 {
-    // Before the re-read: what ended before it is visible to it.
     let xmin: i64 = match pass.pinned_xmin {
         Some(x) => x,
         None => {
@@ -442,7 +441,6 @@ where
         }));
     }
     if !new_gaps.is_empty() || restamp {
-        // Assigned by the lock, after the scan.
         let horizon: i64 = sqlx::query_scalar("SELECT pg_current_xact_id()::text::bigint")
             .fetch_one(&mut *conn)
             .await?;

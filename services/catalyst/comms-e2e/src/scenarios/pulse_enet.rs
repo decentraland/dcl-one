@@ -163,9 +163,6 @@ async fn connect_on_enet(
     .await
 }
 
-// ---------------------------------------------------------------------------------------------
-// pulse-graceful-stop
-
 /// How one peer's connection ended after the stop command started, as the peer saw it.
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 pub struct StopSeen {
@@ -191,8 +188,6 @@ pub fn judge_stop(seen: &[StopSeen], command_took: Duration) -> Result<(), Strin
     }
     let graceful = DisconnectReason::Graceful.code();
     let command_ms = crate::casts::millis(command_took);
-    // A Pulse that stopped leaves no signed-in peer connected: told or not, each one's
-    // connection ends within its own timeout, which the watch outlasts.
     let mut signed_in = seen.iter().filter(|peer| peer.signed_in).peekable();
     if signed_in.peek().is_some() && signed_in.all(|peer| peer.code.is_none()) {
         return Err(format!(
@@ -358,7 +353,6 @@ async fn graceful_stop(ctx: Ctx) -> Result<()> {
         .await?;
         peers.push((bot, true, Instant::now()));
     }
-    // the server has handled every handshake and teleport: the first peer holds the others
     for index in 1..SIGNED_IN {
         expect_sees(
             &ctx,
@@ -369,7 +363,6 @@ async fn graceful_stop(ctx: Ctx) -> Result<()> {
         )
         .await?;
     }
-    // connected and never signed in: Pulse holds it as awaiting authentication
     let pending = connect_on_enet(&ctx, "not-signed-in", target, None).await?;
     peers.push((pending, false, Instant::now()));
     {
@@ -398,7 +391,6 @@ async fn graceful_stop(ctx: Ctx) -> Result<()> {
         .map_err(|error| anyhow!("starting the Pulse restart command `{program}`: {error}"))?;
     let command_end = CommandEnd::new(None);
     let (seen, status) = tokio::join!(watch_disconnects(&peers, started, &command_end), async {
-        // The child is killed if this future is dropped (the scenario deadline).
         let status = tokio::time::timeout(COMMAND_BUDGET, child.wait()).await;
         let succeeded = matches!(&status, Ok(Ok(status)) if status.success());
         *command_end.lock() = Some((Instant::now(), succeeded));
@@ -411,9 +403,7 @@ async fn graceful_stop(ctx: Ctx) -> Result<()> {
         bot.close();
     }
 
-    // whatever the peers saw, the stack is left answering as it was found
     let back = pulse_answers_again(&ctx, &ctx.identity(SIGNED_IN + 1)).await;
-    // a command that did not do its work is the stack's own failure: nothing is said of Pulse
     let status = status.map_err(|_| {
         anyhow!(
             "the Pulse restart command did not return within {} s: the stop was not judged, and Pulse may be down",
@@ -466,9 +456,6 @@ async fn pulse_answers_again(ctx: &Ctx, identity: &Identity) -> Result<()> {
         }
     }
 }
-
-// ---------------------------------------------------------------------------------------------
-// pulse-silent-peer
 
 /// What the observer saw of one silent peer.
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -601,7 +588,6 @@ async fn silent_peer(ctx: Ctx, round_trip: Duration) -> Result<()> {
             subject: subject.subject_id,
             dropped_after_ms,
         });
-        // its farewell is lost on the silent link, which goes with it
         peer.close();
         drop(link);
     }
@@ -632,7 +618,6 @@ mod tests {
         let before = room_for_the_command(seconds(294), false).unwrap_err();
         assert!(before.contains("--deadline 295 or more"), "{before}");
         assert!(before.contains("20 s to set up"), "{before}");
-        // once the peers are in, the setup is behind: what is left has to hold the rest
         assert_eq!(room_for_the_command(seconds(275), true), Ok(()));
         let after = room_for_the_command(seconds(274), true).unwrap_err();
         assert!(after.contains("the peers having entered"), "{after}");
@@ -642,7 +627,6 @@ mod tests {
     #[test]
     fn a_stop_passes_only_when_every_peer_is_told_graceful_before_the_command_returns() {
         let graceful = DisconnectReason::Graceful.code();
-        // a command that took 5.6 s to stop Pulse and bring it back, the notices 2.1 s into it
         let command_took = Duration::from_millis(5617);
         let told = vec![
             stopped("signed-in-0", true, Some(graceful), Some(2102)),
@@ -651,7 +635,6 @@ mod tests {
         ];
         assert_eq!(judge_stop(&told, command_took), Ok(()));
 
-        // a server that closes without a word: each client times out on its own (code 0)
         let silent = vec![
             stopped("signed-in-0", true, Some(0), Some(5400)),
             stopped("not-signed-in", false, Some(0), Some(5410)),
@@ -666,7 +649,6 @@ mod tests {
             "{failure}"
         );
 
-        // told after the command returned, told another reason, never told
         for wrong in [
             stopped("late", true, Some(graceful), Some(5618)),
             stopped(
@@ -726,8 +708,6 @@ mod tests {
 
     #[test]
     fn a_command_after_which_no_connection_ended_did_not_stop_pulse() {
-        // Pulse was never stopped: the signed-in peers stay, and the one that never signs in is
-        // ended by Pulse's own timeout while the watch goes on
         let untouched = vec![
             stopped("signed-in-0", true, None, None),
             stopped("signed-in-1", true, None, None),
@@ -745,7 +725,6 @@ mod tests {
         );
         assert!(!failure.contains("must be told"), "{failure}");
         assert!(!failure.contains("took too long"), "{failure}");
-        // one peer left connected among others that ended is still a word on Pulse
         let graceful = DisconnectReason::Graceful.code();
         let mixed = vec![
             stopped("signed-in-0", true, Some(graceful), Some(10)),
@@ -787,7 +766,6 @@ mod tests {
         ];
         assert_eq!(judge_silence(&fixed, within), Ok(()));
 
-        // a 30 s upper bound on a path with a round trip: kept well past 8 s
         let kept = [
             silence("first-use", 4, Some(21_900)),
             silence("recycled-slot", 4, Some(8_001)),
@@ -802,7 +780,6 @@ mod tests {
             "{failure}"
         );
 
-        // the second peer did not take the first one's slot: the case was not exercised
         let elsewhere = [
             silence("first-use", 4, Some(5_000)),
             silence("recycled-slot", 7, Some(5_000)),

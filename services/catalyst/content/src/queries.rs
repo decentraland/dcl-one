@@ -1007,7 +1007,6 @@ pub async fn get_pointer_changes(
     let offset = curate_offset(options.offset);
     let limit = curate_limit(options.limit);
     let fetch_limit = limit + 1;
-    // Its own statement, so it is read before the page's snapshot is taken.
     let horizon = crate::read_horizon::writer_horizon(pool).await?;
     let (sql, binds) = pointer_changes_sql(options, horizon.ms);
 
@@ -1126,11 +1125,9 @@ pub async fn failed_deployments(
             entity_id: r.entity_id,
             entity_type: r.entity_type,
             failure_timestamp: f64_to_i64(r.failure_timestamp),
-            // Upstream's only reason; the description says which kind.
             reason: "Deployment error".to_string(),
             auth_chain: r.auth_chain,
             error_description: r.error_description,
-            // Upstream leaves the key out for a failure outside a snapshot.
             snapshot_hash: Some(r.snapshot_hash).filter(|h| !h.is_empty()),
             retry_count: r.retry_count,
             next_retry_at: f64_to_i64(r.next_retry_at),

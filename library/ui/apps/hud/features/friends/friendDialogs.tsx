@@ -1,5 +1,3 @@
-// Confirmations shared by the friends panel, the profile card and the passport, worded like the
-// reference client.
 import { Avatar, showConfirm } from '../../design'
 import { siteUrl } from '@hud-host'
 import { openExternal, type OpenExternalUrl } from '../gallery/reelActions'
@@ -40,7 +38,6 @@ export function confirmUnblock(name: string): Promise<boolean> {
   })
 }
 
-/** Confirm, then open the report form for `reported`: in a new tab on the web, in the system browser on native. */
 export async function reportUser(me: string | undefined, reported: string, openExternalUrl: OpenExternalUrl): Promise<void> {
   const ok = await showConfirm({
     title: 'You will be redirected to a web form',

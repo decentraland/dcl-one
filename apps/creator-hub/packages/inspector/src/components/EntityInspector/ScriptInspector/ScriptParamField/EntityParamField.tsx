@@ -9,7 +9,6 @@ import EntityField from '../../../ui/EntityField/EntityField';
 type Props = {
   label: React.ReactNode;
   value: Entity;
-  // Component names from the param's `@components` tag.
   components?: string[];
   disabled?: boolean;
   onChange: (entity: Entity) => void;

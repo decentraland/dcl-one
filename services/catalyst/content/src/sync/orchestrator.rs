@@ -1108,10 +1108,7 @@ impl SyncOrchestratorRefs {
         let mut time_ranges_to_deploy: Vec<TimeRange> = Vec::new();
         let mut snapshots_to_process: Vec<(String, HashSet<String>)> = Vec::new();
 
-        // A snapshot this node generated itself (a row of its own
-        // content.snapshots, content::snapshot_gen) lists entities it already
-        // holds active: skipped, neither downloaded nor marked processed, as
-        // upstream's snapshotStorage.has.
+        // Skips a snapshot this node generated itself (its own content.snapshots row): it already holds those entities active, as upstream's snapshotStorage.has.
         let own = self
             .until_stopped(self.processed_store.own_snapshot_hashes(&deployable))
             .await??;
@@ -1261,7 +1258,6 @@ impl SyncOrchestratorRefs {
             }
         }
 
-        // The live pointer stream retains its own cursor during periodic snapshot sync.
         if phase == ServerPhase::Syncing {
             return Ok(());
         }
@@ -1391,9 +1387,7 @@ impl SyncOrchestratorRefs {
                 if !peer.cancel.is_cancelled()
                     && let Some(state) = servers.get_mut(server)
                 {
-                    // A finished pass delivered every row before its settled cursor, while the
-                    // snapshot's end can sit above rows the pass read before they committed:
-                    // the stream resumes from the pass.
+                    // A finished pass delivered every row before its settled cursor; the snapshot's end can sit above rows read before they committed, so the stream resumes from the pass.
                     state.last_snapshot_timestamp = if failed {
                         state.last_snapshot_timestamp.max(ts)
                     } else {

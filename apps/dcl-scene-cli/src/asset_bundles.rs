@@ -576,8 +576,7 @@ mod tests {
     fn kill_process_group_reaps_leader_and_grandchildren() {
         use std::io::BufRead;
         use std::os::unix::process::CommandExt;
-        // Leader and grandchild both block reading a pipe the test holds, so
-        // they live until killed; the grandchild's pid on stdout says it runs.
+        // Leader and grandchild block on a pipe the test holds, so they live until killed; the grandchild's pid on stdout shows it runs.
         let mut child = std::process::Command::new("/bin/sh")
             .args([
                 "-c",

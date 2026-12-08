@@ -30,7 +30,7 @@ import { bus } from './bus';
  */
 
 const MOUSE_SENSITIVITY = 0.003;
-const FLY_SPEED = 15; // m/s (bevy-editor's default fly feel)
+const FLY_SPEED = 15;
 const PITCH_LIMIT = Math.PI / 2 - 0.01;
 const RAD_TO_DEG = 180 / Math.PI;
 const MIN_FRAME_DIST = 0.5;
@@ -67,24 +67,20 @@ let flyInput: FlyInput = {
 // frame the entity where it actually is (mirrors the gizmo's setSceneOffset).
 let sceneOffset: Vector3 = Vector3.Zero();
 
-/** Set the scene-local → engine-world offset (see scene-origin.ts). */
 export function setCameraSceneOffset(offset: { x: number; y: number; z: number }): void {
   sceneOffset = Vector3.create(offset.x, offset.y, offset.z);
 }
 
-/** Set the fly-camera movement keys the host reports as held. */
 export function setFlyInput(input: FlyInput): void {
   flyInput = { ...input };
 }
 
-/** Keep a camera position on or above the ground plane (see MIN_CAMERA_Y). */
 function clampAboveGround(position: Vector3): Vector3 {
   return position.y < MIN_CAMERA_Y
     ? Vector3.create(position.x, MIN_CAMERA_Y, position.z)
     : position;
 }
 
-// An eased move to a framing pose (focus-on-entity); cancelled by any manual input.
 let tween: {
   fromPos: Vector3;
   toPos: Vector3;
@@ -99,26 +95,22 @@ function clampPitch(p: number): number {
   return Math.max(-PITCH_LIMIT, Math.min(PITCH_LIMIT, p));
 }
 
-/** Look rotation for the current yaw/pitch. */
 function lookRotation(): Quaternion {
   const yawQ = Quaternion.fromAngleAxis(yaw * RAD_TO_DEG, Vector3.Up());
   const pitchQ = Quaternion.fromAngleAxis(pitch * RAD_TO_DEG, Vector3.Right());
   return Quaternion.multiply(yawQ, pitchQ);
 }
 
-/** Seed yaw/pitch from a look direction (so entering free-cam keeps the aim). */
 function aimAlong(dir: Vector3): void {
   const horiz = Math.sqrt(dir.x * dir.x + dir.z * dir.z);
   yaw = Math.atan2(dir.x, dir.z);
   pitch = clampPitch(Math.atan2(-dir.y, horiz));
 }
 
-/** Begin an eased move to `toPos` aiming along `lookDir`, from the current pose. */
 function startTween(toPos: Vector3, lookDir: Vector3): void {
   if (camEntity === null) return;
   const horiz = Math.sqrt(lookDir.x * lookDir.x + lookDir.z * lookDir.z);
   const rawYaw = Math.atan2(lookDir.x, lookDir.z);
-  // Take the shortest angular path to the target yaw (avoid a >180° spin).
   const dYaw = Math.atan2(Math.sin(rawYaw - yaw), Math.cos(rawYaw - yaw));
   tween = {
     fromPos: { ...Transform.get(camEntity).position },
@@ -149,7 +141,6 @@ export function frameTarget(worldPos: { x: number; y: number; z: number }): void
   const dist = Vector3.length(toTarget);
   const dir = dist > 1e-3 ? Vector3.scale(toTarget, 1 / dist) : Vector3.Forward();
   const frameDist = Math.min(Math.max(dist, MIN_FRAME_DIST), MAX_FRAME_DIST);
-  // Stand off from the target along the current view direction, looking at it.
   startTween(Vector3.subtract(target, Vector3.scale(dir, frameDist)), dir);
 }
 
@@ -166,13 +157,11 @@ export function resetCamera(sceneLocalCenter: { x: number; y: number; z: number 
     Vector3.create(sceneLocalCenter.x, sceneLocalCenter.y, sceneLocalCenter.z),
     sceneOffset,
   );
-  // A ¾ overhead view: back on +Z, up on +Y — the usual editor "home" angle.
   const from = Vector3.add(center, Vector3.create(0, 12, 18));
   startTween(from, Vector3.subtract(center, from));
 }
 
-/** Fixed dolly distance per zoom step (toolbar button / one scroll notch). */
-const ZOOM_STEP = 2; // metres
+const ZOOM_STEP = 2;
 
 /**
  * Dolly the editor fly-camera along its look direction (toolbar zoom in/out).
@@ -191,7 +180,6 @@ export function zoomCamera(delta: number): void {
   t.position = clampAboveGround(Vector3.add(t.position, Vector3.scale(forward, ZOOM_STEP * delta)));
 }
 
-/** Install the fly-camera system + VirtualCamera. Call once on boot. */
 export function setupCamera(): void {
   if (camEntity !== null) return;
   const cam = engine.addEntity();
@@ -201,12 +189,10 @@ export function setupCamera(): void {
   engine.addSystem(cameraSystem);
 }
 
-/** Enter/leave the editor fly-camera. `avatar` restores the native player cam. */
 export function setCameraMode(next: CameraMode): void {
   if (camEntity === null || next === mode) return;
 
   if (next === 'free') {
-    // Seed the fly pose from wherever the live camera is looking, then take over.
     const camT = Transform.getOrNull(engine.CameraEntity);
     const vt = Transform.getMutable(camEntity);
     if (camT !== null) {
@@ -249,7 +235,6 @@ function cameraSystem(dt: number): void {
     reconcileAvatarInput();
     cameraSystemInner(dt);
   } catch (e) {
-    // A throw here would halt the engine's system loop; keep it isolated.
     console.error('[bevy-agent camera] system error:', e);
   }
 }
@@ -299,14 +284,13 @@ function cameraSystemInner(dt: number): void {
   const downKey = flyInput.down;
   const anyMove = forwardKey || backKey || rightKey || leftKey || upKey || downKey;
 
-  // A focus tween eases to the framing pose; any manual input cancels it.
   if (tween !== null) {
     if (anyMove || lookDx !== 0 || lookDy !== 0) {
       tween = null;
     } else {
       tween.elapsed += dt;
       const u = Math.min(1, tween.elapsed / TWEEN_DURATION);
-      const e = u * u * (3 - 2 * u); // smoothstep
+      const e = u * u * (3 - 2 * u);
       yaw = tween.fromYaw + (tween.toYaw - tween.fromYaw) * e;
       pitch = tween.fromPitch + (tween.toPitch - tween.fromPitch) * e;
       const tw = Transform.getMutable(camEntity);

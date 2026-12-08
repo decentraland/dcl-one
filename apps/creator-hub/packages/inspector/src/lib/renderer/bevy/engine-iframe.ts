@@ -18,13 +18,11 @@ import { engineReady } from './console';
  */
 export const BEVY_ENGINE_URL = '/bevy-engine/engine.html';
 
-/** Poll cadence + boot ceiling, matching bevy-editor's proven values. */
 const READY_POLL_INTERVAL_MS = 250;
 const DEFAULT_BOOT_TIMEOUT_MS = 40_000;
 
 export interface BevyEngineMount {
   iframe: HTMLIFrameElement;
-  /** The engine's window — call console commands on it. */
   engineWindow: EngineWindow;
   /**
    * Re-navigate the iframe to boot the engine again from scratch (re-fetching the
@@ -39,9 +37,7 @@ export interface BevyEngineMount {
 }
 
 export interface MountEngineOptions {
-  /** Where to attach the engine iframe (the renderer's viewport container). */
   container: HTMLElement;
-  /** Override the engine base URL (tests / a custom serve path). */
   url?: string;
   /**
    * Realm the engine loads the scene from — an HTTP URL to a running content
@@ -50,7 +46,6 @@ export interface MountEngineOptions {
    * Omit to let the engine load its default (public) realm.
    */
   realm?: string;
-  /** Parcel coords to spawn at, e.g. "0,0" (the scene's base). */
   position?: string;
   /**
    * Realm URL of the super-user editor-agent scene, loaded as a portable
@@ -64,7 +59,6 @@ export interface MountEngineOptions {
    * in preview. Off by default (the plain public-realm boot).
    */
   preview?: boolean;
-  /** How long to wait for the engine console to appear before failing. */
   bootTimeoutMs?: number;
   /**
    * Test seam: build the iframe element. Defaults to `document.createElement`.
@@ -172,7 +166,7 @@ export function mountBevyEngine(options: MountEngineOptions): Promise<BevyEngine
   // `src` to the SAME URL — assigning it reloads even when unchanged — so the
   // engine re-fetches the realm's /about (new parcels) and re-runs the scene.
   const reload = async (): Promise<EngineWindow> => {
-    iframe.src = 'about:blank'; // force a full teardown before re-navigating
+    iframe.src = 'about:blank';
     iframe.src = src;
     return waitForReady();
   };
@@ -180,7 +174,6 @@ export function mountBevyEngine(options: MountEngineOptions): Promise<BevyEngine
   return waitForReady().then(
     engineWindow => ({ iframe, engineWindow, reload, dispose }),
     error => {
-      // A boot timeout removes the iframe (fail closed), matching the old behaviour.
       dispose();
       throw error;
     },

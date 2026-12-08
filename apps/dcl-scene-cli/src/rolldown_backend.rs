@@ -43,10 +43,7 @@ pub async fn run(project: &Project, opts: &EsbuildOptions) -> Result<Vec<PathBuf
         if kind == "INVALID_ANNOTATION" || kind == "IMPORT_IS_UNDEFINED" {
             continue;
         }
-        // An import rolldown cannot resolve stays a bare `require` in the chunk, and the split
-        // loader's require serves only `~system/*` and the registry: the scene throws "not in the
-        // sdk runtime registry" the moment that module loads. Say so at build time, not only
-        // under --verbose.
+        // An unresolved import stays a bare `require`, which the split loader serves only for ~system/* and the registry: the scene throws at load. Warn at build time, not only under --verbose.
         if kind == "UNRESOLVED_IMPORT" {
             crate::ux::note(format!(
                 "\u{26a0} {warning} \u{2014} the scene will throw when this module loads; check that package is fully installed in node_modules"
@@ -90,8 +87,7 @@ fn bundler_options(project: &Project, opts: &EsbuildOptions) -> Result<BundlerOp
             ..Default::default()
         }),
         minify: Some(RawMinifyOptions::Bool(opts.production)),
-        // A minified bundle is not fed to another bundler or a coverage
-        // tool, the only readers of `@__PURE__` and `istanbul ignore`.
+        // A minified bundle is not fed to other bundlers or coverage tools, the only readers of `@__PURE__` and `istanbul ignore`.
         comments: Some(CommentsOptions {
             legal: true,
             annotation: !opts.production,

@@ -26,7 +26,6 @@ type OpenModal = 'add_wallet' | 'change_wallet' | 'verify_email';
 
 type FocusTarget = 'edit' | 'contact';
 
-/** Opens Add payout wallet once the tab has loaded; `id` tells two requests apart. */
 export type PayoutSetupRequest = { step: 'add_wallet'; id: number };
 
 const FOCUS_AFTER: Record<OpenModal, FocusTarget> = {
@@ -35,11 +34,6 @@ const FOCUS_AFTER: Record<OpenModal, FocusTarget> = {
   verify_email: 'contact',
 };
 
-/**
- * The Creator Fund payouts: two setup steps, then the payout per cycle. Step 1 verifies the email;
- * step 2, the payout wallet, needs it verified, since every change to it is emailed there. Both
- * need one of the creator's places in the program; a failed read of the places locks neither.
- */
 export function PayoutsTab({
   request = null,
   onRequestHandled,

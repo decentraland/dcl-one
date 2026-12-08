@@ -15,7 +15,6 @@ export type WorldScene = { entityId: string; title: string; base: string };
 // scenes without paging, so it shows the first 100 and asks for no more.
 const WORLD_SCENES_LIMIT = 100;
 
-/** A world's deployed scenes (the first 100), as decentraland.org's scene page reads them; null when the worlds content server fails. */
 export async function loadWorldScenes(worldName: string, options: GetOptions = {}): Promise<WorldScene[] | null> {
   try {
     const raw = await getJSON(`/world/${encodeURIComponent(worldName.toLowerCase())}/scenes`, { ...options, base: options.base ?? worldsContentServerUrl(), query: { limit: WORLD_SCENES_LIMIT } });
@@ -105,7 +104,6 @@ async function loadRealm(options: TravelOptions): Promise<string | null> {
   return waitForRealm(read, options.signal);
 }
 
-/** Resolve a real launch target; null leaves the route to present a retryable failure. */
 export async function loadPlaceTravel(place: { world: boolean; world_name: string | null; base_position: string }, options: TravelOptions = {}): Promise<PlaceTravel | null> {
   options.signal?.throwIfAborted();
   const playBase = playUrl();

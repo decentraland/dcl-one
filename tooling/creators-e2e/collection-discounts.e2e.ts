@@ -14,7 +14,6 @@ afterEach(async () => {
 const live = publishedCollection({ name: 'Neon Streetwear', minters: [MARKETPLACE_V3] })
 const bandana = publishedItem(live, 0, { name: 'Neon Bandana' })
 const contractAddress = live.contract_address!
-// Listed for 25 credits through the current marketplace: the kind of listing a discount reaches.
 const market = {
   items: [
     {
@@ -55,7 +54,6 @@ describe('collection discounts', () => {
 
     expect(app.market.coupons).toHaveLength(1)
     const [coupon] = app.market.coupons
-    // 30% in parts per million, over this collection only, signed by the creator.
     expect(coupon).toMatchObject({ signer: TEST_ADDRESS, discount: 300_000, collections: [contractAddress] })
     expect(app.transactions).toHaveLength(0)
     await app.waitForEvent('bd_discount_created', { collection_id: live.id, discount_pct: 30 })
@@ -65,7 +63,6 @@ describe('collection discounts', () => {
     await waitForTestId(page, 'collection-discounts')
     expect(await page.$$eval(byTestId('collection-discount'), chips => chips.length)).toBe(1)
 
-    // Ending rebuilds the coupon from the stored row and cancels its signature on the manager it was signed for.
     await clickTestId(page, 'end-discount')
     await clickTestId(page, 'end-discount-confirm')
     await waitForTestId(page, 'success-modal-modal', 30_000)

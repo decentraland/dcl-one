@@ -271,8 +271,7 @@ pub(super) fn join_control(
     let launch = if target.url.is_empty() {
         r#"<span class="btn btn--primary btn--lg jn__cta is-disabled" id="launch" aria-disabled="true">Launch</span>"#.to_string()
     } else {
-        // A web player opens in its own tab, so this page stays put to relaunch or
-        // retune; a decentraland:// deep link would leave a blank tab, so it stays here.
+        // A web player opens in its own tab, so this page stays put: a decentraland:// deep link would leave a blank tab.
         let new_tab = if target.url.starts_with("http") {
             r#" target="_blank" rel="noopener""#
         } else {

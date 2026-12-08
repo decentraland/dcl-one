@@ -418,7 +418,6 @@ impl Flow<'_> {
             }
         }
         for badge in unearned(conn, matching, &event.wallet).await? {
-            // A visit is proven by the join itself inside the window.
             if !badge.stay && at >= badge.window.0 {
                 if self.grant_visit(conn, &badge, &event.wallet, at).await? {
                     out.granted.push(badge.badge_id.clone());
@@ -447,11 +446,9 @@ impl Flow<'_> {
         {
             return Ok("join_ignored");
         }
-        // A terminal session never opens again, whatever its delivery id.
         if was_recorded(conn, &ended_key(badge_id, wallet, room, session)).await? {
             return Ok("join_session_reused");
         }
-        // The leave of this session arrived first: the two prove the stretch.
         let pending: Option<i64> = sqlx::query_scalar(
             "SELECT left_at FROM social.presence_pending_leaves \
              WHERE wallet = $1 AND room = $2 AND session_id = $3 AND left_at >= $4 \
@@ -545,8 +542,6 @@ impl Flow<'_> {
             return Ok("join_over_cap");
         }
         let (joins, sessions) = split(&kept);
-        // An unconfirmed visit whose wallet connects again is confirmed: the
-        // absence is forgotten, the earlier joins (and absences) stay.
         let reconnected = absent_since.is_some() && joined > latest;
         sqlx::query(
             "UPDATE social.presence_visits SET opened_at = $4, joins = $5, sessions = $6, \
@@ -598,7 +593,6 @@ impl Flow<'_> {
                 matching.push(badge);
             }
         }
-        // A wallet with nothing left to earn here keeps no pending leave.
         let matching = unearned(conn, matching, wallet).await?;
         let rooms: Vec<String> = if event.world && !(matching.is_empty() && candidates.is_empty()) {
             vec![format!("world:{}", event.realm_name)]
@@ -616,8 +610,6 @@ impl Flow<'_> {
             let holding = self.record_pending_leave(conn, event, &room).await?;
             ended |= self.end_connections(conn, event, holding, out).await?;
         }
-        // The leave proves presence at this instant: a visit badge whose window
-        // holds it is granted even when no connection of its session was open.
         for badge in &matching {
             if badge.stay || at < badge.window.0 || at >= badge.window.1 {
                 continue;
@@ -691,7 +683,6 @@ impl Flow<'_> {
         let mut ended = false;
         for visit in visits {
             let Some(badge) = badges.get(&visit.badge_id).filter(|b| writable(b, out)) else {
-                // archived, unpublished or made invalid while the visit was open
                 drop_visit(conn, self, &visit).await?;
                 continue;
             };

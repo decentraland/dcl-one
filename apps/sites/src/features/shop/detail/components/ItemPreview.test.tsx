@@ -1,8 +1,5 @@
 // @vitest-environment jsdom
 import "../../test-setup";
-// The item preview inside the Explorer, while the worn outfit loads: after the wearer's profile the scene mounts under
-// the thumbnail and loads nothing until the outfit comes; the thumbnail stays until the first drawn frame, and failures
-// show over it. The web preview, the wearable-preview iframe, is ItemPreview.web.test.tsx.
 
 import { act, cleanup, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
@@ -32,7 +29,6 @@ vi.mock("@web-core/catalyst/profile", () => ({
   fetchProfile: () => new Promise((resolve) => (reads.profile = resolve)),
 }));
 vi.mock("../lib/wearable-rules", async (importOriginal) => ({
-  // The real choice of Catalyst, so the test sees what the two reads would actually use.
   ...(await importOriginal<typeof import("../lib/wearable-rules")>()),
   fetchWearableRules: (_urns: string[], _also: string[], base?: string) => {
     reads.rulesBase = base;
@@ -48,7 +44,6 @@ const last = () => previews.props.at(-1)!;
 const thumb = () => screen.queryByRole("img", { name: "Hoodie" });
 
 beforeEach(() => {
-  // The Explorer announces its preview host; the page then draws its own scene.
   window.dclAvatarPreviewExpected = true;
   previews.props.length = 0;
   previews.mounts = 0;

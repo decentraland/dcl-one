@@ -1,4 +1,3 @@
-/* Source's Live Now panel: a lit purple card on desktop, an edge-to-edge band on phones. */
 .root {
   position: relative;
   margin-top: var(--dcl-space-32);

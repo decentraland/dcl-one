@@ -1,6 +1,3 @@
-// cancelKeyCodes/isCancelKey: Escape stands in only until the engine's binding table
-// arrives; once it's here the Cancel binding is authoritative — rebound follows the new
-// key, and UNBOUND means no key cancels (matching the engine, which resolves nothing).
 import { describe, it, expect, afterEach } from 'vitest'
 import { cancelKeyCodes, isCancelKey, setBindingsSnapshot } from '../lib/bindingLabels'
 
@@ -9,7 +6,7 @@ const key = (init: { key?: string; code?: string }): Pick<KeyboardEvent, 'key' |
   code: init.code ?? ''
 })
 
-afterEach(() => setBindingsSnapshot([])) // module store leaks across tests
+afterEach(() => setBindingsSnapshot([]))
 
 describe('cancelKeyCodes', () => {
   it('falls back to Escape only while no table has arrived', () => {
@@ -32,7 +29,7 @@ describe('cancelKeyCodes', () => {
   it('an unbound Cancel means NO key cancels (chat blur, panel close all stand down)', () => {
     setBindingsSnapshot([
       [{ System: 'Cancel' }, []],
-      [{ System: 'Map' }, ['KeyM']] // the table itself is present
+      [{ System: 'Map' }, ['KeyM']]
     ])
     expect(cancelKeyCodes()).toEqual([])
     expect(isCancelKey(key({ key: 'Escape', code: 'Escape' }))).toBe(false)

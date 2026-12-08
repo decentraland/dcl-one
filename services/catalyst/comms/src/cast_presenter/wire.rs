@@ -48,7 +48,6 @@ fn encode_comms_payload(topic: &str, json: &str) -> Vec<u8> {
     let topic = topic.as_bytes();
     let mut out = Vec::with_capacity(3 + topic.len() + json.len());
     out.push(MSG_TYPE_COMMS_DATA);
-    // As upstream: the low 16 bits of the length.
     let [low, high, ..] = topic.len().to_le_bytes();
     out.push(low);
     out.push(high);
@@ -140,7 +139,6 @@ pub fn presenters_from_room_metadata(metadata: &str) -> std::collections::HashSe
         .iter()
         .filter_map(Value::as_str)
         .filter(|p| !p.is_empty())
-        // JavaScript's toLowerCase.
         .map(str::to_lowercase)
         .collect()
 }
@@ -247,7 +245,6 @@ impl OverlayPatch {
 pub fn parse_overlay_update(message: &serde_json::Map<String, Value>) -> Option<OverlayPatch> {
     let mut patch = OverlayPatch::default();
     for (axis, slot) in [("x", &mut patch.x), ("y", &mut patch.y)] {
-        // `undefined` skips the field; JSON has no undefined, so only absence does.
         let Some(value) = message.get(axis) else {
             continue;
         };
@@ -430,7 +427,6 @@ pub fn parse_command(message: &serde_json::Map<String, Value>) -> Option<Command
                     message
                         .get("slideIndex")
                         .and_then(Value::as_f64)
-                        // Number.isInteger and >= 0.
                         .filter(|n| n.is_finite() && n.fract() == 0.0 && *n >= 0.0),
                 ),
                 _ => return None,

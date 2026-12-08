@@ -142,8 +142,6 @@ impl CidHasher {
     fn finish(self) -> String {
         match self {
             Self::V0(sha) => {
-                // `auth::cid::cid_v0_to_string` (private to `auth`): the SHA-256 multihash,
-                // base58btc.
                 let mut multihash = Vec::with_capacity(34);
                 multihash.extend_from_slice(&[0x12, 0x20]);
                 multihash.extend_from_slice(&sha.finalize());
@@ -278,7 +276,6 @@ pub async fn fetch_snapshots(
         {
             Ok(resp) => {
                 if resp.status().is_success() {
-                    // The 15 s request timeout covers this body read.
                     let body = read_body_capped(resp, MAX_SNAPSHOT_LIST_BYTES)
                         .await
                         .map_err(|e| {
@@ -303,8 +300,6 @@ pub async fn fetch_snapshots(
         }
 
         if attempt + 1 < max_retries {
-            // Doubles to four times the wait: a dead peer costs the bootstrap
-            // seconds, not minutes (peers are fetched one at a time).
             tokio::time::sleep(std::time::Duration::from_millis(
                 500u64.saturating_mul(1u64 << attempt.min(2)),
             ))
@@ -721,7 +716,6 @@ pub async fn deploy_entities_from_snapshot(
             retry_wait_ms,
         ) => result?,
     };
-    // Reading it can outlast the staging sweep's age floor on a first sync.
     file.keep_fresh();
     if storage.withholds(snapshot_hash) {
         return Err(SyncError::EntityNotFound {
@@ -793,7 +787,6 @@ pub async fn deploy_entities_from_snapshot(
             break;
         }
     }
-    // A reader still going returns at its next hand-off once the receiver is gone.
     drop(rx);
     let stats = match reader.await {
         Ok(Ok(stats)) => stats,
@@ -1077,7 +1070,6 @@ mod tests {
 
     #[test]
     fn a_long_invalid_entry_preview_is_cut_on_a_character_boundary() {
-        // `"` takes byte 0, so every `é` starts on an odd byte and byte 512 falls inside one.
         let item = serde_json::Value::String("é".repeat(400));
         let preview = entry_preview(&item);
         assert_eq!(preview, format!("\"{}", "é".repeat(255)));

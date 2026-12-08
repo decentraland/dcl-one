@@ -127,8 +127,7 @@ describe('when sharing is on', () => {
     ).toBe('true');
   });
 
-  // The bare Popover clears its own surface with a rule that outranks a class passed to it, so
-  // a menu styled through the Popover's className rendered with no background over the chat.
+  // The bare Popover's own surface rule outranks a className passed to it, so the menu needs its background here.
   it('should draw the menu surface inside the bare popover, not on it', () => {
     renderBoth({ status: 'on', conversationExcluded: false });
     openMenu();
@@ -156,8 +155,7 @@ describe('when sharing is on', () => {
     expect(screen.queryByRole('alertdialog')).toBeNull();
   });
 
-  // jsdom does no layout, so this reads the rule itself: the two uppercase buttons are wider
-  // than the 240 px menu, and on one row "Keep sharing" was drawn outside the menu.
+  // jsdom has no layout, so this reads the CSS rule: the two uppercase buttons are wider than the 240 px menu.
   it('should let the confirmation buttons wrap inside the menu', () => {
     const sharingCss = readFileSync(join(__dirname, 'SharingConsent.module.css'), 'utf8');
     const rule = (selector: string) =>

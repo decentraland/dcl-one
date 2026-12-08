@@ -219,7 +219,6 @@ pub(super) async fn try_fetch_land_operators(
             );
             Ok(None)
         }
-        // The index's own name, on a ban and on an admin listing alike.
         Err(e) if e.is_land_index_not_ready() => {
             tracing::warn!(error = %e, parcel, "LAND operators undetermined: land-authz index not ready");
             Err(service_unavailable(LAND_INDEX_UNREADY_MSG))
@@ -250,9 +249,8 @@ pub async fn try_get_extra_addresses(
         let Some(world) = place.world_name.as_deref().and_then(world_of) else {
             return Ok(extra);
         };
-        // The known owner plus every deployment/streaming grantee whose grant
-        // is world-wide or touches the place's parcels (the old
-        // `/permissions/{perm}/parcels` listings plus the document's owner).
+        // The owner plus each grantee whose grant is world-wide or touches the place's parcels
+        // (the old `/permissions/{perm}/parcels` listings).
         let protected = state
             .policy
             .protected_addresses(&world, &parcel_set(&place.positions))
@@ -387,7 +385,6 @@ pub async fn names_for(
 ) -> std::collections::HashMap<String, String> {
     use crate::chain_index::names::Purpose;
     let mut out = std::collections::HashMap::new();
-    // No wallet, no read (a scene without bans, a page past the end).
     if addresses.is_empty() {
         return out;
     }

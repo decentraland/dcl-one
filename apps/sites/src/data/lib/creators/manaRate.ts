@@ -17,17 +17,10 @@ export type RoundData = readonly [
   answeredInRound: bigint
 ]
 
-/** What a MANA/USD round says of its answer: usable (`fresh`), or why not. */
 export type ManaUsdRoundVerdict = 'fresh' | 'not_positive' | 'incomplete' | 'stale' | 'future'
 
-/** The round's verdict, and its age in seconds at `now` (negative for a round dated after it), as it was judged. */
 export type ManaUsdRoundCheck = { verdict: ManaUsdRoundVerdict; ageSeconds: number }
 
-/**
- * Whether a round's answer can be used: positive, answered in its own round, and dated no more than
- * `maxStalenessSeconds` before `now` nor more than a few minutes of clock skew after it. Each reader of the
- * feed keeps its own staleness limit.
- */
 export function checkManaUsdRound(
   [roundId, answer, , updatedAt, answeredInRound]: RoundData,
   now: number,
@@ -54,10 +47,6 @@ export class ManaRateError extends Error {
   }
 }
 
-/**
- * USD wei per whole MANA (1e18 = $1). Throws on an unreachable, incomplete or stale round so the
- * caller hides the hint instead of showing a bad rate.
- */
 export async function fetchManaUsdRate(
   chainId: number,
   read: ReadContract = readContract,

@@ -6,13 +6,6 @@ import { useTransformInput } from '../../../hooks/editor/useTransformInput';
 
 import './TransformInput.css';
 
-/**
- * Viewport readout for numeric transform entry (#1087) — the live value as it is
- * typed, then a short confirmation of what was applied.
- *
- * Without it the modal would be invisible: the keys are captured with nothing on
- * screen to say so.
- */
 const TransformInput = withSdk(({ sdk }) => {
   const { entry, hint, result } = useTransformInput(sdk);
 

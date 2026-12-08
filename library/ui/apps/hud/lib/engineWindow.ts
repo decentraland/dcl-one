@@ -10,9 +10,7 @@ type Rect = { x: number; y: number; width: number; height: number }
 type Corners = { topLeft?: number; topRight?: number; bottomRight?: number; bottomLeft?: number }
 
 export type EngineWindow = {
-  /** The popup that owns it (its PopupIdContext). */
   popup: number
-  /** On screen, in CSS pixels. */
   rect: Rect
   round: Corners
 }
@@ -47,7 +45,6 @@ const subscribe = (listener: () => void): (() => void) => {
 
 export const useEngineWindow = (): EngineWindow | null => useSyncExternalStore(subscribe, () => current, () => null)
 
-/** The window as a clip-path for a layer whose box starts at `origin` on screen and is drawn at `scale`. */
 export function windowClip(window: EngineWindow, origin: { x: number; y: number } = { x: 0, y: 0 }, scale = 1): string {
   const s = scale > 0 ? scale : 1
   const at = (v: number | undefined): number => (v ?? 0) / s
@@ -56,8 +53,6 @@ export function windowClip(window: EngineWindow, origin: { x: number; y: number 
     { x: (rect.x - origin.x) / s, y: (rect.y - origin.y) / s, width: rect.width / s, height: rect.height / s },
     { topLeft: at(round.topLeft), topRight: at(round.topRight), bottomRight: at(round.bottomRight), bottomLeft: at(round.bottomLeft) }
   ).clipPath as string
-  // holeClip's outer box is the layer's own; these layers have no box of their own (a wrapper of fixed
-  // children), so the outer box is spelled out, far past any screen.
   return hole.replace('0 0, 100% 0, 100% 100%, 0 100%, 0 0,', `${-FAR}px ${-FAR}px, ${FAR}px ${-FAR}px, ${FAR}px ${FAR}px, ${-FAR}px ${FAR}px, ${-FAR}px ${-FAR}px,`).replace(/, 0 0\)$/, `, ${-FAR}px ${-FAR}px)`)
 }
 const FAR = 100000

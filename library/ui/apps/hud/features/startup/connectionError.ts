@@ -1,6 +1,3 @@
-// The sign-in screens' Connection Error: Retry closes it and leaves the screen as it was; Exit leaves.
-// `body` replaces the generic text when there is something more useful to say
-// (a desktop sign-in's own reason).
 import { showDialog } from '../../design'
 import { exitApplication } from '../gate/exitApplication'
 

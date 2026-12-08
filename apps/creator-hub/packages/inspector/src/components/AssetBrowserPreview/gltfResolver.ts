@@ -10,17 +10,14 @@ import { withAssetDir } from '../../lib/data-layer/host/fs-utils';
 import { normalizePath } from '../../lib/utils/path-utils';
 import { isOutsideAssets } from '../ProjectAssetExplorer/file-ops';
 
-/** Serves the files a glTF refers to (textures, .bin buffers) when it is loaded in isolation. */
 export type DependencyResolver = (uri: string) => Promise<Uint8Array>;
 
 const PREVIEW_FILE_RESOLVER = 'PREVIEW_file_resolver';
 const resolvers = new Map<string, DependencyResolver>();
 let nextLoad = 0;
 
-// A glb only carries self-contained bytes when its textures are embedded. The asset-pack catalog
-// and scene folders keep them as sibling files instead, so every preview load names its file and
-// registers a resolver under that name. `_loadUriAsync` is consulted before the scene renderer's
-// own resolver (which only answers for files carrying `?base=`), so the two never collide.
+// A glb needs a resolver under its file name for sibling textures. Runs before the scene
+// renderer's own resolver, which answers only for `?base=` files.
 registerGLTFExtension(PREVIEW_FILE_RESOLVER, false, loader => ({
   name: PREVIEW_FILE_RESOLVER,
   enabled: true,
@@ -55,11 +52,7 @@ export async function loadModelContainer(
   }
 }
 
-/**
- * Resolves a model's dependencies against its own folder in the project. A URI is file content, so
- * one that climbs out of `assets/` (`../../.env`, also as `..\..\.env` or with `%5C`) is refused:
- * Creator Hub turns backslashes into slashes before it reads, and would otherwise serve it.
- */
+/** Resolves a model's dependencies against its folder. A URI climbing out of `assets/` is refused, also as `..\` or `%5C`. */
 export function createLocalResolver(modelPath: string): DependencyResolver {
   const folder = modelPath.includes('/') ? modelPath.slice(0, modelPath.lastIndexOf('/')) : '';
   return async uri => {
@@ -72,11 +65,7 @@ export function createLocalResolver(modelPath: string): DependencyResolver {
   };
 }
 
-/**
- * Resolves a model's dependencies through the asset pack's `contents` (file path -> hash).
- * Packs keep a model's textures beside it (`Rock_03/Rock_03.glb`, `Rock_03/Pack_TX.png`), so a URI
- * is looked up relative to the model's own folder first.
- */
+/** Resolves a model's dependencies through the asset pack's `contents`, the model's own folder first. */
 export function createCatalogResolver(
   contents: Record<string, string>,
   modelKey: string,

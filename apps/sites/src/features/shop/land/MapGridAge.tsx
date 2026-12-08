@@ -6,7 +6,6 @@ import { serviceHref } from "@web-core/catalyst/client";
 import { EnsureQueryClient } from "../market/components/kit";
 import styles from "./MapGridAge.module.css";
 
-/** This device's clock, read again every `ms` so a label computed from it keeps ageing. */
 function useClock(ms: number): number {
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
@@ -16,16 +15,6 @@ function useClock(ms: number): number {
   return now;
 }
 
-/**
- * How old the atlas under a LAND map is ("Updated 12 min ago"), from the map API's parcel grid;
- * nothing while that grid is fresh or its age unknown. The age is read through TanStack Query
- * every minute (paused in a background tab), and a failed read (a gateway's error included, see
- * `fetchMapGridAge`) keeps the last answer, whose label goes on ageing. A read gives up before the
- * next poll: TanStack Query would otherwise wait on one that never settles instead of reading again.
- * It is measured on the server's clock (`MapGridAge.skew`), so a device clock ahead or behind does
- * not change it. A Shop page passes it to `LandMap`'s `status`, so the map itself reads nothing.
- * Every copy on a page shares one read.
- */
 export default function MapGridAge() {
   return (
     <EnsureQueryClient>
@@ -34,10 +23,8 @@ export default function MapGridAge() {
   );
 }
 
-/** How long one read may take: it gives up before the next poll starts. */
 const READ_TIMEOUT_MS = MAP_GRID_AGE_POLL_MS - 5_000;
 
-/** `fetchMapGridAge` aborted by `signal` (TanStack's) or after [`READ_TIMEOUT_MS`]. */
 async function readWithin(base: string, signal: AbortSignal) {
   const controller = new AbortController();
   const stop = () => controller.abort();

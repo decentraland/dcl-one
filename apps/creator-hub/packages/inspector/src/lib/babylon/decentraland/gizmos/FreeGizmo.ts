@@ -293,7 +293,6 @@ export class FreeGizmo implements IGizmoTransformer {
 
     if (!pickResult?.hit || !pickResult.pickedMesh) return null;
 
-    // Find which entity the picked mesh belongs to
     for (const entity of this.selectedEntities) {
       if (
         pickResult.pickedMesh.isDescendantOf(entity) ||
@@ -312,7 +311,6 @@ export class FreeGizmo implements IGizmoTransformer {
     this.initializePivotPosition();
     this.initializeEntityOffsets();
 
-    // Cache the pivot position for raycasting plane intersection during drag.
     if (this.pivotPosition) {
       this.dragPlanePosition = this.pivotPosition.clone();
     }
@@ -334,10 +332,8 @@ export class FreeGizmo implements IGizmoTransformer {
   }
 
   private updateEntityTransform(entity: EcsEntity): void {
-    // Force immediate world matrix update
     entity.computeWorldMatrix(true);
 
-    // Update bounding info for the entity
     if (typeof (entity as any).refreshBoundingInfo === 'function') {
       (entity as any).refreshBoundingInfo();
     }
@@ -353,7 +349,6 @@ export class FreeGizmo implements IGizmoTransformer {
       });
     }
 
-    // Update bounding info mesh if it exists
     if ((entity as any).boundingInfoMesh) {
       const boundingInfoMesh = (entity as any).boundingInfoMesh;
       if (typeof boundingInfoMesh.refreshBoundingInfo === 'function') {

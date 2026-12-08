@@ -1,14 +1,6 @@
 import { BevySceneContext } from './BevySceneContext';
 import { createSelectionBridge } from './selection-bridge';
 
-/**
- * The selection bridge posts the inspector's current selection to the agent over
- * the bus (`set-selection`) so the gizmo tracks it. Every selected entity's world
- * pose is sent as an `entities` array (the agent anchors the gizmo at their
- * centroid); the mode/align/snap ride alongside. Driven with a real
- * BevySceneContext (its engine carries the Selection editor component) + a fake
- * channel recorder.
- */
 describe('createSelectionBridge', () => {
   let ctx: BevySceneContext;
   let posted: unknown[];
@@ -30,8 +22,6 @@ describe('createSelectionBridge', () => {
 
   const IDENTITY = { rotation: { x: 0, y: 0, z: 0, w: 1 }, scale: { x: 1, y: 1, z: 1 } };
 
-  // The last set-selection message posted (the bridge dedupes, so the most recent
-  // post reflects the current state).
   const lastSelection = () => {
     const envelopes = posted.filter(
       (m): m is { to: string; msg: { kind: string } } =>
@@ -51,7 +41,6 @@ describe('createSelectionBridge', () => {
       | undefined;
   };
 
-  // GizmoType: FREE=0, POSITION=1, ROTATION=2, SCALE=3.
   describe('when an entity gains the Selection component', () => {
     it('should post set-selection with that entity, its world position, rotation, and gizmo mode', async () => {
       const entity = ctx.engine.addEntity();
@@ -61,7 +50,7 @@ describe('createSelectionBridge', () => {
         rotation: { x: 0.5, y: 0.5, z: 0.5, w: 0.5 },
         parent: ctx.engine.RootEntity,
       });
-      ctx.editorComponents.Selection.create(entity, { gizmo: 1 }); // POSITION → translate
+      ctx.editorComponents.Selection.create(entity, { gizmo: 1 });
       await ctx.engine.update(1);
 
       expect(lastSelection()).toEqual({
@@ -123,12 +112,11 @@ describe('createSelectionBridge', () => {
         position: { x: 1, y: 0, z: 1 },
         parent: ctx.engine.RootEntity,
       });
-      ctx.editorComponents.Selection.create(entity, { gizmo: 1 }); // translate
+      ctx.editorComponents.Selection.create(entity, { gizmo: 1 });
       await ctx.engine.update(1);
       posted.length = 0;
 
-      // User switches to rotate on the same entity via the Gizmos toolbar.
-      ctx.editorComponents.Selection.getMutable(entity).gizmo = 2; // ROTATION
+      ctx.editorComponents.Selection.getMutable(entity).gizmo = 2;
       await ctx.engine.update(1);
 
       expect(lastSelection()?.mode).toBe('rotate');
@@ -144,12 +132,10 @@ describe('createSelectionBridge', () => {
         position: { x: 1, y: 0, z: 1 },
         parent: ctx.engine.RootEntity,
       });
-      ctx.editorComponents.Selection.create(entity, { gizmo: 3 }); // SCALE
+      ctx.editorComponents.Selection.create(entity, { gizmo: 3 });
       await ctx.engine.update(1);
       posted.length = 0;
 
-      // A rotation edit lands while selected (panel edit, undo, gizmo commit) —
-      // the scale gizmo must re-align, so the bridge re-posts the selection.
       const mutable = ctx.Transform.getMutable(entity);
       mutable.position = { x: 2, y: 0, z: 1 };
       mutable.rotation = { x: 0, y: 0.5, z: 0, w: 0.5 };
@@ -174,8 +160,6 @@ describe('createSelectionBridge', () => {
 
   describe('when the "align to world" setting toggles', () => {
     it('should re-post the current selection with the new alignment', async () => {
-      // A dedicated bridge wired with a fake gizmos handle (the renderer's
-      // world-alignment state + change subscription).
       disconnect();
       posted.length = 0;
       let worldAligned = true;
@@ -198,11 +182,10 @@ describe('createSelectionBridge', () => {
         position: { x: 1, y: 0, z: 1 },
         parent: ctx.engine.RootEntity,
       });
-      ctx.editorComponents.Selection.create(entity, { gizmo: 1 }); // translate
+      ctx.editorComponents.Selection.create(entity, { gizmo: 1 });
       await ctx.engine.update(1);
       posted.length = 0;
 
-      // The user unchecks "align to world" in the Gizmos toolbar.
       worldAligned = false;
       for (const h of [...gizmoHandlers]) h();
 
@@ -213,8 +196,6 @@ describe('createSelectionBridge', () => {
 
   describe('when the snap settings change', () => {
     it('should re-post the current selection with the new snap values', async () => {
-      // A dedicated bridge wired with a fake snap handle (the editor's snap
-      // settings + change subscription).
       disconnect();
       posted.length = 0;
       let snap: { position: number; rotation: number; scale: number } | null = null;
@@ -237,11 +218,10 @@ describe('createSelectionBridge', () => {
         position: { x: 1, y: 0, z: 1 },
         parent: ctx.engine.RootEntity,
       });
-      ctx.editorComponents.Selection.create(entity, { gizmo: 2 }); // rotate
+      ctx.editorComponents.Selection.create(entity, { gizmo: 2 });
       await ctx.engine.update(1);
       posted.length = 0;
 
-      // The user enables snapping / edits the Snap panel values.
       snap = { position: 0.25, rotation: Math.PI / 2, scale: 0.1 };
       for (const h of [...snapHandlers]) h();
 

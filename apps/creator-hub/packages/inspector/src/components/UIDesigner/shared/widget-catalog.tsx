@@ -25,7 +25,6 @@ export interface WidgetCategory {
   items: WidgetDef[];
 }
 
-/** Single source of truth for the widget set (palette, tree icons, add menu). */
 export const WIDGET_CATALOG: WidgetCategory[] = [
   {
     category: 'Containers',
@@ -95,10 +94,8 @@ export const WIDGET_CATALOG: WidgetCategory[] = [
   },
 ];
 
-/** Flat list of all widgets, derived from the catalog. */
 export const WIDGET_LIST: WidgetDef[] = WIDGET_CATALOG.flatMap(c => c.items);
 
-/** Widget icons keyed by label (which coincides with the WidgetKind). */
 export const WIDGET_ICONS = Object.fromEntries(WIDGET_LIST.map(w => [w.label, w.icon])) as Record<
   WidgetKind,
   JSX.Element

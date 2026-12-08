@@ -54,7 +54,6 @@ async function readJSON<T>(
   return schema.parse(body);
 }
 
-/** `GET /cast/stream-info/{streamingKey}`: the place a stream link casts to. Unauthenticated. */
 export function getStreamInfo(streamingKey: string, opts: FetchOpts = {}): Promise<StreamInfo> {
   const url = `${catalystBase(opts.base)}/cast/stream-info/${encodeURIComponent(streamingKey)}`;
   return readJSON(
@@ -65,7 +64,6 @@ export function getStreamInfo(streamingKey: string, opts: FetchOpts = {}): Promi
   );
 }
 
-/** `POST /cast/streamer-token {token, identity}`: the streaming key is the credential. */
 export function getStreamerToken(
   streamingKey: string,
   displayName: string,
@@ -86,15 +84,11 @@ export function getStreamerToken(
 }
 
 export type WatcherRequest = {
-  /** A parcel (`20,-4`) or a world name (`name.dcl.eth`). */
   location: string;
-  /** The display name the stream shows for this viewer. */
   displayName: string;
-  /** The parcel of a world scene: a world with several scenes needs it. */
   parcel?: string;
 };
 
-/** `POST /cast/watcher-token`, signed by the viewer so platform and scene bans apply. */
 export async function getWatcherToken(
   identity: AuthIdentity,
   req: WatcherRequest,
@@ -110,7 +104,6 @@ export async function getWatcherToken(
   return CastCredentialsSchema.parse(raw);
 }
 
-/** A display name for a viewer or streamer who typed none. */
 export function defaultDisplayName(address?: string | null): string {
   if (!address) return "Guest";
   return `Guest#${address.slice(-4).toLowerCase()}`;

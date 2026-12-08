@@ -30,15 +30,9 @@ const SETTINGS = "/events/api/profiles/me/settings";
 const EVENTS = "/events/api/events";
 const moderation = (id: string, body: unknown) => ["/events/api/events/" + id, body, expect.objectContaining({ method: "PATCH" })];
 
-/**
- * The page as each commit leaves it: the names of the open dialogs and the toast. The router commits a
- * URL change in a transition of its own, after the page's state, so a frame between the two only shows
- * up when every commit is read, not when a test polls the settled DOM.
- */
 function watchCommits(hold?: Promise<void>) {
   const frames: { dialogs: string[]; toast: string }[] = [];
   const record = () => frames.push({
-    // The reason dialog is a native <dialog> (the shared Modal), the review the app's role="dialog" panel.
     dialogs: [...document.querySelectorAll("[role=dialog], dialog")].map((dialog) =>
       document.getElementById(dialog.getAttribute("aria-labelledby") ?? "")?.textContent ?? ""),
     toast: document.querySelector("[data-tone=success]")?.textContent ?? "",
@@ -47,17 +41,11 @@ function watchCommits(hold?: Promise<void>) {
   return { frames, page: <Profiler id="pending-events" onRender={record}>{page}</Profiler> };
 }
 
-/**
- * Holds the router's transition to the bare page URL open until `until` settles. It suspends above the
- * page, so the held transition never renders the page and leaves no trace in its state.
- */
 function HoldBareUrl({ until, children }: { until: Promise<void>; children: ReactNode }) {
   if (!useLocation().search) use(until);
   return children;
 }
 
-// Records each dialog named `name` that React adds to the page from now on, including one that a
-// later commit removes again: a synchronous query after the action sees only the final page.
 function watchDialogMounts(name: string) {
   const mounted: string[] = [];
   const record = (records: MutationRecord[]) => {
@@ -88,7 +76,6 @@ describe("when opening the Pending Events page", () => {
     auth.identity = identity;
     auth.isConnected = true;
     api = {
-      // A reviewer: another creator's event takes both grants to approve or reject.
       profile: { user: identity.signer, permissions: ["approve_any_event", "edit_any_event"] },
       profiles: "forbidden",
       events: [makeEvent(), makeEvent({ id: "approved-one", name: "Sun party", approved: true })],
@@ -331,7 +318,6 @@ describe("when opening the Pending Events page", () => {
     await user.click(within(screen.getByRole("dialog", { name: "Moon concert" })).getByRole("button", { name: "Approve" }));
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     await waitFor(() => expect(currentPath()).toBe(PATH));
-    // The fake queue still lists the event, as the API does until its next read settles.
     await user.click(screen.getByRole("link", { name: "Moon concert" }));
     expect(currentPath()).toBe(`${PATH}?id=pending-one`);
     expect(screen.getByRole("dialog", { name: "Moon concert" })).toBeTruthy();
@@ -365,7 +351,6 @@ describe("when opening the Pending Events page", () => {
     let client: QueryClient;
     beforeEach(() => {
       client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-      // A queue read moments ago, before "Moon concert" was submitted, and still fresh.
       client.setQueryData(eventAdminKeys.queue(MODERATOR), { events: [], recentlyApproved: [], hasMore: false });
       renderAdminPage(<PendingEventsPage />, `${PATH}?id=pending-one`, { client });
     });
@@ -382,7 +367,6 @@ describe("when opening the Pending Events page", () => {
     beforeEach(async () => {
       const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
       client.setQueryData(eventAdminKeys.queue(MODERATOR), { events: [], recentlyApproved: [], hasMore: false });
-      // The first queue read never answers, so it is still in flight when it is cancelled.
       const answer = vi.mocked(signedGetJSON).getMockImplementation()!;
       let held = false;
       vi.mocked(signedGetJSON).mockImplementation((path, ...rest) => {
@@ -506,7 +490,6 @@ describe("when opening the Pending Events page", () => {
     expect(await screen.findByText("Event/Experience rejected successfully")).toBeTruthy();
     expect(postJSON).toHaveBeenCalledWith(...moderation("pending-one", { rejected: true, rejection_reason: "Invalid image, Invalid location. Wrong parcel" }));
     expect(screen.queryByRole("dialog")).toBeNull();
-    // The review the rejection replaced does not come back while the closed review leaves the URL.
     expect(reviewMounts()).toEqual([]);
   });
 
@@ -546,8 +529,6 @@ describe("when opening the Pending Events page", () => {
     });
   });
 
-  // The Sites client renders in StrictMode, which runs each effect's cleanup and setup once more after
-  // mounting; an action's result must still close the dialog, report and clear the busy state.
   describe("in StrictMode, as the Sites client renders", () => {
     it("should close the review and report an approval", async () => {
       renderAdminPage(<PendingEventsPage />, PATH, { strict: true });
@@ -585,7 +566,6 @@ describe("when opening the Pending Events page", () => {
     });
   });
 
-  // The review's `?id` leaves the URL in the router's own transition, committed after the page's state.
   describe.each([
     { mode: "", strict: false },
     { mode: " in StrictMode", strict: true },
@@ -653,7 +633,6 @@ describe("when opening the Pending Events page", () => {
 
     it("should keep the closed review closed when another card is opened before its URL change commits", async () => {
       api.events = [makeEvent(), makeEvent({ id: "pending-two", name: "Sun festival" })];
-      // The closed review's `?id` stays in the URL while the next card is opened.
       let release!: () => void;
       const { frames, page } = watchCommits(new Promise<void>((resolve) => { release = resolve; }));
       renderAdminPage(page, `${PATH}?id=pending-one`, { strict });

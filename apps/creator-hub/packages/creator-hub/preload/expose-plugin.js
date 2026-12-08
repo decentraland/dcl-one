@@ -3,14 +3,9 @@ import { normalize } from 'node:path';
 import { parseSync } from 'vite';
 
 /**
- * The preload bridge, as two Vite plugins.
- *
- * `preloadExpose` adds one `contextBridge.exposeInMainWorld('__electron_preload__<name>', <value>)`
- * call to the preload entry for each value that the entry exports. `rendererExpose` gives the
- * renderer the `#preload` module, which reads the same keys from `globalThis`. The two plugins get
- * the names from `listExports`, so the two sides always agree.
- *
- * An export form that `listExports` cannot name at build time stops the build.
+ * Two Vite plugins for the preload bridge. `preloadExpose` adds one `contextBridge.exposeInMainWorld` call per
+ * exported value; `rendererExpose` gives the renderer the `#preload` module. Both take names from `listExports`,
+ * so they agree. An export form `listExports` cannot name stops the build.
  */
 
 const KEY_PREFIX = '__electron_preload__';

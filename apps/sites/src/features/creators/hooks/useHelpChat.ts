@@ -9,8 +9,7 @@ const SETTINGS = { alignment: 'right', vertical_padding: 20 } as const
 const RAISED_SETTINGS = { alignment: 'right', vertical_padding: 84 } as const
 
 /**
- * The Create pages' help chat launcher. It boots once the page is idle, as the widget is heavy third-party script; a
- * page reached by client navigation takes over the running session at once, so the visitor's conversation stays open.
+ * The Create pages' help chat launcher. Boots once the page is idle; client navigation keeps the running session.
  */
 export function useHelpChat(raised = false) {
   const appId = (useRouteLoaderData('root') as { intercomAppId?: string } | undefined)?.intercomAppId ?? ''

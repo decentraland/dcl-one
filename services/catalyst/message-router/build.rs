@@ -5,8 +5,7 @@ use std::path::PathBuf;
 /// (`library/protocol/proto`) without protoc, as the comms crate compiles its own; src/proto.rs
 /// includes it from OUT_DIR.
 fn main() -> Result<()> {
-    // libwebrtc's Objective-C codec factories are categories the macOS linker drops unless every
-    // object of the archive is loaded (the Explorer passes the same flag in its .cargo/config.toml).
+    // libwebrtc's Objective-C codec factories are categories the macOS linker drops unless every archive object loads; the Explorer passes the same flag.
     if std::env::var("CARGO_FEATURE_LIVEKIT").is_ok()
         && std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos")
     {

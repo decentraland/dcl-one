@@ -429,8 +429,6 @@ mod tests {
         assert_eq!(source_rows.len(), 2);
         assert!(source_rows.contains(&(Uuid::parse_str(&first.id).unwrap(), true)));
         assert!(source_rows.contains(&(Uuid::parse_str(&second.id).unwrap(), false)));
-        // The notification column is timestamp(3); normalize the independent
-        // source timestamps with that schema precision before comparing them.
         let (first_time, lifted_time, second_time): (
             chrono::NaiveDateTime,
             chrono::NaiveDateTime,
@@ -543,7 +541,6 @@ mod tests {
                 .fetch_all(&pool)
                 .await
                 .unwrap();
-        // This asserts the exact notices, not their order under the database locale.
         rows.sort_by(|left, right| left.0.cmp(&right.0));
         assert_eq!(
             rows,

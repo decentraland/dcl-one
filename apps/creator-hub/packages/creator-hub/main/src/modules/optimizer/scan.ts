@@ -10,9 +10,8 @@ import { readGlbJsonFromFile } from './glb';
 
 export { TEXTURES_DIR };
 
-// Everything here is plain fs work shared by the Electron main process (scan, revert) and the
-// optimizer worker (pipeline). It must stay free of the downloaded toolchain: main never has
-// sharp / gltf-transform on its module path.
+// Plain fs work shared by main (scan, revert) and the optimizer worker (pipeline). It must not depend on the downloaded
+// toolchain: main never has sharp or gltf-transform on its module path.
 
 // Dir NAMES never walked: VCS/deps and our own backup. The sidecar folders are skipped by
 // project-relative path below, since the current one is nested.
@@ -23,7 +22,6 @@ export function resolveImageUri(glbAbsPath: string, uri: string): string {
   return path.resolve(path.dirname(glbAbsPath), decodeURIComponent(uri));
 }
 
-// Recursively collect GLB files under the project, as project-relative posix paths.
 export async function walkGlbs(projectPath: string): Promise<string[]> {
   const results: string[] = [];
   async function walk(dir: string): Promise<void> {
@@ -54,9 +52,8 @@ export type Footprint = Pick<
   'glbBytes' | 'textureBytes' | 'embeddedTextureCount' | 'externalTextureCount'
 >;
 
-// The scene's model+texture weight: every GLB plus each external texture file they reference,
-// counted once. Both the scan line and a run's before/after use this, so the two agree.
-// `abs` when it is inside the project on disk too, so a linked folder can't add an outside file.
+// The scene's model+texture weight: every GLB plus each external texture it references, counted once. The scan and a run's
+// before/after both use it. `abs` only when inside the project, so a linked folder adds no outside file.
 async function insideProject(projectPath: string, abs: string): Promise<string | null> {
   return resolveWithin(projectPath, path.relative(projectPath, abs)).catch(() => null);
 }

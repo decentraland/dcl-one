@@ -15,14 +15,11 @@ import styles from './CollectionActivityModal.module.css'
 type Props = {
   collection: Collection
   address: string
-  /** The collection's items, when the caller has them, so findings show item names. */
   items?: Item[]
-  /** The side the viewer writes as: the collection's role holders as its creator, the committee as a curator. Without it they only read. */
   commentAs?: ReviewParty
   onClose: () => void
 }
 
-/** The collection's review timeline, newest first, and the box creators and curators write to each other from. */
 export function CollectionActivityModal({ collection, address, items = [], commentAs, onClose }: Props) {
   const { t } = useTranslation()
   const { isCurator } = useCommittee(address)
@@ -30,7 +27,6 @@ export function CollectionActivityModal({ collection, address, items = [], comme
   const { isLoading, isAvailable, hasNextPage, isFetchingNextPage, isFetchNextPageError, fetchNextPage, refetch } =
     query
   const events = query.events ?? []
-  // A failed "Load more" keeps what is loaded on screen; only a failed first page empties the modal.
   const isError = query.isError && !isFetchNextPageError
 
   useEffect(() => {

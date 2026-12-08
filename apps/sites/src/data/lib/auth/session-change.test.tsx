@@ -94,7 +94,6 @@ describe("session change", () => {
           shouldRevalidate: ({ currentUrl, nextUrl, defaultShouldRevalidate }) =>
             sessionChangePending() || (currentUrl.pathname !== nextUrl.pathname && defaultShouldRevalidate),
           Component: Root,
-          // As the app's root error page, it replaces the component that mounts the hook.
           ErrorBoundary: () => <p>error page</p>,
           HydrateFallback: () => null,
           children: [
@@ -154,7 +153,6 @@ describe("session change", () => {
     await view.findByText("mounted");
 
     act(() => markSessionChanged());
-    // The navigation reloads root's data, but its page fails and the error page replaces the hook.
     await act(() => router.navigate("/broken"));
     await view.findByText("error page");
     expect(loads.count).toBe(2);
@@ -215,7 +213,6 @@ describe("session change", () => {
     expect(trackedUserDropped()).toBe(true);
     await waitFor(() => expect(loads.count).toBe(2));
     await waitFor(() => expect(sessionChangePending()).toBe(false));
-    // No server answer reached this tab, so the account stays left out until a sign-in here.
     expect(trackedUserDropped()).toBe(true);
     router.dispose();
   });

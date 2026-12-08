@@ -13,25 +13,15 @@ let page: Page;
 
 test.describe.configure({ mode: 'serial' });
 
-/**
- * The Analytics page while signed out. `status` starts at `idle` and the fetch is
- * gated on being signed in, so the page used to render a spinner that nothing
- * would ever resolve. Covered here rather than in a component test because the
- * card's styles moved out of `ManagePage`, and only a real render proves they
- * still apply.
- */
 test.describe('analytics (signed out)', { tag: '@offline' }, () => {
   test.beforeAll(async () => {
     ({ electronApp, cleanup } = await launchApp());
     page = await electronApp.firstWindow();
 
     /*
-     * Analytics is dark behind `creatorhub-analytics`, and the localStorage override
-     * that opens it locally is compiled out of the release build the e2e launches — so
-     * the flag service is stubbed instead. Patched via `addInitScript` rather than
-     * `page.route`: the flags are fetched with `credentials: 'include'`, so a fulfilled
-     * response without CORS headers is rejected and the flags come back empty. This
-     * runs before the app's own scripts, which the startup fetch requires.
+     * Analytics is dark behind `creatorhub-analytics`, so the flag service is stubbed via `addInitScript`.
+     * `page.route` would drop the flags: they are fetched with credentials, and a response without CORS
+     * headers is rejected.
      */
     await page.addInitScript(() => {
       const w = window as any;
@@ -75,11 +65,6 @@ test.describe('analytics (signed out)', { tag: '@offline' }, () => {
     expect(await page.locator(`${SIGN_IN_CARD} .CardTitle`).innerText()).toMatch(/analytics/i);
   });
 
-  /*
-   * The card's CSS was scoped `.ManagePage .Card ...` when it lived under that page.
-   * Now that both pages render it, the rules hang off `.SignInCard` — if that rewrite
-   * missed, the card renders unstyled here and every assertion above still passes.
-   */
   test('keeps its styling outside ManagePage', async () => {
     const padding = await page
       .locator(SIGN_IN_CARD)

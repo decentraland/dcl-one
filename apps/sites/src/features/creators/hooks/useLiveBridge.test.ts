@@ -12,7 +12,6 @@ const BRIDGE = 'http://localhost:8080'
 
 type Bridge = { version: number; bytes: number[]; down?: boolean }
 
-/** A fake add-on bridge: `/state` answers at once (no long-poll), `/model.glb` serves the current bytes. */
 function serve(bridge: Bridge) {
   const fetchMock = vi.fn(async (input: string | URL) => {
     const url = String(input)
@@ -68,13 +67,11 @@ describe('useLiveBridge', () => {
     await settle()
     expect(modelFetches(fetchMock)).toBe(1)
 
-    // Same version: polled again after the interval, no model fetch.
     await act(async () => {
       await vi.advanceTimersByTimeAsync(2_100)
     })
     expect(modelFetches(fetchMock)).toBe(1)
 
-    // New version, same bytes and metadata: fetched, then dropped as a no-op.
     bridge.version = 2
     await act(async () => {
       await vi.advanceTimersByTimeAsync(2_100)
@@ -82,7 +79,6 @@ describe('useLiveBridge', () => {
     expect(modelFetches(fetchMock)).toBe(2)
     expect(result.current.pushCount).toBe(1)
 
-    // New version, new bytes: applied.
     bridge.version = 3
     bridge.bytes = [9, 9, 9, 9]
     await act(async () => {
@@ -130,7 +126,6 @@ describe('useLiveBridge', () => {
   })
 
   it('refresh answers right away on a long-polling bridge instead of waiting for the next export', async () => {
-    // Long-poll: a `since` request never answers while the version stands; a plain ask answers at once.
     const fetchMock = vi.fn((input: string | URL, init?: RequestInit) => {
       const url = String(input)
       if (url.includes('since=')) {
@@ -157,7 +152,6 @@ describe('useLiveBridge', () => {
     expect(result.current.isRefreshing).toBe(false)
     expect(result.current.status).toBe('connected')
     expect(result.current.pushCount).toBe(1)
-    // Nothing new: the check is confirmed so the page can say "up to date".
     expect(result.current.lastCheckedAt).not.toBeNull()
   })
 

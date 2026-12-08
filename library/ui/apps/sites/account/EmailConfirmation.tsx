@@ -15,7 +15,6 @@ type EmailConfirmationState =
 type EmailConfirmationProps = {
   source: EmailConfirmationSource
   state: EmailConfirmationState
-  /** The security challenge widget; omitted when the site runs without one. */
   challenge?: ReactNode
   onConfirm?: () => void
 }
@@ -38,7 +37,6 @@ const READY: Record<EmailConfirmationSource, ReactNode> = {
   )
 }
 
-/** The page an emailed confirmation link opens: challenge, progress, success or refusal. */
 function EmailConfirmation({ source, state, challenge, onConfirm }: EmailConfirmationProps) {
   const titleId = useId()
   return (

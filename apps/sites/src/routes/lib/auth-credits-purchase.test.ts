@@ -30,7 +30,6 @@ import { CREDITS_MANAGER_ABI } from "./auth-credits-abis";
 import { AMOY, POLYGON, decodeCanonicalCall } from "./auth-relay-contracts";
 
 const recognize = (typedData: unknown = creditsTypedData(), signer = BUYER): CreditsRecognition | null => {
-  // The call read straight off the calldata: what recognizeCreditsPurchase makes of it, before any gate.
   const functionData = (typedData as { message?: { functionData?: string } }).message?.functionData ?? "0x";
   const call = decodeCanonicalCall(CREDITS_MANAGER_ABI, functionData);
   return call ? recognizeCreditsPurchase(CREDITS_MANAGER, call, { signer, chainId: POLYGON, nowSeconds: NOW_SECONDS }) : null;
@@ -154,7 +153,6 @@ describe("a credits purchase from the collection store", () => {
   });
 });
 
-// What the check reads as a purchase's call, and nothing for anything it doesn't (left to the generic review or refused).
 function readCreditsMetaTransaction(typedData: unknown, signer: string, chainId: number, nowSeconds: number) {
   try {
     return checkCreditsMetaTransaction(typedData, signer, chainId, "eth_signTypedData_v4", nowSeconds);
@@ -222,7 +220,6 @@ describe("checkCreditsMetaTransaction", () => {
   };
 
   it("leaves typed data aimed at no Credits contract to the generic review", () => {
-    // Another contract's typed data, whatever its primary type, is not the Credits contract's business here.
     expect(
       checkCreditsMetaTransaction(
         { ...creditsTypedData(), primaryType: "Permit", domain: { ...creditsTypedData().domain, verifyingContract: POLYGON_MANA } },

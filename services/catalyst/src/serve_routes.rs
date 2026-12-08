@@ -125,24 +125,6 @@ pub(super) fn build_routes(
         abgen_status,
         snapshot_gen,
     } = routes;
-    // The old gateway's location table (catalyrst/nixos/web-gateway.nix): the
-    // content routes and /lambdas at the root, every other service under the
-    // prefix nginx used to strip; the same routes also at the paths their own
-    // vhost served, so a per-vhost proxy needs no rewrite. Anything else falls
-    // through to the content 404. The canonical Shop tree (`shop::router`:
-    // the market surface, the credits resources, the rentals store, the
-    // MANA top-up reads, the operator routes) is under /shop-api; the
-    // market surface alone answers again under /marketplace-api, its legacy
-    // alias: its /v1/items and /v1/collections collide with the builder's at
-    // the root, and the lambdas stay at the root. The economy routes answer at the root
-    // (the old web tier's /v1/transactions location) and under
-    // /transactions-api (the gateway's strip prefix, with the old /health and
-    // /ping there only); the price feed at the root (/api/v3/simple/price,
-    // as web.nix served it) and under /price; the rentals store at the root
-    // and under /signatures-api; the LAND routes at their /lambdas paths; the
-    // presence archive under /presence, the paths the sites call. The
-    // connector answers at the root and under /archipelago-ea-stats; its
-    // socket routes only on the primary.
     let connector_lifecycle = archipelago_state.clone();
     let archipelago = crate::comms::archipelago::mounts(
         archipelago_state,
@@ -223,17 +205,10 @@ pub(super) fn build_routes(
             "comms",
         ))
         .merge(component(explore::api::router(explorer_api), "explore"))
-        // The scene workers' routing map and proxy (`scene_proxy`).
         .nest(
             "/_scene",
             component(crate::scene_proxy::router(scene_proxy), "scene-proxy"),
         )
-        // The gatekeeper's mounts, where `social::router` held them: the Pulse
-        // room authority, the message router's token route, the world comms mints and the LiveKit webhook (the
-        // worlds content server's root path) at the root, the mints and the
-        // webhook under `/worlds-content-server`, and the gatekeeper's routes
-        // with social's MLS routes under `/comms-gatekeeper` behind the
-        // social writes switch.
         .merge(component(
             comms::gatekeeper::room_authority_router(gatekeeper),
             "comms",
@@ -311,8 +286,6 @@ pub(super) fn build_routes(
                 "comms",
             ),
         )
-        // The player report intake (`gatekeeper::reports`). Reports and their
-        // evidence are social rows and blobs, so the social writes switch gates them.
         .nest(
             "/report-user",
             component(
@@ -323,12 +296,6 @@ pub(super) fn build_routes(
                 "comms",
             ),
         );
-    // The operator plane under the old gateway's prefixes: credits under
-    // /credits only (its /users and other short paths would collide at the root; the
-    // handlers verify a signed fetch over the request path or a matching
-    // x-original-path), the relay under /rpc (rpc.<domain>/x -> /rpc/x),
-    // the imposter zips under /bvimposters (the prefix baked into the explorer
-    // wasm), the console API at the root (/admin/auth, /admin/api/*).
     let app = app
         .nest(
             "/credits",

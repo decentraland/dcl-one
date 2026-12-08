@@ -69,16 +69,12 @@ async function send<T>(
 const cycleQuery = (cycle?: number) =>
   cycle === undefined ? undefined : new URLSearchParams({ cycle: String(cycle) }).toString();
 
-/** `GET /v3/creator-fund/cycles` (public). */
 export const getCycles = () => send<CreatorFundCycles>('GET', '/cycles');
 
-/** `GET /v3/creator-fund/terms` (public). */
 export const getTerms = () => send<CreatorFundTerms>('GET', '/terms');
 
-/** `GET /v3/creator-fund/news` (public), newest first. */
 export const getNews = () => send<CreatorFundNews>('GET', '/news');
 
-/** `GET /v3/creator-fund/eligibility` (signed). */
 export const getEligibility = () => send<Eligibility>('GET', '/eligibility', { signed: true });
 
 /** `GET /v3/creator-fund/enrollment` (signed); a 404 means not enrolled. */
@@ -88,11 +84,9 @@ export const getEnrollment = () => send<Enrollment>('GET', '/enrollment', { sign
 export const putEnrollment = (enrollment: EnrollmentRequest) =>
   send<Enrollment>('PUT', '/enrollment', { signed: true, body: enrollment });
 
-/** `GET /v3/creator-fund/places` (signed); without a cycle the service picks one. */
 export const getPlaces = (cycle?: number) =>
   send<MyPlaces>('GET', '/places', { signed: true, query: cycleQuery(cycle) });
 
-/** `GET /v3/creator-fund/cycles/{id}/leaderboard` (public). */
 export const getLeaderboard = (cycle: number) =>
   send<Leaderboard>('GET', `/cycles/${cycle}/leaderboard`);
 
@@ -106,10 +100,8 @@ export const getPayoutWallet = () => send<PayoutWallet>('GET', '/payout-wallet',
 export const putPayoutWallet = (wallet: PayoutWalletRequest) =>
   send<PayoutWallet>('PUT', '/payout-wallet', { signed: true, body: wallet });
 
-/** `POST /v3/creator-fund/enrollment/email-verification` (signed): sends a code. */
 export const postEmailVerification = () =>
   send<EmailVerification>('POST', '/enrollment/email-verification', { signed: true });
 
-/** `PUT /v3/creator-fund/enrollment/email-verification` (signed): confirms a code. */
 export const putEmailVerification = (verification: EmailVerificationRequest) =>
   send<Enrollment>('PUT', '/enrollment/email-verification', { signed: true, body: verification });

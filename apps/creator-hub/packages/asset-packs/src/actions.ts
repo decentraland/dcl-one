@@ -84,7 +84,7 @@ import { callScriptMethod } from '~sdk/script-utils';
 const initedEntities = new Set<Entity>();
 const uiStacks = new Map<string, Entity>();
 const lastUiEntityClicked = new Map<Entity, Entity>();
-const textEntities = new Map<Entity, Entity>(); // Model Entity, Text Entity
+const textEntities = new Map<Entity, Entity>();
 
 let internalInitActions: ((entity: Entity) => void) | null = null;
 
@@ -125,7 +125,6 @@ export function createActionsSystem(
   } = getExplorerComponents(engine);
   const { Actions, States, Counter, Triggers, Rewards } = getComponents(engine);
 
-  // save internal reference to init funcion
   internalInitActions = initActions;
 
   return function actionsSystem(_dt: number) {
@@ -141,10 +140,8 @@ export function createActionsSystem(
       return;
     }
 
-    // get actions data
     const actions = Actions.get(entity);
 
-    // initialize actions for given entity
     const types = actions.value.reduce(
       (types: Set<string>, action: Action) => types.add(action.type),
       new Set<string>(),
@@ -161,7 +158,6 @@ export function createActionsSystem(
       }
     }
 
-    // bind actions
     const actionEvents = getActionEvents(entity);
     for (const action of actions.value) {
       actionEvents.on(action.name, () => {
@@ -427,7 +423,6 @@ export function createActionsSystem(
     initedEntities.add(entity);
   }
 
-  // LIGHTS_ON
   function handleLightsOn(entity: Entity) {
     const light = LightSource.getMutableOrNull(entity);
     if (light) {
@@ -435,7 +430,6 @@ export function createActionsSystem(
     }
   }
 
-  // LIGHTS_OFF
   function handleLightsOff(entity: Entity) {
     const light = LightSource.getMutableOrNull(entity);
     if (light) {
@@ -443,7 +437,6 @@ export function createActionsSystem(
     }
   }
 
-  // LIGHTS_MODIFY
   function handleLightsModify(entity: Entity, payload: ActionPayload<ActionType.LIGHTS_MODIFY>) {
     const light = LightSource.getMutableOrNull(entity);
     if (!light) return;
@@ -452,7 +445,6 @@ export function createActionsSystem(
     if (payload.intensity !== undefined) light.intensity = payload.intensity;
   }
 
-  // CHANGE_CAMERA
   function handleChangeCamera(entity: Entity, payload: ActionPayload<ActionType.CHANGE_CAMERA>) {
     const target = payload.virtualCameraEntity;
 
@@ -461,11 +453,9 @@ export function createActionsSystem(
     let cameraEntity: Entity | undefined = target;
 
     if (cameraEntity === undefined) {
-      // Use the entity that owns the Actions component if it has VirtualCamera
       if (VirtualCamera.has(entity)) {
         cameraEntity = entity;
       } else {
-        // No camera specified and entity doesn't have VirtualCamera, revert to normal
         if (MainCamera.has(engine.CameraEntity)) {
           MainCamera.deleteFrom(engine.CameraEntity);
         }
@@ -482,7 +472,6 @@ export function createActionsSystem(
       return;
     }
 
-    // Ensure the selected entity has VirtualCamera before applying
     if (!VirtualCamera.has(cameraEntity)) {
       return;
     }
@@ -492,7 +481,6 @@ export function createActionsSystem(
     });
   }
 
-  // CHANGE_TEXT
   function handleChangeText(entity: Entity, payload: ActionPayload<ActionType.CHANGE_TEXT>) {
     const text = TextShape.getMutableOrNull(entity);
     if (!text) return;
@@ -502,7 +490,6 @@ export function createActionsSystem(
     if (payload.color) text.textColor = payload.color;
   }
 
-  // FREEZE_PLAYER
   function handleFreezePlayer() {
     InputModifier.createOrReplace(engine.PlayerEntity, {
       mode: InputModifier.Mode.Standard({
@@ -511,7 +498,6 @@ export function createActionsSystem(
     });
   }
 
-  // UNFREEZE_PLAYER
   function handleUnfreezePlayer() {
     InputModifier.createOrReplace(engine.PlayerEntity, {
       mode: InputModifier.Mode.Standard({
@@ -520,7 +506,6 @@ export function createActionsSystem(
     });
   }
 
-  // CHANGE_COLLISIONS
   function handleChangeCollisions(
     entity: Entity,
     payload: ActionPayload<ActionType.CHANGE_COLLISIONS>,
@@ -539,7 +524,6 @@ export function createActionsSystem(
     }
 
     if (meshCollider) {
-      // For MeshCollider, use visibleCollisions if provided, otherwise invisibleCollisions
       if (visibleCollisions !== undefined) {
         meshCollider.collisionMask = visibleCollisions;
       } else if (invisibleCollisions !== undefined) {
@@ -548,11 +532,9 @@ export function createActionsSystem(
     }
   }
 
-  // CHANGE_SKYBOX
   function handleChangeSkybox(payload: ActionPayload<ActionType.CHANGE_SKYBOX>) {
     const { time, direction } = payload;
 
-    // Ensure time is a valid number (seconds since midnight)
     if (typeof time !== 'number' || isNaN(time) || time < 0 || time > 86400) {
       console.error('Invalid skybox time value:', time);
       return;
@@ -564,14 +546,12 @@ export function createActionsSystem(
     });
   }
 
-  // RESET_SKYBOX
   function handleResetSkybox() {
     if (SkyboxTime.has(engine.RootEntity)) {
       SkyboxTime.deleteFrom(engine.RootEntity);
     }
   }
 
-  // PLAY_ANIMATION
   function initPlayAnimation(entity: Entity) {
     if (!Animator.has(entity)) {
       Animator.create(entity, {
@@ -614,14 +594,12 @@ export function createActionsSystem(
     }
   }
 
-  // STOP_ANIMATION
   function handleStopAnimation(entity: Entity, _payload: ActionPayload<ActionType.STOP_ANIMATION>) {
     if (Animator.has(entity)) {
       Animator.stopAllAnimations(entity);
     }
   }
 
-  // SET_STATE
   function handleSetState(entity: Entity, payload: ActionPayload<ActionType.SET_STATE>) {
     const states = States.getMutableOrNull(entity);
 
@@ -638,7 +616,6 @@ export function createActionsSystem(
     }
   }
 
-  // START_TWEEN
   function handleStartTween(entity: Entity, payload: ActionPayload<ActionType.START_TWEEN>) {
     if (payload) {
       // Get the initial tween if exists to revert the object movement to that sequence when executing a tween from actions
@@ -671,7 +648,6 @@ export function createActionsSystem(
     }
   }
 
-  // Restart to the initial movement sequence when executing an aditional tween
   function revertTween(entity: Entity, initialTween: PBTween | null, tween: PBTween) {
     const tweenSequence = TweenSequence.getMutableOrNull(entity);
     let _revertTween = {
@@ -716,12 +692,10 @@ export function createActionsSystem(
       }
     }
 
-    // If the initial tween is not playing but the loop property is active, start it
     initialTween.playing = true;
     tweenSequence.sequence = [_revertTween, initialTween];
   }
 
-  // MOVE_ITEM
   function handleMoveItem(entity: Entity, tween: ActionPayload<ActionType.START_TWEEN>) {
     const transform = Transform.get(entity);
     const { duration, interpolationType, relative } = tween;
@@ -733,12 +707,11 @@ export function createActionsSystem(
         start: transform.position,
         end: endPosition,
       }),
-      duration: duration * 1000, // from secs to ms
+      duration: duration * 1000,
       easingFunction: getEasingFunctionFromInterpolation(interpolationType),
     });
   }
 
-  // ROTATE_ITEM
   function handleRotateItem(entity: Entity, tween: ActionPayload<ActionType.START_TWEEN>) {
     const transform = Transform.get(entity);
     const { duration, interpolationType, relative } = tween;
@@ -750,12 +723,11 @@ export function createActionsSystem(
         start: transform.rotation,
         end: endRotation,
       }),
-      duration: duration * 1000, // from secs to ms
+      duration: duration * 1000,
       easingFunction: getEasingFunctionFromInterpolation(interpolationType),
     });
   }
 
-  // SCALE_ITEM
   function handleScaleItem(entity: Entity, tween: ActionPayload<ActionType.START_TWEEN>) {
     const transform = Transform.get(entity);
     const { duration, interpolationType, relative } = tween;
@@ -767,12 +739,11 @@ export function createActionsSystem(
         start: transform.scale,
         end: endScale,
       }),
-      duration: duration * 1000, // from secs to ms
+      duration: duration * 1000,
       easingFunction: getEasingFunctionFromInterpolation(interpolationType),
     });
   }
 
-  // KEEP_ROTATING_ITEM (continuous rotation)
   function handleKeepRotatingItem(entity: Entity, tween: ActionPayload<ActionType.START_TWEEN>) {
     const { duration, interpolationType } = tween;
     const dir = tween.direction ?? { x: 0, y: 1, z: 0 };
@@ -788,14 +759,12 @@ export function createActionsSystem(
     });
   }
 
-  // STOP_TWEEN
   function handleStopTween(entity: Entity) {
     if (TweenComponent.has(entity)) {
       TweenComponent.deleteFrom(entity);
     }
   }
 
-  // SLIDE_TEXTURE
   function handleSlideTexture(entity: Entity, payload: ActionPayload<ActionType.SLIDE_TEXTURE>) {
     const dir = payload.direction;
     const speed = payload.speed;
@@ -813,7 +782,6 @@ export function createActionsSystem(
     });
   }
 
-  // SET_COUNTER
   function handleSetCounter(entity: Entity, payload: ActionPayload<ActionType.SET_COUNTER>) {
     const counter = Counter.getMutableOrNull(entity);
 
@@ -825,7 +793,6 @@ export function createActionsSystem(
     }
   }
 
-  // INCREMENT_COUNTER
   function handleIncrementCounter(
     entity: Entity,
     payload: ActionPayload<ActionType.INCREMENT_COUNTER>,
@@ -841,7 +808,6 @@ export function createActionsSystem(
     }
   }
 
-  // DECREASE_COUNTER
   function handleDecreaseCounter(
     entity: Entity,
     payload: ActionPayload<ActionType.INCREMENT_COUNTER>,
@@ -857,7 +823,6 @@ export function createActionsSystem(
     }
   }
 
-  // PLAY_SOUND
   function handlePlaySound(entity: Entity, payload: ActionPayload<ActionType.PLAY_SOUND>) {
     const { src, loop, volume, global } = payload;
     if (AudioSource.has(entity)) {
@@ -877,7 +842,6 @@ export function createActionsSystem(
     }
   }
 
-  // STOP_SOUND
   function handleStopSound(entity: Entity, _payload: ActionPayload<ActionType.STOP_SOUND>) {
     const audioSource = AudioSource.getMutableOrNull(entity);
     if (audioSource) {
@@ -885,7 +849,6 @@ export function createActionsSystem(
     }
   }
 
-  // SET_VISIBILITY
   function handleSetVisibility(entity: Entity, payload: ActionPayload<ActionType.SET_VISIBILITY>) {
     const { visible, collider } = payload;
     VisibilityComponent.createOrReplace(entity, { visible });
@@ -904,7 +867,6 @@ export function createActionsSystem(
     }
   }
 
-  // ATTACH_TO_PLAYER
   function handleAttachToPlayer(
     entity: Entity,
     payload: ActionPayload<ActionType.ATTACH_TO_PLAYER>,
@@ -916,7 +878,6 @@ export function createActionsSystem(
     }
   }
 
-  // DETACH_FROM_PLAYER
   function handleDetachFromPlayer(
     entity: Entity,
     _payload: ActionPayload<ActionType.DETACH_FROM_PLAYER>,
@@ -926,7 +887,6 @@ export function createActionsSystem(
     }
   }
 
-  // TELEPORT PLAYER
   function handleTeleportPlayer(
     _entity: Entity,
     payload: ActionPayload<ActionType.TELEPORT_PLAYER>,
@@ -938,7 +898,6 @@ export function createActionsSystem(
         void changeRealm({ realm });
       }
     } else {
-      // TO_COORDINATES mode
       if (x !== undefined && y !== undefined) {
         void teleportTo({
           worldCoordinates: { x, y },
@@ -947,7 +906,6 @@ export function createActionsSystem(
     }
   }
 
-  // MOVE PLAYER
   function handleMovePlayer(_entity: Entity, payload: ActionPayload<ActionType.MOVE_PLAYER>) {
     const options = {
       newRelativePosition: payload.position,
@@ -956,7 +914,6 @@ export function createActionsSystem(
     void movePlayerTo(options);
   }
 
-  // PLAY DEFAULT EMOTE
   function handlePlayDefaultEmote(
     _entity: Entity,
     payload: ActionPayload<ActionType.PLAY_DEFAULT_EMOTE>,
@@ -965,7 +922,6 @@ export function createActionsSystem(
     void triggerEmote({ predefinedEmote: emote });
   }
 
-  // PLAY CUSTOM EMOTE
   function handlePlayCustomEmote(
     _entity: Entity,
     payload: ActionPayload<ActionType.PLAY_CUSTOM_EMOTE>,
@@ -974,13 +930,11 @@ export function createActionsSystem(
     void triggerSceneEmote({ src, loop });
   }
 
-  // OPEN LINK
   function handleOpenLink(_entity: Entity, payload: ActionPayload<ActionType.OPEN_LINK>) {
     const { url } = payload;
     void openExternalUrl({ url });
   }
 
-  // PLAY_VIDEO
   function handlePlayVideo(entity: Entity, payload: ActionPayload<ActionType.PLAY_VIDEO_STREAM>) {
     const videoSource = VideoPlayer.getMutableOrNull(entity);
     if (!videoSource && payload.src) {
@@ -991,7 +945,6 @@ export function createActionsSystem(
         playing: true,
       });
 
-      // Init video player material when the entity doesn't have a VideoPlayer component defined
       initVideoPlayerComponentMaterial(entity, { Material }, Material.getOrNull(entity));
     }
     if (videoSource) {
@@ -1003,7 +956,6 @@ export function createActionsSystem(
       videoSource.playing = true;
     }
   }
-  // STOP_VIDEO
   function handleStopVideo(entity: Entity, _payload: ActionPayload<ActionType.STOP_VIDEO_STREAM>) {
     const videoSource = VideoPlayer.getMutableOrNull(entity);
     if (videoSource) {
@@ -1011,7 +963,6 @@ export function createActionsSystem(
     }
   }
 
-  // PLAY_AUDIO_STREAM
   function handlePlayAudioStream(
     entity: Entity,
     payload: ActionPayload<ActionType.PLAY_AUDIO_STREAM>,
@@ -1024,7 +975,6 @@ export function createActionsSystem(
     });
   }
 
-  // STOP_AUDIO_STREAM
   function handleStopAudioStream(
     entity: Entity,
     _payload: ActionPayload<ActionType.STOP_AUDIO_STREAM>,
@@ -1035,12 +985,9 @@ export function createActionsSystem(
     }
   }
 
-  // SHOW_TEXT
   function handleShowText(entity: Entity, payload: ActionPayload<ActionType.SHOW_TEXT>) {
     const { text, hideAfterSeconds, font, fontSize, textAlign } = payload;
-    // Create a new entity for the text
     const textEntity = engine.addEntity();
-    // Set the text entity as a child of the entity that called the action
     textEntities.set(entity, textEntity);
     const uiTransformComponent = getUITransform(UiTransform, textEntity);
     if (uiTransformComponent) {
@@ -1059,17 +1006,12 @@ export function createActionsSystem(
     }
   }
 
-  // HIDE_TEXT
   function handleHideText(entity: Entity, _payload: ActionPayload<ActionType.HIDE_TEXT>) {
     const textEntity = textEntities.get(entity);
     if (textEntity) {
-      // Delete text component
       UiText.deleteFrom(textEntity);
-      // Delete transform component
       UiTransform.deleteFrom(textEntity);
-      // Clear timeout if it exists
       stopTimeout(entity, ActionType.HIDE_TEXT);
-      // Delete text entity from the map
       textEntities.delete(entity);
     }
   }
@@ -1079,7 +1021,6 @@ export function createActionsSystem(
     return actions?.value.find(($: Action) => $.name === name);
   }
 
-  // START_DELAY
   function handleStartDelay(entity: Entity, payload: ActionPayload<ActionType.START_DELAY>) {
     const { actions, timeout } = payload;
     for (const actionName of actions) {
@@ -1093,13 +1034,11 @@ export function createActionsSystem(
     }
   }
 
-  // STOP_DELAY
   function handleStopDelay(entity: Entity, payload: ActionPayload<ActionType.STOP_DELAY>) {
     const { action } = payload;
     stopTimeout(entity, action);
   }
 
-  // START_LOOP
   function handleStartLoop(entity: Entity, payload: ActionPayload<ActionType.START_LOOP>) {
     const { actions, interval } = payload;
     for (const actionName of actions) {
@@ -1113,20 +1052,16 @@ export function createActionsSystem(
     }
   }
 
-  // STOP_LOOP
   function handleStopLoop(entity: Entity, payload: ActionPayload<ActionType.STOP_LOOP>) {
     const { action } = payload;
     stopInterval(entity, action);
   }
 
-  // CLONE_ENTITY
   function handleCloneEntity(entity: Entity, payload: ActionPayload<ActionType.CLONE_ENTITY>) {
     const { position } = payload;
 
-    // clone entity
     const { cloned, entities } = clone(entity, engine, Transform, Triggers, sdkHelpers);
     for (const cloned of entities.values()) {
-      // initialize
       initActions(cloned);
       initTriggers(cloned);
 
@@ -1138,9 +1073,7 @@ export function createActionsSystem(
     transform.position = position;
   }
 
-  // REMOVE_ENTITY
   function handleRemoveEntity(entity: Entity, _payload: ActionPayload<ActionType.REMOVE_ENTITY>) {
-    // Remove all timers before remove the entity
     stopAllTimeouts(entity);
     stopAllIntervals(entity);
 
@@ -1160,11 +1093,9 @@ export function createActionsSystem(
     return uiStacks.get(key)!;
   }
 
-  // SHOW_IMAGE
   function handleShowImage(entity: Entity, payload: ActionPayload<ActionType.SHOW_IMAGE>) {
     const { src, text, hideAfterSeconds, fontSize, align, height, width } = payload;
 
-    // Get/Create a UI transform for the root entity
     getUITransform(UiTransform, engine.RootEntity);
 
     // Get a UI Stack entity
@@ -1179,7 +1110,6 @@ export function createActionsSystem(
     uiStackTransformComponent.justifyContent = screenAlign.justifyContent;
     uiStackTransformComponent.positionType = YGPositionType.YGPT_ABSOLUTE;
 
-    // Create a UI entity and a Transform component for the image
     const imageEntity = engine.addEntity();
     const imageTransformComponent = getUITransform(
       UiTransform,
@@ -1191,7 +1121,6 @@ export function createActionsSystem(
     imageTransformComponent.parent = uiStack;
     imageTransformComponent.pointerFilter = PointerFilterMode.PFM_BLOCK;
 
-    // Create Background Component
     getUIBackground(UiBackground, imageEntity, src);
 
     if (text) {
@@ -1222,7 +1151,6 @@ export function createActionsSystem(
     }
   }
 
-  // HIDE_IMAGE
   function handleHideImage(entity: Entity, payload: ActionPayload<ActionType.HIDE_IMAGE>) {
     const { imageEntity } = payload;
 
@@ -1242,7 +1170,6 @@ export function createActionsSystem(
     dealDamageInRadius(engine, entity, payload);
   }
 
-  // MOVE_PLAYER_HERE
   function handleMovePlayerHere(
     entity: Entity,
     _payload: ActionPayload<ActionType.MOVE_PLAYER_HERE>,
@@ -1264,7 +1191,6 @@ export function createActionsSystem(
     triggerEvents.emit(TriggerType.ON_PLAYER_SPAWN);
   }
 
-  // PLAYER_FACE_ITEM
   function handlePlayerFaceItem(
     entity: Entity,
     _payload: ActionPayload<ActionType.PLAYER_FACE_ITEM>,
@@ -1277,7 +1203,6 @@ export function createActionsSystem(
     });
   }
 
-  // PLACE_ON_PLAYER
   function handlePlaceOnPlayer(
     entity: Entity,
     _payload: ActionPayload<ActionType.PLACE_ON_PLAYER>,
@@ -1289,7 +1214,6 @@ export function createActionsSystem(
     }
   }
 
-  // ROTATE_AS_PLAYER
   function handleRotateAsPlayer(
     entity: Entity,
     _payload: ActionPayload<ActionType.ROTATE_AS_PLAYER>,
@@ -1301,7 +1225,6 @@ export function createActionsSystem(
     }
   }
 
-  // PLACE_ON_CAMERA
   function handlePlaceOnCamera(
     entity: Entity,
     _payload: ActionPayload<ActionType.PLACE_ON_CAMERA>,
@@ -1313,7 +1236,6 @@ export function createActionsSystem(
     }
   }
 
-  // ROTATE_AS_CAMERA
   function handleRotateAsCamera(
     entity: Entity,
     _payload: ActionPayload<ActionType.ROTATE_AS_CAMERA>,
@@ -1325,7 +1247,6 @@ export function createActionsSystem(
     }
   }
 
-  // SET_POSITION
   function handleSetPosition(entity: Entity, payload: ActionPayload<ActionType.SET_POSITION>) {
     const transform = Transform.getMutableOrNull(entity);
     if (transform) {
@@ -1340,7 +1261,6 @@ export function createActionsSystem(
     }
   }
 
-  // SET_ROTATION
   function handleSetRotation(entity: Entity, payload: ActionPayload<ActionType.SET_ROTATION>) {
     const transform = Transform.getMutableOrNull(entity);
     if (transform) {
@@ -1355,7 +1275,6 @@ export function createActionsSystem(
     }
   }
 
-  // SET_SCALE
   function handleSetScale(entity: Entity, payload: ActionPayload<ActionType.SET_SCALE>) {
     const transform = Transform.getMutableOrNull(entity);
     if (transform) {
@@ -1370,7 +1289,6 @@ export function createActionsSystem(
     }
   }
 
-  // FOLLOW_PLAYER
   function handleFollowPlayer(entity: Entity, payload: ActionPayload<ActionType.FOLLOW_PLAYER>) {
     const { speed, x, y, z, minDistance } = payload;
     followMap.set(entity, {
@@ -1381,7 +1299,6 @@ export function createActionsSystem(
     });
   }
 
-  // STOP_FOLLOWING_PLAYER
   function handleStopFollowingPlayer(
     entity: Entity,
     _payload: ActionPayload<ActionType.STOP_FOLLOWING_PLAYER>,
@@ -1542,7 +1459,6 @@ export function createActionsSystem(
       pointerEventsSystem,
       data,
       inputText => {
-        // Request token with captcha validation
         requestToken(data.dispenserKey, {
           id: data.captcha.id,
           value: inputText,
@@ -1569,19 +1485,16 @@ export function createActionsSystem(
     }
   }
 
-  // LOG_TO_CONSOLE
   function handleLogToConsole(payload: ActionPayload<ActionType.LOG_TO_CONSOLE>) {
     console.log(payload.message);
   }
 
-  // DELETE
   function handleDelete(entity: Entity) {
     stopAllTimeouts(entity);
     stopAllIntervals(entity);
     engine.removeEntityWithChildren(entity);
   }
 
-  // SPAWN_ENTITY
   function handleSpawnEntity(entity: Entity, payload: ActionPayload<ActionType.SPAWN_ENTITY>) {
     const { src, position } = payload;
 

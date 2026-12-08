@@ -57,9 +57,7 @@ describe('buildEngineUrl', () => {
   });
 
   it('should pass only realm/position/systemScene (portables + boot are the host page`s job)', () => {
-    // buildEngineUrl targets our engine.html host page, which derives `portables`
-    // and drives the boot contract itself — the URL no longer carries engine-boot
-    // params (the old self-booting `?portables=&embed=` layout is gone).
+    // buildEngineUrl targets the engine.html host page, which drives the boot contract itself; the URL carries no boot params.
     const url = buildEngineUrl(
       '/bevy-engine/engine.html',
       'http://localhost:8004',
@@ -71,18 +69,10 @@ describe('buildEngineUrl', () => {
   });
 });
 
-/**
- * Boot handshake for the engine iframe. The real bevy-explorer wasm can't run in
- * happy-dom, so a fake iframe (via the `createIframe` seam) stands in with a
- * controllable `contentWindow` — enough to prove the poll-until-ready and
- * boot-timeout paths, which is the whole of this slice.
- */
+/** Boot handshake tests for the engine iframe, with a fake iframe in place of the wasm (which can't run in happy-dom): poll-until-ready and the boot timeout. */
 describe('mountBevyEngine', () => {
   let container: HTMLElement;
 
-  // Build a fake iframe whose contentWindow we control. `installConsoleAfterMs`
-  // simulates the engine installing its console function some time after mount
-  // (wasm init is async), or never (to exercise the timeout).
   function fakeIframe(contentWindow: EngineWindow | null) {
     const el = document.createElement('div') as unknown as HTMLIFrameElement;
     Object.defineProperty(el, 'contentWindow', { value: contentWindow, writable: true });
@@ -108,13 +98,11 @@ describe('mountBevyEngine', () => {
       bootTimeoutMs: 10_000,
     });
 
-    // Iframe is attached immediately; console not yet installed.
     expect(container.contains(iframe)).toBe(true);
 
-    // Engine installs its console after ~500ms of wasm init.
     vi.advanceTimersByTime(500);
     engineWindow.engine_console_command_args = async () => '';
-    await vi.advanceTimersByTimeAsync(250); // next poll tick
+    await vi.advanceTimersByTimeAsync(250);
 
     const mount = await promise;
     expect(mount.engineWindow).toBe(engineWindow);
@@ -122,15 +110,14 @@ describe('mountBevyEngine', () => {
   });
 
   it('should reject and remove the iframe if the engine never becomes ready', async () => {
-    const iframe = fakeIframe({} as EngineWindow); // console never installed
+    const iframe = fakeIframe({} as EngineWindow);
 
     const promise = mountBevyEngine({
       container,
       createIframe: () => iframe,
       bootTimeoutMs: 40_000,
     });
-    // Swallow the rejection to assert on it after advancing time (avoids an
-    // unhandled-rejection warning between the throw and the await).
+    // Swallow the rejection and assert after advancing time, avoiding an unhandled-rejection warning.
     const settled = promise.catch((e: Error) => e);
 
     await vi.advanceTimersByTimeAsync(40_000);
@@ -144,8 +131,7 @@ describe('mountBevyEngine', () => {
   it('should point the iframe at the engine directory (trailing slash, not index.html)', () => {
     const iframe = fakeIframe({} as EngineWindow);
     mountBevyEngine({ container, createIframe: () => iframe, bootTimeoutMs: 1000 }).catch(() => {});
-    // Directory URL, so the engine's document-relative service-worker + asset
-    // paths resolve under /bevy-engine/ rather than /bevy-engine/index.html/.
+    // A directory URL, so the engine's relative service-worker and asset paths resolve under /bevy-engine/.
     expect(iframe.src).toContain('/bevy-engine/');
     expect(iframe.src).not.toContain('index.html');
   });

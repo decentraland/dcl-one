@@ -79,7 +79,6 @@ export async function init(targetPath: string, repo: string): Promise<void> {
     throw new Error('Repository URL is required');
   }
 
-  // Extract owner and repo name from the GitHub URL
   const isGithubRepo = repo.match(/github\.com\/([^/]+)\/([^/]+)/);
   if (!isGithubRepo) {
     throw new Error('Invalid GitHub repository URL');
@@ -123,7 +122,6 @@ function markStopped(path: string) {
   stopGenerations.set(path, stopGeneration(path) + 1);
 }
 
-/** Stops the preview of `path` for good, including a start still on its way up. */
 export async function stopPreview(path: string) {
   markStopped(path);
   await killPreview(path);
@@ -134,7 +132,7 @@ export async function killAllPreviews() {
   for (const path of paths) {
     await stopPreview(path);
   }
-  previewCache.clear(); // just to be sure...
+  previewCache.clear();
 }
 
 // `client` selects the launch path (Unity vs Bevy) in `start()`, not a CLI flag;
@@ -154,7 +152,6 @@ const PREVIEW_OPTIONS_MAP: Record<keyof PreviewArguments, string> = {
 };
 
 function generatePreviewArguments(opts: PreviewOptions) {
-  // Multi-instance preview requires authentication to differentiate players
   const resolved = { ...opts, skipAuthScreen: !opts.multiInstance };
   const args: string[] = [];
   for (const key in resolved) {
@@ -247,14 +244,12 @@ export async function getMobilePreview(path: string): Promise<{ url: string; qr:
         }
         const sceneInspectorTarget = `ws://${previewHost}:${wsPort}`;
 
-        // Append scene-inspector param to the mobile URL
         if (url.includes('?')) {
           url = `${url}&scene-inspector=${encodeURIComponent(sceneInspectorTarget)}`;
         } else {
           url = `${url}?scene-inspector=${encodeURIComponent(sceneInspectorTarget)}`;
         }
 
-        // Regenerate QR with the modified URL
         qr = qrCodeDataUrl(url);
 
         log.info(`[mobile-debug] WS at ws://0.0.0.0:${wsPort}, mobile URL updated`);
@@ -281,8 +276,6 @@ function updateDeepLinkWithOpts(params: string, newOpts: PreviewOptions): string
   try {
     const urlParams = new URLSearchParams(params);
 
-    // for the deep-link we need to remove the starting `--`
-    // decentraland://?skip-auth-screen=true
     const stripLeadingDashes = (option: string): string => {
       return option.replace(/^-+/, '');
     };
@@ -295,7 +288,6 @@ function updateDeepLinkWithOpts(params: string, newOpts: PreviewOptions): string
       }
     };
 
-    // Multi-instance preview requires authentication to differentiate players
     setOrDeleteParam(PREVIEW_OPTIONS_MAP.skipAuthScreen, !newOpts.multiInstance);
     setOrDeleteParam(PREVIEW_OPTIONS_MAP.enableLandscapeTerrains, newOpts.enableLandscapeTerrains);
     setOrDeleteParam(PREVIEW_OPTIONS_MAP.multiInstance, newOpts.multiInstance);
@@ -303,7 +295,6 @@ function updateDeepLinkWithOpts(params: string, newOpts: PreviewOptions): string
 
     setOrDeleteParam(RAW_GLTF_PARAM, newOpts.loadRawGltfs);
 
-    // this param is different from what we recieved from the CLI that the one that the launcher uses.
     setOrDeleteParam('open-deeplink-in-new-instance', newOpts.openNewInstance);
     const output = urlParams.toString();
     log.info(`[CLI] created deeplink with options: ${output}`);
@@ -377,7 +368,6 @@ async function doStart(path: string, opts: StartOptions, generation: number): Pr
   const { retry = true } = opts;
   const stopped = () => stopGeneration(path) !== generation;
 
-  // The scene-level landscapeTerrain opt-out overrides the preview preference
   if (!(await sceneHasLandscapeTerrain(path))) {
     opts = { ...opts, enableLandscapeTerrains: false };
   }
@@ -427,7 +417,6 @@ async function doStart(path: string, opts: StartOptions, generation: number): Pr
     // deeplink: an sdk-commands without the `--` passthrough drops the param from the
     // deeplink, and keying off it would then restart the preview on every Play press.
     if (!!opts.loadRawGltfs === !!preview.opts.loadRawGltfs) {
-      // re-focus the already-open client, with the deeplink adjusted to the current options
       await dclDeepLink(updateDeepLinkWithOpts(preview.url, opts));
       return path;
     }
@@ -498,7 +487,6 @@ async function doStart(path: string, opts: StartOptions, generation: number): Pr
         }),
       ]);
 
-      // Stored so a repeat Preview click can reopen the tab (see the reuse fast-path above)
       const bevyUrl = output.match(bevyUrlPattern)?.[0] ?? '';
       const entry = previewCache.get(path);
       if (entry?.child === process) entry.url = bevyUrl;
@@ -537,7 +525,6 @@ async function doStart(path: string, opts: StartOptions, generation: number): Pr
       }
       const resultLogs = await Promise.race(racers);
 
-      // Check if the error indicates that Decentraland Desktop Client is not installed
       if (resultLogs.includes(CLIENT_NOT_INSTALLED_ERROR)) {
         throw new ClientError('CLIENT_NOT_INSTALLED', CLIENT_NOT_INSTALLED_ERROR);
       }
@@ -613,19 +600,16 @@ export async function legacyDeploy({
     workspace: path,
   });
 
-  // App ready at
   await process.waitFor(/listening/i, /error:/i, { reject: 'stderr' });
 
   process.waitFor(/close the terminal/gi).then(() => process.kill());
 
-  process.wait().catch(() => {}); // handle rejection of main promise to avoid warnings in console
+  process.wait().catch(() => {});
 
   deployServer = { stop: () => process.kill() };
 
   return port;
 }
-
-// ############################################################################################
 
 async function readDeployCommandFile(path: string) {
   return fs.readFile(
@@ -634,12 +618,9 @@ async function readDeployCommandFile(path: string) {
   );
 }
 
-/** What the project's deploy command supports, read from its dist once per deploy. */
 export type DeployCommandSupport = {
-  /** Predates `--programmatic`, so it runs as a separate process. */
   legacy: boolean;
   multiScene: boolean;
-  /** Serves `/api/deploy`: `routes.js` beside the command, or `respond-async` in its help text. */
   deployResource: boolean;
   /** `arg` rejects unknown flags, so `--deploy-token` is only passed when declared. */
   deployToken: boolean;
@@ -674,16 +655,6 @@ function deployRunnerError({ name, message }: DeployRunnerFailure): Error {
   return error;
 }
 
-/**
- * Starts `sdk-commands deploy --programmatic` for the scene in a fresh process (src/deploy-runner.ts)
- * and resolves once its deploy server listens, or rejects with the CLI's error, name included.
- *
- * It must not run in this process. Node caches every module it loads and every path it resolves
- * for the life of the process, so the first publish fixed where the scene's `sdk-commands` and
- * its `@dcl/ecs` live until the app quit: after the scene's dependencies changed on disk, every
- * later publish failed with "Could not resolve …/@dcl/sdk/node_modules/@dcl/ecs", and closing
- * the scene did not help.
- */
 async function runDeployCommand(
   path: string,
   args: string[],

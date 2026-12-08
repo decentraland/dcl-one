@@ -45,7 +45,6 @@ describe("who saved an item", () => {
   const addr = (i: number) => `0x${i.toString(16).padStart(40, "0")}`;
   const NACHO = addr(1);
 
-  // Each account links to its page, which is the Marketplace's: these tests turn it on; the last one leaves it off.
   let marketplaceOff: (() => void) | null = null;
   beforeEach(() => {
     marketplaceOff = marketplaceOn();
@@ -107,7 +106,6 @@ describe("who saved an item", () => {
     await waitFor(() => expect(within(dialog).getAllByRole("link")[0]).toHaveTextContent("nacho"));
     expect(within(dialog).getAllByRole("link")[0]).toHaveAttribute("href", `/shop/accounts/${NACHO}`);
     expect(within(dialog).getAllByRole("link")[1]).toHaveAttribute("title", addr(2));
-    // A named account shows its short address under the name; an unnamed one shows it once.
     expect(within(dialog).getAllByRole("link")[0]).toHaveTextContent("nacho0x0000…0001");
     expect(within(dialog).getAllByRole("link")[1]!.textContent).toBe("0x0000…0002");
     fireEvent.click(within(dialog).getByTestId("load-more"));

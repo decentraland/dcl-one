@@ -9,7 +9,6 @@ type Props = {
   onRetry: () => void
 }
 
-// Reasons with dedicated copy; the rest share the generic message.
 const DESCRIBED_REASONS: PublishFailureReason[] = [
   'insufficient_credits',
   'credits_unavailable',
@@ -22,7 +21,6 @@ const DESCRIBED_REASONS: PublishFailureReason[] = [
 // Retrying can never succeed once the collection is locked or its items drifted.
 const UNRETRIABLE_REASONS: PublishFailureReason[] = ['locked', 'unsynced']
 
-/** "We couldn't publish your collection" — TRY AGAIN returns to the wizard with everything kept. */
 export function PublishErrorModal({ reason, onCancel, onRetry }: Props) {
   const { t } = useTranslation()
   const description =

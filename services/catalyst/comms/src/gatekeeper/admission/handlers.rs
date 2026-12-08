@@ -108,7 +108,6 @@ pub async fn get_scene_adapter(
     switch: Option<axum::Extension<crate::writes::Switch>>,
     _body: Bytes,
 ) -> Result<Json<SceneAdapterResponse>, ApiError> {
-    // upstream verifies in the handler and answers every refusal as one 401
     let sf = verify_wallet_signed_fetch(
         &headers,
         "post",
@@ -146,7 +145,6 @@ pub async fn get_scene_adapter(
         .as_ref()
         .ok_or_else(|| ApiError::internal("scene resolution returned a lobby"))?
         .as_str();
-    // A Genesis scene's bans are on the place of the deployment found.
     let ban_key = genesis.as_ref().unwrap_or(&resolved).ban_key();
     let ban_key = ban_key
         .as_ref()
@@ -252,9 +250,8 @@ pub async fn get_scene_adapter(
             .to_jwt()
             .map_err(|e| ApiError::internal(format!("livekit token: {e}")))?
     };
-    // Capture the presenter's edit fence inline within 250 ms, then check
-    // admin authority in the background. Failure skips this best-effort
-    // promotion without refusing the join.
+    // Capture the presenter's edit fence inline within 250 ms; admin authority is checked in the
+    // background. Failure skips this best-effort promotion without refusing the join.
     crate::gatekeeper::streaming::cast::spawn_admin_presenter_on_join(
         state.clone(),
         resolved.room.clone(),

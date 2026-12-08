@@ -15,42 +15,27 @@
 // for) means there is no grid to label. Any other failed answer (a gateway's 502, a rate limit's
 // 429) says nothing about the grid: the read throws, so its caller keeps the last answer.
 
-/** A grid found current within this long shows no label. */
 export const MAP_GRID_STALE_AFTER_MS = 5 * 60_000
-/** How often a shown map reads the grid's age again. */
 export const MAP_GRID_AGE_POLL_MS = 60_000
 
-/** What the map API answered about its grid's age. */
 export interface MapGridAge {
-  /** When the server last found its grid current (ms since the epoch, its clock). */
   checkedAt: number
   /** The server's clock minus this device's when the answer arrived (ms); 0 when the answer gives neither `serverNow` nor a readable `Date`. */
   skew: number
 }
 
-/** The age answered from fixed data instead of the network; `undefined` reads the network. */
 let fixedAge: MapGridAge | null | undefined
 
-/**
- * Answer [`fetchMapGridAge`] from `age` instead of the network (the HUD's mock mode, set with the
- * map's other unsigned reads by `fixMapPublicReads`); `undefined` reads the network again. This
- * module imports nothing, so the Shop's LAND pages take only it, not the map's reads.
- */
 export function fixMapGridAge(age: MapGridAge | null | undefined): void {
   fixedAge = age
 }
 
-/** The `checkedAt` of a `/v2/tiles/info` answer, or null when it has none. */
 export function gridCheckedAt(body: unknown): number | null {
   if (typeof body !== 'object' || body === null) return null
   const at = (body as { checkedAt?: unknown }).checkedAt
   return typeof at === 'number' && Number.isFinite(at) && at > 0 ? at : null
 }
 
-/**
- * The label for a grid last found current at `checkedAt`, at `now` on the same clock, or null
- * while that is recent or unknown.
- */
 export function mapGridAgeLabel(checkedAt: number | null, now: number): string | null {
   if (checkedAt == null) return null
   const age = now - checkedAt
@@ -63,12 +48,10 @@ export function mapGridAgeLabel(checkedAt: number | null, now: number): string |
   return `Updated ${days} ${days === 1 ? 'day' : 'days'} ago`
 }
 
-/** Whether `body` is the map API's unavailable envelope: it names the `source` its build waits for. */
 function isUnavailableEnvelope(body: unknown): boolean {
   return typeof body === 'object' && body !== null && typeof (body as { source?: unknown }).source === 'string'
 }
 
-/** The server's clock when it answered (ms): the body's `serverNow`, else the `Date` header, else NaN. */
 function serverClock(body: unknown, res: Response): number {
   const fromBody = (body as { serverNow?: unknown }).serverNow
   if (typeof fromBody === 'number' && Number.isFinite(fromBody) && fromBody > 0) return fromBody

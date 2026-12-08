@@ -4,8 +4,6 @@
 .shop-page.shop-fav {
   gap: 0;
   padding-top: 28px;
-  /* As upstream's .page: fills the first viewport below the nav, so an empty list keeps the footer below
-     the fold. */
   flex: 1 0 auto;
   min-height: calc(100vh - var(--shop-nav-h, 92px));
 }
@@ -14,7 +12,6 @@
     padding-top: 16px;
   }
 }
-/* The Shop's card grid (discovery/components/browselayout.css .shop-grid). */
 .shop-fav__grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));

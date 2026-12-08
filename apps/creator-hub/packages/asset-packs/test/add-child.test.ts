@@ -70,7 +70,6 @@ describe('deepReplaceAssetPath', () => {
   });
 
   it('should skip the containment check for strings without path separators', () => {
-    // Label-style placeholder. No `/` or `\` after substitution → fast path.
     const target: any = { label: '{assetPath}', value: 'X' };
     deepReplaceAssetPath(target, 'pack');
     expect(target.label).toBe('pack');
@@ -93,7 +92,6 @@ describe('deepReplaceAssetPath', () => {
   });
 
   it('should normalize `./` and consecutive `..` segments within the asset dir', () => {
-    // `pack/sub/./../sub/model.glb` normalizes to `pack/sub/model.glb` — still inside `pack`.
     const target: any = { src: '{assetPath}/sub/./../sub/model.glb' };
     deepReplaceAssetPath(target, 'pack');
     expect(target.src).toBe('pack/sub/model.glb');
@@ -101,7 +99,6 @@ describe('deepReplaceAssetPath', () => {
   });
 
   it('should handle a trailing slash on the replacement without breaking exact-match', () => {
-    // Trailing-slash on replacement should not cause the substituted string to mismatch.
     const target: any = { src: '{assetPath}/file.glb' };
     deepReplaceAssetPath(target, 'pack/');
     expect(target.src).toBe('pack/file.glb');
@@ -110,16 +107,11 @@ describe('deepReplaceAssetPath', () => {
   it('should reject traversal when replacement is empty (composite at repo root)', () => {
     const target: any = { src: '{assetPath}/../escape.glb' };
     deepReplaceAssetPath(target, '');
-    // Empty replacement → containment base is `.`; `../escape.glb` escapes → fallback to ''.
     expect(target.src).toBe('');
     expect(errorSpy).toHaveBeenCalled();
   });
 
   it('should substitute inside stringified-JSON wrappers under the `jsonPayload` key', () => {
-    // Asset-packs Actions carry their per-action data as a JSON-encoded
-    // string on the `jsonPayload` field. The walker parses, recurses, and
-    // re-serializes so the path inside the wrapper survives substitution
-    // while the containment check still applies to the inner path.
     const target: any = {
       jsonPayload: '{"src":"{assetPath}/scene.glb","extra":42}',
     };
@@ -159,7 +151,6 @@ describe('deepReplaceAssetPath', () => {
   });
 
   it('should return silently for non-object values at the top level', () => {
-    // The recursion entry point bails on null/primitives.
     expect(() => deepReplaceAssetPath(null, 'pack')).not.toThrow();
     expect(() => deepReplaceAssetPath('{assetPath}/x', 'pack')).not.toThrow();
     expect(() => deepReplaceAssetPath(42, 'pack')).not.toThrow();
@@ -180,10 +171,6 @@ describe('substituteAssetPathInComposite', () => {
   });
 
   it('should substitute paths nested inside Action jsonPayload wrappers', () => {
-    // Mirrors the on-disk shape produced by `create-custom-asset`: each
-    // resource-bearing action stores its data as a JSON-encoded string on the
-    // `jsonPayload` field. The walker must descend into each `jsonPayload`,
-    // substitute the `{assetPath}` token in its inner `src`, and re-serialize.
     const composite = makeComposite([
       makeComponent('core::AudioSource', [[513, { audioClipUrl: '{assetPath}/sounds/loop.mp3' }]]),
       makeComponent('asset-packs::Actions', [
@@ -203,7 +190,6 @@ describe('substituteAssetPathInComposite', () => {
                 type: 'play_custom_emote',
                 jsonPayload: '{"src":"{assetPath}/emotes/wave.glb","loop":false}',
               },
-              // Non-resource action (no `src`) — should be unaffected.
               { type: 'set_visibility', jsonPayload: '{"visible":true}' },
             ],
           },
@@ -303,7 +289,6 @@ describe('allocateIdsForSpawnedComponents', () => {
 
   it('should allocate fresh numeric IDs for Actions/States/Counter with `id: "{self}"`', () => {
     const { Actions, States, Counter } = getComponents(engine);
-    // Spawn three live entities and seed the components with the placeholder shape.
     const e1 = engine.addEntity();
     const e2 = engine.addEntity();
     const e3 = engine.addEntity();
@@ -337,7 +322,6 @@ describe('allocateIdsForSpawnedComponents', () => {
     expect(id3).toBeTypeOf('number');
     expect(new Set([id1, id2, id3]).size).toBe(3);
 
-    // The live components carry the allocated IDs.
     expect(Actions.get(e1).id).toBe(id1);
     expect(States.get(e2).id).toBe(id2);
     expect(Counter.get(e3).id).toBe(id3);
@@ -495,7 +479,6 @@ describe('initializeComponentIdsFromComposite (round trip)', () => {
     createComponents(engine);
     const { Actions, Triggers } = getComponents(engine);
 
-    // Live spawned entity that maps to composite-entity-id 100.
     const dest = engine.addEntity();
     Actions.createOrReplace(dest, { id: 0 as any, value: [] } as any);
     Triggers.createOrReplace(dest, {
@@ -508,8 +491,6 @@ describe('initializeComponentIdsFromComposite (round trip)', () => {
       ],
     } as any);
 
-    // Build the EntityMap the caller would normally populate via
-    // EMM_DIRECT_MAPPING during Composite.instance.
     const entityMap = createEntityMap();
     entityMap.put(100 as Entity, dest);
 

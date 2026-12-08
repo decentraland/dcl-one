@@ -1,9 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 
-/**
- * Whether an image failed to load. On a server-rendered page an image can fail before React
- * hydrates and attaches `onError`, so the mounted element is checked too.
- */
+/** Whether an image failed to load; also checked on server-rendered pages, where it can fail before React attaches `onError`. */
 export function useBrokenImage(src: string | undefined) {
   const [broken, setBroken] = useState(false)
   const ref = useRef<HTMLImageElement>(null)

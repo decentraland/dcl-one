@@ -1198,7 +1198,6 @@ pub async fn create_trade(
     if trade.trade_type == TRADE_TYPE_PUBLIC_ITEM_ORDER {
         verify_item_creator(pool, network, trade).await?;
     }
-    // Stateless callers (tests) link to the default origins.
     let defaults;
     let settings = match state {
         Some(s) => &s.settings,
@@ -1466,7 +1465,6 @@ async fn post_trade_inner(
         Err(e) => return Err(creation_error_to_api(e)),
     };
     state.catalog_cache.invalidate();
-    // The stored trade as `GET /v1/trades/{id}` answers it; its id alone if that read fails.
     let data = match super::trades::get_trade_by_id(
         &state.pool,
         &id,
@@ -2122,14 +2120,12 @@ mod tests {
                 StatusCode::BAD_REQUEST
             );
         }
-        // The current fingerprint passes, in any case, on to the database.
         assert!(matches!(
             create(estate_bid(&CURRENT.to_uppercase().replace("0X", "0x")))
                 .await
                 .unwrap_err(),
             TradeCreationError::Db(_)
         ));
-        // Without an endpoint the fingerprint cannot be read: fail closed.
         let err = create_trade(&state.pool, None, &estate_bid(CURRENT), &address, 1_000)
             .await
             .unwrap_err();

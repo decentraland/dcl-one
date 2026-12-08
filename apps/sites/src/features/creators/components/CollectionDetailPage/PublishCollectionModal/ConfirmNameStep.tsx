@@ -11,20 +11,15 @@ import styles from './PublishCollectionModal.module.css'
 
 type Props = {
   initialName: string
-  /** The email already confirmed in this wizard, else the profile email; empty when there is neither. */
   initialEmail: string
   isSaving: boolean
-  /** Raw error message from a failed rename, mapped to friendly copy here. */
   saveError: string | null
-  /** Linked collections take builder-server's 42-character cap and no uniqueness hint. */
   nameMaxLength?: number
-  /** A published linked collection can't be renamed: the field only confirms the name. */
   nameDisabled?: boolean
   onCancel: () => void
   onConfirm: (details: { name: string; email: string }) => void
 }
 
-/** Step 1: the creator fixes typos in the name, leaves a contact email and acknowledges the name is final. */
 export function ConfirmNameStep({
   initialName,
   initialEmail,
@@ -55,7 +50,6 @@ export function ConfirmNameStep({
   const shownError = localError ?? serverError
   const trimmedEmail = email.trim()
   const emailValid = isValidEmail(trimmedEmail)
-  // Judged once the creator leaves the field, so typing isn't interrupted mid-address.
   const showEmailError = emailBlurred && !!trimmedEmail && !emailValid
   const canContinue = accepted && emailValid && !validation && !isSaving && !serverError
 

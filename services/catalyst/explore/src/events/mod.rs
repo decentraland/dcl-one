@@ -361,9 +361,7 @@ impl EventsComponent {
     fn build_where(f: &EventListFilters, binds: &mut Vec<EventBind>) -> String {
         let mut sql = String::from(" WHERE 1=1");
         let now = Utc::now();
-        // The stored `live_until` (schema_functions.rs EVENT_LIVE_UNTIL) passes
-        // `now` exactly when the effective finish, `EFF_NEXT_START_SQL` plus
-        // the duration, passes it; a partial index serves the open events.
+        // The stored `live_until` (schema_functions.rs EVENT_LIVE_UNTIL) passes `now` exactly when the effective finish does; a partial index serves the open events.
         let nf = "live_until";
         let ns = EFF_NEXT_START_SQL;
 
@@ -437,8 +435,6 @@ impl EventsComponent {
 
         let mut by_destination: Vec<String> = Vec::new();
         if !f.places_ids.is_empty() {
-            // `e.place_id = ANY($ids)` (`Event/model.ts:268-270`), the ids
-            // verbatim; the folded column only narrows through its index.
             let lower = f.places_ids.iter().map(|d| d.to_lowercase()).collect();
             let pl = next_placeholder(binds, EventBind::TextArray(lower));
             let pe = next_placeholder(binds, EventBind::TextArray(f.places_ids.clone()));
@@ -468,7 +464,6 @@ impl EventsComponent {
         }
 
         if let Some(s) = &f.search {
-            // A positive cover-density rank of an `&`-joined query is a match.
             let p = next_placeholder(binds, EventBind::Text(to_tsquery(s)));
             sql.push_str(&format!(" AND textsearch @@ to_tsquery('english', {p})"));
         }
@@ -478,19 +473,13 @@ impl EventsComponent {
             .as_deref()
             .filter(|_| !f.include_unapproved && f.include_own);
         if let (false, Some(u)) = (is_owner, own_viewer) {
-            // model.ts:183-190: `rejected IS FALSE` applies to every list but
-            // the owner's and the admin bearer's; :238-241 then widens
-            // `approved` to the viewer's own rows. A signed viewer lists their
-            // pending events, never their rejected ones (only `owner=true`
-            // does).
+            // model.ts:183-190: `rejected IS FALSE` applies to every list but the owner's and the admin bearer's; :238-241 widens `approved` to the viewer's own rows. A signed viewer lists their pending events, never their rejected ones (only `owner=true` does).
             let p = next_placeholder(binds, EventBind::Text(u.to_lowercase()));
             sql.push_str(&format!(
                 " AND rejected IS FALSE AND (approved IS TRUE OR lower(user_creator) = {p})"
             ));
         } else if !is_owner {
-            // model.ts:184-191: `rejected` filter, else `include_rejected`
-            // (the admin bearer) or `rejected IS FALSE` (everyone else,
-            // permission wallets included).
+            // model.ts:184-191: `rejected` filter, else `include_rejected` (admin bearer) or `rejected IS FALSE` (everyone else, permission wallets included).
             match (f.include_rejected, f.rejected) {
                 (_, Some(true)) => sql.push_str(" AND rejected IS TRUE"),
                 (_, Some(false)) | (false, None) => sql.push_str(" AND rejected IS FALSE"),
@@ -738,8 +727,7 @@ impl EventsComponent {
         let mut after_id = vec![String::new(); pending.len()];
         let mut limit = 1_i64;
         let n = binds.len();
-        // Keep place-before-world precedence relative to the full request even
-        // when only the destinations with unusable names need another page.
+        // Keep place-before-world precedence relative to the full request, even when only destinations with unusable names need another page.
         let sql = format!(
             "SELECT page.* FROM unnest(${}::text[], ${}::timestamp[], ${}::text[]) AS wanted(key, after_start, after_id)
              CROSS JOIN LATERAL (
@@ -819,7 +807,6 @@ impl EventsComponent {
             if pending.is_empty() {
                 break;
             }
-            // Markup-only rows are unusual. Read further candidates only where needed.
             limit = 32;
         }
         if let Some(tx) = snapshot {
@@ -870,8 +857,6 @@ impl AskedKeys {
     }
 }
 
-// Keep malformed/missing previews safe in every read. The macro also permits
-// composing the static column list without allocating a query at each call.
 macro_rules! latest_attendees_array_sql {
     () => {
         "CASE WHEN jsonb_typeof(raw->'latest_attendees')='array' THEN raw->'latest_attendees' ELSE '[]' END"
@@ -910,8 +895,7 @@ fn attendance_sql(user: &str) -> String {
     )
 }
 
-// Keep a bounded active/future date window for existing list consumers.
-// Effective next_start_at still uses the complete series, before projection.
+// Keep a bounded active/future date window for existing list consumers; effective next_start_at still uses the complete series, before projection.
 fn list_event_columns(include_dates: bool) -> String {
     let date_limit = if include_dates { 1000 } else { 100 };
     // The stored instants are UTC timestamps; the wire form carries the zone.
@@ -1056,7 +1040,6 @@ fn build_list_sql(f: &EventListFilters, with_total: bool, binds: &mut Vec<EventB
         .clamp(0, if f.with_recurrent_dates { 25 } else { 500 });
     let lim_p = next_placeholder(binds, EventBind::Int64(limit));
     let off_p = next_placeholder(binds, EventBind::Int64(f.offset.max(0)));
-    // The page CTE sorts, counts and cuts the keys; the columns are read for the page alone.
     format!(
         "WITH page AS (SELECT id{window} FROM explore.event{where_sql}{order_clause} LIMIT {lim_p} OFFSET {off_p}) \
          SELECT {columns}{extra}{viewer} FROM explore.event JOIN page USING (id){order_clause}"
@@ -1193,9 +1176,7 @@ fn event_row_to_record(
             .or(start_at),
     };
     let next_finish_at = next_start_at.map(|d| d + occurrence_span);
-    // `futureRecurrentDates` (`Event/utils.ts:191-233`): the next
-    // `MAX_EVENT_RECURRENT` occurrences that have not ended, else the start
-    // (`calculateRecurrentProperties`, `:436-438`).
+    // `futureRecurrentDates` (`Event/utils.ts:191-233`): the next `MAX_EVENT_RECURRENT` occurrences not yet ended, else the start (`calculateRecurrentProperties`, `:436-438`).
     let projected_dates: Vec<DateTime<Utc>> = {
         let mut dates: Vec<DateTime<Utc>> = recurrent_dates
             .iter()
@@ -1206,17 +1187,12 @@ fn event_row_to_record(
         if dates.is_empty() {
             dates.extend(start_at);
         }
-        // `EventModel.build` (`Event/model.ts:138-140`) puts the start first
-        // when the stored series no longer begins with it.
         if let Some(start) = start_at.filter(|s| dates.first() != Some(s)) {
             dates.insert(0, start);
         }
         dates
     };
-    // `calculateRecurrentProperties` (`Event/utils.ts:426-432`): a recurrent
-    // event ends when the last of its next `MAX_EVENT_RECURRENT` occurrences
-    // ends, re-rolled by upstream's cron as they pass; the node stores the
-    // whole series, so the served value is projected the same way.
+    // `calculateRecurrentProperties` (`Event/utils.ts:426-432`): a recurrent event ends when its last next `MAX_EVENT_RECURRENT` occurrence ends, re-rolled by upstream's cron as they pass; the node stores the whole series, so the served value is projected the same way.
     let finish_at = if r.recurrent {
         recurrent_dates
             .iter()
@@ -1311,7 +1287,6 @@ fn event_row_to_record(
             .get("recurrent_month_mask")
             .and_then(|v| v.as_i64())
             .unwrap_or(0),
-        // `calculateRecurrentProperties` defaults the interval to 1 (`utils.ts:389`).
         recurrent_interval: raw
             .get("recurrent_interval")
             .and_then(|v| v.as_i64())
@@ -1437,7 +1412,6 @@ mod tests {
                          jsonb_build_object('approved',true,'place_id',$2::text))"
             ).bind(format!("{run}-{phase}-quiet")).bind(quiet.to_uppercase()).bind(hours).execute(&pool).await.unwrap();
         }
-        // Two pages of markup-only names precede the first usable name.
         sqlx::query(
             "INSERT INTO explore.event (id,name,start_at,next_start_at,duration_ms,approved,raw)
              SELECT $1 || '-' || n,'<b></b>',timezone('UTC',now()) - interval '61 minutes',
@@ -1466,8 +1440,7 @@ mod tests {
             return;
         };
         let events = EventsComponent::new(db.pool.clone(), None, None, String::new());
-        // Both requests see the same ordering. If a world matching a requested place
-        // also consumes its server's one-row budget, the server-only event disappears.
+        // Both requests see the same ordering: a world matching a requested place that also consumes its server's one-row budget would hide the server-only event.
         for (phase, hours) in [("live", -1_i32), ("next", 3)] {
             sqlx::query(
                 "INSERT INTO explore.event (id,name,start_at,next_start_at,duration_ms,approved,raw)
@@ -2292,8 +2265,6 @@ mod tests {
         );
         row.recurrent = true;
         let rec = event_row_to_record(row, None, &test_view(None));
-        // `EventModel.build` (`Event/model.ts:138-140`): the start, then the
-        // occurrences that have not ended.
         assert_eq!(rec.recurrent_dates, vec![start, next[0], next[1]]);
     }
 

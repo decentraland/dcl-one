@@ -13,7 +13,6 @@ describe('computeEntitiesOutsideLayout', () => {
 
   beforeEach(() => {
     scene = new BABYLON.Scene(new BABYLON.NullEngine());
-    // One parcel: x and z from 0 to 16.
     getLayoutManager(scene).setLayout({ base: { x: 0, y: 0 }, parcels: [{ x: 0, y: 0 }] });
     // The layout has been on screen for many frames by the time anything is dropped.
     for (const mesh of scene.meshes) mesh.computeWorldMatrix(true);

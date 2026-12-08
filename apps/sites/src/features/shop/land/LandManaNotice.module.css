@@ -40,7 +40,6 @@
   flex: none;
 }
 
-/* A phone keeps the chip and the text on one row and the button under them, as wide as the banner. */
 @media (max-width: 600px) {
   .root {
     flex-wrap: wrap;

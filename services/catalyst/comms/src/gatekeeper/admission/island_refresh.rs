@@ -153,9 +153,8 @@ async fn refresh_bounded(
     if !state.verify_island_stamp(&candidate).await {
         return Err(IslandRefreshError(StatusCode::FORBIDDEN));
     }
-    // Pulse validation can await broker replies. Recheck the independent local
-    // authority afterwards, then retain synchronous time/receipt safety across
-    // these final SQL awaits without opening another broker wait.
+    // Pulse validation can await broker replies. Recheck the independent local authority afterwards and
+    // keep synchronous time/receipt safety across the final SQL awaits, without another broker wait.
     ensure_not_banned(state, &signed.signer, device_id.as_deref()).await?;
     let after = read_current(assignments, wallet, &session).await?;
     if after != before
@@ -532,7 +531,6 @@ mod tests {
             assert_eq!(status, StatusCode::OK, "{}", vector["id"]);
             let response = IslandRefreshResponse::decode(bytes).unwrap();
             assert!(response.adapter.starts_with("livekit:"));
-            // A current Pulse reply cannot supply the missing provenance of an old SQL stamp.
             let assignment: serde_json::Value = sqlx::query_scalar("SELECT assignment_json FROM social.archipelago_v4_assignments WHERE deployment_audience=$1 AND owner_address=$2 AND lane_key='realm'")
                 .bind(AUDIENCE).bind(owner.wallet()).fetch_one(&pool).await.unwrap();
             let mut old_assignment = assignment.clone();
@@ -865,7 +863,6 @@ mod tests {
             let gate = release.clone();
             let hook = Arc::new(move |n| {
                 if n == 1 {
-                    // Single final post-mint authority read; Pulse identity stays unchanged
                     entered.send(()).unwrap();
                     tokio::task::block_in_place(|| {
                         let (lock, ready) = &*gate;
@@ -1043,7 +1040,7 @@ mod tests {
                 match mode {
                     "old-valid" => StatusCode::OK,
                     "future" => StatusCode::SERVICE_UNAVAILABLE,
-                    _ => StatusCode::FORBIDDEN, // Existing reader rejects malformed stored stamps.
+                    _ => StatusCode::FORBIDDEN,
                 },
                 "{mode}"
             );
@@ -1175,11 +1172,9 @@ mod tests {
             tokio::time::timeout(ISLAND_REFRESH_DEADLINE, reader.entered.notified())
                 .await
                 .expect("refresh prelude reached the final owner read");
-            // Age the owner once the prelude is done, so its duration does
-            // not consume the lease window, and before the final row lock.
-            // owner-expiry lapses OWNER_EXPIRY_WINDOW later: after the final
-            // wait is observed, before the 1.5s lock timeout gives up.
-            // short-wait stays fresh for seconds past its release.
+            // Age the owner after the prelude and before the final row lock, so the prelude does not consume
+            // the lease window. owner-expiry lapses OWNER_EXPIRY_WINDOW later, after the final wait is observed
+            // and before the 1.5s lock timeout; short-wait stays fresh for seconds past its release.
             let age = match change {
                 "owner-expiry" => Some(90_000 - OWNER_EXPIRY_WINDOW.as_millis() as i64),
                 "short-wait" => Some(80_000),
@@ -1200,10 +1195,8 @@ mod tests {
                 );
             }
             if change == "owner-expiry" {
-                // No row mutation while blocked: let the existing lease expire
-                // naturally after the SELECT's pre-lock projection, observed
-                // on the database clock. Keep both the production 1.5s lock
-                // and 2s refresh budgets intact.
+                // No row mutation while blocked: the existing lease expires naturally after the SELECT's pre-lock
+                // projection, observed on the database clock. Both the production 1.5s lock and 2s refresh budgets stay intact.
                 tokio::time::timeout(Duration::from_secs(1), async {
                     loop {
                         let fresh:bool=sqlx::query_scalar("SELECT updated_at>=clock_timestamp()-interval '90 seconds' FROM social.archipelago_v4_assignments WHERE deployment_audience=$1 AND owner_address=$2 AND lane_key='realm'").bind(AUDIENCE).bind(owner.wallet()).fetch_one(&pool).await.unwrap();

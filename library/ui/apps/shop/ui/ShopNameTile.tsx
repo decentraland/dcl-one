@@ -1,7 +1,4 @@
-// ShopNameTile — a NAME as the Shop's dialogs show it: the shop card's NAMEs art (the NAME mark, "Name" and
-// "DCL.ETH" on the NAME purple under the warm and cool glows, the corner flap with the claimed badge) at the
-// dialogs' 150px, with the NEW tag once bought. Static: nothing on it is interactive. The art is the same for
-// every NAME, so it is hidden from assistive technology unless given the NAME as its `label`.
+// ShopNameTile: a NAME as the Shop's dialogs show it: the shop card's NAMEs art at the dialogs' 150px, with the NEW tag once bought. Static. The art is the same for every NAME, so it is hidden from assistive technology unless given the NAME as its `label`.
 
 import nameIcon from '../assets/names/card/name-icon.svg'
 import glowWarm from '../assets/names/card/glow-warm.svg'
@@ -13,7 +10,6 @@ import styles from './ShopNameTile.module.css'
 
 export interface ShopNameTileProps {
   isNew?: boolean
-  /** The NAME this tile stands for, where nothing beside it says (an image labelled with it). */
   label?: string
   className?: string
 }

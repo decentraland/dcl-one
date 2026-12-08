@@ -15,7 +15,6 @@ import { REEL_MESSAGES, confirmReelDelete, reelToast, type PhotoPlace } from './
 import type { ChatUser } from '../chat/ProfileCardPresentation'
 import styles from './GalleryPage.module.css'
 
-// Six columns of 306x230 fill the 1920 canvas with its 30 px padding.
 const GALLERY_LAYOUT: ReelGridLayout = {
   columns: 6,
   tileWidth: 306,
@@ -39,11 +38,8 @@ export function GalleryPage({
   gallery: GalleryState
   profile: ProfileState
   onNavigate: (page: string) => void
-  /** Travel to where a photo was taken (closes the gallery). */
   onJumpIn: (place: PhotoPlace) => TravelOutcome
-  /** Open a captured person's passport. */
   onViewProfile?: (user: ChatUser) => void
-  /** Hosted in the lobby's section modal. */
   compact?: { onTravel: () => void }
 }): React.JSX.Element | null {
   const active = gallery.open || compact != null
@@ -53,8 +49,6 @@ export function GalleryPage({
     reportedOpen.current = active
   }, [active])
   const [index, setIndex] = useState<number | null>(null)
-  // The page stays mounted while closed, so each open resets it and reads the reel from the top:
-  // photos taken since the last open show up.
   const [opened, setOpened] = useState(0)
   const [wasOpen, setWasOpen] = useState(active)
   // null: not selecting. Ids, so the selection survives scrolling (rows unmount) and new pages.
@@ -193,7 +187,6 @@ export function GalleryPage({
             if (outcome === 'refused') return
             setIndex(null)
             if (compact != null) compact.onTravel()
-            // over the startup lobby the pick has closed the gallery already
             else if (outcome === 'sent') gallery.toggle()
           },
           onDelete: (photo) =>

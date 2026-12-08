@@ -13,14 +13,12 @@ import { CHAIN, type ChainId } from "@shop/model/chain";
 import { requireChain } from "@shop/checkout/chain/wallet-network";
 import { waitForReceipt, type ChainReader, type TxReceipt, type WaitOptions } from "./rpc";
 
-/** Amoy enforces a ~25 gwei minimum priority fee that wallets often undershoot (upstream `amoyGasOverrides`). */
 export function amoyGasOverrides(chainId: ChainId): { maxPriorityFeePerGas?: Hex; maxFeePerGas?: Hex } {
   if (chainId !== CHAIN.AMOY) return {};
   const tip = 30n * 10n ** 9n;
   return { maxPriorityFeePerGas: numberToHex(tip), maxFeePerGas: numberToHex(tip + 50n * 10n ** 9n) };
 }
 
-/** The wallet's first account, lowercase. */
 export async function walletAccount(provider: Eip1193Provider): Promise<string> {
   let accounts: string[];
   try {
@@ -33,10 +31,6 @@ export async function walletAccount(provider: Eip1193Provider): Promise<string> 
   return first.toLowerCase();
 }
 
-/**
- * A mined transaction that reverted. Carries the receipt: a revert rolls the call back, so nothing it
- * spent was consumed (upstream `isRevertedTxError` reads the same fact off the ethers receipt).
- */
 export class TxRevertedError extends Error {
   override name = "TxRevertedError";
   constructor(
@@ -66,17 +60,13 @@ export type SendOptions = {
   to: string;
   data: Hex;
   value?: bigint;
-  /** The buyer's confirmation this transaction is for: read right before it is handed to the wallet. */
   review: ReviewToken;
-  /** Fired right before the transaction is handed to the wallet: from here it may be broadcast. */
   onHandoff?: () => void;
-  /** Fired with the hash the moment the wallet hands it back: the point of no return. */
   onBroadcast?: (txHash: Hex) => void;
   wait?: WaitOptions;
   what?: string;
 };
 
-/** Submit from the wallet and wait for the receipt. Resolves only on success. */
 export async function sendAndConfirm(opts: SendOptions): Promise<Hex> {
   await requireChain(opts.provider, opts.chainId);
   assertReviewLive(opts.review);
@@ -100,12 +90,10 @@ export async function sendAndConfirm(opts: SendOptions): Promise<Hex> {
   return txHash;
 }
 
-/** Upstream `isRevertedTxError`: the one post-broadcast failure whose credits are provably untouched. */
 export function isRevertedTxError(err: unknown): boolean {
   return err instanceof TxRevertedError || (err as { name?: string } | null)?.name === "TxRevertedError";
 }
 
-/** Upstream `revertedTxHash`. */
 export function revertedTxHash(err: unknown): string | null {
   return isRevertedTxError(err) ? ((err as TxRevertedError).receipt?.transactionHash ?? null) : null;
 }
@@ -125,17 +113,9 @@ export class RefusedBeforeWallet extends Error {
   override name = "RefusedBeforeWallet";
 }
 
-/**
- * The buyer turned the request down in the wallet (EIP-1193 4001, or ethers' ACTION_REJECTED): the one answer to a
- * transaction handed to the wallet that proves it was not sent. Any other failure there (4900 disconnected, 4901,
- * -32002, -32603, no code) may come after the wallet broadcast it.
- */
 export function isWalletRefusal(err: unknown): boolean {
-  // The request's own answer only: a cause nested under another error (a 4900, an RPC error) doesn't say the request itself
-  // was turned down, so it proves nothing.
   const code = (err as { code?: unknown } | null)?.code;
   return code === 4001 || code === "ACTION_REJECTED" || code === WALLETCONNECT_USER_REJECTED;
 }
 
-/** WalletConnect's code for a request the user rejected in the wallet (its USER_REJECTED, 5000). */
 const WALLETCONNECT_USER_REJECTED = 5000;

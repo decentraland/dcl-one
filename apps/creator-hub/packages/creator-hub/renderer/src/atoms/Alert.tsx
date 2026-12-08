@@ -8,14 +8,10 @@ export type AlertProps = Omit<HTMLAttributes<HTMLDivElement>, 'title' | 'role'> 
   severity?: AlertSeverity;
   variant?: 'standard' | 'filled' | 'outlined';
   title?: ReactNode;
-  /** Replaces the glyph of the severity; `false` shows none. */
   icon?: ReactNode | false;
-  /** Controls at the end of the message; they replace the close button. */
   action?: ReactNode;
-  /** Shows a close button. */
   onClose?: () => void;
   closeLabel?: string;
-  /** Replaces the role of the severity: `alert` for error and warning, `status` for info and success. */
   role?: AriaRole;
 };
 
@@ -74,7 +70,6 @@ const GLYPHS: Record<AlertSeverity, ReactNode> = {
   ),
 };
 
-/** A message with a severity. Errors and warnings interrupt a screen reader; the other two wait. */
 const Alert = forwardRef<HTMLDivElement, AlertProps>(function Alert(
   {
     severity = 'info',

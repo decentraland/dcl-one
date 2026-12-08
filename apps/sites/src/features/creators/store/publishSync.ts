@@ -1,5 +1,3 @@
-// Collections whose chain→server publish sync is running in this tab, so a page mount doesn't start a second one
-// and the publishing tab doesn't offer to publish again while its own transaction is still pending.
 import { createStore } from '@/data/lib/creators/store'
 
 type PublishSyncState = {
@@ -21,7 +19,6 @@ export const usePublishSyncStore = createStore<PublishSyncState>(set => ({
 
 export const isPublishSyncing = (collectionId: string) => usePublishSyncStore.getState().syncing.has(collectionId)
 
-/** Whether this tab is still waiting for the collection's publish transaction or its server sync. */
 export function usePublishInFlight(collectionId: string | undefined): boolean {
   return usePublishSyncStore(state => !!collectionId && state.syncing.has(collectionId))
 }

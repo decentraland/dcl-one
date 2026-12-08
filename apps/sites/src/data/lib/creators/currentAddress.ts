@@ -8,7 +8,6 @@ export function setCurrentAddressReader(reader: () => string | undefined): void 
   read = reader
 }
 
-/** The connected wallet, or undefined. Never throws: a broken reader must not break the flow being tracked. */
 export function currentAddress(): string | undefined {
   try {
     return read()

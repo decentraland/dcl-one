@@ -61,7 +61,6 @@ pub const ALIASES: &[&str] = &[
     "GET /shop-api/v1/credit-topups/mana/config /v1/payments/config /transactions-api/v1/payments/config",
     "GET /shop-api/v1/credit-topups/mana/nonce/{address} /v1/payments/nonce/{address} /transactions-api/v1/payments/nonce/{address}",
     "GET /shop-api/v1/credit-topups/mana/balance/{address} /v1/payments/balance/{address} /transactions-api/v1/payments/balance/{address}",
-    // Both old webhook paths stay registered with Stripe until rotated.
     "POST /shop-api/v1/stripe/webhook /credits/stripe/webhook /credits/webhook",
     "POST /shop-api/v1/credit-quotes /credits/prices/quote",
     "GET /shop-api/v1/credit-program/seasons /credits/seasons",
@@ -304,8 +303,6 @@ pub(crate) mod tests {
             .route_layer(from_fn(|_: Request, _: Next| async {
                 StatusCode::NO_CONTENT
             }))
-            // `route_layer` also wraps each path's wrong-method fallback; this
-            // puts a bare 405 back in its place.
             .method_not_allowed_fallback(|| async { StatusCode::METHOD_NOT_ALLOWED })
     }
 

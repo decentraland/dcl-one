@@ -424,7 +424,6 @@ mod tests {
             let mut previous = Statistics::with_incarnation(uuid::Uuid::new_v4());
             register(&mut previous, uuid::Uuid::from_u128(1));
             register(&mut previous, uuid::Uuid::from_u128(2));
-            // The same recorder must replace a nonzero gauge with zero.
             Statistics::with_incarnation(uuid::Uuid::new_v4());
         });
         assert!(
@@ -614,7 +613,6 @@ mod tests {
         moved.producer = incoming.producer;
         moved.generation = incoming.generation;
         assert!(stats.observe(moved, 2));
-        // The outgoing connector drains: its socket still moves, then closes.
         assert!(stats.observe(beat(2, "old-socket"), 3));
         assert_eq!(stats.snapshot().peers[0].time, 3);
         assert!(stats.observe(

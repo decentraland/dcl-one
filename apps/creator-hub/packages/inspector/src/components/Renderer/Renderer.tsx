@@ -87,9 +87,6 @@ const isQuickItemMedia = (node: TreeNode): node is AssetNodeItem =>
 
 const Renderer: React.FC = () => {
   const canvasRef = React.useRef<HTMLCanvasElement>(null);
-  // The viewport container — its bounding rect turns a drop's client coords into
-  // normalized device coords (the canvas is display:none under Bevy, so its rect
-  // is unusable; the container always has the real viewport size).
   const viewportRef = React.useRef<HTMLDivElement>(null);
   // The client coords of the in-flight drop, captured in the drop handler so
   // getDropPosition (called indirectly via importCatalogAsset/etc.) can compute
@@ -208,7 +205,6 @@ const Renderer: React.FC = () => {
   useHotkey([RESET_CAMERA], resetCamera, document.body, cameraKeys);
   useHotkey([FOCUS_SELECTED], focusOnSelected, document.body, cameraKeys);
 
-  // listen to ctrl key to place single tile
   useEffect(() => {
     const prevDrag = document.ondrag;
     function handleDrag(event: MouseEvent) {
@@ -227,7 +223,6 @@ const Renderer: React.FC = () => {
     };
   }, [placeSingleTile, setPlaceSingleTile]);
 
-  // clear hint
   useEffect(() => {
     const prevDragEnd = document.ondragend;
     function handleDragEnd() {
@@ -240,12 +235,8 @@ const Renderer: React.FC = () => {
   }, [showSingleTileHint, setShowSingleTileHint]);
 
   const getDropPosition = async () => {
-    // Renderer-agnostic: ask the active renderer where the pointer hits the
-    // ground, then snap. The drop's client coords (captured at drop time) →
-    // normalized device coords (x,y ∈ [-1,1], y up) relative to the viewport, so
-    // an out-of-process renderer (Bevy) can raycast from the real cursor — its own
-    // pointer is stale while the host overlay captures the HTML5 drag. Babylon
-    // picks at the same NDC, since an HTML5 drag sends it no pointer events.
+    // Asks the active renderer where the drop hits the ground, from the drop's NDC: an out-of-process
+    // renderer's own pointer is stale during an HTML5 drag.
     const clientOffset = dropClientOffsetRef.current;
     const rect = viewportRef.current?.getBoundingClientRect();
     const ndc =
@@ -256,7 +247,6 @@ const Renderer: React.FC = () => {
           }
         : undefined;
     const point = (await sdk!.renderer.getPointerWorldPoint(ndc)) ?? { x: 0, y: 0, z: 0 };
-    // Plain {x,y,z} throughout — no Babylon Vector3, so this works for any renderer.
     return snapPositionValue({ x: fixedNumber(point.x), y: 0, z: fixedNumber(point.z) });
   };
 
@@ -384,7 +374,6 @@ const Renderer: React.FC = () => {
     }
 
     const position = await getDropPosition();
-    // The image plane is centred on its origin; lift it so it stands on the ground.
     if (kind === 'image') position.y += 0.5;
 
     setIsLoading(true);
@@ -425,8 +414,6 @@ const Renderer: React.FC = () => {
       collect: monitor => ({ isDragActive: monitor.canDrop() }),
       drop: (item: IDrop, monitor) => {
         if (monitor.didDrop()) return;
-        // Capture where the drop landed so getDropPosition can raycast from the
-        // real cursor (see dropClientOffsetRef).
         dropClientOffsetRef.current = monitor.getClientOffset();
         const itemType = monitor.getItemType();
 
@@ -474,13 +461,7 @@ const Renderer: React.FC = () => {
     [addAsset, showSingleTileHint, setShowSingleTileHint],
   );
 
-  // Out-of-process renderers (Bevy) run the viewport in an iframe on top of the
-  // hidden shared canvas. HTML5 drag events don't cross an iframe boundary and a
-  // display:none canvas has zero area, so a drop onto the canvas never fires. For
-  // those, the drop target is a viewport-covering overlay in THIS document (above
-  // both canvas and iframe) so the drag stays in the parent document and the drop
-  // lands. Babylon draws into the visible canvas in-process, so it keeps using the
-  // canvas as the drop target (its proven path, unchanged).
+  // Bevy's iframe hides HTML5 drags from the canvas, so its drop target is an overlay in this document. Babylon keeps the canvas.
   const usesIframeViewport = getConfig().renderer === 'bevy';
   // A file from the computer is imported by the editor-wide drop, which this target does not
   // take; the overlay still has to catch it, or the drop lands inside the iframe.

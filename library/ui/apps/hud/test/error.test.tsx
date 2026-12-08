@@ -55,13 +55,10 @@ describe('openRealmError', () => {
     act(() => {
       openRealmError({ title: 'World not found', message: 'The world "nope.dcl.eth" doesn\'t exist.', onDismiss })
     })
-    // Unlike a crash, a world-not-found freezes nothing behind it.
     expect(isInputLocked()).toBe(false)
-    // The cancel key resolves via the session (stream in-world, DOM fallback pre-world),
-    // both landing on closeTopPopup — see systemActionShortcuts.test.tsx.
     act(() => closeTopPopup())
     expect(screen.queryByText(/World not found/i)).toBeNull()
-    expect(onDismiss).toHaveBeenCalledTimes(1) // the dismiss contract still settles exactly once
+    expect(onDismiss).toHaveBeenCalledTimes(1)
   })
 })
 
@@ -70,7 +67,6 @@ describe('ErrorBoundary', () => {
     throw new Error('render exploded')
   }
   it('catches a render crash and shows the crash surface', () => {
-    // Silence the expected React error log for this render.
     const spy = vi.spyOn(console, 'error').mockImplementation(() => {})
     render(
       <ErrorBoundary>

@@ -1,5 +1,3 @@
-/* Radial emotes wheel — 10 EmoteSlot cards in a ring; floats over the world, HUD-scaled. The
-   backdrop paints nothing: it only takes the click that closes the wheel. */
 .backdrop {
   position: fixed;
   inset: 0;
@@ -16,7 +14,6 @@
   font-family: var(--font-family);
   transform: scale(var(--ui-scale));
 }
-/* The dark plate under the cards: it fills the hole and shows between the cards to their rim. */
 .wheel::before {
   content: '';
   position: absolute;
@@ -26,7 +23,6 @@
   pointer-events: none;
 }
 
-/* Each slot card positioned at its angle; content stays upright (EmoteSlot rotate). */
 .slotPos {
   position: absolute;
   transform: translate(-50%, -50%);
@@ -43,8 +39,6 @@
   cursor: default;
 }
 
-/* Centre label, over the hole: EMOTES sits just above the wheel's centre, Customise just below it
-   and the hint under that; the hovered emote's name goes above the title. */
 .center {
   position: absolute;
   left: 50%;

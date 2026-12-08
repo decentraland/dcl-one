@@ -22,9 +22,7 @@ export function createSplitHoldStore(storageForPage: () => IndexedStorage | null
   }
 
   /**
-   * Every hold of `account`, read strictly: throws where the storage can't be reached, or where a record that is there
-   * can't be read or isn't a hold's, so a caller deciding whether another split may spend the allowance holds instead of
-   * reading nothing. A key gone between listing and reading is simply gone.
+   * Every hold of `account`, read strictly: throws when storage can't be reached or a record can't be read, so a caller holds rather than spends.
    */
   function readAccountSplitHolds(account: string): { line: string; hold: SplitHold }[] {
     const storage = storageForPage();
@@ -45,20 +43,15 @@ export function createSplitHoldStore(storageForPage: () => IndexedStorage | null
   }
 
   /**
-   * The splits of `account` that may still spend its MANA allowance, on any surface (readAccountSplitHolds, so it throws
-   * where it can't read them all). An exact approval sets the allowance to one gap, so another split's approval would take
-   * an earlier one's, and another split finding the allowance covered could spend it: while one is listed, a split of
-   * another item doesn't start. A run still preparing (no credit yet, a fresh hold) is listed; one with a credit is listed
-   * until `over` proves that credit can't spend anything any more (its purchase over, or its expiry reached by the chain's
-   * own time: splitCreditOverOnChain). An unknown expiry, or a local clock past it, proves nothing.
+   * The splits of `account` that may still spend its MANA allowance. An exact approval sets the allowance to one gap, so while one is listed
+   * another split of any item does not start. A split is listed until `over` proves its credit can't spend anything any more.
    */
   function splitsInFlight(account: string, now: number, over: (line: string, hold: SplitHold) => boolean): { line: string; hold: SplitHold }[] {
     return readAccountSplitHolds(account).filter(({ line, hold }) => (hold.creditId === null ? splitHoldFresh(hold, now) : !over(line, hold)));
   }
 
   /**
-   * Writes `hold` unless another attempt's record still holds the item; whether it was kept (written and read back). The
-   * run holding the claim calls it before the sale may leave, and sends nothing when it answers false.
+   * Writes `hold` unless another attempt still holds the item; false when refused. The run holding the claim calls it before the sale may leave.
    */
   function writeSplitHold(account: string | null, lineId: string, hold: SplitHold): boolean {
     try {
@@ -76,8 +69,7 @@ export function createSplitHoldStore(storageForPage: () => IndexedStorage | null
   }
 
   /**
-   * Clears the record only while it is `attempt`'s: an older attempt's outcome never wipes a newer one's record. Whether no
-   * record of `attempt` is left (read back): false when the storage kept it (a removal that failed, or didn't stick).
+   * Clears the record only while it is `attempt`'s, so an older attempt never wipes a newer one's record. False when a record of `attempt` remains.
    */
   function clearSplitHold(account: string | null, lineId: string, attempt: string | null): boolean {
     try {

@@ -1081,7 +1081,6 @@ pub async fn run_pass(
                 s.bytes_downloaded += crate::market::casts::len_i64(bytes);
                 s.list_downloads += 1;
                 page_requests += 1;
-                // Moved out, not cloned: the whole-list answer is 74,531 rows.
                 let rows = body
                     .get_mut("data")
                     .and_then(|d| d.get_mut("data"))
@@ -1122,8 +1121,6 @@ pub async fn run_pass(
             *left = left.saturating_sub(stats.attempted);
         }
         if stats.deferred > 0 {
-            // The page is only partly held: the cursor stays on it and the
-            // next tick fetches the rest (the held rows then cost a scan).
             s.rows_inserted += crate::market::casts::len_i64(stats.new);
             s.rows_failed += crate::market::casts::len_i64(stats.failed);
             save_state(pool, ctx.fence(), &s).await?;
@@ -1314,8 +1311,6 @@ pub async fn list_trades(
     .fetch_all(&mut *tx)
     .await?;
     let returned = super::casts::len_i64(rows.len());
-    // A nonempty short page ends at the exact total. An empty page beyond
-    // the first still needs the count, as does a zero-sized page.
     let total = if returned < limit && (returned > 0 || offset == 0) {
         offset + returned
     } else {
@@ -1872,7 +1867,6 @@ mod tests {
         let Some(db) = crate::test_db::OwnDatabase::create("trade_window_parity").await else {
             return;
         };
-        // One stale mirrored bid, one bid on another chain, and three local bids.
         sqlx::query(
             "INSERT INTO shop.trades (chain_id, network, checks, signature, hashed_signature, signer,
                  type, created_at, effective_since, expires_at, mirrored_from, mirrored_at)

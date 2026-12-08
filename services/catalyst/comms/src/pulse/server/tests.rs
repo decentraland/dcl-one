@@ -1017,12 +1017,10 @@ async fn handshake_signed_ahead_of_the_server_clock_is_admitted_once_inside_the_
         srv.peers[&1].connection_state,
         PeerConnectionState::PendingAuth
     );
-    // A client clock 310 ms fast, as measured against a deployed Pulse.
     match srv.dispatch(2, channel::RELIABLE, &bytes, timestamp - 310, 0) {
         Action::Authenticated { wallet: w, .. } => assert_eq!(w, wallet),
         other => panic!("a handshake signed 310 ms ahead should authenticate, got {other:?}"),
     }
-    // The bytes stay used for the rest of their window.
     for (peer, now_ms) in [(3, timestamp), (4, timestamp + skew)] {
         assert!(matches!(
             srv.dispatch(peer, channel::RELIABLE, &bytes, now_ms, 0),
@@ -1038,7 +1036,6 @@ async fn handshake_signed_ahead_of_the_server_clock_is_admitted_once_inside_the_
 async fn replay_refusal_of_a_far_ahead_signature_is_retryable_and_names_the_clock() {
     let (bytes, _, timestamp) = signed_handshake_request().await;
     let mut srv = PulseServer::with_config(4, 2, &[50], false);
-    // A replay window narrower than the signature's, so the replay policy is what refuses.
     srv.replay_policy = HandshakeReplayPolicy::new(true, 1_000, 4);
     srv.peers
         .insert(1, PeerState::new(PeerConnectionState::PendingAuth, 0));
@@ -1086,7 +1083,6 @@ async fn clock_ahead_signature_is_consumed_before_reply_and_across_restart() {
         server
             .peers
             .insert(1, PeerState::new(PeerConnectionState::PendingAuth, 0));
-        // Signed a whole window ahead of this server's clock: admitted, and journaled first.
         assert!(matches!(
             server.dispatch(1, channel::RELIABLE, &bytes, earliest, 0),
             Action::Authenticated { .. }
@@ -1243,7 +1239,6 @@ async fn a_crash_before_the_journal_sync_answers_nothing_of_that_batch() {
                 .dispatch_or_hold(1, channel::RELIABLE, &bytes, timestamp, 1)
                 .is_none()
         );
-        // Crash: the writer stops before the batch reaches the file.
         drop(gate);
         assert!(
             server
@@ -1255,7 +1250,6 @@ async fn a_crash_before_the_journal_sync_answers_nothing_of_that_batch() {
         assert!(!server.is_authenticated(1));
     }
 
-    // The pair was never answered, so losing it with the batch admits nothing twice.
     let mut restarted = PulseServer::with_config(4, 2, &[50], false);
     restarted.replay_policy = HandshakeReplayPolicy::durable_after_restart(
         true,
@@ -1311,7 +1305,6 @@ async fn a_panicked_journal_writer_wakes_the_loop_to_refuse_held_handshakes() {
             .is_none()
     );
     gate.send(WriterStep::Panic).unwrap();
-    // The event loop waits on the writer's progress, not on polling: the panic must wake it.
     tokio::time::timeout(
         crate::shared::test_wait::HANG_GUARD,
         server.replay_policy.journal_progressed(),
@@ -1498,7 +1491,6 @@ async fn a_disconnect_drops_the_held_handshake() {
             .is_none()
     );
     server.remove_peer_state(1);
-    // A new connection reusing the slot is not answered with the old outcome.
     server
         .peers
         .insert(1, PeerState::new(PeerConnectionState::PendingAuth, 0));
@@ -1625,7 +1617,6 @@ async fn replay_table_is_bounded_per_source() {
         }
         other => panic!("expected the source's quota to refuse, got {other:?}"),
     }
-    // The refused pair was not consumed: the same signed bytes from another source are admitted.
     match server.dispatch(2, channel::RELIABLE, &bytes, timestamp, 2) {
         Action::Authenticated { wallet: w, .. } => assert_eq!(w, wallet),
         other => panic!("another source should authenticate, got {other:?}"),
@@ -1686,7 +1677,6 @@ async fn whitelisted_sources_over_their_shared_replay_quota_are_refused_with_a_r
     server.replay_policy.set_max_entries_whitelisted(1);
     server.ip_limiter_options.whitelist =
         crate::pulse::hardening::IpWhitelist::parse("192.0.2.1,192.0.2.2").unwrap();
-    // Another whitelisted address already holds the shared bucket.
     assert_eq!(
         server
             .replay_policy
@@ -2051,7 +2041,6 @@ async fn shared_connection_capacity_is_held_until_transport_disconnect() {
     let mut server = PulseServer::new();
     let wt_base = ENET_CAPACITY_U32;
     for peer in (0..wt_base - 1).chain([wt_base]) {
-        // Embedded transports can report no IP. The connection still holds a slot.
         server.connect_pending(peer, String::new(), 0).unwrap();
         server.remove_peer_state(peer);
     }
@@ -2157,7 +2146,6 @@ async fn shared_capacity_refusal_names_the_webtransport_connection_that_was_refu
         .unwrap_err();
     assert_eq!(reason, DisconnectReason::ServerFull);
 
-    // A different reason on the stale refusal makes misrouting visible on the wire.
     transports
         .refuse_webtransport_connection(first_id, DisconnectReason::PreAuthIpLimitExhausted.code());
     transports.refuse_webtransport_connection(replacement_id, reason.code());
@@ -2255,7 +2243,6 @@ fn baseline_observer_round_trip_reseeds_once_after_history_eviction() {
     srv.simulate(150);
     teleport(&mut srv, 0, "b", 200);
     teleport(&mut srv, 0, "a", 250);
-    // Movement evicts every teleport without clearing the pending invalidation.
     for now in 300..330 {
         let mut state = valid_state(0);
         state.position_x = now - 300;
@@ -2638,7 +2625,6 @@ async fn baseline_input_boundaries_preserve_inclusive_pulse6_freshness() {
         let mut srv = PulseServer::with_config(4, 2, &[50], false);
         srv.peers
             .insert(1, PeerState::new(PeerConnectionState::PendingAuth, 0));
-        // pulse-6: one inclusive window of 60 s either side, the replay journal included.
         assert_eq!(
             matches!(
                 srv.dispatch(1, channel::RELIABLE, &bytes, timestamp + offset, 1000),
@@ -3138,7 +3124,6 @@ async fn enet_receive_limit_cleans_preauth_and_aggregate_preserves_admission() {
         .unwrap();
     assert!(!server.peers.contains_key(&peer));
     assert!(!server.ip_limiter.contains_peer(peer));
-    // Cleanup remains safe if an external disconnect is observed after the inline cleanup.
     server.on_disconnect(&mut transports, peer).await.unwrap();
     assert!(!server.peers.contains_key(&peer));
 }
@@ -3248,7 +3233,6 @@ async fn native_corruption_rejection_is_terminal_before_transport_disconnect() {
             state: Some(valid_state(5)),
         }));
         assert_eq!(server.dispatch(peer, 1, &input, 0, 100), Action::Applied);
-        // Decode failures and oversize native envelopes share one corruption budget.
         for _ in 0..5 {
             assert_eq!(
                 server.dispatch(peer, 0, &[0x0a, 0xff], 1000, 1000),
@@ -3366,7 +3350,6 @@ async fn native_aggregate_limit_disconnect_releases_preauth_and_reuses_slot() {
         server.peers[&0].connection_state,
         PeerConnectionState::PendingAuth
     );
-    // Capture the negotiated peer/session header from the real connected sender.
     client.peer_mut(rusty_enet::PeerID(0)).ping();
     client.flush();
     let header = u16::from_be_bytes(client.socket().header.unwrap());

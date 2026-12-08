@@ -34,7 +34,6 @@ export const eulerDegreesToQuaternion = (euler: EulerInput): QuaternionType => {
   return { x: quaternion.x, y: quaternion.y, z: quaternion.z, w: quaternion.w };
 };
 
-// Zero rotation maps to "unset" so an untouched editor never materializes the field.
 const toQuaternion = (euler: EulerInput): QuaternionType | undefined => {
   const isZero = Number(euler.x) === 0 && Number(euler.y) === 0 && Number(euler.z) === 0;
   return isZero ? undefined : eulerDegreesToQuaternion(euler);

@@ -2,20 +2,17 @@ import { Quaternion, Vector3 } from '@babylonjs/core/Maths/math.vector';
 import { createEmitter } from '../../utils/emitter';
 
 const getSnapManager = () => {
-  // defaults
   let positionSnap = 0.25;
   let rotationSnap = 15 * (Math.PI / 180);
   let scaleSnap = 0.1;
   let enabled = true;
 
-  // events
   const events = createEmitter<{ change: void }>();
 
   function getPositionSnap() {
     return positionSnap;
   }
 
-  // getters/setters
   function setPositionSnap(value: number) {
     positionSnap = value;
     events.emit('change');
@@ -54,7 +51,6 @@ const getSnapManager = () => {
     return value;
   }
 
-  // handlers
   function onChange(
     cb: (values: {
       positionSnap: number;
@@ -106,9 +102,7 @@ export function snapPosition(position: Vector3) {
 }
 
 /**
- * Renderer-agnostic position snap: operates on plain `{x, y, z}` data (not a
- * Babylon `Vector3`), so callers across the renderer boundary (e.g. asset-drop
- * placement) don't need the Babylon module loaded. Mirrors {@link snapPosition}.
+ * Renderer-agnostic position snap on plain `{x, y, z}` data, so callers across the renderer boundary need no Vector3.
  */
 export function snapPositionValue(position: { x: number; y: number; z: number }) {
   if (!snapManager.isEnabled()) return position;
@@ -124,22 +118,14 @@ export function snapScale(scale: Vector3) {
   return snapManager.isEnabled() ? snapVector(scale, snapManager.getScaleSnap()) : scale;
 }
 
-/**
- * Renderer-agnostic scale snap: plain `{x, y, z}` data, for callers across the
- * renderer boundary (e.g. the reverse-channel gizmo merge). Mirrors
- * {@link snapScale}.
- */
+/** Renderer-agnostic scale snap on plain `{x, y, z}` data; mirrors {@link snapScale}. */
 export function snapScaleValue(scale: { x: number; y: number; z: number }) {
   if (!snapManager.isEnabled()) return scale;
   const snap = snapManager.getScaleSnap();
   return { x: snapValue(scale.x, snap), y: snapValue(scale.y, snap), z: snapValue(scale.z, snap) };
 }
 
-/**
- * Renderer-agnostic rotation snap: plain `{x, y, z, w}` quaternion data, for
- * callers across the renderer boundary (e.g. the reverse-channel gizmo merge).
- * Snaps the euler decomposition to the rotation step, like {@link snapRotation}.
- */
+/** Renderer-agnostic rotation snap on plain `{x, y, z, w}` quaternion data. */
 export function snapRotationValue(rotation: { x: number; y: number; z: number; w: number }) {
   if (!snapManager.isEnabled()) return rotation;
   const snapped = snapQuaternion(

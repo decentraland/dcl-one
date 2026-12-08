@@ -1,7 +1,3 @@
-// React friends panel — Explorer 2.0 design. Tabs: Friends / Requests / Blocked.
-// Friends are grouped Online/Offline (collapsible); requests have Accept/Delete
-// actions; blocked shows an empty placeholder. Data + actions come from the bridge
-// relay of the scene social state (BevyApi.social.*), guest-disabled.
 
 import { Button, FriendEntry, GeneralChat, MaskIcon, Spinner, Tooltip } from '@dcl/one-ui'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
@@ -25,17 +21,14 @@ import jumpInIcon from '../../assets/friends/jump-in.png'
 import styles from './FriendsPanel.module.css'
 import { getHudScale } from '@explorer-core/lib/hudScale'
 
-/** The bar's Friends button (Sidebar marks it), whose own press toggles the panel. */
 const FRIENDS_BUTTON = '[data-rail-friends]'
 
 type Tab = 'friends' | 'requests' | 'blocked'
-/** Open the user menu for `address` above the element that was clicked. */
 type MenuAt = (address: string, el: HTMLElement, context?: MenuContext) => void
 
 function label(name: string, address: string): string {
   return name.trim() ? name : shortAddr(address)
 }
-
 
 interface Identity {
   address: string
@@ -59,7 +52,6 @@ function NameLabel({ name, user }: { name: string; user: Identity }): React.JSX.
   )
 }
 
-/** The row's ⋮ button: opens the user menu anchored under it. */
 function RowMenu({ address, onOpen }: { address: string; onOpen: MenuAt }): React.JSX.Element {
   return (
     <Tooltip appearance="hud" label="Menu" side="top" variant="rail">
@@ -115,9 +107,6 @@ function Collapsible({
 
 const STATUS_LABEL = { online: 'Online', away: 'Away', offline: 'Offline' } as const
 
-/** Who a row shows: the profile store's copy once it has one (the engine's, kept current), and
- *  until then the name and face the friends service sent — which only ever seed the store, so a
- *  service that stops sending faces costs one round trip, not the face. */
 function useRowIdentity(user: { address: string; name: string; picture?: string }): { name: string; picture?: string } {
   const known = useProfile(user.address)
   return { name: known?.name ?? user.name, picture: known?.picture ?? user.picture }
@@ -285,14 +274,10 @@ export function FriendsPanel({
   onJump
 }: {
   friends: FriendsState
-  /** Open a DM with a friend (the row's envelope). */
   onMessage: (address: string) => void
-  /** Travel to where a friend is (the row's Jump to Location, for a friend who is not offline);
-   *  resolves to where it went, or null when it did not. */
   onJump?: (address: string) => Promise<FriendLocation | null>
 }): React.JSX.Element | null {
   const [tab, setTab] = useState<Tab>('friends')
-  // Kept above the closed early-return so folded sections stay folded across reopen.
   const [folded, setFolded] = useState<Record<string, boolean>>({})
   const fold = (id: string) => ({ open: !folded[id], onToggle: () => setFolded((f) => ({ ...f, [id]: !f[id] })) })
   const rootRef = useRef<HTMLDivElement | null>(null)
@@ -309,7 +294,6 @@ export function FriendsPanel({
     if (friends.open) setTab('friends')
   }, [friends.open])
 
-  // unity-explorer closes the panel once the friend's parcel is known (not for a World)
   const openRef = useRef(friends.open)
   openRef.current = friends.open
   const jump = onJump == null
@@ -335,9 +319,6 @@ export function FriendsPanel({
     document.addEventListener('pointerdown', onDown, true)
     return () => document.removeEventListener('pointerdown', onDown, true)
   }, [friends.open, close])
-  // Row click opens the shared profile card at the click (same card the chat + world open).
-  // The menu opens up from the clicked button (its bottom-left 5px right of and 10px above the
-  // button's centre); the row stays highlighted until it closes.
   const [menuFor, setMenuFor] = useState<string | null>(null)
   const menuAt: MenuAt = (address, el, context) => {
     const r = el.getBoundingClientRect()

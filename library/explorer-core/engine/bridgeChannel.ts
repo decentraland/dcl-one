@@ -19,18 +19,14 @@ import type { Envelope, PageToScene, SceneToPage } from './protocol'
 
 const HELLO_INTERVAL_MS = 250
 
-/** Only armed by `expectReady()`: before the engine is launched there is legitimately no bridge on
- *  web, and a clock started at construction just accuses an idle login screen or picker. */
 const READY_TIMEOUT_MS = 30_000
 
 export class BridgeChannel {
   private readonly ch: BroadcastChannel
   private ready = false
-  /** Page→scene messages posted before the scene answered, flushed in order once it does. */
   private readonly queue: PageToScene[] = []
   private helloTimer: ReturnType<typeof setInterval> | null = null
   private timeoutTimer: ReturnType<typeof setTimeout> | null = null
-  /** `expectReady()` is one-shot: a fault already reported must not come back on the next arm. */
   private expected = false
 
   constructor(
@@ -41,7 +37,7 @@ export class BridgeChannel {
     this.ch = new BroadcastChannel(channelName)
     this.ch.onmessage = (e: MessageEvent<Envelope>) => {
       const env = e.data
-      if (env?.to !== 'page') return // ignore our own / scene-addressed posts
+      if (env?.to !== 'page') return
       if (env.msg.kind === 'bridgeReady') this.markReady()
       this.onMessage(env.msg)
     }
@@ -83,7 +79,6 @@ export class BridgeChannel {
     return this.ready
   }
 
-  /** Named to match BroadcastChannel, since it stands in for one at both call sites. */
   close(): void {
     this.stopHello()
     if (this.timeoutTimer != null) clearTimeout(this.timeoutTimer)
@@ -92,18 +87,15 @@ export class BridgeChannel {
   }
 
   private markReady(): void {
-    // The scene answers every hello, so this fires more than once; only the first does anything.
     if (this.ready) return
     this.ready = true
     this.stopHello()
     if (this.timeoutTimer != null) clearTimeout(this.timeoutTimer)
     this.timeoutTimer = null
-    // earlier hellos may have gone out before the scene listened; now it does, and no editor scene exists yet
     this.hello()
     for (const msg of this.queue.splice(0)) this.post(msg)
   }
 
-  /** The handshake itself bypasses the queue — it is what opens the queue. */
   private hello(): void {
     this.post({ kind: 'hello', pageDir: PAGE_DIR })
   }

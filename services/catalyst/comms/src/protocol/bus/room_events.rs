@@ -22,11 +22,9 @@ pub const MAX_BYTES: usize = 4096;
 /// The maximum LiveKit participant SID retained by presence or accepted by the webhook.
 pub(crate) const MAX_PARTICIPANT_SID_BYTES: usize = 128;
 
-// Retired, and never to be given another meaning: fields 5 (`is_world`), 7 (`user_address`),
-// 12 (`island_name`), 13 (`community_id`) and 14 (`voice_chat_id`) of the message, and the room
-// types 3 (`ISLAND`), 4 (`COMMUNITY_VOICE`) and 5 (`PRIVATE_VOICE`). prost's derive has no
-// `reserved`; the `.proto` beside this file reserves them. A decoder skips the fields and reads
-// the types as `Unknown`.
+// Retired and never reused: fields 5 (`is_world`), 7 (`user_address`), 12 (`island_name`), 13
+// (`community_id`), 14 (`voice_chat_id`), and room types 3, 4 and 5. prost has no `reserved`; the
+// `.proto` beside this file reserves them, and decoders read the types as `Unknown`.
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct RoomEvent {
     #[prost(enumeration = "RoomEventKind", tag = "1")]
@@ -149,7 +147,6 @@ mod tests {
 
     #[test]
     fn room_event_over_4_kib_is_refused() {
-        // Field 2 with a two-byte length: three bytes of framing, then the room name.
         let at_limit = RoomEvent {
             room: "r".repeat(MAX_BYTES - 3),
             ..RoomEvent::default()
@@ -158,7 +155,6 @@ mod tests {
         assert_eq!(bytes.len(), MAX_BYTES);
         assert_eq!(RoomEvent::decode(&bytes).unwrap(), at_limit);
 
-        // One byte more is refused by the publisher's `encode`.
         let over = RoomEvent {
             room: "r".repeat(MAX_BYTES - 2),
             ..RoomEvent::default()
@@ -177,7 +173,6 @@ mod tests {
     fn unknown_fields_are_ignored() {
         let event = joined();
         let mut bytes = event.encode().unwrap();
-        // Field 20, wire type 2 (length-delimited): key 0xa2 0x01, length 3, "new".
         bytes.extend_from_slice(&[0xa2, 0x01, 0x03, b'n', b'e', b'w']);
         assert_eq!(RoomEvent::decode(&bytes).unwrap(), event);
     }
@@ -208,7 +203,6 @@ mod tests {
         .unwrap();
         let decoded = RoomEvent::decode(&fourteen_fields).unwrap();
         assert_eq!(decoded, joined());
-        // Nothing of the skipped fields is carried on.
         assert_eq!(decoded.encode().unwrap(), joined().encode().unwrap());
     }
 
@@ -217,7 +211,6 @@ mod tests {
     #[test]
     fn a_retired_room_type_reads_as_unknown() {
         for retired in [3_u8, 4, 5] {
-            // Field 3 (room_type), varint.
             let event = RoomEvent::decode(&[0x18, retired]).unwrap();
             assert_eq!(event.room_type, i32::from(retired));
             assert_eq!(event.room_type(), RoomType::Unknown);

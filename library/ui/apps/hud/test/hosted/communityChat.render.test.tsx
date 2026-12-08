@@ -13,9 +13,6 @@ import { dispatchCancelLayer } from '@explorer-core/lib/cancelLayers'
 vi.mock('../../features/communities/CommunityModal', () => ({ openCommunityModal: vi.fn(() => () => undefined) }))
 import { openCommunityModal } from '../../features/communities/CommunityModal'
 
-// DOMAIN: community chat in the chat panel — the rail tab (badge, mention mark, close), the
-// community title bar (online count, members list, the menu with View Community, Notification
-// Ping, Delete chat history and Close conversation), and the input and reactions it keeps.
 const MOJITO = '0x5854cce95d5e25817b41f4c41f06b695a83bc495'
 const community = (over: Partial<CommunityConversation> = {}): CommunityConversation => ({
   id: 'c1',
@@ -111,13 +108,11 @@ describe('community chat panel', () => {
     await userEvent.click(options())
     await userEvent.click(screen.getByText('Notification Ping'))
     const mentions = screen.getByRole('menuitemradio', { name: 'Mentions Only' })
-    // nothing set by hand: the default applies
     expect(screen.getByRole('menuitemradio', { name: 'Default' })).toHaveAttribute('aria-checked', 'true')
     expect(screen.getByRole('menuitemradio', { name: 'All Messages' })).toHaveAttribute('aria-checked', 'false')
     await userEvent.click(mentions)
     expect(pingModeFor('community:c1')).toBe('mentions')
     expect(screen.queryByRole('menu')).toBeNull()
-    // back to the default from the menu, whatever the default is
     act(() => setPingDefault('none'))
     await userEvent.click(options())
     await userEvent.click(screen.getByText('Notification Ping'))
@@ -184,7 +179,6 @@ describe('community chat panel', () => {
     await userEvent.unhover(options)
     expect(screen.getByRole('menu')).toBeInTheDocument()
     expect(vi.mocked(chat.setActive)).toHaveBeenLastCalledWith(true)
-    // a gamepad's Cancel closes it with no DOM event at all
     act(() => {
       dispatchCancelLayer()
     })
@@ -255,7 +249,6 @@ describe('community chat and its voice stream', () => {
     renderStream(chat, { active: [live()] })
     expect(screen.getByRole('img', { name: 'Live voice stream' })).toBeInTheDocument()
     expect(screen.getAllByRole('img', { name: /voice stream/i })).toHaveLength(1)
-    // the tab's label hides the mark inside it, so the mark describes the tab
     expect(screen.getByRole('button', { name: 'Chat in Decentraland Foundation' })).toHaveAccessibleDescription('Live voice stream')
     expect(screen.getByRole('button', { name: 'Chat in Toxic Events' })).not.toHaveAttribute('aria-describedby')
   })

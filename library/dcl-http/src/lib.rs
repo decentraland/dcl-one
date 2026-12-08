@@ -533,7 +533,6 @@ pub fn is_blocked_ip(ip: IpAddr) -> bool {
                 || v6.is_multicast()
                 || (s[0] & 0xfe00) == 0xfc00
                 || (s[0] & 0xffc0) == 0xfe80
-                // Deprecated site-local fec0::/10.
                 || (s[0] & 0xffc0) == 0xfec0
                 // Local-use NAT64 64:ff9b:1::/48, whose embedding is operator-chosen.
                 || (s[0] == 0x64 && s[1] == 0xff9b && s[2] == 1)
@@ -548,10 +547,8 @@ pub fn is_blocked_ip(ip: IpAddr) -> bool {
                         || s[1] == 3
                         || (s[1] == 4 && s[2] == 0x112)
                         || (0x20..=0x3f).contains(&s[1])))
-                // Documentation 2001:db8::/32 and 3fff::/20.
                 || (s[0] == 0x2001 && s[1] == 0xdb8)
                 || (s[0] == 0x3fff && s[1] < 0x1000)
-                // SRv6 segment identifiers 5f00::/16.
                 || s[0] == 0x5f00
                 // Discard-only 100::/64 and the dummy prefix 100:0:0:1::/64.
                 || (s[0] == 0x100 && s[1] == 0 && s[2] == 0 && s[3] <= 1)
@@ -1324,8 +1321,6 @@ mod tests {
                 get(|| async { (StatusCode::MULTIPLE_CHOICES, [("location", "/ok")]) }),
             );
         tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-        // Every name answers the loopback, as a public-looking name can.
-        // `lookups` counts those of other.example.
         let lookups = Arc::new(AtomicUsize::new(0));
         let counted = lookups.clone();
         let inner = ReservedNamesResolver::over(move |host| {
@@ -1363,10 +1358,8 @@ mod tests {
         assert_eq!(ok.text().await.unwrap(), "ok");
         let same = follow("/same").await.unwrap();
         assert_eq!(same.status(), 200);
-        // A 300 is an answer, not a hop.
         assert_eq!(follow("/choices").await.unwrap().status(), 300);
         assert_eq!(hits.load(SeqCst), 2);
-        // A trusted name is trusted only as the origin first asked for.
         assert_eq!(
             client
                 .get(format!("http://other.example:{port}/ok"))
@@ -1383,14 +1376,12 @@ mod tests {
         let to_https = format!("http://peer.example:{scheme_port}/to-https");
         let refused = get_following_checked_redirects(&redirecting, &to_https, 2).await;
         assert!(refused.is_err());
-        // The hop to the trusted name was refused on the one lookup its dial made.
         assert_eq!(lookups.load(SeqCst), 2);
         assert_eq!(hits.load(SeqCst), 0);
         assert_eq!(other_hits.load(SeqCst), 0);
         assert_eq!(tls_dials.load(SeqCst), 0);
         let not_followed = client.get(peer("/to-name")).send().await.unwrap();
         assert!(not_followed.status().is_redirection());
-        // An IP literal is dialled without asking the resolver.
         let literal = client
             .get(format!("http://127.0.0.1:{port}/ok"))
             .send()
@@ -1929,7 +1920,6 @@ mod tests {
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
             let address = listener.local_addr().unwrap();
             let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-            // Defaults remain two hops; this one request opts into Fetch's 20.
             let http = Outbound::new(HttpClientCfg::default().following_redirects(2))
                 .unwrap()
                 .allowing_private_hosts();
@@ -2048,7 +2038,6 @@ mod tests {
         assert_eq!(resp.status(), 200);
         assert_eq!(resp.text().await.unwrap(), "fine");
         assert_eq!(out.pinned_hosts(), vec!["public.example.test"]);
-        // The second call reuses the pinned client within the TTL.
         out.get(format!("http://public.example.test:{}/ok", addr.port()))
             .send()
             .await
@@ -2138,7 +2127,6 @@ mod tests {
             .await
             .unwrap_err();
         assert!(err.is_redirect(), "{err}");
-        // A chain that started on the loopback keeps following the loopback.
         let resp = client
             .get(format!("http://127.0.0.1:{}/to-private", addr.port()))
             .send()

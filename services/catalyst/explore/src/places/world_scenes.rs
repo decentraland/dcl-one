@@ -15,9 +15,7 @@ use super::{PlaceRow, PlacesComponent};
 use crate::SharedState;
 use crate::shared::errors::{ApiDataTotal, ApiError};
 
-// The same columns consumed by the catalogue's guarded projection and
-// sanitizers. $3 is the configured public content URL, not scene input.
-// Parent visibility always wins over a scene-specific moderation override.
+// Same columns as the catalogue's guarded projection and sanitizers. $3 is the configured public content URL, not scene input. Parent visibility always wins over a scene's moderation override.
 const PARENT_VISIBILITY: &str = "NOT EXISTS (SELECT 1 FROM explore.place_indexed parent LEFT JOIN explore.place_moderation pm ON pm.place_id = parent.id WHERE parent.world AND lower(parent.world_name) = w.name AND (parent.disabled OR COALESCE(pm.disabled, false) OR NOT COALESCE(NULLIF(parent.raw->'show_in_places', 'null'::jsonb) = 'true'::jsonb, true)))";
 const PARENT_PRESENT_OR_INCOMPLETE: &str = "(NOT EXISTS (SELECT 1 FROM explore.mirror_state WHERE mirror = 'worlds' AND last_complete_pass_at IS NOT NULL) OR EXISTS (SELECT 1 FROM explore.place_indexed parent WHERE parent.world AND lower(parent.world_name) = w.name))";
 
@@ -35,8 +33,7 @@ pub(super) fn scene_row(row: sqlx::postgres::PgRow, places: &PlacesComponent) ->
         let (x, y) = crate::auth::pointer::parse_pointer(value)?;
         Some((i32::try_from(x).ok()?, i32::try_from(y).ok()?))
     };
-    // The same numeric ordering and i32 coordinate bounds as the room
-    // resolver's ParcelSet, including mirrored, unsorted parcel arrays.
+    // Same numeric ordering and i32 bounds as the room resolver's ParcelSet, including mirrored, unsorted parcel arrays.
     let parcels: std::collections::BTreeSet<_> =
         place.positions.iter().filter_map(|p| parse(p)).collect();
     let base = parse(&place.base_position)
@@ -50,9 +47,7 @@ pub(super) fn scene_row(row: sqlx::postgres::PgRow, places: &PlacesComponent) ->
     Some(place)
 }
 
-// Reject malformed footprints before pagination/counting. pg_input_is_valid
-// never throws on oversized or malformed mirrored coordinates. The syntax
-// excludes plus signs, matching dcl_auth::pointer::parse_pointer.
+// Reject malformed footprints before pagination/counting: pg_input_is_valid never throws on malformed mirrored coordinates. The syntax excludes plus signs, as dcl_auth::pointer::parse_pointer does.
 const VALID_PARCELS: &str = "EXISTS (SELECT 1 FROM unnest(s.parcels) AS parcel(value) \
     WHERE value ~ '^[[:space:]]*-?[0-9]+[[:space:]]*,[[:space:]]*-?[0-9]+[[:space:]]*$' \
     AND pg_input_is_valid(btrim(split_part(value, ',', 1)), 'integer') \
@@ -512,7 +507,6 @@ mod tests {
             &["bad", "999999999999999999999999999999999,0"],
         )
         .await;
-        // Existing aggregate records stay world-shaped: no scene enters that view.
         sqlx::query("INSERT INTO explore.place_world_local (id, world_name, world, base_position, title, raw) VALUES ($1, $1, true, '0,0', 'World aggregate', '{}')")
             .bind(&world).execute(&pool).await.unwrap();
         let settings = crate::Settings {
@@ -636,8 +630,7 @@ mod tests {
             get(&app, &format!("/v1/destinations/{first}")).await.0,
             StatusCode::OK
         );
-        // The object body is `/v1/destinations`';
-        // `/api/destinations` answers upstream's "not an array" 400 to it.
+        // The object body is `/v1/destinations`'s: `/api/destinations` answers it upstream's 'not an array' 400.
         let (status, batch_destinations) = signed(
             &app,
             "POST",
@@ -702,8 +695,6 @@ mod tests {
         assert_eq!(aggregate_count, 1);
         let (_, aggregate) = get(&app, &format!("/api/worlds/{world}")).await;
         assert_eq!(aggregate["data"]["id"], world);
-        // Mirrored pointers need not arrive sorted, and a declared base can
-        // have a noncanonical spelling. Discovery matches room resolution.
         let mirrored = format!("mirror-{}.dcl.eth", uuid::Uuid::new_v4().simple());
         sqlx::query(
             "INSERT INTO worlds.worlds (name, mirror_source) VALUES ($1, 'https://worlds.example')",
@@ -794,9 +785,7 @@ mod tests {
             .execute(&pool)
             .await
             .unwrap();
-        // The middleware counts string IDs, so padding cannot change the
-        // selected source authority; the route itself counts every entry, as
-        // upstream did (`getPlaceListById.ts:31-36`), and refuses the 101st.
+        // The middleware counts string IDs, so padding cannot change the source authority; the route counts every entry, as upstream does (`getPlaceListById.ts:31-36`), and refuses the 101st.
         let mut padded_ids = vec![Value::Null; super::super::handlers::MAX_BATCH_ITEMS];
         padded_ids.push(json!(mirrored_id));
         let (status, padded) = signed(&app, "POST", "/api/places", Some(json!(padded_ids))).await;
@@ -807,9 +796,7 @@ mod tests {
                 json!("Cannot request more than 100 places at once")
             )
         );
-        // Before the configured mirror's first complete pass, a mixed batch
-        // exposes local deployment places only; direct local detail worked
-        // above without a catalogue refresh.
+        // Before the mirror's first complete pass, a mixed batch exposes local deployment places only.
         let response = app
             .clone()
             .oneshot(
@@ -834,8 +821,6 @@ mod tests {
         assert_eq!(status, StatusCode::OK);
         assert_eq!(local_only["total"], 1);
         assert_eq!(local_only["data"][0]["id"], first);
-        // The Worlds source controls canonical UUIDs even when URI encoded
-        // and the unrelated Places catalogue has completed its first pass.
         sqlx::query("INSERT INTO explore.mirror_state (mirror, source_url, last_complete_pass_at) VALUES ('places', 'https://places.example', now())")
             .execute(&pool).await.unwrap();
         let fresh_app = crate::router(Arc::new(crate::ExploreState::new(
@@ -869,8 +854,6 @@ mod tests {
                 .0,
             StatusCode::NOT_FOUND
         );
-        // Worlds copy is ready while Places has no copy: mirrored child rows
-        // are eligible despite the Places-only fallback on the mixed batch.
         sqlx::query("DELETE FROM explore.mirror_state WHERE mirror = 'places'")
             .execute(&pool)
             .await
@@ -928,7 +911,6 @@ mod tests {
             .execute(&pool)
             .await
             .unwrap();
-        // The worlds catalogue keys a world by its lowercased name.
         let upstream_world_id = mirrored.clone();
         sqlx::query("INSERT INTO explore.place (id, base_position, raw) VALUES ($1, '0,1', $2)")
             .bind(&upstream_world_id)
@@ -1028,8 +1010,6 @@ mod tests {
                 && row.base_position.is_empty()
                 && row.world_name.is_none())
         );
-        // Parent moderation hides every scene, even if a scene override says
-        // enabled. The existing admin routes continue targeting aggregates.
         sqlx::query("INSERT INTO explore.place_moderation (place_id, disabled, set_by) VALUES ($1, true, 'test'), ($2, false, 'test')")
             .bind(&world).bind(&merged).execute(&pool).await.unwrap();
         assert!(

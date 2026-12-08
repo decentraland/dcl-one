@@ -35,7 +35,6 @@ describe('useOverlayPosition under React 18', () => {
     // The menu moves, so the resize listener queues a normal-priority update that has not run yet.
     at.y = 150;
     window.dispatchEvent(new Event('resize'));
-    // A synchronous render measures again before it does (deleting a chat from the AI panel's menu).
     at.y = 128;
     expect(() => flushSync(() => bump())).not.toThrow();
     act(() => {});

@@ -271,7 +271,6 @@ impl RelayAuthority {
         if !signed_request::verify(&self.service_key, &preimage, signature) {
             return Err(DenialReason::NotAuthorized);
         }
-        // This wider, reject-only window avoids SQL work for ancient captures.
         if !signed_request::fresh_timestamp(timestamp, now_secs, 65) {
             return Err(DenialReason::Invalid);
         }

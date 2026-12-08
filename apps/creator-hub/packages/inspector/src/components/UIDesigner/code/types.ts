@@ -2,10 +2,8 @@ import type { DeviceKind } from '../shared/safe-areas';
 import type { UINode } from '../shared/tree-model';
 import type { InteractionStateKey } from './interaction-convention';
 
-/** Byte span [start, end) into the source text of the backing AST node. */
 export type Span = [number, number];
 
-/** One interaction layer's styles, in the same PB shape the panel and canvas read off a node. */
 export interface InteractionStateStyles {
   uiTransform?: Record<string, unknown>;
   uiBackground?: Record<string, unknown>;
@@ -14,14 +12,12 @@ export interface InteractionStateStyles {
   uiDropdown?: Record<string, unknown>;
 }
 
-/** A node whose styles are layered by interaction state (see interaction-convention.ts). */
 export interface CodeInteraction {
   states: Partial<Record<InteractionStateKey, InteractionStateStyles>>;
   activeExpr?: string;
   name?: string;
 }
 
-/** A UINode produced from parsed TSX (code-mode) rather than from live ECS components. */
 export interface CodeUINode extends UINode {
   span: Span;
   uiName?: string;
@@ -35,7 +31,6 @@ export interface CodeUINode extends UINode {
   children: CodeUINode[];
 }
 
-/** A prop value set on a component-ref instance: a static literal (`value`) or a bound expression's source text (`expr`). */
 export interface ComponentRefProp {
   name: string;
   value?: string | number | boolean;

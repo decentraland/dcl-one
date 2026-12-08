@@ -20,7 +20,6 @@ const cycle = (id: number, start: string, end: string, status: Cycle['status']):
   status,
 });
 
-/** Test fixtures for the joined Creator Fund page: obviously fake places and cycles. */
 export const CYCLES: CreatorFundCycles = {
   cycles: [
     cycle(1, '2026-10-01', '2026-10-16', 'closed'),
@@ -30,7 +29,6 @@ export const CYCLES: CreatorFundCycles = {
   ],
 };
 
-/** The launch cycles 1–3 behind a closed test cycle that starts before the program. */
 export const LAUNCH_CYCLES: CreatorFundCycles = {
   cycles: [
     {
@@ -58,7 +56,6 @@ export const LAUNCH_CYCLES: CreatorFundCycles = {
   ],
 };
 
-/** The Creator Fund flag variant that starts the program with cycle 1. */
 export const LAUNCH_VARIANT = {
   name: 'launch',
   enabled: true,
@@ -123,7 +120,6 @@ type Values = Partial<
   >
 >;
 
-/** A metrics answer for `places`, positionally; each place gets `values` unless overridden. */
 export const metricsBatch = (
   places: CreatorFundPlace[],
   values: Values = {
@@ -149,7 +145,6 @@ export const metricsBatch = (
   })),
 });
 
-/** `entry` paid `amount` USDC in `forCycle`, by an obviously fake transaction. */
 export const paid = (
   entry: CreatorFundPlace,
   amount: number,
@@ -163,7 +158,6 @@ export const paid = (
   },
 });
 
-/** A `GET /places` mock: each closed cycle's cards by id, and `active` when asked for no cycle. */
 export const servePlaces =
   (byCycle: Record<number, MyPlaces>, active: MyPlaces = myPlaces([place('a')])) =>
   async (cycleId?: number) =>

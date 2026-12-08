@@ -20,7 +20,6 @@ import {
 } from "./profile-collectibles";
 
 const CREATOR = "0x09BC69A986E1B37FB01EF36124F4C2E14FA0AB6B";
-/** The Shop's item catalogue, where the node serves it by default. */
 const ITEMS = "/shop-api/v3/catalog/items";
 const CONTRACT = "0x242E85D51F975E0FD3C6208E3E7BE852BC8A11A0";
 const MANA = (whole: number) => `${BigInt(whole) * 10n ** 18n}`;
@@ -107,7 +106,6 @@ describe("fetchProfileCreations", () => {
             thumbnail: "https://peer.example/thumbnail",
             rarity: "legendary",
             network: "polygon",
-            // A primary Polygon wearable is credit-eligible: priced in credits, as on its Shop card.
             payment: { kind: "credits", credits: "12" },
             traits: { category: "upper_body", bodyShapes: ["BaseMale", "BaseFemale"], isSmart: false },
           },
@@ -412,7 +410,6 @@ describe("fetchProfileAssets", () => {
 
   describe("when the catalogue calls a parcel by its category", () => {
     beforeEach(() => {
-      // What the catalyst sends for an unnamed token: its capitalized category.
       json.mockResolvedValueOnce({
         data: [
           token({ category: "parcel", name: "Parcel", data: { parcel: { x: "162", y: "-133", description: null, estate: null } } }),
@@ -534,7 +531,6 @@ describe("fetchWornCollectibles", () => {
   const matic = (contract: string, id: string) => `urn:decentraland:matic:collections-v2:${contract.toLowerCase()}:${id}`;
   const ETH_URN = "urn:decentraland:ethereum:collections-v1:halloween_2019:funny_skull_mask";
 
-  // A `collections-v1` row has a contract address and a number where its URN has names.
   const mask = (over: Record<string, unknown> = {}) =>
     item({ id: `${OTHER}-34`, contractAddress: OTHER, itemId: "34", name: "Mask", network: "ETHEREUM", chainId: 1, urn: ETH_URN, ...over });
 
@@ -552,7 +548,7 @@ describe("fetchWornCollectibles", () => {
       vi.mocked(tryQuoteCreditItems).mockResolvedValueOnce([null, null, null]);
       vi.mocked(getJSON).mockImplementation(async (path: string) =>
         path.includes("network=MATIC")
-          ? // The catalogue answers in its own order.
+          ?
             {
               data: [
                 item({ id: `${OTHER}-7`, contractAddress: OTHER, itemId: "7", name: "Second", urn: matic(OTHER, "7") }),
@@ -598,7 +594,6 @@ describe("fetchWornCollectibles", () => {
       hat = "urn:decentraland:mainnet:collections-v1:Atari_Launch:atari_hat";
       vi.mocked(tryQuoteCreditItems).mockResolvedValueOnce([null, null]);
       vi.mocked(getJSON).mockResolvedValueOnce({
-        // The catalogue answers `ethereum`, in lowercase, and in its own order.
         data: [mask(), mask({ id: `${OTHER}-9`, itemId: "9", name: "Hat", urn: "urn:decentraland:ethereum:collections-v1:atari_launch:atari_hat" })],
         total: 2,
       });

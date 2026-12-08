@@ -10,9 +10,6 @@ import { ShopPage, shopHeaders, shopMeta } from "../shop/page";
 
 import type { Route } from "./+types/shop.$";
 
-// Every other /shop path: the upstream Shop's aliases (market, my-purchases, import, authorizations,
-// assets/*, my-assets) and the retained Marketplace resolvers (browse, parcels/:x/:y, estates/:id)
-// redirect keeping identity, query and hash; anything else is the Shop's not-found page, with a 404.
 export async function loader({ request, params, context }: Route.LoaderArgs) {
   const url = new URL(request.url);
   const target = resolveShopAlias(url.pathname, url.search, "", landAliasOptions());

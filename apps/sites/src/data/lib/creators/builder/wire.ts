@@ -28,7 +28,6 @@ export type RemoteCollection = {
   linked_contract_network: string | null
   is_mapping_complete: boolean
   is_programmatic?: boolean
-  /** Only in `/:address/collections` lists. */
   curation_status?: CurationStatus | null
   last_activity_at?: string
 }
@@ -54,7 +53,6 @@ export type RemoteItem = {
   in_catalyst: boolean
   utility?: string | null
   mappings?: Mappings | null
-  /** Linked items: whether the latest item curation covered a mapping (`isMappingComplete` on the wire). */
   isMappingComplete?: boolean
   type: ItemType
   data: ItemData
@@ -62,7 +60,6 @@ export type RemoteItem = {
   contents: Record<string, string>
   content_hash?: string | null
   local_content_hash?: string | null
-  /** Linked items: the hash of the entity the Catalyst holds, null until the item is approved. */
   catalyst_content_hash?: string | null
   created_at: string
   updated_at: string
@@ -109,7 +106,6 @@ export type RemoteItemCuration = {
   updated_at: string
 }
 
-/** Already camelCase on the wire; a virtual third party may leave any field but its id out. */
 export type RemoteThirdParty = {
   id: string
   root?: string
@@ -138,7 +134,6 @@ export type RemoteLinkedApprovalData = {
   chequeWasConsumed: boolean
 }
 
-/** POST /collections/{id}/tos: linked publishes also send the submitted content hashes. */
 export type RemoteTOSBody = {
   event: string
   email: string

@@ -32,14 +32,12 @@ export function targetChainId(target: PurchaseTarget): ChainId {
   return target.kind === "trade" ? target.trade.chainId : target.mint.chainId;
 }
 
-/** The credits-rail purchase for a target (trade or mint). */
 export function purchaseFor(target: PurchaseTarget, credits: SpendableCredit[], maxCreditedValue: string): AnyPurchase {
   return target.kind === "trade"
     ? { kind: "trade", trade: target.trade, coupon: target.coupon, credits, maxCreditedValue }
     : { kind: "store", item: target.mint.item, chainId: target.mint.chainId, credits, maxCreditedValue };
 }
 
-/** Who pulls the buyer's MANA: the marketplace or the store (MANA rail), the CreditsManager (combined). */
 export function manaSpenderFor(rail: "mana" | "combined", target: PurchaseTarget): { spender: string; chainId: ChainId } {
   const chainId = targetChainId(target);
   const book = requireContracts(chainId);
@@ -56,7 +54,6 @@ export function manaSpenderFor(rail: "mana" | "combined", target: PurchaseTarget
   return { spender: book.collectionStore.address, chainId };
 }
 
-/** `exact`: an allowance short of `requiredWei` is set to exactly `requiredWei` instead of in full. */
 async function ensureManaAllowance(ctx: RailContext, chainId: ChainId, spender: string, requiredWei: bigint | undefined, exact = false): Promise<void> {
   await ensureAuthorization({
     auth: { kind: AuthorizationKind.Allowance, contractAddress: requireContracts(chainId).mana.address, spenderAddress: spender, chainId },
@@ -131,7 +128,6 @@ async function relayOrSend(
   });
 }
 
-/** Listings on ONE marketplace (all discounted or none), paid in MANA. */
 export async function acceptPayingMana(
   ctx: RailContext,
   opts: { trades: SignedTrade[]; coupons?: ListingCoupon[]; requiredManaWei?: bigint; onSigned?: () => void; onBroadcast?: (txHash: Hex) => void },
@@ -154,7 +150,6 @@ export async function acceptPayingMana(
   });
 }
 
-/** CollectionStore mints on one chain, paid in MANA. */
 export async function mintPayingMana(
   ctx: RailContext,
   opts: { mints: MintToBuy[]; chainId: ChainId; requiredManaWei?: bigint; onSigned?: () => void; onBroadcast?: (txHash: Hex) => void },
@@ -172,7 +167,6 @@ export async function mintPayingMana(
   });
 }
 
-/** Listings and mints in MANA: one call per marketplace/discount group and one per mint chain. */
 export async function buyManyWithMana(
   ctx: RailContext,
   opts: { trades: SignedTrade[]; coupons?: Record<string, ListingCoupon>; mints?: MintToBuy[]; manaWei?: bigint; onSigned?: () => void },

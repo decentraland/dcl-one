@@ -67,7 +67,6 @@ const PRIVATE_INDEXES: &str = include_str!(concat!(
     "/schemas/releases/v3/42_social_private_voice_indexes.sql"
 ));
 fn release_v3() -> String {
-    // SQLx executes the SQL transaction; psql owns this client-side setting.
     let stop_on_error = "\\set ON_ERROR_STOP on\n";
     assert_eq!(RELEASE_V3.matches(stop_on_error).count(), 1);
     let mut release = RELEASE_V3.replace(stop_on_error, "");
@@ -119,16 +118,11 @@ impl Database {
             .connect_with(options.clone())
             .await
             .unwrap();
-        // Captured from c1fab3991's real v2 release and additive executor; the
-        // provenance manifest beside the fixture pins these bytes and ledger.
         assert_eq!(
             hex::encode(Sha256::digest(PREPARED_V2.as_bytes())),
             "3242308447fdc6294c7c100d1265eaba911f56dfaf1c03a463dcfc542c6328c6"
         );
-        // One capture import at a time per process, like `apply_schema`: each
-        // runs as one implicit transaction holding about 3,000 object locks
-        // until commit, so overlapping imports exhaust a default cluster's
-        // shared lock table ("out of shared memory").
+        // One capture import at a time per process: each holds about 3,000 object locks until commit, so overlapping imports exhaust the shared lock table ("out of shared memory").
         {
             static IMPORTING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
             let _one_at_a_time = IMPORTING.lock().await;
@@ -197,7 +191,6 @@ async fn existing_trade_item_keys_follow_their_assets_after_upgrade() {
     .execute(pool)
     .await
     .unwrap();
-    // Before 0119 every item-detail update journals its old and new assets.
     sqlx::raw_sql(
         "CREATE OR REPLACE FUNCTION shop.note_trade_listing_asset_details_moved() RETURNS trigger
         LANGUAGE plpgsql AS $$
@@ -448,7 +441,6 @@ async fn the_nft_owner_items_index_reaches_an_existing_database_with_long_wearab
         .execute(pool)
         .await
         .unwrap();
-    // An operator's concurrent prebuild of the layout's definition: kept.
     sqlx::query("DROP INDEX shop.nft_owner_items_idx")
         .execute(pool)
         .await
@@ -472,7 +464,6 @@ async fn the_nft_owner_items_index_reaches_an_existing_database_with_long_wearab
             .await
             .unwrap()
     );
-    // A prebuild without `transferred_block >= 0`: built again to the layout's.
     sqlx::raw_sql(
         "DROP INDEX shop.nft_owner_items_idx; \
          CREATE INDEX nft_owner_items_idx ON shop.nft (owner, network, contract_address, item_id) \
@@ -554,8 +545,6 @@ async fn earlier_webhook_retry_receipt_survives_the_renumbered_noop() {
     };
     catalyst_db::apply_schema(&db.pool).await.unwrap();
     let pool = &db.pool;
-    // Model an installation that applied the identical retry SQL under both
-    // earlier names, retaining each hash, origin and application time.
     sqlx::query("UPDATE meta.schema_steps SET step='0106_livekit_webhook_retry',created_fresh=false,applied_at='2026-12-01 01:02:03' WHERE step='0108_livekit_webhook_retry'")
         .execute(pool).await.unwrap();
     sqlx::query("INSERT INTO meta.schema_steps(step,sha256,created_fresh,applied_at) SELECT '0107_livekit_webhook_retry',sha256,false,'2026-12-02 01:02:03' FROM meta.schema_steps WHERE step='0106_livekit_webhook_retry'")
@@ -631,7 +620,6 @@ async fn populated_webhook_retry_upgrade_preserves_receipts_and_replays_once() {
     };
     catalyst_db::apply_schema(&db.pool).await.unwrap();
     let pool = &db.pool;
-    // This disposable fixture models the schema stamped before the retry column.
     sqlx::raw_sql("ALTER TABLE social.livekit_webhook_events DROP COLUMN attempts; DELETE FROM meta.schema_steps WHERE step='0108_livekit_webhook_retry';").execute(pool).await.unwrap();
     sqlx::query("INSERT INTO social.livekit_webhook_events(event_id,payload,session,superseded,required_receivers,accepted_receivers,retain_until,storage_bytes) VALUES('preserved','{\"event\":\"participant_joined\"}','{\"participant_sid\":\"PA_preserved\"}',false,3,1,123456789,345)").execute(pool).await.unwrap();
     sqlx::query("INSERT INTO social.livekit_webhook_effects(event_id,effect,payload,attempts) VALUES('preserved','room_event','[[1,2,3],true]',7)").execute(pool).await.unwrap();
@@ -721,8 +709,6 @@ async fn populated_voice_notification_upgrade_preserves_facts_and_replays_its_le
         .fetch_one(pool)
         .await
         .unwrap();
-    // Null facts remain absent; live and expired generations retain their exact
-    // scope, UUID and TTL without refreshing either during the release.
     sqlx::raw_sql("INSERT INTO social.communities(id,name,owner_address,voice_notification_scope,voice_notification_generation,voice_notification_expires_at) VALUES ('a1111111-b111-4111-8111-e11111111111','Live generation','owner','all','11111111-1111-4111-8111-111111111111','2100-01-02 03:04:05.123456'),('a2222222-b222-4222-8222-e22222222222','Expired generation','owner','members','22222222-2222-4222-8222-222222222222','2000-01-02 03:04:05.654321')")
         .execute(pool)
         .await
@@ -757,7 +743,6 @@ async fn populated_voice_notification_upgrade_preserves_facts_and_replays_its_le
         schema_migrate::migrate(pool, SCHEMA_SQL, MIGRATIONS_SQL).await,
         Err(schema_migrate::MigrateError::Incompatible { version: 2, .. })
     ));
-    // Expand psql's include from the same canonical bytes as fresh bootstrap.
     sqlx::raw_sql(sqlx::AssertSqlSafe(release_v3()))
         .execute(pool)
         .await
@@ -1239,7 +1224,6 @@ async fn migrate_with_release_takes_both_v2_origins_to_v3_once_every_other_sessi
         .await
         {
             Err(schema_migrate::MigrateError::SessionsConnected { count, .. }) => {
-                // Every connection the harness pool holds is a session.
                 assert_eq!(count, db.pool.size() as usize)
             }
             other => panic!("{other:?}"),
@@ -1248,8 +1232,6 @@ async fn migrate_with_release_takes_both_v2_origins_to_v3_once_every_other_sessi
         db.pool.close().await;
         db.await_client_sessions(1).await;
 
-        // A failure after every statement of the release, stamp included,
-        // rolls the whole run back.
         let layout = "SELECT (SELECT version FROM meta.schema WHERE id = 1), \
             to_regclass('social.community_voice_notifications') IS NOT NULL, \
             (SELECT count(*) FROM pg_constraint WHERE conrelid = 'social.private_voice_chats'::regclass \
@@ -1287,8 +1269,6 @@ async fn migrate_with_release_takes_both_v2_origins_to_v3_once_every_other_sessi
             .unwrap();
         assert_eq!(status.exit_code(), 0, "{:?}", status.lines());
         catalyst_db::bootstrap(&solo).await.unwrap();
-        // At this version `--release` is the plain migrate: serving
-        // sessions do not stop it.
         let serving = PgPoolOptions::new()
             .max_connections(1)
             .connect_with(db.options.clone())
@@ -1323,7 +1303,6 @@ async fn the_release_guard_counts_sessions_of_roles_it_cannot_inspect() {
     let suffix = uuid::Uuid::new_v4().simple().to_string();
     let migrator = format!("release_migrator_{suffix}");
     let writer = format!("release_writer_{suffix}");
-    // The CI database uses SCRAM authentication; generated for this test only.
     let password = format!(
         "{}{}",
         uuid::Uuid::new_v4().simple(),
@@ -1361,7 +1340,6 @@ async fn the_release_guard_counts_sessions_of_roles_it_cannot_inspect() {
         "the writer's session type is hidden from the migrator"
     );
     db.pool.close().await;
-    // Only the writer's and the migrator's sessions remain.
     db.await_client_sessions(2).await;
     match schema_migrate::migrate_with_release(
         &migrating,
@@ -1377,7 +1355,6 @@ async fn the_release_guard_counts_sessions_of_roles_it_cannot_inspect() {
     drop(session);
     writing.close().await;
     migrating.close().await;
-    // Roles are cluster-wide: drop their grants here, then the roles.
     let owner = PgPoolOptions::new()
         .max_connections(1)
         .connect_with(db.options.clone())

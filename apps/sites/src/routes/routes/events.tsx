@@ -40,10 +40,6 @@ export const handle = {
   sitesLocalized: true,
 } satisfies AgentMarkdownHandle & SitesLocaleHandle;
 
-/**
- * The card of the event (`?id=`), World (`?world=`) or parcel (`?position=`) the link opens, from the
- * reads the loader already made; the section card with its live and upcoming lists otherwise.
- */
 export function meta({ loaderData, location, matches }: Route.MetaArgs) {
   const base = publicBase(matches);
   const params = new URLSearchParams(location.search);
@@ -74,20 +70,14 @@ export function meta({ loaderData, location, matches }: Route.MetaArgs) {
   return destinationMeta(sectionCard(EVENTS_SECTION), { url: absoluteUrl(base, "/events"), jsonLd: listing ? [listing] : undefined });
 }
 
-/**
- * The first document: the calendar is required (its outage answers 503); Live Now, Upcoming and an
- * event or place the URL opens are optional, and the browser fetches whatever failed here.
- */
 export function loader({ request, context }: Route.LoaderArgs) {
   return loadEventsPage(request, context);
 }
 
-/** Client navigations read through the browser's query cache; the server loader runs for the first document only. */
 export function clientLoader() {
   return null;
 }
 
-/** Opening a detail, paging days or switching tabs changes only the query; the page's reads are already cached. */
 export function shouldRevalidate({
   currentUrl,
   nextUrl,
@@ -99,8 +89,8 @@ export function shouldRevalidate({
 }
 
 /**
- * Jump In's target depends on the visitor's device. The document carries the visitor's session id
- * (and may set its cookie), so no shared cache may store it.
+ * Jump In's target depends on the visitor's device. The document carries the visitor's session id, so no shared cache
+ * may store it.
  */
 export function headers() {
   return { Vary: "User-Agent", "Cache-Control": "private, no-cache" };
@@ -112,7 +102,6 @@ export default function Events(props: Route.ComponentProps) {
 
 function EventsRoute({ loaderData }: Route.ComponentProps) {
   const footerCopy = useEventsFooterCopy();
-  // A client navigation has no loader data: the session and device come from the browser instead.
   const [first] = useState(() => ({
     sid: loaderData?.sid ?? "",
     platform:
@@ -130,7 +119,6 @@ function EventsRoute({ loaderData }: Route.ComponentProps) {
       ? { now: loaderData.now, unavailable: loaderData.unavailable }
       : null,
   }));
-  // My Events (`?tab=my`) is a view of this page: EventsView swaps the All Events section for it.
   return (
     <HydrationBoundary state={loaderData?.dehydratedState ?? undefined}>
       <SitesLayout active="whatson" headerSurface="overlay" overlayNav footerCopy={footerCopy}>

@@ -53,7 +53,6 @@ import { navProfileCopy } from "./nav-profile-copy";
 import { useChromeNotifications } from "./useChromeNotifications";
 import styles from "./SitesTopBar.module.css";
 
-/** decentraland.org's marks in the NavBar's slots. */
 const SITE_ICONS = {
   logo: <img src={logo} width={40} height={40} alt="" />,
   menu: (
@@ -124,15 +123,12 @@ function manaBalanceQuery(account: string | null, chainId: number, reader: Pick<
   return {
     queryKey: manaBalanceKey(account, chainId),
     enabled: account !== null,
-    // The header reads it on every page, so a read stays fresh for five minutes, a focus included. A Shop purchase, a
-    // creator publish and an accepted bid invalidate the key at once; MANA that moves anywhere else (a NAME claim, a
-    // rental, a transfer from outside the app) shows on the first focus after those five minutes.
+    // Reads stay fresh for five minutes; a Shop purchase, a creator publish or an accepted bid invalidates the key at once.
     staleTime: 5 * 60_000,
     queryFn: () => readManaBalanceWei(account!, chainId, reader),
   };
 }
 
-/** The Sites host adapts real chrome state; the shared component owns navigation UI. */
 export default function SitesTopBar({
   active,
   signedIn,
@@ -195,8 +191,7 @@ export default function SitesTopBar({
   );
   const rows = notifications.data;
   const profileManaEligible = profileWalletAvailable && matchingWallet;
-  // The header shows both MANA balances whenever the connected wallet is the signed-in one; the profile panel reuses
-  // the same reads while it is open.
+  // The header shows both MANA balances for the signed-in wallet; the profile panel reuses these reads.
   const headerManaAccount = profileManaEligible ? identity : null;
   const manaAccount = profileOpen ? headerManaAccount : null;
   const chainEnvironment = shopChainEnvironment();
@@ -314,8 +309,6 @@ export default function SitesTopBar({
   const sections = mobileNavigation ?? layout?.sections;
   const profileMatches =
     identity !== null && auth.account.toLowerCase() === identity;
-  // The landing page's nav, as decentraland.org's Layout derives it from the path: signed out it is
-  // bare (logo, wordmark, Sign in); signed out or in, the desktop bar floats transparent over the hero.
   const bare = landing && !isIn;
   const { desktop, mobile } = bare
     ? { desktop: [], mobile: [] }

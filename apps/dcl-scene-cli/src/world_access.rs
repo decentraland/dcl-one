@@ -1445,7 +1445,6 @@ mod tests {
         assert_eq!(meta["wallets"][1], B);
         assert_eq!(meta["communities"][0], CID.to_lowercase());
 
-        // The browser path re-derives the same headers from the signed string.
         let payload = signed_fetch_payload_meta("post", &path, now_ms(), &action.metadata());
         let sig = signer.sign_message(payload.as_bytes()).unwrap();
         let browser = world::browser_headers(&signer.address(), &payload, &sig);
@@ -1761,7 +1760,6 @@ mod tests {
             .unwrap();
         assert_eq!(members["total"], 2);
 
-        // A signed read of "my" communities goes through the minted payload.
         let signer = crate::random_test_wallet();
         let me = signer.address().to_lowercase();
         let minted: Value = http

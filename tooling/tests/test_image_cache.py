@@ -14,11 +14,9 @@ from unittest.mock import patch
 
 from tooling.tests.cache_cleanup_fixture import cache_cleanup_api
 
-
 SPEC = importlib.util.spec_from_file_location('image_cache', Path(__file__).parents[1] / 'image-cache.py')
 cache = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(cache)
-
 
 class CachePlanTest(unittest.TestCase):
     def setUp(self):
@@ -118,11 +116,9 @@ class CachePlanTest(unittest.TestCase):
             values = dict(line.split('=', 1) for line in output.read_text().splitlines())
             self.assertEqual(values, self.plan())
 
-
 class CatalystSourceTest(unittest.TestCase):
     def test_every_library_path_the_backend_sources_name_is_in_the_nix_source_set(self):
-        # The image build copies only this set, so a path outside it is missing there. This check
-        # names the path before a compilation fails on it, or a build script reads an empty folder.
+        # The image build copies only this set, so a path outside it is missing there; this check names it before a compilation or build script fails on it.
         root = Path(__file__).parents[2]
         nix = (root / 'infra/packages/catalyst.nix').read_text()
         self.assertNotIn('(root + /library)', nix)
@@ -146,7 +142,6 @@ class CatalystSourceTest(unittest.TestCase):
                 if path.startswith('library/catalyst-api/openapi/'):
                     self.assertTrue(path.endswith('.json'), 'the source set takes only the JSON documents')
 
-
 class CompileWorkflowTest(unittest.TestCase):
     """The compile job saves the entries that the image build restores, so both must name them alike."""
 
@@ -169,7 +164,6 @@ class CompileWorkflowTest(unittest.TestCase):
 
     @staticmethod
     def body(step):
-        # What a step does, without its name, its condition, the lookup switch and comments.
         return re.sub(r'(?m)^(name: .+|        if: .+|          lookup-only: true| *# .*)\n', '', step)
 
     def test_it_reads_nothing_from_the_web_build_and_holds_no_write_permission(self):
@@ -214,7 +208,7 @@ class CompileWorkflowTest(unittest.TestCase):
             # The flake reference of the image build: another one gives other derivations and other keys.
             self.assertIn(f"'git+file:.?lfs=1#{target}'", compile_step)
         self.assertIn("'git+file:.?lfs=1#image-apis'", self.build['Build the APIs and Sites images with our Bevy artifact'])
-        self.assertNotIn('--impure', compile_step)  # the export steps compare both evaluations
+        self.assertNotIn('--impure', compile_step)
 
     def test_only_bevy_ci_runs_the_image_workflows_on_a_main_push(self):
         root = Path(__file__).parents[2] / '.github/workflows'
@@ -247,7 +241,6 @@ class CompileWorkflowTest(unittest.TestCase):
             with self.subTest(step=ours):
                 self.assertEqual(self.body(self.packages[ours]), self.body(self.build[theirs]))
         for ours, theirs in renamed.items():
-            # The same guard as the image build: the gate allowed it and this group has no entry.
             condition = r'(?m)^        if: (.+)$'
             self.assertEqual(re.search(condition, self.packages[ours]).group(1),
                              re.search(condition, self.build[theirs]).group(1))
@@ -255,7 +248,6 @@ class CompileWorkflowTest(unittest.TestCase):
         self.assertLess(names.index('Compile the APIs and the Sites apps'),
                         names.index('Allow cache uploads only from current first attempts'))
         self.assertEqual(names[-1], 'Save the compiled Sites app')
-
 
 class WorkflowSetupTest(unittest.TestCase):
     def setUp(self):
@@ -332,22 +324,26 @@ class WorkflowSetupTest(unittest.TestCase):
             assets = root / 'library/ui/apps/sites/assets'
             shared = root / 'library/ui/assets'
             fonts = root / 'library/ui/foundations/typography/fonts'
-            for path in (work, assets, shared, fonts):
-                path.mkdir(parents=True)
+            download = work / 'src/features/download/assets'
+            for path in (work, assets, shared, fonts, download):
+                path.mkdir(parents=True, exist_ok=True)
             media = assets / 'hero.webp'
             pattern = shared / 'logo-pattern.webp'
             font = fonts / 'inter.woff2'
             clip = assets / 'invite/referral.webm'
             clip.parent.mkdir()
+            picture = download / 'creator-hub/mac_setup.svg'
+            picture.parent.mkdir()
             payload = b'actual\0binary'
             media.write_bytes(payload)
             pattern.write_bytes(payload)
             font.write_bytes(payload)
             clip.write_bytes(payload)
+            picture.write_bytes(payload)
             result = subprocess.run(['bash', '-e', '-o', 'pipefail', '-c', script],
                                     cwd=work, capture_output=True)
             self.assertEqual(result.returncode, 0, result.stderr)
-            for path in (media, pattern, font, clip):
+            for path in (media, pattern, font, clip, picture):
                 with self.subTest(path=path.name):
                     path.write_text('version https://git-lfs.github.com/spec/v1\n'
                                     'oid sha256:' + 'a' * 64 + '\nsize 12\n')
@@ -518,7 +514,6 @@ class WorkflowSetupTest(unittest.TestCase):
             package = cache.PACKAGES[group][0]
             step = self.build.split(f'      - name: {name}\n', 1)[1]
             script = textwrap.dedent(step.split('        run: |\n', 1)[1].split('      - name:', 1)[0])
-            # The export copies every package its cache key names.
             self.assertIn(' ' + ' '.join(f'.#{p}' for p in cache.PACKAGES[group]) + '\n', script)
             for image_drv, failure, expected in [('same.drv', '', True), ('different.drv', '', False),
                                                   ('same.drv', f'.#{package}.drvPath', False),
@@ -562,7 +557,6 @@ class WorkflowSetupTest(unittest.TestCase):
                     for group in skipped.split():
                         decided[group.lower()] = 'false'
                     self.assertEqual(dict(line.split('=') for line in output.read_text().splitlines()), decided)
-
 
 class ImageRetentionTest(unittest.TestCase):
     def sweep(self, entries, closed=(), event='schedule', number=''):
@@ -632,9 +626,7 @@ class ImageRetentionTest(unittest.TestCase):
     def test_concurrent_upload_outside_snapshot_is_never_deleted(self):
         rows = [self.entry(i) for i in range(1, 5)]
         self.assertEqual(self.sweep(rows), {1, 2})
-        # A later sweep sees the new upload and retains it plus its predecessor.
         self.assertEqual(self.sweep(rows[2:] + [self.entry(5)]), {3})
-
 
 class CacheSweepBudgetTest(unittest.TestCase):
     """The sweep's rate-budget gates, and PR-state reads that come back partial or refused."""
@@ -688,7 +680,6 @@ class CacheSweepBudgetTest(unittest.TestCase):
 
     def test_the_sweep_stops_at_the_reserve_after_freeing_the_biggest_entries(self):
         rows = [self.image(i, 'pr-93', size) for i, size in {1: 10, 2: 40, 3: 30, 4: 20}.items()]
-        # The first read lets the listing start. The one before the first deletion leaves two calls above the reserve.
         _, deleted, code, output = self.sweep(rows, states={'93': 'MERGED'}, remaining=(1000, self.reserve + 2))
         self.assertEqual((code, deleted), (None, [2, 3]))
         self.assertIn('stopped with 2 entries left to free', output)
@@ -718,7 +709,6 @@ class CacheSweepBudgetTest(unittest.TestCase):
                 self.assertNotIn('query=', output)
 
     def test_a_failed_batch_keeps_the_states_resolved_before_it(self):
-        # 101 PRs make two state queries; only the second fails, so the closed PR of the first is still freed.
         rows = [self.image(number, f'pr-{number}') for number in range(1, 102)]
         for error, code, line in (('gh: Bad credentials (HTTP 401)', 1, 'unresolved for 1 of 101'),
                                   (self.RATE_LIMITED, None, 'deferred to the next sweep for 1 of 101')):
@@ -737,7 +727,6 @@ class CacheSweepBudgetTest(unittest.TestCase):
         self.assertEqual(sum('graphql' in call for call in calls), 4)
         self.assertEqual(slept.call_count, 3)
         self.assertEqual((code, deleted), (1, [1]))
-
 
 if __name__ == '__main__':
     unittest.main()

@@ -184,9 +184,7 @@ impl ChainIndex for EthereumSalesIndex {
             .bind(to)
             .execute(&mut *conn)
             .await?;
-        // The deleted bid events' keys lose their rows; the cleared fold
-        // marker makes the next fold a rebuild, which restores each key that
-        // keeps a creation.
+        // The cleared fold marker makes the next fold a rebuild, restoring each key that keeps a creation.
         sqlx::query(
             "WITH gone AS (DELETE FROM shop.sale_event WHERE network = 'ethereum' AND block_number > $1 \
                  RETURNING contract_address, token_id, buyer) \

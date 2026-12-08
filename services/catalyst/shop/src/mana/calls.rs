@@ -248,9 +248,7 @@ pub fn accept(
         return Err(CallError::UnknownVenue(venue));
     }
     let on_chain = on_chain_trade(trade, caller)?;
-    // A bid the seller accepts moves the seller's token through the
-    // marketplace: the token is what the bidder `received`, and the caller
-    // approves it; a listing moves the signer's, who approved at listing time.
+    // A bid the seller accepts moves the seller's token through the marketplace (the bidder `received` it, and the caller approves it); a listing moves the signer's, approved at listing time.
     let approval = (trade.trade_type == "bid")
         .then(|| trade.received.iter().find(|a| a.asset_type == 3))
         .flatten()

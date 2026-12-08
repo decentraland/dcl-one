@@ -11,29 +11,21 @@ const CAMERA_REEL_PREFIX = "/camera-reel-service";
 
 type PhotoPerson = { name: string; address: string; isGuest: boolean; wearables?: string[] };
 
-/** A snapshot as the profile's Photos tab and its viewer show it. */
 export type ProfilePhoto = {
   id: string;
   url: string;
   thumbnailUrl: string;
-  /** Only the owner's signed listing carries private snapshots; any other listing is public only. */
   isPublic: boolean;
   /** The service's raw value: Unix seconds, or ISO on older rows. */
   dateTime: string;
   realm: string;
   scene: { name: string; x: string; y: string };
-  /** Who took it, by the name the service recorded. */
   author: { name: string; address: string };
   people: PhotoPerson[];
 };
 
-/** One read of a gallery: its photos, how many rows it sent and how many the gallery holds. */
 type PhotoPage = CollectiblePage<ProfilePhoto>;
 
-/**
- * Only the fields the grid and the viewer show are required, so a field the tab does not read
- * (`placeId`, `isEmoting`, a person's wearables) does not drop a photo.
- */
 const PhotoPersonSchema = UserSchema.pick({ userName: true, userAddress: true, isGuest: true }).extend({
   wearables: UserSchema.shape.wearables.optional().catch(undefined),
 });
@@ -77,10 +69,6 @@ function toPhoto(raw: unknown, includeDetails = false): ProfilePhoto | null {
   };
 }
 
-/**
- * A wallet's snapshots, newest first. The service lists private snapshots only to a request signed
- * by that wallet, so `identity` is passed for the owner's own gallery and never for anyone else's.
- */
 export async function fetchUserPhotos(
   address: string,
   params: { limit: number; offset?: number },
@@ -106,10 +94,6 @@ export function isPhotoId(value: string): boolean {
   return /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value);
 }
 
-/**
- * One snapshot by id, for a link to a photo past the pages loaded. `null` when the id is not one,
- * the service does not have it (or withholds it), or the row cannot be shown.
- */
 export async function fetchPhoto(id: string, opts: Pick<GetOptions, "signal" | "base"> = {}): Promise<ProfilePhoto | null> {
   if (!isPhotoId(id)) return null;
   const path = `${CAMERA_REEL_PREFIX}/api/images/${id.toLowerCase()}/metadata`;
@@ -121,10 +105,6 @@ export async function fetchPhoto(id: string, opts: Pick<GetOptions, "signal" | "
   }
 }
 
-/**
- * The date the viewer prints, as the profile site does ("November 08, 2026"); empty when unreadable.
- * In UTC, so the server's render and the browser's agree.
- */
 export function parsePhotoDate(dateTime: string): Date | undefined {
   const value = dateTime.trim();
   const numeric = Number(value);

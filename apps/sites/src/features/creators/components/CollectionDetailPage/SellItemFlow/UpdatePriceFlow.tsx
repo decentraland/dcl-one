@@ -15,7 +15,6 @@ import { UpdatePriceModal } from './UpdatePriceModal'
 import { useEnableSalesStep } from './useEnableSalesStep'
 
 type View = 'form' | 'signing' | 'storing' | 'success' | 'error'
-// The two wallet prompts of a price change, then the order being stored.
 type Step = 'cancel' | 'sign'
 
 type Props = {
@@ -26,13 +25,6 @@ type Props = {
   onClose: () => void
 }
 
-/**
- * Change a listing's price or currency: the current order is cancelled on chain and a new one is signed
- * with the same beneficiary and expiration. Web3 wallets see the two signatures as steps; social login signs
- * silently and only sees "Updating price". Once the old order is gone, a retry re-lists directly.
- * The new order is signed on the current marketplace, so if that one cannot mint the collection yet
- * (the listing is on an older one), sales are enabled for it first.
- */
 export function UpdatePriceFlow({ item, collection, listing, session, onClose }: Props) {
   const { t } = useTranslation()
   const social = isSocialLogin(session)
@@ -42,12 +34,10 @@ export function UpdatePriceFlow({ item, collection, listing, session, onClose }:
   const [stage, setStage] = useState<SaleStage>('update')
   const [reason, setReason] = useState<SellFailureReason>('generic')
   const [values, setValues] = useState<PriceFormValues | undefined>()
-  // Set once the old listing is cancelled: from then on only the new order is missing. A ref, because
-  // the mutation callbacks close over the render they were created in and nothing renders it.
+  // Set once the old listing is cancelled, so only the new order is missing. A ref: the mutation callbacks close over a stale render.
   const terms = useRef<ListingTerms | null>(null)
   const attempt = useRef(0)
 
-  // A live listing means the collection already sells, just not on the marketplace new orders are signed on.
   const enableStep = useEnableSalesStep({
     collection,
     session,
@@ -65,8 +55,7 @@ export function UpdatePriceFlow({ item, collection, listing, session, onClose }:
 
   function fail(cause: unknown) {
     const failure = toSellItemError(cause).reason
-    // Rejecting the first prompt leaves the listing untouched, so the form comes back. Rejecting the
-    // second one happens after the old order is already cancelled: the item is off sale, hence the error view.
+    // Rejecting the first prompt leaves the listing untouched; rejecting the second means the item is already off sale.
     if (failure === 'rejected' && !terms.current) {
       setView('form')
       return
@@ -84,7 +73,6 @@ export function UpdatePriceFlow({ item, collection, listing, session, onClose }:
       (arg: T) =>
         attempt.current === id && fn(arg)
     if (terms.current) {
-      // The old order is already gone: only the new signature is left.
       setStep('sign')
       if (!social) setView('signing')
       sell.mutate(
@@ -129,7 +117,6 @@ export function UpdatePriceFlow({ item, collection, listing, session, onClose }:
     current: step === 'cancel' ? 1 : 2
   }
 
-  // Until sales are enabled, the Enable Sales step stands in for the form (a failed enable still shows its error).
   if (enableStep.modal && view !== 'error') return enableStep.modal
 
   switch (view) {

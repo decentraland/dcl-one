@@ -16,15 +16,12 @@ export type LandTile = {
   owner: string | null;
   name: string | null;
   estateId: string | null;
-  /** The live sale price in MANA (the map service's number), null when not on sale. */
   price: number | null;
-  /** The highest price per day of an open rental listing, in MANA wei; null when not for rent. */
   rentalPricePerDay: string | null;
 };
 
 export type Tiles = Record<string, LandTile>;
 
-/** The legacy numeric tile types (decentraland-ui AtlasTileType), as the map service's `/v1/tiles` sends them. */
 const LEGACY_KIND: Record<number, TileKind> = { 5: "district", 7: "road", 8: "plaza", 9: "owned", 10: "owned", 11: "unowned" };
 
 type LegacyTile = {
@@ -83,7 +80,6 @@ export type Coord = { x: number; y: number };
 
 const manhattan = (a: Coord, b: Coord) => Math.abs(a.x - b.x) + Math.abs(a.y - b.y);
 
-/** The coordinate of `coords` nearest to `from` (MapBrowse's re-centring on a filter change). */
 export function nearestTile(from: Coord, coords: readonly Coord[]): Coord | undefined {
   let best: Coord | undefined;
   let bestDistance = Infinity;
@@ -97,11 +93,7 @@ export function nearestTile(from: Coord, coords: readonly Coord[]): Coord | unde
   return best;
 }
 
-/**
- * Whether a coordinate is highlighted as part of `selection`. An indexed estate selection can be
- * incomplete, so it expands to every tile sharing the centre's estate id, unless `strict` says the
- * selection is the registry's authoritative composition.
- */
+// Highlight a coordinate in `selection`. An indexed estate selection expands to the centre's estate id unless `strict`.
 export function isTileInSelection(selection: ReadonlySet<string>, tiles: Tiles | null, x: number, y: number, isEstate: boolean, strict: boolean): boolean {
   if (selection.has(coordsId(x, y))) return true;
   if (strict || !tiles) return false;
@@ -112,7 +104,6 @@ export function isTileInSelection(selection: ReadonlySet<string>, tiles: Tiles |
   return !!(center && tile && center.estateId && tile.estateId && center.estateId === tile.estateId && isEstate);
 }
 
-/** The middle of a selection, per axis (upstream `getCenter`). */
 export function selectionCenter(selection: readonly Coord[]): Coord {
   if (selection.length === 0) return { x: 0, y: 0 };
   const xs = [...new Set(selection.map((c) => c.x))].sort((a, b) => a - b);
@@ -120,7 +111,6 @@ export function selectionCenter(selection: readonly Coord[]): Coord {
   return { x: xs[(xs.length / 2) | 0]!, y: ys[(ys.length / 2) | 0]! };
 }
 
-/** LAND token ids pack x and y as two's-complement int128 halves (upstream `decodeLandTokenId`). */
 export function decodeLandTokenId(tokenId: string | bigint): Coord {
   const id = BigInt(tokenId);
   const mask = (1n << 128n) - 1n;

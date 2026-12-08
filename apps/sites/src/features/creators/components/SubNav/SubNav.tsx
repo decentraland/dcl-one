@@ -5,9 +5,8 @@ import { afterLoadIdle } from '@/data/lib/creators/idle'
 import '../../styles/tokens.css'
 import styles from './SubNav.module.css'
 
-// The Curation tab needs the visitor's session and the committee list. It loads once the page is idle, so the
-// tabs themselves cost a page nothing and are there from its first render.
-// A chunk that fails to load (a flaky network, a deploy that replaced it) only leaves the tab out.
+// The Curation tab needs the session and the committee list; it loads once the page is idle.
+// A chunk that fails to load only leaves the tab out.
 const CurationAvailability = lazy(() =>
   import('./CurationAvailability').then(
     m => ({ default: m.CurationAvailability }),
@@ -15,8 +14,6 @@ const CurationAvailability = lazy(() =>
   )
 )
 
-// Each creators page mounts its own tabs: once the first page went idle, later ones show the tab from their first render
-// instead of hiding it again until the next idle callback.
 let idleReached = false
 
 const overview = { id: 'overview', href: '/create', label: 'Overview' }
@@ -35,7 +32,6 @@ type Props = {
   landing?: boolean
 }
 
-/** The Create section's tabs: its own pages, and the ones Sites serves beside them. */
 export function SubNav({ landing = false }: Props) {
   const { pathname } = useLocation()
   const [isCurator, setIsCurator] = useState(false)

@@ -67,7 +67,6 @@ pub async fn social_api_body_limit(
     next: axum::middleware::Next,
 ) -> Response {
     use axum::http::{HeaderValue, header};
-    // Node's parser rejects TRACK before the request reaches this boundary.
     if request.method().as_str() != "TRACK"
         && request
             .headers()
@@ -478,8 +477,6 @@ impl IntoResponse for CommError {
             }
             CommError::MessageOnly(code, message) => (code, json!({ "message": message })),
             CommError::Body(code, body) => (code, body),
-            // upstream's `errorHandler` (`@dcl/http-commons` 2.0.1, the version
-            // fb3dcb8's yarn.lock pins) answers every other error so, without a message
             CommError::Internal => (
                 StatusCode::INTERNAL_SERVER_ERROR,
                 json!({ "error": "Internal Server Error" }),

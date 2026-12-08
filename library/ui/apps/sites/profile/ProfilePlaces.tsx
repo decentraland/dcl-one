@@ -16,14 +16,11 @@ export const OWNER_EMPTY_TITLE = "Nothing here yet, but that's easy to change"
 
 export type PlacesPanelState =
   | { kind: 'loading' }
-  /** A read failed: say so, with the way to try again. Never shown as an empty list. */
   | { kind: 'error'; message: string; action: ReactNode }
-  /** Nothing to list: the empty message, announced by its title. */
   | { kind: 'empty'; title: string; children: ReactNode }
   | { kind: 'empty-note'; message: string }
   | { kind: 'list'; count: string; cards: readonly (PlaceCardProps & { id: string })[] }
 
-/** The owner's empty My Places: someone without a NAME needs one, someone with one needs to publish. */
 export function PlacesOwnerEmpty({
   hasClaimedName,
   manageWorldHref,
@@ -58,7 +55,6 @@ export function PlacesOwnerEmpty({
   )
 }
 
-/** One live region, always mounted, so a screen reader hears how loading ended. */
 function StatusLine({ state }: { state: PlacesPanelState }) {
   return (
     <p className={state.kind === 'list' ? styles.count : styles.status} role="status">
@@ -74,7 +70,6 @@ function StatusLine({ state }: { state: PlacesPanelState }) {
       ) : state.kind === 'list' ? (
         state.count
       ) : (
-        // The empty message below shows this title; the region only announces it.
         <span className={styles.visuallyHidden}>{state.title}</span>
       )}
     </p>

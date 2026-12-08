@@ -1,5 +1,3 @@
-// SearchField — the shared SearchBar in its HUD look, with a leading magnifier. Controlled (`value`) or
-// uncontrolled (`defaultValue`), with an Enter handler.
 
 import { useState } from 'react'
 import { MaskIcon, SearchBar } from '@dcl/one-ui'
@@ -7,9 +5,7 @@ import closeIcon from '../assets/backpack/icon-close.webp'
 import { isCancelKey, isComposingKey } from '../lib/bindingLabels'
 
 interface SearchFieldProps {
-  /** 'light': off-white field with dark ink and a clear button (menu pages). */
   variant?: 'dark' | 'light'
-  /** 'sm': a 36px field that fills its container (chat emoji panel). */
   size?: 'md' | 'sm'
   value?: string
   defaultValue?: string
@@ -19,11 +15,8 @@ interface SearchFieldProps {
   /** `searchbox`: announce the field as a search field rather than a text box. */
   role?: 'searchbox'
   onChange?: (value: string) => void
-  /** Enter pressed, with the field's text. */
   onSubmit?: (value: string) => void
-  /** A clear button on the dark variant too (the light one always has it). */
   clearable?: boolean
-  /** The clear button emptied the field (after `onChange('')`). */
   onClear?: () => void
   /** The cancel key empties a field with text and takes that press, so the field keeps focus; on an empty field the
    *  press reaches the session, which blurs it. */

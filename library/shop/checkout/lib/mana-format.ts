@@ -5,12 +5,10 @@
 
 import { formatMana as exact, type ManaWei } from "../../model/money";
 
-/** MANA wei to a JS number, for DISPLAY arithmetic only. */
 export function manaWeiToNumber(wei: bigint): number {
   return Number(wei) / 1e18;
 }
 
-/** Exact MANA, grouped: 1500e18 -> "1,500", 23e17 -> "2.3". */
 export function formatMana(wei: bigint): string {
   return exact(wei as ManaWei, { group: true });
 }

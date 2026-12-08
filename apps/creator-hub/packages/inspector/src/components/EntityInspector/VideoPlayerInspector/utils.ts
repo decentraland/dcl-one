@@ -58,7 +58,6 @@ export function volumeToVideoPlayer(volume: string | undefined): number {
 }
 
 export function isValidInput({ basePath, assets }: AssetCatalogResponse, src: string): boolean {
-  // Allow empty strings (optional field)
   if (!src) return true;
   return (
     isValidHttpsUrl(src) || !!assets.find($ => (basePath ? basePath + '/' + src : src) === $.path)
@@ -75,17 +74,17 @@ export function isValidVolume(volume: string | undefined): boolean {
 }
 
 export function isValidPlaybackRate(rate: string | undefined): boolean {
-  if (!rate) return true; // empty means "unset" (engine default: 1)
+  if (!rate) return true;
   return !isNaN(parseFloat(rate)) && parseFloat(rate) > 0;
 }
 
 export function isValidPosition(position: string | undefined): boolean {
-  if (!position) return true; // empty means "unset" (engine default: 0)
+  if (!position) return true;
   return !isNaN(parseFloat(position)) && parseFloat(position) >= 0;
 }
 
 export function isValidSpatialDistance(distance: string | undefined): boolean {
-  if (!distance) return true; // empty means "unset" (engine defaults: min 0, max 60)
+  if (!distance) return true;
   return !isNaN(parseFloat(distance)) && parseFloat(distance) >= 0;
 }
 

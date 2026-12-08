@@ -32,7 +32,6 @@
   border-radius: var(--r-pill);
 }
 
-/* The handle: a Snow ring around the colour it points at. */
 .panel :global(.react-colorful__pointer) {
   width: 24px;
   height: 24px;
@@ -51,7 +50,6 @@
   outline-offset: 1px;
 }
 
-/* The hex value on Pale Black. */
 .hex {
   display: flex;
   align-items: center;

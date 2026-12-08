@@ -20,12 +20,6 @@ export function matchesName(item: WearableItem, search: string): boolean {
   return !term || item.name.toLowerCase().includes(term);
 }
 
-/**
- * The wearables of one slot whose name matches `search`, from the scene's files, the base avatars
- * and, once there is something to search for, the published catalog (searched on the server,
- * after a pause in typing). Base and catalog items keep to those made for `bodyShape`; an empty
- * `bodyShape` (a player's own) takes every item.
- */
 export function useWearableSearch(
   enabled: boolean,
   category: WearableCategory,

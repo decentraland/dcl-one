@@ -1,7 +1,5 @@
 const EMBED_ATTR = "data-embed";
-// Pages that stay in their frame when embedded. /play/app.html is the web Explorer's app document,
-// which only ever runs inside the /play shell's iframe: escaping it to the top would drop the shell
-// and its service worker (and an isolated app may not touch the shell's location at all).
+// Pages that stay in their frame when embedded: /play/app.html only runs inside the /play shell's iframe, and escaping it would drop the shell and its service worker.
 const EMBED_SCOPE_PREFIXES = ["/shop", "/marketplace", "/play/app.html"] as const;
 
 export const EMBED_BOOT_SCRIPT =
@@ -15,9 +13,7 @@ export function isEmbedded(doc: Document | undefined = typeof document === "unde
   return doc?.documentElement.getAttribute(EMBED_ATTR) === "1";
 }
 
-/** The path a same-origin embedder framed this document at (its frame element's `src`), or null.
-    A frame that is still on that path was put there on purpose (the scene editor frames the /play
-    shell as its viewport); only a navigation away from it leaves the frame. */
+/** The path a same-origin embedder framed this document at, or null. A frame still on that path was placed on purpose. */
 export function framedPathname(win: Window): string | null {
   try {
     const src = win.frameElement?.getAttribute("src");

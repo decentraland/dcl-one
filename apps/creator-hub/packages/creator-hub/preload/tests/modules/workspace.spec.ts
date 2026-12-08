@@ -12,12 +12,9 @@ import { getMockServices } from './services';
 
 vi.mock('../../src/modules/scene');
 vi.mock('../../src/modules/settings');
-// `getProjectId` goes through the real `services/ipc.ts` (backed by electron's `ipcRenderer`)
-// instead of the injected `ipc` service, so it can't be exercised in this Node test environment.
+// getProjectId goes through the real services/ipc.ts (electron's ipcRenderer), so it can't run in this Node test env.
 vi.mock('../../src/modules/analytics');
-// `getProject` reads/writes a per-project metadata file via `FileSystemStorage`, which uses
-// `node:fs/promises` directly instead of the mocked `fs` service. Mock the storage module so
-// those tests never touch the real filesystem.
+// getProject reads and writes the metadata file through node:fs/promises, not the mocked fs, so the storage module is mocked too.
 vi.mock('/shared/types/storage', () => ({
   FileSystemStorage: {
     getOrCreate: vi.fn().mockResolvedValue({ getAll: vi.fn().mockResolvedValue({}) }),
@@ -222,7 +219,6 @@ describe('initializeWorkspace', () => {
       services.ipc.invoke.mockResolvedValue('/config/path' as any);
       vi.mocked(getScene).mockImplementation(async _path => {
         if (_path === badPath) {
-          // a corrupt scene.json: missing the "scene" section makes getProject throw
           return {} as Scene;
         }
         return {

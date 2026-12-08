@@ -49,7 +49,6 @@ export const LINK_PREFIX: Record<LinkType, string> = {
   facebook: "https://www.facebook.com/",
 };
 
-/** The editable draft (marketplace UPDATE_LOCAL_STORE edits it; REVERT_LOCAL_STORE resets it to the saved store). */
 export type StoreDraft = {
   cover: string;
   coverName: string;
@@ -73,12 +72,10 @@ export function draftFromStore(store: CreatorStore): StoreDraft {
   };
 }
 
-/** Empty is valid (the link is omitted); otherwise it must carry its prefix. */
 export function isValidLink(type: LinkType, value: string): boolean {
   return value === "" || value.startsWith(LINK_PREFIX[type]);
 }
 
-/** The STORE entity metadata (@dcl/schemas `Store`), shaped as the classic Marketplace deploys it. */
 export function buildStoreMetadata(address: string, draft: StoreDraft) {
   const owner = address.toLowerCase();
   const links = LINK_TYPES.filter((name) => draft.links[name]).map((name) => ({ name, url: draft.links[name] }));

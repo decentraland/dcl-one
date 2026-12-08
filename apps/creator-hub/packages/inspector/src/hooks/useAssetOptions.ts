@@ -9,10 +9,10 @@ export interface AssetOption {
 }
 
 /**
- * Hook that returns dropdown options from the asset catalog filtered by accepted extensions.
+ * Dropdown options from the asset catalog, filtered by accepted extensions.
  *
- * @param accept - Array of accepted file extensions (e.g., ['.glb', '.gltf'])
- * @returns Array of options with label and value set to the asset path
+ * @param accept - Accepted extensions, e.g. ['.glb', '.gltf']
+ * @returns Options whose label and value are the asset path
  */
 export function useAssetOptions(accept?: string[]): AssetOption[] {
   const catalog = useAppSelector(selectAssetCatalog);

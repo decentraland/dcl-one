@@ -16,10 +16,6 @@ import {
 
 type DownloadOs = "windows" | "macos";
 
-// The install-step screenshots of source Sites (pages/DownloadSuccess/DownloadSuccess.helpers.ts,
-// DownloadSuccess.tsx:253-281). The highlight is the center of the browser's download button in
-// each step 1 screenshot, measured on the image, in percent.
-
 export type DownloadBrowser =
   "chrome" | "firefox" | "brave" | "opera" | "edge" | "safari";
 export type StepImage = {
@@ -70,7 +66,6 @@ const STEP_ONE: Record<
       imageFit: "cover",
       highlight: { x: 49.37, y: 26.25 },
     },
-    // No macOS Edge capture was designed: it reuses the Windows one.
     edge: WINDOWS_EDGE,
   },
   windows: {
@@ -95,9 +90,8 @@ const STEP_ONE: Record<
 };
 
 /**
- * The browser by name, never by engine: a shared engine says nothing about the toolbar. Brave hides
- * in its UA, so it is read from navigator.brave; the order matters because Edge and Opera also
- * claim Chrome and Chrome claims Safari.
+ * The browser by name, never by engine. Brave hides in its UA, so it is read from `navigator.brave`; the order matters because
+ * Edge and Opera also claim Chrome, and Chrome claims Safari.
  */
 export function detectDownloadBrowser(
   userAgent: string,

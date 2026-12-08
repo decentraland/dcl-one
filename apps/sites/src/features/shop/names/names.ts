@@ -420,8 +420,6 @@ export async function registerNameWithUsdCredits(input: RegisterWithCreditsInput
   }
 }
 
-// ---- direct MANA registration on Ethereum ----
-
 const PENDING_KEY = (account: string, name: string) => `dcl-shop-name-register:v1:${account.toLowerCase()}:${name.toLowerCase()}`;
 
 function pendingStore(): Pick<Storage, "getItem" | "setItem" | "removeItem"> | null {

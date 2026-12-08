@@ -11,8 +11,6 @@
   padding: var(--shop-gutter, 24px);
   gap: 0;
   padding-top: 28px;
-  /* As upstream's .page: fills the first viewport below the nav, so an empty list keeps the footer below
-     the fold. */
   flex: 1 0 auto;
   min-height: calc(100vh - var(--shop-nav-h, 92px));
 }
@@ -50,8 +48,7 @@
   gap: 8px;
   margin-left: auto;
 }
-/* Saved Items, loading or loaded, take the Shop's card grid (Sites' .shop-grid): columns of 220px at least, the
-   design system's shop-card minimum, 16px apart; two columns 12px apart on a phone. */
+/* Saved Items use the card grid: 220px-minimum columns, 16px apart; two columns 12px apart on a phone. */
 .grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));

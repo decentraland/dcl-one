@@ -351,15 +351,12 @@ struct StateData {
 
 pub struct Presence {
     state: Mutex<StateData>,
-    // Three background operations plus one reserved admission operation.
     reads: tokio::sync::Semaphore,
     background: tokio::sync::Semaphore,
     admission_flight: tokio::sync::Semaphore,
     waiters: tokio::sync::Semaphore,
     dirty: tokio::sync::Notify,
-    // Social's online view: World room events and every read's World participants.
     topology: std::sync::OnceLock<Arc<crate::topology::Topology>>,
-    // The World participants the background read in flight has listed so far.
     partial: Mutex<Option<PartialRead>>,
 }
 
@@ -797,7 +794,6 @@ pub struct LiveDataResponse {
 pub async fn live_data(
     State(presence): State<Arc<Presence>>,
 ) -> Result<Json<LiveDataResponse>, ApiError> {
-    // Capture membership and source clock from the same immutable generation.
     let complete = presence.visible().map_err(unavailable)?;
     let counts = Presence::counts_of(&complete);
     let last_updated = complete

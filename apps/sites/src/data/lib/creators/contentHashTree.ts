@@ -5,7 +5,6 @@ type ContentHashTree = {
   proofs: Record<string, { index: number; proof: Hex[] }>
 }
 
-/** `keccak256(abi.encodePacked(index, contentHash))`: the leaf the third party registry checks a proof against. */
 export const leafOf = (index: number, contentHash: string): Hex =>
   keccak256(encodePacked(['uint256', 'string'], [BigInt(index), contentHash]))
 
@@ -15,10 +14,6 @@ export const leafOf = (index: number, contentHash: string): Hex =>
  */
 export const hashPair = (a: Hex, b: Hex): Hex => keccak256(a < b ? concat([a, b]) : concat([b, a]))
 
-/**
- * The Merkle tree of a third party's content hashes, with the root and proofs `@dcl/content-hash-tree` gives: the
- * hashes are sorted, each leaf holds its position, and a node with no pair moves up as it is.
- */
 export function generateTree(contentHashes: string[]): ContentHashTree {
   if (contentHashes.length === 0) throw new Error('empty tree')
   const sorted = [...contentHashes].sort()

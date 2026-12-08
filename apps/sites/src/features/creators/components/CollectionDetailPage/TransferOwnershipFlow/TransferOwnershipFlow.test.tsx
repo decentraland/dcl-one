@@ -77,7 +77,6 @@ describe('TransferOwnershipFlow', () => {
     expect(screen.getByTestId('transfer-ownership-warning')).toHaveTextContent(/can’t undo/i)
     expect(transfer.mutate).not.toHaveBeenCalled()
 
-    // Back keeps what was filled in.
     await userEvent.click(screen.getByTestId('transfer-back'))
     expect(screen.getByTestId('new-owner-name')).toHaveTextContent('Ana')
     expect(screen.getByTestId('transfer-confirmation-input')).toHaveValue(collection.name)
@@ -118,7 +117,6 @@ describe('TransferOwnershipFlow', () => {
     transfer.data = { owner: SIGNED }
     await act(async () => callbacks.onSuccess?.(undefined))
     expect(screen.getByTestId('success-modal-title')).toHaveTextContent(/ownership transferred/i)
-    // The address named is the one the transfer went to, as the server reports it.
     expect(screen.getByTestId('success-modal-description')).toHaveTextContent(/0x0000…00cc/)
     await userEvent.click(screen.getByTestId('success-modal-done'))
     expect(onDone).toHaveBeenCalledTimes(1)

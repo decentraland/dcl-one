@@ -219,7 +219,6 @@ async fn a_subscription_receives_the_update_its_rpc_stream_would() {
         .unwrap();
     assert!(silent(&mut socket).await, "nothing follows an end");
 
-    // The protocol's errors keep the socket open.
     for (frame, expected) in [
         (
             json!({ "type": "subscribe", "id": "x", "stream": "nope" }),
@@ -271,7 +270,6 @@ async fn both_handshakes_are_over_the_stream_route_only() {
     let server = spawn_server(None, 5).await;
     let me = PrivateKeySigner::random();
 
-    // A chain signed for the RPC socket opens neither handshake here.
     let refused = with_headers(&server, &signed_frame(&me, "/").await).await;
     match refused {
         Err(tokio_tungstenite::tungstenite::Error::Http(response)) => {
@@ -286,7 +284,6 @@ async fn both_handshakes_are_over_the_stream_route_only() {
         .unwrap();
     assert_eq!(close_code(&next_message(&mut socket).await), Some(3003));
 
-    // The first-frame fallback signs the source protocol path.
     for path in ["/v1/stream"] {
         let mut socket = connect(&server, STREAM).await;
         socket
@@ -299,7 +296,6 @@ async fn both_handshakes_are_over_the_stream_route_only() {
             "{path}"
         );
     }
-    // Upgrade headers use that same source protocol path.
     let mut socket = with_headers(&server, &signed_frame(&me, "/v1/stream").await)
         .await
         .unwrap();
@@ -391,7 +387,6 @@ async fn the_ninth_socket_of_an_address_ends_its_oldest() {
     for _ in 0..crate::rpc::limits::DEFAULT_MAX_SOCKETS_PER_ADDRESS {
         streams.push(ready(&server, &me).await);
     }
-    // The displaced RPC socket gets the close a stream socket gets.
     let close = closing_frame(&mut rpc).await;
     assert_eq!(
         (u16::from(close.code), close.reason.as_str()),
@@ -408,7 +403,6 @@ async fn the_ninth_socket_of_an_address_ends_its_oldest() {
     assert_eq!(frame.reason.as_str(), "Replaced by a newer connection");
     assert_eq!(admission.sockets_of(&address), 8);
 
-    // Another address is unaffected.
     let _other = ready(&server, &PrivateKeySigner::random()).await;
     assert!(silent(&mut streams[1]).await);
     server.jobs.shutdown(Duration::from_secs(2)).await;
@@ -468,7 +462,6 @@ async fn concurrent_rpc_sockets_always_end_the_oldest() {
 async fn a_send_past_the_backpressure_limit_closes_slow_consumer() {
     let settings = Settings {
         auth_window_secs: 5,
-        // The handler retains this raw number; the native writer wraps to 1024.
         ws_max_backpressure_bytes: 4294968320.5,
         stream: crate::rpc::stream::StreamLimits {
             messages_per_second: 1e9,
@@ -525,8 +518,6 @@ async fn a_policy_close_releases_admission_and_finishes_after_the_peer_acknowled
         .newest_socket_close(&address)
         .unwrap();
     closing.end(1008, "Slow consumer");
-    // Exercise the transport with application data still in flight as the
-    // close starts; the closing drain does not resume the business loop.
     send_json(&mut socket, json!({ "type": "ping" })).await;
     let frame = closing_frame(&mut socket).await;
     assert_eq!(
@@ -534,7 +525,6 @@ async fn a_policy_close_releases_admission_and_finishes_after_the_peer_acknowled
         (1008, "Slow consumer")
     );
     assert_eq!(server.state.ctx.admission().sockets_of(&address), 0);
-    // Tungstenite queued the acknowledgement when it read the server's close.
     socket.flush().await.unwrap();
     assert!(
         crate::shared::test_wait::until(async || server.state.ctx.live_connections() == 0).await,
@@ -556,8 +546,6 @@ async fn an_unacknowledged_policy_close_cannot_keep_its_global_socket_slot_forev
         .newest_socket_close(&address)
         .unwrap();
     closing.end(1008, "Slow consumer");
-    // Keep the peer open without reading or acknowledging its close. The
-    // server's close budget, rather than peer cooperation, must release it.
     assert!(
         crate::shared::test_wait::until(async || server.state.ctx.live_connections() == 0).await,
         "the close budget must release a non-cooperating peer's socket slot"

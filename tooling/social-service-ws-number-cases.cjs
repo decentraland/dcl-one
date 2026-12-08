@@ -1,7 +1,5 @@
 #!/usr/bin/env node
-// Output fixture: services/catalyst/tests/fixtures/conformance/social/ws-numbers-source-cases.json
-// Numeric configuration and timestamp decisions from the pinned source and its
-// installed Node/uWS runtime. No socket listener, signing key or media is used.
+// Output fixture: services/catalyst/tests/fixtures/conformance/social/ws-numbers-source-cases.json. Numeric config and timestamp decisions from the pinned source and its Node/uWS runtime; no socket, key or media.
 const { requireNode26, sourceCapture } = require('./social-capture-common.cjs')
 requireNode26()
 if (!process.argv[2] || !process.argv[3]) throw Error('Usage: node tooling/social-service-ws-number-cases.cjs <upstream-checkout> <output.json>')

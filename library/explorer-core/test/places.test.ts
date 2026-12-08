@@ -11,7 +11,6 @@ import {
   type DiscoverPlace
 } from '../features/places/placesApi'
 
-// A genesis-city parcel place (base_position set, votes present).
 const parcelPlace: DiscoverPlace = {
   id: 'p1',
   title: 'Genesis Plaza',
@@ -28,7 +27,6 @@ const parcelPlace: DiscoverPlace = {
   user_name: 'DCL'
 }
 
-// A world (off-atlas realm).
 const worldPlace: DiscoverPlace = {
   id: 'w1',
   title: 'Bloom Garden',

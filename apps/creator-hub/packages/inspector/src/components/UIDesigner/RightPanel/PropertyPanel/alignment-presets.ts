@@ -32,7 +32,6 @@ const mainIsReversed = (flexDirection: number) => flexDirection === 2 || flexDir
 
 const flip = (p: Pos): Pos => (p === 'start' ? 'end' : p === 'end' ? 'start' : 'center');
 
-/** The `justifyContent` + `alignItems` pair that puts content at `alignment`. */
 export function alignmentToPatch(
   alignment: Alignment,
   flexDirection: number,
@@ -48,7 +47,6 @@ export function alignmentToPatch(
   };
 }
 
-/** The cell a UiTransform reads as, or null when it sits outside the 9. */
 export function patchToAlignment(
   transform: Record<string, unknown> | null,
   flexDirection: number,
@@ -66,12 +64,10 @@ export function patchToAlignment(
   return `${V_FROM_POS[vertical]}-${H_FROM_POS[horizontal]}`;
 }
 
-/** Back to the Yoga defaults — the panel's "Default" option. */
 export function clearAlignmentPatch(): Record<string, unknown> {
   return { justifyContent: undefined, alignItems: undefined };
 }
 
-/** Whether the 9-way picker faithfully represents the node's current alignment (one of the 9 cells, or neither prop authored). */
 export function alignmentIsRepresentable(transform: Record<string, unknown> | null): boolean {
   const t = transform ?? {};
   if (t.justifyContent === undefined && t.alignItems === undefined) return true;

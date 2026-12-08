@@ -22,12 +22,10 @@ declare global {
   }
 }
 
-/** A host's declared switches, if it declared any. */
 export function hostShopFlags(): HostShopFlags {
   return (typeof window !== "undefined" ? window.__SHOP_FLAGS__ : undefined) ?? {};
 }
 
-/** A switch as a host's declaration says, else as the file answered (`null` while it has not). */
 export function hostOr(key: keyof HostShopFlags, remote: boolean | null): boolean | null {
   return declaredOr(hostShopFlags(), key, remote);
 }

@@ -1474,8 +1474,6 @@ mod tests {
             refresh_vendored_node_modules(&t.0).unwrap(),
             Refresh::Current
         ));
-        // An extraction that stopped half way left an empty record: a build
-        // or `init` does it again; node_modules without one stays as it is.
         std::fs::write(t.0.join(ARCHIVE_MARKER), "").unwrap();
         t.write("node_modules/@dcl/sdk/stale.js", "");
         restore_missing_node_modules(&t.0).unwrap();
@@ -1567,9 +1565,6 @@ mod tests {
         ));
         assert!(sentinel.exists(), "this archive's packages are left alone");
 
-        // Another archive under the same pin, then the same packages with no
-        // record: the vendored `@dcl/inspector` is the stand-in, so this is
-        // the install of a CLI that wrote no record.
         for other in [Some("0".repeat(64)), None] {
             match other {
                 Some(hash) => std::fs::write(&marker, hash).unwrap(),
@@ -1623,7 +1618,6 @@ mod tests {
         let modules = t.0.join("node_modules");
         std::fs::create_dir_all(&modules).unwrap();
         link(elsewhere.0.join("scope"), modules.join("@dcl")).unwrap();
-        // The record of another archive: the command has packages to replace.
         let other = "0".repeat(64);
         std::fs::write(t.0.join(ARCHIVE_MARKER), &other).unwrap();
         let refused = |err: anyhow::Error| {
@@ -1638,8 +1632,6 @@ mod tests {
             std::fs::read_to_string(t.0.join(ARCHIVE_MARKER)).unwrap(),
             other
         );
-        // An empty record makes a build do the extraction: the same stop,
-        // and the record stays empty.
         std::fs::write(t.0.join(ARCHIVE_MARKER), "").unwrap();
         refused(restore_missing_node_modules(&t.0).unwrap_err());
         assert!(std::fs::read(t.0.join(ARCHIVE_MARKER)).unwrap().is_empty());
@@ -1687,15 +1679,12 @@ mod tests {
             );
         };
 
-        // The record of another archive behind a link: there are packages
-        // to replace, and the record would be the first write.
         let t = crate::scene::Tmp::new("init-record-link");
         std::fs::create_dir_all(t.0.join("node_modules")).unwrap();
         link(elsewhere.0.join("record"), t.0.join(ARCHIVE_MARKER)).unwrap();
         refused(&t.0, ARCHIVE_MARKER);
         assert!(!t.0.join("node_modules/typescript").exists());
 
-        // node_modules itself is a link, to a folder and to nothing.
         let t = crate::scene::Tmp::new("init-modules-link");
         link(elsewhere.0.join("modules"), t.0.join("node_modules")).unwrap();
         refused(&t.0, "node_modules");
@@ -1782,7 +1771,6 @@ mod tests {
         assert!(!modules.join(MISSING_STAGING).exists());
         assert!(!t.0.join(ARCHIVE_MARKER).exists(), "no record is written");
 
-        // An added package is the one a full extraction writes.
         let full = crate::scene::Tmp::new("init-missing-full");
         refresh_vendored_node_modules(&full.0).unwrap();
         for package in &made.installed {
@@ -1793,7 +1781,6 @@ mod tests {
             );
         }
 
-        // A second run finds nothing to install. A build changes nothing.
         let again = install_missing_node_modules(&t.0, false).unwrap();
         assert!(again.installed.is_empty(), "{:?}", again.installed);
         assert_eq!(again.kept.len(), made.installed.len() + 2);
@@ -1876,7 +1863,6 @@ mod tests {
             }
         };
 
-        // A link to nothing, and a link to a folder that is not a package.
         let t = crate::scene::Tmp::new("init-missing-link");
         let elsewhere = crate::scene::Tmp::new("init-missing-link-target");
         elsewhere.write("ecs/own.js", "own");
@@ -1889,16 +1875,12 @@ mod tests {
         refused(&t, "@dcl/ecs");
         assert_eq!(tree(&elsewhere.0).len(), 1, "the target has its one file");
 
-        // A link to a package is a package that is there: it stays.
         elsewhere.write("ecs/package.json", r#"{"version":"7.0.0"}"#);
         let made = install_missing_node_modules(&t.0, false).unwrap();
         assert_eq!(made.kept[0].name, "@dcl/ecs");
         assert!(std::fs::symlink_metadata(&place).unwrap().is_symlink());
         assert_eq!(tree(&elsewhere.0).len(), 2);
 
-        // After an extraction that stopped no package counts as there, so
-        // the link is refused again. The error names the full install, which
-        // replaces a package link.
         let marker = t.0.join(ARCHIVE_MARKER);
         std::fs::write(&marker, "").unwrap();
         let sdk = tree(&t.0.join("node_modules/@dcl/sdk"));
@@ -1912,7 +1894,6 @@ mod tests {
         assert_eq!(tree(&elsewhere.0).len(), 2);
         assert!(std::fs::read(&marker).unwrap().is_empty());
 
-        // A scope folder that is a link, above a package to write.
         let t = crate::scene::Tmp::new("init-missing-scope-link");
         std::fs::create_dir_all(t.0.join("node_modules")).unwrap();
         std::fs::create_dir_all(elsewhere.0.join("scope")).unwrap();
@@ -1933,12 +1914,10 @@ mod tests {
         assert_eq!(made.installed, archive);
         assert!(made.kept.is_empty() && !made.dry_run && !made.stopped_extraction);
 
-        // This archive's packages are there: nothing is written.
         let again = install_node_modules(&t.0).unwrap();
         assert!(again.installed.is_empty(), "{:?}", again.installed);
         assert!(again.kept.is_empty() && !again.stopped_extraction);
 
-        // Another SDK in a folder that has a record: each package is written.
         t.write(
             "node_modules/@dcl/sdk/package.json",
             r#"{"name":"@dcl/sdk","version":"7.0.0"}"#,
@@ -1947,7 +1926,6 @@ mod tests {
         assert_eq!(replaced.installed, archive);
         assert!(replaced.kept.is_empty() && !replaced.stopped_extraction);
 
-        // An empty record: the document says so, and the extraction runs.
         std::fs::write(t.0.join(ARCHIVE_MARKER), "").unwrap();
         let repaired = install_node_modules(&t.0).unwrap();
         assert!(repaired.stopped_extraction && !repaired.dry_run);
@@ -1958,8 +1936,6 @@ mod tests {
             vendored_archive_sha256()
         );
 
-        // The install of another tool (no record, no stand-in
-        // `@dcl/inspector`) is kept: the command writes no package.
         let other = crate::scene::Tmp::new("init-full-report-other");
         other.write(
             "node_modules/@dcl/sdk/package.json",
@@ -1992,8 +1968,6 @@ mod tests {
         restore_missing_node_modules(&t.0).unwrap();
         assert!(own.exists(), "a build leaves a folder without a record");
 
-        // A stopped run left its staging folder. A dry run keeps it; a run
-        // removes it, with a package to install and with none.
         let staging = t.0.join("node_modules").join(MISSING_STAGING);
         let leave_staging = || {
             t.write(
@@ -2025,10 +1999,6 @@ mod tests {
             assert!(own.exists());
         }
 
-        // An empty record shows an extraction that stopped half way: a
-        // package of the archive that is there can lack files, so not one
-        // counts as there. The dry run reports the same; the run writes each
-        // package again and not the record.
         std::fs::write(&marker, "").unwrap();
         let ecs = t.0.join("node_modules/@dcl/ecs");
         let manifest = std::fs::read(ecs.join("package.json")).unwrap();
@@ -2055,7 +2025,6 @@ mod tests {
         assert!(t.0.join("node_modules/my-lib/index.js").exists());
         assert_eq!(std::fs::read_to_string(&marker).unwrap(), "");
         assert!(!t.0.join("node_modules").join(MISSING_STAGING).exists());
-        // With the empty record, a build does that extraction.
         restore_missing_node_modules(&t.0).unwrap();
         assert_eq!(
             std::fs::read_to_string(&marker).unwrap(),
@@ -2095,7 +2064,6 @@ mod tests {
         assert!(!modules.join(MISSING_STAGING).exists());
         assert!(!modules.join("@dcl/ecs").exists());
 
-        // The run that writes gives the same two lists.
         let made = install_missing_node_modules(&t.0, false).unwrap();
         assert!(!made.dry_run);
         assert_eq!(made.installed, report.installed);
@@ -2107,8 +2075,6 @@ mod tests {
             "the SDK is still older"
         );
 
-        // The run installed the stand-in `@dcl/inspector`, so the folder is
-        // an install of this CLI: the full install replaces the older SDK.
         let full_install = |dir: &Path| {
             let opts = InitOptions {
                 dir: dir.to_path_buf(),
@@ -2127,9 +2093,6 @@ mod tests {
         assert_eq!(sdk.version, vendored_sdk_version());
         assert!(modules.join("my-lib/index.js").exists());
 
-        // A full `@dcl/inspector` that another tool installed is a kept
-        // package. The folder has no record and no stand-in, so the full
-        // install keeps it too, and the SDK stays older.
         let other = crate::scene::Tmp::new("init-dry-run-other");
         for name in ["@dcl/sdk", "@dcl/inspector"] {
             other.write(

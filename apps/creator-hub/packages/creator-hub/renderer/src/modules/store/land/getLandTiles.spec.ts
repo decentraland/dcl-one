@@ -72,7 +72,6 @@ const emptyResult = (): LandQueryResult => ({
 
 type Grant = LandQueryResult['operatorAuthorizations'][number];
 
-/** The land of the owners who approved the wallet, served by the grantor-land query. */
 let grantorLand: { parcels: ParcelFields[]; estates: EstateFields[] };
 
 const grant = (fields: {
@@ -108,7 +107,6 @@ const respond = (data: unknown) => ({
 const PAGE_SIZE = 1000;
 const pageOf = (query: string) => Number(/skip: (\d+)/.exec(query)?.[1] ?? 0) / PAGE_SIZE;
 
-/** Answers the land query page by page, and the grantor-land query from `grantorLand`. */
 function serveSubgraph(landPages: Partial<LandQueryResult>[]) {
   fetchMock.mockImplementation(async (_url: string, init: { body: string }) => {
     const { query, variables } = JSON.parse(init.body);
@@ -128,7 +126,6 @@ function serveSubgraph(landPages: Partial<LandQueryResult>[]) {
   });
 }
 
-/** The atlas tiles of an estate: `getLandTiles` reads an estate's coords from them. */
 const estateTiles = (estateId: string, coords: [number, number][]) =>
   Object.fromEntries(
     coords.map(([x, y]) => [

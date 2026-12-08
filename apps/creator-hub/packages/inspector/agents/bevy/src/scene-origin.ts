@@ -1,19 +1,11 @@
 /**
- * Where the inspected scene's local origin sits in the engine world.
- *
- * The engine places a scene's root at its BASE parcel (`scene.json` `scene.base`):
- * entity Transforms and `spawnPoints[].position` / `cameraTarget` are all relative
- * to that parcel's south-west corner. Every position on the editor bus is in that
- * same scene-local frame, so the agent adds `base × 16 m` to reach engine-world.
- *
- * The engine's `liveSceneInfo` lists a scene's parcels but not its base, so the
- * inspector sends the base (`set-scene-base`). Until it arrives, the parcels'
- * south-west corner stands in, which is right for every scene whose base is that
- * corner.
+ * Where the inspected scene's local origin sits in the engine world. The engine places
+ * the scene root at its base parcel (`scene.json` `scene.base`), and every bus position
+ * is scene-local to it, so the agent adds `base × 16 m`. Until the inspector sends the
+ * base (`set-scene-base`), the parcels' south-west corner stands in.
  *
  * Pure and SDK-free so the inspector's unit tests can import it
- * (`src/lib/renderer/bevy/agent-scene-origin.spec.ts`); this project has no test
- * runner of its own.
+ * (`src/lib/renderer/bevy/agent-scene-origin.spec.ts`).
  */
 
 export interface ParcelCoords {
@@ -27,11 +19,9 @@ export interface Vec3 {
   z: number;
 }
 
-/** Metres per parcel side. */
 export const PARCEL_SIZE = 16;
 
-/** The parcel whose south-west corner is scene-local (0, 0, 0), or null when
- * neither the base nor any parcel is known yet. */
+/** The parcel at scene-local (0, 0, 0), or null when no base or parcel is known. */
 export function resolveSceneOriginParcel(
   parcels: readonly ParcelCoords[],
   base: ParcelCoords | null,
@@ -44,15 +34,13 @@ export function resolveSceneOriginParcel(
   };
 }
 
-/** The engine-world offset of the scene-local origin parcel: world = local + offset. */
 export function sceneOffsetOf(origin: ParcelCoords): Vec3 {
   return { x: origin.x * PARCEL_SIZE, y: 0, z: origin.y * PARCEL_SIZE };
 }
 
 /**
- * The offset to apply for the known parcels and base, and whether it moves the
- * current one (only then do the markers placed with it need a redraw). Null while
- * neither the base nor any parcel is known, so the current offset stays.
+ * The offset for the known parcels and base, and whether it moved (only then do the
+ * markers placed with it need a redraw). Null while nothing is known.
  */
 export function nextSceneOffset(
   parcels: readonly ParcelCoords[],
@@ -66,10 +54,8 @@ export function nextSceneOffset(
 }
 
 /**
- * Move a selection held in engine-world coordinates from one scene offset to
- * the next, so it stays on the same scene-local positions. The gizmo needs this
- * because the inspector sends the base after the selection when the agent boots.
- * Returns the selection unchanged when the offset does not move.
+ * Move a selection from one scene offset to the next, keeping its scene-local positions.
+ * Needed because the inspector sends the base after the selection on boot.
  */
 export function shiftSelectionToOffset<T extends { pos: Vec3 }>(
   selection: { entities: readonly T[]; pos: Vec3 | null },

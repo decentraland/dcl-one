@@ -9,13 +9,8 @@ import { ShopManaMark } from './ShopManaMark'
 import creditsCoin from '../../assets/credits-coin.svg'
 import styles from './ShopCataloguePrice.module.css'
 
-// Existing cart, outfit and checkout styles still target the shared price hooks on these elements (`shop-price` on
-// every root, `shop-price__*` inside it).
-/**
- * A credit amount: the coin, the compact figure, and "N Credits" for screen readers. `className` adds the
- * caller's styles to the wrapper; `coinClassName` sizes the coin from CSS instead of the default 15px. `colour` draws
- * the full-colour coin the cards use (shop/credits-coin) instead of the mark in the text colour.
- */
+// Cart, outfit and checkout styles target the shared `shop-price` hooks.
+/** Credit amount with a sr-only "N Credits". `coinClassName` sizes the coin from CSS; `colour` draws the full-colour coin. */
 export function ShopCatalogueCreditsAmount({
   credits,
   testId,
@@ -82,7 +77,7 @@ export function ShopCatalogueManaAmount({
   )
 }
 
-/** A card's price. A Credits price shows only the Credits, never the MANA a web3 buyer could pay instead. */
+/** A Credits price shows only Credits, never MANA. */
 export function ShopCataloguePrice({
   price,
   network

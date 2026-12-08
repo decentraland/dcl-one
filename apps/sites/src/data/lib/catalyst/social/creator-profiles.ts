@@ -7,12 +7,9 @@ import { profileFaceUrl } from "../../auth/profile-face-url";
 import { postPublicJSON } from "../client";
 
 /**
- * Creator by-lines: the name and face of a batch of wallets, read with one `POST` of the node's
- * profile faces (`/lambdas/profiles` without the items).
- * Client-safe. The same shape and batching as the /places discovery feed's creator read.
+ * Creator by-lines (name and face) for a batch of wallets, via one `POST` to the node's profile faces. Client-safe.
  */
 
-/** A profile's name and face change rarely; the by-lines of a whole page share one read. */
 export const CREATOR_PROFILES_STALE_MS = 5 * 60_000;
 
 export type CreatorProfile = { name: string; avatarUrl?: string };
@@ -39,7 +36,6 @@ const ProfilesEnvelope = z.array(
     .passthrough(),
 );
 
-/** One read for a batch of wallets; a wallet without a profile is left out. */
 export async function fetchCreatorProfiles(
   addresses: readonly string[],
   signal?: AbortSignal,
@@ -60,7 +56,6 @@ export const creatorProfilesKeys = {
   batch: (addresses: readonly string[]) => ["creators", ...addresses] as const,
 };
 
-/** Sorted and deduplicated so the same creators share one entry whatever order the cards come in. */
 export const creatorProfilesQuery = (addresses: readonly string[]) => {
   const ids = [...new Set(addresses.map((address) => address.toLowerCase()))].sort();
   return queryOptions({
@@ -70,11 +65,6 @@ export const creatorProfilesQuery = (addresses: readonly string[]) => {
   });
 };
 
-/**
- * One batch per group of cards (a rail, a list), each holding only the wallets no earlier group asked
- * for, so a group that loads later reads only its own new creators. Values that are not wallets are
- * dropped.
- */
 export function creatorBatches(groups: readonly (readonly (string | null | undefined)[])[]): string[][] {
   const asked = new Set<string>();
   const batches: string[][] = [];

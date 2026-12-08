@@ -66,9 +66,7 @@ ROCKS = 'DCL/Landscape/Assets/Textures/'
 PLATFORM = 'DCL/Character/CharacterPreview/Assets/PreviewPlatform/'
 GPUI = 'DCL/Landscape/Assets/GPUI/Rocks/'
 
-# Material inputs: the Unity material file (smoothness, metallic and the HDR linear emission colour
-# are read from it) and its textures. The GLB keeps the emission's hue as the emissive factor and
-# its peak as KHR_materials_emissive_strength.
+# Material inputs: the Unity material (smoothness, metallic, HDR emission colour) and its textures; the GLB keeps the emission hue as the emissive factor and its peak as KHR_materials_emissive_strength.
 MATERIALS = {
     'candles': dict(mat=HALLOWEEN + 'Candles.mat', base=HALLOWEEN + 'Candles_baseColor.png',
                     emission_map=HALLOWEEN + 'Candles_emissive.png'),
@@ -86,32 +84,27 @@ MATERIALS = {
                    normal=ROCKS + 'stylizedRock02_normal.png'),
     'rock03': dict(mat=GPUI + 'Rock03/Rock_03_GPUIPro.mat', base=ROCKS + 'stylizedRock03_baseColor.png',
                    normal=ROCKS + 'stylizedRock03_normal.png'),
-    # The platform's material names a metallic map but leaves its switch off, so the surface is the
-    # material's plain metallic value (0): a metal here would lose its colour under the key light.
+    # No metallic map switch: the surface uses the plain metallic value (0), so a metal keeps its colour under the key light.
     'podium': dict(mat=PLATFORM + 'Platform.mat', base=PLATFORM + 'BaseColor.png',
                    normal=PLATFORM + 'DefaultMaterial_Normal.png',
                    emission_map=PLATFORM + 'DefaultMaterial_Emission.png', always_emissive=True),
 }
 
-# Stage textures: (output file, source, longest side cap, format)
 TEXTURES = [
     ('halloween_backdrop.jpg', 'DCL/Lobby/Textures/Halloween26_Background.png', 2048, 'JPEG'),
     ('game_world_backdrop.jpg', 'DCL/Lobby/Textures/LobbyBackground.png', 2048, 'JPEG'),
     ('ground.jpg', 'DCL/Lobby/Textures/GroundTexture.png', 2048, 'JPEG'),
     ('holidays_backdrop.jpg', 'DCL/Lobby/Textures/Holidays26_Background.png', 2048, 'JPEG'),
 ]
-# Copied as they are: (output file, source)
 COPIES = [
     ('holidays_window_mask.png', 'DCL/Lobby/Textures/Holidays26_WindowMask.png'),
     ('snow.png', 'DCL/LobbyStage/Materials/LobbyStage_Snow.png'),
     ('fire_glow.png', 'DCL/LobbyStage/Props/Holidays/Materials/FireGlow_Holidays.png'),
 ]
-# The blob shadow reads the radial glow's alpha times its (sRGB-decoded) red channel; that product
-# is baked into one linear grey channel at Unity's 2048 import cap.
+# The blob shadow bakes the radial glow's alpha times its linear red channel into one grey channel at Unity's 2048 cap.
 BLOB_SOURCE = 'Textures/Common/RadialGlow.png'
 BLOB_OUT = 'blob_shadow.png'
 BLOB_SIZE = 2048
-
 
 def parse_args():
     argv = sys.argv[sys.argv.index('--') + 1:] if '--' in sys.argv else []
@@ -192,7 +185,6 @@ def load_image(root, rel, non_color=False):
         image.colorspace_settings.name = 'Non-Color'
     return image
 
-
 def build_material(name, spec, root):
     mat = bpy.data.materials.new(name)
     mat.use_nodes = True
@@ -220,8 +212,7 @@ def build_material(name, spec, root):
     bsdf.inputs['Metallic'].default_value = metallic
 
     if 'metallic_map' in spec:
-        # Unity reads metallic from the map's red channel and smoothness from its alpha times
-        # _Smoothness; the map has no alpha, so roughness stays 1 - _Smoothness.
+        # Unity reads metallic from the map's red channel and smoothness from its alpha times _Smoothness; roughness stays 1 - _Smoothness.
         metal = nodes.new('ShaderNodeTexImage')
         metal.image = load_image(root, spec['metallic_map'], non_color=True)
         split = nodes.new('ShaderNodeSeparateColor')
@@ -254,7 +245,6 @@ def build_material(name, spec, root):
         bsdf.inputs['Emission Strength'].default_value = peak
     return mat
 
-
 def export_glb(path, objects):
     bpy.ops.object.select_all(action='DESELECT')
     for obj in objects:
@@ -276,7 +266,6 @@ def export_glb(path, objects):
         export_cameras=False,
         export_lights=False,
     )
-
 
 def import_model(root, rel):
     bpy.ops.wm.read_factory_settings(use_empty=True)
@@ -312,7 +301,6 @@ def convert_prop(root, out, name, rel, keep, material_key):
     mesh.data.materials.clear()
     mesh.data.materials.append(build_material(name, MATERIALS[material_key], root))
     export_glb(os.path.join(out, name + '.glb'), meshes)
-
 
 def convert_podium(root, out):
     name, rel = PODIUM
@@ -375,7 +363,6 @@ def convert_textures(root, out, wanted):
     scene.render.image_settings.color_depth = '8'
     shape.save_render(os.path.join(out, BLOB_OUT), scene=scene)
 
-
 def main():
     args = parse_args()
     root = os.path.join(os.path.abspath(args.unity), 'Explorer', 'Assets')
@@ -398,6 +385,5 @@ def main():
         convert_podium(root, out)
     bpy.ops.wm.read_factory_settings(use_empty=True)
     convert_textures(root, out, wanted)
-
 
 main()

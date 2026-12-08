@@ -11,13 +11,11 @@ vi.mock('/@/hooks/useWorkspace', () => ({
   useWorkspace: () => ({ validateProjectPath, selectNewProjectPath: vi.fn() }),
 }));
 
-/** Only `t` is stubbed; the store's translation slice imports the rest of this module. */
 vi.mock('/@/modules/store/translation/utils', async importOriginal => ({
   ...((await importOriginal()) as object),
   t: (id: string) => id,
 }));
 
-/** The bug lives in the form, not the modal shell: render title, fields and actions plainly. */
 vi.mock('../PublishProject/PublishModal', () => ({
   PublishModal: ({
     title,
@@ -38,9 +36,7 @@ vi.mock('../PublishProject/PublishModal', () => ({
 
 const INITIAL_VALUE = { name: 'New Scene', path: '/scenes' };
 
-/** The Name field is the first text input; neither field carries a label. */
 const getNameInput = () => screen.getAllByRole('textbox')[0];
-/** Create is the second action; it has no accessible name while it shows the spinner. */
 const getCreateButton = () => within(screen.getByRole('group')).getAllByRole('button')[1];
 
 /**

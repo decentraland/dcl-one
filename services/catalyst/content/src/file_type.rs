@@ -121,8 +121,6 @@ impl Source for Window<'_> {
         if *at <= start && end <= cache_end {
             return Ok(cached.slice(to_usize(start - at)..to_usize(end - at)));
         }
-        // The first read is the sample at the base; later ones fetch a block from where they
-        // start, or from the cache's end when they start inside it.
         let (from, kept) = if *at <= start && start < cache_end {
             (cache_end, cached.slice(to_usize(start - at)..))
         } else {
@@ -193,7 +191,6 @@ impl<S: Source> Tokenizer<'_, S> {
 /// `fromStream(stream)?.mime`, `None` for no answer or a throw.
 pub(crate) async fn file_type(src: &mut impl Source) -> Result<Option<&'static str>, StorageError> {
     let mut tok = Tokenizer { src, pos: 0 };
-    // Each turn is one `_fromTokenizer` call; an ID3 tag skips itself and starts another.
     for _ in 0..=MAX_ID3_TAGS {
         let b = tok.peek(SAMPLE).await?;
         let at = |offset: usize, sig: &[u8]| b[offset..offset + sig.len()] == *sig;
@@ -231,7 +228,6 @@ pub(crate) async fn file_type(src: &mut impl Source) -> Result<Option<&'static s
         if at(0, b"FORM") {
             return found("audio/aiff");
         }
-        // Office, EPUB, ODF, 3MF and XPI archives are told apart by their entries; not ported.
         if at(0, &[0x50, 0x4B, 0x03, 0x04]) {
             return found("application/zip");
         }

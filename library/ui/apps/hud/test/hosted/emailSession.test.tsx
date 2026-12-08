@@ -1,5 +1,3 @@
-// DOMAIN: email sign-in through the session: the code is checked before anything signs in, and the
-// account it opens then signs in like any other (the lobby).
 import { describe, expect, it } from 'vitest'
 import { act, waitFor } from '@testing-library/react'
 import type { AuthIdentity } from '@explorer-core/features/auth/sso'
@@ -64,7 +62,6 @@ describe('email sign-in session', () => {
     await expect(h.session().login.verifyEmailCode('player@example.com', '000000')).rejects.toThrow('incorrect-code')
 
     driver.verify = async () => IDENTITY
-    // what the page keeps of an account; the aborted check lets it go
     localStorage.setItem('single-sign-on-0x00000000000000000000000000000000000e4a11', '{}')
     const abort = new AbortController()
     const check = h.session().login.verifyEmailCode('player@example.com', '123456', abort.signal)

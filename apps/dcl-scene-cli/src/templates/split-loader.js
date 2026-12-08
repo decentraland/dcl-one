@@ -1,14 +1,6 @@
-// dcl-scene-cli split-bundle loader stub. Generated into the scene's `main` file by
-// `dcl-scene-cli build --split-sdk`; template lives at
-// apps/dcl-scene-cli/src/templates/split-loader.js.
-// Every local is __dclOne-prefixed: chunk code is DIRECT-eval'd, so this scope
-// chain is visible to chunk free identifiers.
 'use strict'
 
 var __dclSceneCliChunkPath = '__DCL_SCENE_CLI_CHUNK__'
-// Empty unless this scene uses smart items. The smart-item runtime is a second
-// registry chunk layered over the first, so a scene without smart items never
-// ships, reads, decodes or evaluates it.
 var __dclOneSmartChunkPath = '__DCL_ONE_SMART_CHUNK__'
 var __dclOneSceneChunkPath = '__DCL_ONE_SCENE_CHUNK__'
 var __dclOneSceneModule = null
@@ -93,7 +85,6 @@ function __dclOneDecode(__dclOneBytes) {
 var __dclOneMp = __DCL_ONE_MP__
 globalThis.__dclOneAuthoritative = __dclOneMp
 var __dclOneAuthorityLabel = 'authoritative-server'
-// [senderLen u8][sender utf8][payload]: is the sender 0x + 40 zeros?
 function __dclOneFromHost(__dclOneMsg) {
   if (!__dclOneMsg || __dclOneMsg.length < 43 || __dclOneMsg[0] !== 42) return false
   if (__dclOneMsg[1] !== 48 || (__dclOneMsg[2] | 32) !== 120) return false
@@ -201,8 +192,6 @@ function __dclOneEvalChunk(__dclOneCode, __dclOnePath, __dclOneRequire) {
   return __dclOneModule.exports
 }
 
-// Both runtimes fully await onStart before the first onUpdate, so the null guard
-// in onUpdate is sufficient (design section 1).
 module.exports.onStart = async function () {
   var __dclOneHostRequire = __dclOneMpWrap(require)
   var __dclOneRuntime = require('~system/Runtime')

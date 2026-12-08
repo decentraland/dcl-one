@@ -5,15 +5,12 @@ import styles from './PendingModal.module.css'
 
 type Props = {
   label: string
-  /** A multi-signature action shows its heading and a stepper above the spinner. */
   title?: string
   steps?: { labels: string[]; current: number }
-  /** Offered only while the wallet prompt is still open: once signed, the action can't be taken back. */
   onCancel?: () => void
   testId: string
 }
 
-/** A whole-dialog spinner with one line of status copy, for wallet confirmations and pending transactions. */
 export function PendingModal({ label, title, steps, onCancel, testId }: Props) {
   const { t } = useTranslation()
   return (

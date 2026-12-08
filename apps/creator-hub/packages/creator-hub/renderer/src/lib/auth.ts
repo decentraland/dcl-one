@@ -18,15 +18,8 @@ type Payload = {
   params: any[];
 };
 
-/**
- * Reason a deep-link sign in failed, used to surface a translated message.
- */
 export type SignInErrorReason = 'not_found' | 'expired' | 'network' | 'verifier' | 'unknown';
 
-/**
- * Error thrown while fetching/applying a deep-link sign in identity. Carries a
- * `reason` so the UI can map it to a translated, actionable message.
- */
 export class SignInError extends Error {
   constructor(
     readonly reason: SignInErrorReason,
@@ -115,9 +108,6 @@ export class AuthServerProvider {
   ) => Promise<{ status: number; body: string }>;
   private static openBrowser: (url: string, target?: string, features?: string) => void;
 
-  /**
-   * Set the url of the auth server to be consumed by this provider.
-   */
   static setIdentityFetcher(fetcher: NonNullable<typeof AuthServerProvider.identityFetcher>) {
     AuthServerProvider.identityFetcher = fetcher;
   }
@@ -126,16 +116,10 @@ export class AuthServerProvider {
     AuthServerProvider.authServerUrl = url;
   }
 
-  /**
-   * Set the url of the auth dapp to be consumed by this provider.
-   */
   static setAuthDappUrl(url: string) {
     AuthServerProvider.authDappUrl = url;
   }
 
-  /**
-   * Set the function that will be used to open the browser.
-   */
   static setOpenBrowser(openBrowser: (url: string, target?: string, features?: string) => void) {
     AuthServerProvider.openBrowser = openBrowser;
   }
@@ -151,11 +135,6 @@ export class AuthServerProvider {
     return { requestId: await deriveSignInRequestId(verifier), verifier };
   };
 
-  /**
-   * Fetches a stored identity by its id (delivered via deep link). The identity
-   * is single-use and self-contained (includes the ephemeral key pair). Returns
-   * the identity together with the resolved signer address.
-   */
   static fetchIdentity = async (
     identityId: string,
     verifier: string,
@@ -200,10 +179,6 @@ export class AuthServerProvider {
     return { identity, signer: payload.toLowerCase() };
   };
 
-  /**
-   * Completes a deep-link sign in: fetches the identity for the given id and
-   * persists it. Returns the signer address.
-   */
   static applyDeepLinkIdentity = async (identityId: string, verifier: string): Promise<string> => {
     const { identity, signer } = await AuthServerProvider.fetchIdentity(identityId, verifier);
     localStorage.setItem(STORAGE_KEY_ADDRESS, signer);
@@ -211,16 +186,10 @@ export class AuthServerProvider {
     return signer;
   };
 
-  /**
-   * Get the persisted account from local storage.
-   */
   static getAccount = () => {
     return localStorage.getItem(STORAGE_KEY_ADDRESS);
   };
 
-  /**
-   * Clears the identity and the rest of the persisted data created by this provider.
-   */
   static deactivate = () => {
     const account = AuthServerProvider.getAccount();
 
@@ -232,9 +201,6 @@ export class AuthServerProvider {
     localStorage.removeItem(STORAGE_KEY_CHAIN_ID);
   };
 
-  /**
-   * Check that the current account has a an identity that is not expired.
-   */
   static hasValidIdentity = () => {
     const account = AuthServerProvider.getAccount();
 
@@ -242,13 +208,9 @@ export class AuthServerProvider {
       return false;
     }
 
-    // The sso function will not return an identity if it is expired.
     return !!sso.localStorageGetIdentity(account);
   };
 
-  /**
-   * Waits for an outcome message but times out if the expiration defined in the provided request is reached.
-   */
   private static awaitOutcomeWithTimeout = async (socket: Socket, requestResponse: any) => {
     const delayMs = new Date(requestResponse.expiration).getTime() - Date.now();
     const safeDelayMs = Number.isFinite(delayMs) && delayMs > 0 ? delayMs : 0;
@@ -281,18 +243,10 @@ export class AuthServerProvider {
     }
   };
 
-  /**
-   * Builds the auth dapp URL for the given request id. If `deeplink` is true,
-   * the dapp will trigger a deep link back to the app once sign in completes.
-   */
   static getAuthDappUrl = (requestId: string, deeplink?: boolean) => {
     return `${AuthServerProvider.authDappUrl}/requests/${requestId}${deeplink ? '?targetConfigId=creator-hub&flow=deeplink' : ''}`;
   };
 
-  /**
-   * Opens the browser on the auth dapp requests page for the given request id.
-   * If `deeplink` is true, the dapp will trigger a deep link back to the app once the sign in flow is completed.
-   */
   static openAuthDapp = (requestId: string, deeplink?: boolean) => {
     const url = AuthServerProvider.getAuthDappUrl(requestId, deeplink);
     const target = '_blank';
@@ -308,9 +262,6 @@ export class AuthServerProvider {
     }
   };
 
-  /**
-   * Creates a socket connection and waits for it to be connected before returning it.
-   */
   private static getSocket = async () => {
     const url = AuthServerProvider.authServerUrl;
     const base = URL.canParse(url) ? new URL(url) : null;

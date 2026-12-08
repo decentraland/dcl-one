@@ -11,7 +11,6 @@ import sys
 ROOT = Path(__file__).resolve().parents[1]
 SKIP_DIRS = {'.git', 'node_modules', 'target', 'dist', '.cache', '.agent-work'}
 LOCKFILES = {'package-lock.json', 'npm-shrinkwrap.json', 'yarn.lock'}
-# Test scenes that install as a creator's project does, with npm.
 CREATOR_SCENES = ('library/js-sdk-toolchain/test/snapshots/package-lock.json',
                   'rendering/bevy-explorer/scene-runtime/rewrite-inputs/installs/7.21.1c/package-lock.json',
                   'rendering/bevy-explorer/scene-runtime/rewrite-inputs/installs/7.24.3/package-lock.json',
@@ -34,7 +33,6 @@ PNPM_VERSION = '12.21.0'
 PNPM_SHA512 = ('66fd8278ee28935ce951792d34367ff3af5c432a2756445823029533835b8da5'
                '29bbe0be5130afd56ed0713fb8789e47bad82d93bd5ae2fe54b15562d6276ef0')
 PNPM_NAMED = re.compile(r'\bpnpm@(\d+\.\d+\.\d+)')
-# Copies of projects the service test installs with the pnpm its machine carries.
 UNPINNED = ('infra/dev/service-test/fixture/',)
 # npm commands after any global flags, npx and yarn; installs, runs, packs, publishes and registry queries all use pnpm.
 NPM_USE = re.compile(r'\bnpm(?:\s+-{1,2}[\w-]+(?:[= ][^\s-]\S*)?)*\s+(?:ci|install|i|add|uninstall|remove|update|up|dedupe'
@@ -42,7 +40,6 @@ NPM_USE = re.compile(r'\bnpm(?:\s+-{1,2}[\w-]+(?:[= ][^\s-]\S*)?)*\s+(?:ci|insta
                      r'|pack|publish|unpublish|deprecate|version|view|info|show|v|dist-tag|dist-tags|whoami|access|owner'
                      r'|login|adduser|logout|token|config|set|get|pkg|search|ls|list|outdated|audit|cache|ping|query)(?![\w-])'
                      r'|\bnpx\b|(?:^|[\s;&|(])(?:yarn|yarnpkg)(?=\s|$)')
-
 
 def files(root):
     # In a checkout only tracked and unignored files count: installs and test runs leave ignored lockfiles behind.
@@ -55,7 +52,6 @@ def files(root):
         names[:] = sorted(name for name in names if name not in SKIP_DIRS)
         for entry in sorted(entries):
             yield (Path(directory) / entry).relative_to(root).as_posix()
-
 
 def offenders(root):
     found = []
@@ -95,7 +91,6 @@ def offenders(root):
                         found.append(f'{rel}:{number}: fetches pnpm {version}; the projects pin {PNPM_VERSION}')
     return found
 
-
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--root', type=Path, default=ROOT)
@@ -104,7 +99,6 @@ def main():
     for line in found:
         print(line, file=sys.stderr)
     return 1 if found else 0
-
 
 if __name__ == '__main__':
     sys.exit(main())

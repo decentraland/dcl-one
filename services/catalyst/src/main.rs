@@ -1070,7 +1070,6 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
                 &database_url,
                 &db::PoolSettings {
                     max_connections: 1,
-                    // A date far back walks every log since it.
                     statement_timeout_ms: 900_000,
                     ..Default::default()
                 },
@@ -1145,8 +1144,6 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
                 .with_target(false)
                 .with_writer(std::io::stderr)
                 .init();
-            // The dataset as `serve` names it: the flag, else
-            // CHAIN_LOGS_PORTAL_DATASET_<NET>, else the network's mainnet.
             let dataset = dataset.unwrap_or_else(|| {
                 let (var, default) = match ChainNet::parse(&net) {
                     Some(ChainNet::Ethereum) => {

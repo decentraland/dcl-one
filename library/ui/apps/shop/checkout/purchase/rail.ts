@@ -11,7 +11,6 @@ import type { ChainReader } from "../chain/rpc";
 import type { ReviewToken } from "@shop/model/review";
 
 export type RailContext = {
-  /** Lowercase buyer address: the signed session's account, which is also the beneficiary. */
   buyer: string;
   provider: Eip1193Provider;
   reader: ChainReader;
@@ -19,23 +18,17 @@ export type RailContext = {
   walletKind: WalletKind | null;
   relayerUrl?: string;
   fetchImpl?: typeof fetch;
-  /** Relayed rails on (the default) or off. */
   gasless?: boolean;
   /**
    * A MANA sale only through the relay, never sent from the wallet instead: the in-world Shop's, so a sale whose
    * answer is lost can be retried with the same meta-transaction nonce and land at most once.
    */
   relayOnly?: boolean;
-  /** The browser's Web Locks an exact MANA grant runs under (the page's by default; null: none). */
   locks?: LockManager | null;
-  /** The caller already holds the exact grant's lock (`exactGrantLock`): a credits + MANA sale takes it before its item's. */
   grantLockHeld?: boolean;
   /**
-   * The buyer's confirmation this run serves (`@shop/model/review`): live while its dialog is open on the listing and terms
-   * it was confirmed for. Every approval, credit authorization and sale the run starts reads it right before starting, and
-   * after every wait on the wallet; once it has ended, nothing more is signed for or sent.
+   * The buyer's confirmation this run serves (`@shop/model/review`); once it has ended, nothing more is signed or sent.
    */
   review: ReviewToken;
-  /** Receipt/nonce wait tuning, for tests. */
   wait?: ReceiptWaitOptions;
 };

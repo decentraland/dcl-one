@@ -1,5 +1,4 @@
-// The overview route's client loader: a link to the overview sends its rails beside the flags
-// read, with the Shop client in place, and the navigation settles with the flags.
+// The overview's client loader: its rails load beside the flags read, and the navigation settles with the flags.
 
 import { describe, expect, it, vi } from "vitest";
 

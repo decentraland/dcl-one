@@ -14,19 +14,11 @@ export const ADMIN_ROUTES = {
 } as const
 
 export type AdminTabsBarProps = {
-  /** The page's tab; none on a page outside the three. */
   active?: AdminTab
-  /** Pending Events: an account that may approve or edit any event. */
   showPending: boolean
-  /** Users: an account that may manage the grants of others. */
   showUsers: boolean
 }
 
-/**
- * The event administrators' bar under the site header, as decentraland.org's: Events, Pending Events
- * and Users as uppercase tabs (the current one underlined) and an outlined "+ Create Event". The
- * caller renders it only for an account with an admin permission.
- */
 export function AdminTabsBar({ active, showPending, showUsers }: AdminTabsBarProps) {
   const { navigate } = useChromeNav()
   const tabs = [

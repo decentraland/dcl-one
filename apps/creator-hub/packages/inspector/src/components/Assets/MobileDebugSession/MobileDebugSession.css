@@ -12,16 +12,13 @@
 
 .MobileDebugSession { display: flex; flex-direction: column; height: 100%; }
 
-/* Tabs row — everything in one line */
 .MobileDebugSession-tabs { display: flex; gap: 2px; padding: 4px 8px; border-bottom: 1px solid var(--border, #333); align-items: center; }
 .MobileDebugSession-tab { padding: 4px 10px; cursor: pointer; font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.5px; color: #888; border-radius: 3px; flex-shrink: 0; }
 .MobileDebugSession-tab:hover { color: #ccc; }
 .MobileDebugSession-tab.active { color: #fff; background: rgba(255,255,255,0.08); }
 
-/* Right-aligned section: session badge + scene selector + stats */
 .MobileDebugSession-right { display: flex; gap: 8px; margin-left: auto; align-items: center; }
 
-/* Toolbar */
 .MobileDebugSession-toolbar { display: flex; gap: 2px; margin-left: 8px; align-items: center; flex-shrink: 0; }
 .MobileDebugSession-cmd { background: rgba(255,255,255,0.06); border: 1px solid rgba(255,255,255,0.1); color: #ccc; cursor: pointer; padding: 2px 6px; border-radius: 3px; font-size: 12px; line-height: 1; }
 .MobileDebugSession-cmd:hover { background: rgba(255,255,255,0.12); color: #fff; }
@@ -29,23 +26,19 @@
 .MobileDebugSession-cmd.paused { color: var(--mobile-debug-success); }
 .MobileDebugSession-pausedBadge { font-size: 9px; font-weight: 700; color: var(--mobile-debug-warn); letter-spacing: 0.5px; margin-left: 4px; }
 
-/* Session badges */
 .MobileDebugSession-sessionBadges { display: flex; gap: 4px; flex-wrap: wrap; }
 .MobileDebugSession-sessionChip { font-size: 11px; padding: 2px 6px; background: rgba(255,255,255,0.04); border-radius: 4px; white-space: nowrap; color: #ccc; }
 .MobileDebugSession-badge { font-size: 9px; font-weight: 700; letter-spacing: 0.3px; padding: 1px 4px; border-radius: 3px; text-transform: uppercase; }
 .MobileDebugSession-badge.active { color: var(--mobile-debug-success); background: var(--mobile-debug-success-bg-12); }
 .MobileDebugSession-badge.ended { color: #888; background: rgba(255,255,255,0.06); }
 
-/* Scene selector */
 .MobileDebugSession-sceneSelect { background: rgba(0,0,0,0.3); border: 1px solid var(--border, #333); color: #ccc; font-size: 11px; padding: 2px 4px; border-radius: 3px; min-width: 180px; }
 .MobileDebugSession-sceneLabel { font-size: 11px; color: var(--mobile-debug-accent); white-space: nowrap; }
 
-/* Stats */
 .MobileDebugSession-stats { display: flex; gap: 8px; font-size: 11px; color: #888; flex-shrink: 0; }
 .MobileDebugSession-waiting { color: #666; font-size: 11px; }
 .MobileDebugSession-content { flex: 1; overflow: hidden; }
 
-/* Tick Bar */
 .TickBar { display: flex; gap: 6px; padding: 4px 8px; border-bottom: 1px solid var(--border, #333); align-items: center; font-size: 11px; }
 .TickBar-label { color: #888; font-weight: 600; }
 .TickBar-input { width: 80px; padding: 2px 4px; background: rgba(0,0,0,0.3); border: 1px solid var(--border, #333); color: #eee; font-size: 11px; border-radius: 3px; }
@@ -54,7 +47,6 @@
 .TickBar-clear { background: rgba(255,255,255,0.06); border-color: rgba(255,255,255,0.1); color: #ccc; }
 .TickBar-clear:hover { background: rgba(255,255,255,0.12); }
 
-/* Entity Tree */
 .EntityTree { display: flex; flex-direction: column; height: 100%; }
 .EntityTree-toolbar { display: flex; padding: 4px 8px; gap: 8px; align-items: center; border-bottom: 1px solid var(--border, #333); }
 .EntityTree-filter { flex: 1; padding: 3px 6px; background: rgba(0,0,0,0.2); border: 1px solid var(--border, #333); color: #eee; font-size: 11px; border-radius: 3px; }
@@ -64,7 +56,6 @@
 .EntityTree-detail { flex: 1; overflow-y: auto; border-left: 1px solid var(--border, #333); }
 .EntityTree-placeholder { padding: 16px; color: #666; text-align: center; font-size: 12px; }
 
-/* Entity Node */
 .EntityNode { display: flex; align-items: center; gap: 4px; padding: 2px 4px; cursor: pointer; font-size: 11px; white-space: nowrap; transition: background 0.6s ease-out; }
 .EntityNode:hover { background: rgba(255,255,255,0.04); }
 .EntityNode.selected { background: rgba(0,140,255,0.15); }
@@ -72,7 +63,6 @@
 .EntityNode-id { color: var(--mobile-debug-accent); font-weight: 600; min-width: 30px; }
 .EntityNode-components { color: #888; overflow: hidden; text-overflow: ellipsis; }
 
-/* Entity Detail */
 .EntityDetail { padding: 8px; font-size: 11px; }
 .EntityDetail-header { font-weight: 600; margin-bottom: 8px; color: var(--mobile-debug-accent); }
 .EntityDetail-components { margin-bottom: 8px; }
@@ -92,7 +82,6 @@
 .ch-comp { color: var(--mobile-debug-warn); }
 .ch-dir { color: #666; }
 
-/* Console */
 .SceneConsole { display: flex; flex-direction: column; height: 100%; }
 .SceneConsole-entries { flex: 1; overflow-y: auto; padding: 4px; font-family: monospace; font-size: 11px; }
 .SceneConsole-empty { color: #666; padding: 16px; text-align: center; }
@@ -103,7 +92,6 @@
 .SceneConsole-tick { color: rgba(255,255,255,0.2); flex-shrink: 0; font-size: 10px; }
 .SceneConsole-msg { word-break: break-all; }
 
-/* Console filter bar (bottom) */
 .SceneConsole-filterBar { display: flex; gap: 4px; padding: 4px 8px; border-top: 1px solid var(--border, #333); align-items: center; flex-shrink: 0; }
 .SceneConsole-filterInput { flex: 1; padding: 3px 6px; background: rgba(0,0,0,0.2); border: 1px solid var(--border, #333); color: #eee; font-size: 11px; border-radius: 3px; }
 .SceneConsole-levelBtn { background: rgba(255,255,255,0.04); border: 1px solid rgba(255,255,255,0.08); color: #888; cursor: pointer; padding: 2px 8px; border-radius: 3px; font-size: 10px; font-weight: 600; }
@@ -111,7 +99,6 @@
 .SceneConsole-levelBtn.active { color: #fff; background: var(--mobile-debug-accent-bg-15); border-color: var(--mobile-debug-accent-bg-30); }
 .SceneConsole-filterCount { font-size: 10px; color: #666; white-space: nowrap; }
 
-/* Monitor */
 .SceneMonitor { padding: 8px; height: 100%; overflow-y: auto; display: flex; flex-direction: column; gap: 8px; }
 .SceneMonitor-empty { color: #666; padding: 16px; text-align: center; }
 .SceneMonitor-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 8px; }
@@ -126,5 +113,4 @@
 .SceneMonitor-bar { flex: 1; background: var(--mobile-debug-accent); border-radius: 1px 1px 0 0; min-width: 2px; transition: height 0.2s ease; }
 .SceneMonitor-footer { display: flex; justify-content: space-around; padding: 6px; font-size: 10px; color: #666; border-top: 1px solid rgba(255,255,255,0.06); }
 
-/* Truncation banner */
 .MobileDebugSession-truncated { margin: 4px 8px; padding: 6px 10px; background: rgba(255,170,0,0.08); border: 1px solid rgba(255,170,0,0.25); color: #ffcc66; font-size: 11px; border-radius: 4px; }

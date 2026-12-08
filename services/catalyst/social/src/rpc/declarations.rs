@@ -295,8 +295,8 @@ mod tests {
             }
         });
 
-        // Compare parsed wire types, exact label sets (including le), and every
-        // cumulative bucket, count and sum. Label ordering and HELP text may differ.
+        // Compare parsed wire types, exact label sets (incl. le) and every cumulative
+        // bucket, count and sum; label order and HELP text may differ.
         type Samples = BTreeMap<(String, BTreeMap<String, String>), f64>;
         fn parse(body: &str) -> (String, Samples) {
             let mut kind = None;

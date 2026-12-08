@@ -2,7 +2,6 @@
 import { useState } from 'react';
 import styles from './AvatarFace.module.css';
 
-// The part of a profile that the face needs.
 export type AvatarFaceProfile = {
   name?: string;
   avatar?: { snapshots?: { face256?: string } };
@@ -12,9 +11,7 @@ export type AvatarFaceProps = {
   avatar?: AvatarFaceProfile | null;
   size?: 'tiny' | 'small' | 'medium' | 'large';
   inline?: boolean;
-  // Defaults to the profile name. Pass "" when the name is next to the face.
   alt?: string;
-  // Prefix for a snapshot that is a content hash and not a URL.
   contentUrl?: string;
   className?: string;
 };

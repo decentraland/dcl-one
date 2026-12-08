@@ -975,7 +975,6 @@ async fn catalog_wearables_with_base(state: &MarketplaceState, query: CatalogQue
     } else {
         Vec::new()
     };
-    // The urn leg is fetched at limit+1 and cut to what the base leg leaves.
     let mut source = if want_on_chain {
         match urn_source(state).await {
             Ok(s) => Some(s),
@@ -1183,7 +1182,6 @@ pub async fn nfts_collections(State(state): State<SharedState>) -> Response {
     .await
     {
         Ok(read) => read,
-        // An unreadable snapshot is lamb2's bare 500.
         Err(refusal) if refusal.refused.is_none() => return lambdas_internal_error(),
         Err(refusal) => return refusal.into_response(),
     };
@@ -1280,7 +1278,6 @@ pub(super) async fn outfits_under(
         .await;
     match read {
         Some((v, _)) => answer(v),
-        // Only this caller's own read answers a failure.
         None => failure.unwrap_or_else(super::lambdas_internal_error),
     }
 }

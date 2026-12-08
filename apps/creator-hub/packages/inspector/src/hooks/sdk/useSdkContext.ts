@@ -7,10 +7,7 @@ import { useAppDispatch, useAppSelector } from '../../redux/hooks';
 import { connect as connectDataLayer } from '../../redux/data-layer';
 import { selectInspectorPreferences } from '../../redux/app';
 
-/**
- *
- * @returns This hook is only meant to be used by the SdkProvider, use useSdk instead
- */
+/** Only for SdkProvider; components use useSdk. */
 export const useSdkContext = () => {
   const preferences = useAppSelector(selectInspectorPreferences);
   const [canvas, setCanvas] = useState<HTMLCanvasElement | null>(null);

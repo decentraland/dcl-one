@@ -25,7 +25,6 @@ import type {
   RemindControl
 } from './types'
 
-/** The page's host as the public cards take it; Genesis Plaza's host shows the Decentraland logo. */
 export function hostOf(creator: EventCardCreator): PublicCreator {
   return {
     name: creator.name,
@@ -38,10 +37,6 @@ const creatorOf = (creator: EventCardCreator | undefined) => (creator ? hostOf(c
 
 type ActionProps = { title: string; remind?: RemindControl; calendarHref?: string }
 
-/**
- * Copy link's outcome, for the card to announce. The card renders the status region whenever the
- * action exists, so the first result is read too.
- */
 function useCopyLink(href: string) {
   const { text } = useEventsCopy()
   const [status, setStatus] = useState<'idle' | 'copied' | 'failed'>('idle')
@@ -73,11 +68,6 @@ function useCopyLink(href: string) {
   return { status: message, copy, dismiss: () => setStatus('idle') }
 }
 
-/**
- * The public EventCard's actions, with 24px glyphs. A day card: Remind me (with its label), Add to
- * calendar and Copy link. A small card: the same, icon-only. A live event: JUMP IN (when it has
- * somewhere to go, 48px in a day card) and Copy link.
- */
 function EventActions({
   title,
   size,
@@ -174,10 +164,6 @@ function EventActions({
   )
 }
 
-/**
- * Upcoming, and the phone's single-day list: the public EventCard's small variant. A live event (the
- * phone list) shows its badges and JUMP IN instead of Remind me.
- */
 function UpcomingCard({
   title,
   image,
@@ -280,10 +266,6 @@ function DayCard({
 
 const STATUS_LABEL = { pending: 'Pending', approved: 'Approved', rejected: 'Rejected' } as const
 
-/**
- * My Events: the day card without actions, opening the event's editor. Its review status sits over the
- * cover, and the cover of an event still in review is dimmed.
- */
 function MyEventCard({ title, image, href, creator, time, status }: MyEventCardProps) {
   const { text } = useEventsCopy()
   return (

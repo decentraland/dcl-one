@@ -9,15 +9,12 @@ import { DEFAULT_OPTIMIZE_OPTIONS } from '/shared/types/optimizer';
 import { patchGlbImageURIs, readGlbJson } from '../../src/modules/optimizer/glb';
 import { compressImage } from '../../src/modules/optimizer/textures';
 
-// Synthetic GLBs for the optimizer specs, built at test time instead of checked in: each is a
-// textured quad whose triangle count, node names and pixels are known because the test wrote
-// them, which is what makes the invariants (triangles unchanged, nodes kept, refs resolve)
-// assertable without a golden file.
+// Synthetic GLBs built at test time: triangle count, node names and pixels are known, so the invariants (triangles
+// unchanged, nodes kept, refs resolve) are assertable without a golden file.
 
 export type Rgba = [number, number, number, number];
 
-// PNGs are written uncompressed on purpose: the optimizer's re-encode then always has a gain to
-// make, which is what turns an already-external texture into a superseded one.
+// PNGs are written uncompressed so the optimizer's re-encode always has a gain, which supersedes the external texture.
 export async function solidPng(color: Rgba, size = 16): Promise<Buffer> {
   return sharp({
     create: {
@@ -31,7 +28,6 @@ export async function solidPng(color: Rgba, size = 16): Promise<Buffer> {
     .toBuffer();
 }
 
-// Distinct per seed, so two textures only dedup when the test hands them the same buffer.
 export async function gradientPng(seed: number, size = 16): Promise<Buffer> {
   const raw = Buffer.alloc(size * size * 4);
   for (let y = 0; y < size; y++) {
@@ -48,8 +44,6 @@ export async function gradientPng(seed: number, size = 16): Promise<Buffer> {
     .toBuffer();
 }
 
-// A PNG the optimizer has already re-encoded, so a run finds nothing to gain and must leave it
-// in place (the shape of most of Genesis Plaza's textures).
 export async function optimalPng(seed: number, size = 16): Promise<Buffer> {
   const { data } = await compressImage(
     await gradientPng(seed, size),
@@ -64,12 +58,9 @@ export type QuadSpec = {
   nodeName: string;
   baseColor: { name: string; png: Buffer };
   normal?: { name: string; png: Buffer };
-  // An extra mesh-less leaf node, the shape of a marker a scene targets by name.
   emptyNode?: string;
 };
 
-// One textured quad: 4 vertices, 2 triangles, UVs, a PBR material. Image order in the written
-// file follows texture creation order: base color first, then the normal map.
 export function buildQuad(spec: QuadSpec): Document {
   const doc = new Document();
   const buffer = doc.createBuffer();
@@ -120,7 +111,6 @@ export function buildQuad(spec: QuadSpec): Document {
   return doc;
 }
 
-// An untextured quad, for cases about which files the mesh pass touches rather than about pixels.
 export function buildPlainMesh(nodeName: string): Document {
   const doc = new Document();
   const buffer = doc.createBuffer();
@@ -148,9 +138,6 @@ export function buildPlainMesh(nodeName: string): Document {
 
 const IDENTITY_MAT4 = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1];
 
-// An emote: the avatar armature as a skin, one clip driving a bone, and no mesh of its own —
-// the avatar supplies that at runtime. The missing mesh is the whole point of the fixture: it is
-// what makes the skin look unused to `prune`.
 export function buildEmote(clipName = 'Clip'): Document {
   const doc = new Document();
   const buffer = doc.createBuffer();
@@ -210,9 +197,6 @@ export async function writeEmbeddedGlb(doc: Document, file: string): Promise<voi
   await fs.writeFile(file, await writerIO.writeBinary(doc));
 }
 
-// A GLB whose images live beside it as files, the shape Genesis Plaza's models had. `images`
-// pairs each texture (in creation order) with the filename to reference; the PNG is written
-// next to the GLB unless it is already there, so several models can share one file.
 export async function writeExternalGlb(
   doc: Document,
   file: string,
@@ -231,12 +215,10 @@ export async function writeExternalGlb(
   await patchGlbImageURIs(file, new Map(images.map((image, index) => [index, image.uri])));
 }
 
-// Reader able to open whatever the optimizer writes.
 export async function createReaderIO(): Promise<NodeIO> {
   return new NodeIO().registerExtensions(ALL_EXTENSIONS);
 }
 
-// Rendered triangles: every node instance's primitives, from the JSON chunk alone.
 export async function countTriangles(file: string): Promise<number> {
   const json = readGlbJson(await fs.readFile(file));
   if (!json) throw new Error(`${file} is not a GLB`);
@@ -266,7 +248,6 @@ export async function nodeNames(file: string): Promise<string[]> {
   return (json.nodes ?? []).map((node: { name?: string }) => node.name ?? '');
 }
 
-// Image URIs of a GLB resolved to absolute paths, plus which of them are missing on disk.
 export async function imageRefs(file: string): Promise<{ resolved: string[]; missing: string[] }> {
   const json = await glbJson(file);
   const resolved: string[] = [];

@@ -1130,8 +1130,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_replayed_scene_signature_stays_refused_on_writes_whatever_the_metadata_parses_to() {
-        // A legacy-signed scene request whose replay uppercases a literal: the
-        // metadata no longer parses, the folded payload still verifies.
+        // A legacy-signed scene request whose replay uppercases a literal: metadata stops parsing; the folded payload still verifies.
         let signed = r#"{"signer":"decentraland-kernel-scene","isGuest":false}"#;
         let mut headers = signed_headers("patch", PATH, signed, false).await;
         headers.insert(
@@ -1149,7 +1148,6 @@ mod tests {
             Err(SignedFetchError::MalformedChain { .. })
         ));
 
-        // serde keeps the last of duplicate keys.
         for v6 in [true, false] {
             let headers = signed_headers(
                 "patch",

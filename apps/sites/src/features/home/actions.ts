@@ -4,15 +4,9 @@ import { googlePlayHref } from "../download/google-play";
 import type { DetectedPlatform } from "../download/options";
 import { homeCopy } from "./locale";
 
-// The home page's download calls, after decentraland/sites at dd905b2a98d3450d73c8f8c562881ad45ff3c83c
-// (src/components/DownloadOptions/DownloadOptions.tsx), with one owner decision: "Download for"
-// always shows an OS icon, macOS for a Mac visitor and Windows for everyone else, where source leaves
-// the slot blank. The OS and installer come from `downloadActions`, so Linux and unidentified desktops
-// start the Windows installer as /download does. The call leads to /download instead when the
-// deployment configures no installer host, on phones, and on 32-bit Windows, which has no installer
-// but keeps the Windows icon and the macOS link. Epic reads "Download on"; the stores are icon links
-// beside the counter. The hero keeps each platform in a group of its own (the first one empty without
-// a second installer); Come Hang Out puts the alternatives in one group at the counter's own width.
+// The home page's download calls, after decentraland/sites (src/components/DownloadOptions/DownloadOptions.tsx). `Download for` always shows an OS icon:
+// macOS for a Mac visitor, Windows otherwise. Linux and unidentified desktops start the Windows installer; the call leads to /download when no installer host is set,
+// on phones, and on 32-bit Windows. The hero groups each platform on its own; Come Hang Out puts the alternatives in one group.
 
 const storeLinks = (googlePlay: string): Record<"ios" | "android", DownloadAlternative> => ({
   ios: {
@@ -39,17 +33,13 @@ export type HomeDownloadActions = {
 export function homeDownloadActions(
   platform: DetectedPlatform,
   downloads: string,
-  /** False when the deployment configures no installer host: then the download call leads to /download. */
   installers: boolean,
   copy = homeCopy.en.download,
-  /** The Google Play listing tagged with the visitor's campaign (`googlePlayHref`); the site's own tag by default. */
   googlePlay: string = googlePlayHref(),
 ): HomeDownloadActions {
   const { actions, store } = downloadActions(platform, downloads, googlePlay);
   const STORE_LINKS = storeLinks(googlePlay);
-  // A desktop (or unidentified) visitor with an installer host gets the installers; phones do not.
   const covered = installers && platform.kind !== "mobile";
-  // Only 32-bit Windows has no primary installer; it still shows the Windows icon.
   const { os, osName: name } = actions.primary ?? {
     os: "windows",
     osName: osName("windows"),

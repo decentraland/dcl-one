@@ -6,7 +6,6 @@ import extract from '@dcl/zip-extract';
 import log from 'electron-log/main';
 import { fetch } from '/shared/fetch';
 
-// Function to parse GitHub URL for root or subfolder
 function parseGitHubUrl(githubUrl: string) {
   const rootRegex = /https:\/\/github\.com\/([^\/]+)\/([^\/]+)$/;
   const subfolderRegex = /https:\/\/github\.com\/([^\/]+)\/([^\/]+)\/tree\/([^\/]+)\/?(.*)/;
@@ -24,8 +23,8 @@ function parseGitHubUrl(githubUrl: string) {
       return {
         owner: match[1],
         repo: match[2],
-        branch: 'main', // Default to main if no branch is specified
-        path: '', // No specific path for root
+        branch: 'main',
+        path: '',
       };
     }
   }
@@ -77,7 +76,6 @@ export async function downloadGithubRepo(githubUrl: string, destination: string)
   const apiUrl = `https://api.github.com/repos/${owner}/${repo}/zipball/${branch}`;
 
   try {
-    // Download and extract the zip file
     const tempZipPath = path.join(destination, `${repo}.zip`);
     const zipContent = await fetchZipball(apiUrl);
     await fs.writeFile(tempZipPath, new Uint8Array(zipContent));
@@ -98,13 +96,11 @@ export async function downloadGithubRepo(githubUrl: string, destination: string)
       throw new Error('Unable to determine the extracted folder name.');
     }
 
-    // If a subfolder path is specified, navigate into it
     const extractedFolderPath = path.join(destination, extractedFolderName);
     const targetFolderPath = subfolderPath
       ? path.join(extractedFolderPath, subfolderPath)
       : extractedFolderPath;
 
-    // Copy contents of the extracted folder (or subfolder) to the destination directory
     const items = await fs.readdir(targetFolderPath);
     for (const item of items) {
       const srcPath = path.join(targetFolderPath, item);
@@ -112,7 +108,6 @@ export async function downloadGithubRepo(githubUrl: string, destination: string)
       await fs.rename(srcPath, destPath);
     }
 
-    // Cleanup the extracted folder root
     await fs.rm(extractedFolderPath, { recursive: true, force: true });
   } catch (error: any) {
     throw new Error(`Error downloading GitHub repository: ${apiUrl} \n ${error.message}`);

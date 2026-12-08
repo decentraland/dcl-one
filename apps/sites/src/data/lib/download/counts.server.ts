@@ -61,10 +61,6 @@ const countsMemo = ttlMemo({
   load: fetchDownloadCounts,
 });
 
-/**
- * The shorthand total, visitor-independent, read once a minute. After a failed read it is the last total read,
- * or null when none was.
- */
 export async function loadDownloadCounts(): Promise<string | null> {
   return (await countsMemo()).label;
 }

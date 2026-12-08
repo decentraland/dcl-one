@@ -1,9 +1,7 @@
 import { flagJsonPayload } from './featureFlags'
 import type { FeatureFlag } from './generated'
 
-/** Every look the engine has, in the order a session offers them. `name` is what the
- *  `alfa-lobby-backgrounds` feature flag calls the look, so renaming one hides it from a payload
- *  that names it. */
+/** Every look the engine has, in the order a session offers them. `name` is what the `alfa-lobby-backgrounds` feature flag calls the look, so renaming one hides it from a payload that names it. */
 export const LOBBY_STAGE_PRESETS = [
   { id: 'game-world', name: 'Game World' },
   { id: 'halloween-2026', name: 'Halloween 2026' },
@@ -31,8 +29,7 @@ export function knownStagePresets(ids: unknown): string[] {
 /** As the stored choice: the player has none, so the session's default look shows. */
 export const NO_STAGE_CHOICE = ''
 
-/** The look on show: the stored choice while it is on offer, else the first one offered (the
- *  default). The stored choice is left as it is, so a look offered again later is shown again. */
+/** The look on show: the stored choice while it is on offer, else the first one offered (the default). The stored choice is left as it is, so a look offered again later is shown again. */
 export function chosenStagePreset(stored: string | null | undefined, offered: readonly string[]): string | null {
   if (stored != null && offered.includes(stored)) return stored
   return offered[0] ?? null
@@ -41,9 +38,7 @@ export function chosenStagePreset(stored: string | null | undefined, offered: re
 export const LOBBY_BACKGROUNDS_FLAG = 'alfa-lobby-backgrounds'
 const BACKGROUNDS_VARIANT = 'config'
 
-/** The ids of the looks a session offers, the default one first. The flag's `config` variant
- *  carries `{ "default": "Game World", "available": ["Game World", "Halloween 2026"] }`, both
- *  optional, looks by name. Without a payload, or when it names no look, every look is offered. */
+/** The ids of the looks a session offers, the default one first. Without a payload, or when it names no look, every look is offered. */
 export function offeredStagePresets(flag: FeatureFlag | undefined): string[] {
   const config = backgroundsConfig(flagJsonPayload(flag, BACKGROUNDS_VARIANT))
   const named = (config?.available ?? []).length > 0 ? LOBBY_STAGE_PRESETS.filter((p) => config?.available?.includes(p.name)) : []
@@ -53,8 +48,7 @@ export function offeredStagePresets(flag: FeatureFlag | undefined): string[] {
   return looks.map((p) => p.id)
 }
 
-/** Null for a payload of another shape. A key is found by its exact name, else whatever its case,
- *  and a number or boolean where a name belongs is read as its text. */
+/** Null for a payload of another shape. A key is found by its exact name, else whatever its case, and a number or boolean where a name belongs is read as its text. */
 function backgroundsConfig(payload: unknown): { default: string | null; available: string[] | null } | null {
   if (typeof payload !== 'object' || payload === null || Array.isArray(payload)) return null
   const entries = Object.entries(payload)

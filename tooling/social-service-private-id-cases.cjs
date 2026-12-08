@@ -1,7 +1,5 @@
 #!/usr/bin/env node
-// Output fixture: services/catalyst/tests/fixtures/conformance/social/private-id-source-cases.json
-// Executes the pinned private voice database, domain and RPC components against
-// an owned temporary PostgreSQL database. Media HTTP replies are deterministic.
+// Output fixture: services/catalyst/tests/fixtures/conformance/social/private-id-source-cases.json. Runs the pinned private voice components against an owned temporary PostgreSQL; media replies are deterministic.
 const { requireNode26, sourceCapture, requireDatabaseUrl } = require('./social-capture-common.cjs')
 requireNode26()
 if (!process.argv[2] || !process.argv[3]) throw Error('Usage: node tooling/social-service-private-id-cases.cjs <upstream-checkout> <output.json>')

@@ -17,8 +17,6 @@ function oldestFirst(a: Emote, b: Emote): number {
   return a.firstAcquiredAt - b.firstAcquiredAt || byUrn(b, a)
 }
 
-/** The emotes grid's order: the owned emotes sorted as the catalyst sorts wearables, then the base
- *  emotes, which have no date or rarity to sort by and so follow the sort only by name. */
 export function orderEmotes(list: Emote[], orderBy: 'date' | 'rarity' | 'name', direction: 'asc' | 'desc'): Emote[] {
   const flip = (compare: (a: Emote, b: Emote) => number) => (a: Emote, b: Emote): number => compare(b, a)
   const rarest = (a: Emote, b: Emote): number => rank(b) - rank(a) || byUrn(a, b)

@@ -30,7 +30,6 @@ VARIABLES = {
 }
 PAGE = f'https://d111111abcdef8.cloudfront.net/ui-gallery/pr/{PULL}/{HEAD}/index.html'
 
-
 def scan_log(review=f'ui-review-{HEAD}', run=RUN, artifact=ARTIFACT, expected=DIGEST, downloaded=None, after=()):
     """A key-scan job log as the runner writes it: a timestamp on every line, one group per step. Without a review,
     the job skipped the Review download."""
@@ -59,7 +58,6 @@ def scan_log(review=f'ui-review-{HEAD}', run=RUN, artifact=ARTIFACT, expected=DI
     ]
     return '\ufeff' + ''.join(f'2026-11-20T20:23:33.7791372Z {line}\n' for line in lines)
 
-
 def scan_jobs(key_scan='success', review_download='success'):
     steps = [('Set up job', 'success'), ('Run actions/download-artifact@x', 'success'),
              ('Run actions/download-artifact@x', review_download), ('Scan for the Figma file key', 'success'),
@@ -68,16 +66,13 @@ def scan_jobs(key_scan='success', review_download='success'):
             {'id': KEY_JOB, 'name': 'key-scan', 'conclusion': key_scan,
              'steps': [{'name': name, 'conclusion': conclusion} for name, conclusion in steps]}]
 
-
 def pull_request(state='open', head=HEAD, repo=REPO):
     return {'number': PULL, 'state': state, 'base': {'repo': {'full_name': REPO}},
             'head': {'sha': head, 'ref': BRANCH, 'repo': {'full_name': repo}}}
 
-
 def artifact(id=ARTIFACT, name=f'ui-review-{HEAD}', run=RUN, digest=DIGEST, expired=False):
     return {'id': id, 'name': name, 'digest': digest, 'expired': expired,
             'workflow_run': {'id': run, 'head_sha': HEAD, 'repository_id': REPO_ID, 'head_repository_id': REPO_ID}}
-
 
 def world():
     """The API answers for a pull request run whose Review artifact the key scan downloaded and cleared."""
@@ -107,7 +102,6 @@ def world():
         f'{runs}/{RUN}/artifacts': [artifact()],
     }
 
-
 class FakeGitHub:
     def __init__(self, responses, archive=b''):
         self.responses, self.archive, self.calls = responses, archive, []
@@ -122,7 +116,6 @@ class FakeGitHub:
         return self._answer('GET', path, query)
 
     def pages(self, path, key=None, **query):
-        # The key each list endpoint nests its items under; a bare list has none.
         expected = next((name for name in ('jobs', 'artifacts') if path.endswith(f'/{name}')), None)
         if key != expected:
             raise AssertionError(f'{path} lists its items under {expected!r}, not {key!r}')
@@ -139,12 +132,10 @@ class FakeGitHub:
         self.calls.append(('DOWNLOAD', path, {}))
         Path(target).write_bytes(self.archive)
 
-
 def environment(**changes):
     env = {'REPOSITORY': REPO, 'REPOSITORY_ID': str(REPO_ID), 'DEFAULT_BRANCH': 'main', 'SCAN_RUN_ID': str(SCAN),
            'SCAN_RUN_ATTEMPT': str(ATTEMPT), **VARIABLES, **changes}
     return {name: value for name, value in env.items() if value is not None}
-
 
 class VerifyTest(unittest.TestCase):
     def verify(self, change=lambda responses: None, **env):
@@ -232,7 +223,6 @@ class VerifyTest(unittest.TestCase):
 
     def test_publishes_only_a_pull_request_that_changes_library_ui(self):
         files = f'repos/{REPO}/pulls/{PULL}/files'
-        # A file moved out of library/ui changes it too.
         moved = [{'filename': 'docs/Button.md', 'previous_filename': 'library/ui/Button.md'}]
         self.assertEqual(self.verify(lambda r: r.update({files: moved}))['publish'], 'true')
         cases = {
@@ -314,13 +304,10 @@ class VerifyTest(unittest.TestCase):
         self.assertIn('env:', with_env)
         self.assertEqual(publish.scanned_artifact(with_env, REPO),
                          {'head': HEAD, 'run': RUN, 'artifact': ARTIFACT, 'digest': DIGEST})
-        # Printed by the key step after the real download, it changes nothing.
         self.assertEqual(publish.scanned_artifact(scan_log(after=forged), REPO),
                          {'head': HEAD, 'run': RUN, 'artifact': ARTIFACT, 'digest': DIGEST})
-        # Without the real download, it is not evidence of one.
         with self.assertRaisesRegex(publish.Reject, '0 Review downloads'):
             publish.scanned_artifact(scan_log(review=None, after=forged), REPO)
-
 
 class Stream(io.RawIOBase):
     """A write-only stream that cannot seek, so zipfile writes a data descriptor after each entry, as upload-artifact
@@ -336,7 +323,6 @@ class Stream(io.RawIOBase):
         self.data += data
         return len(data)
 
-
 def archive(entries, method=zipfile.ZIP_DEFLATED, descriptors=False):
     """A zip of the given entries: name -> bytes, or name -> (bytes, unix mode). Deflated, as upload-artifact writes
     every file."""
@@ -350,14 +336,12 @@ def archive(entries, method=zipfile.ZIP_DEFLATED, descriptors=False):
             bundle.writestr(info, content)
     return bytes(sink.data) if descriptors else sink.getvalue()
 
-
 ENTRIES = {'index.html': b'review', 'gallery/index.html': b'gallery', 'dcl-ui-review/x.js': b'review',
            'ui-gallery/index.html': b'<!doctype html>', 'ui-gallery/frame.html': b'<!doctype html>',
            'ui-gallery/hud.html': b'<!doctype html>', 'ui-gallery/assets/index-B8BLG4hy.js': b'export {}',
            'ui-gallery/assets/inter-latin.woff2': b'font', 'ui-gallery/assets/hero.webp': b'image'}
 GALLERY_FILES = ['assets/hero.webp', 'assets/index-B8BLG4hy.js', 'assets/inter-latin.woff2', 'frame.html', 'hud.html',
                  'index.html']
-
 
 class FetchTest(unittest.TestCase):
     def fetch(self, entries=ENTRIES, digest=None, api=None, data=None):
@@ -450,14 +434,12 @@ class FetchTest(unittest.TestCase):
                 self.assertEqual({path for path in written if not path.startswith('ui-gallery/site/')},
                                  {'ui-gallery/artifact.zip'})
 
-
 def site(root, files=('index.html', 'frame.html', 'assets/index-B8BLG4hy.js', 'assets/index-BqURr6sZ.css',
                       'assets/inter-latin.woff2', 'assets/hero-C1aBwh_j.webp', 'icon.webp')):
     for path in files:
         (root / 'site' / path).parent.mkdir(parents=True, exist_ok=True)
         (root / 'site' / path).write_bytes(b'x')
     return root
-
 
 class UploadTest(unittest.TestCase):
     def setUp(self):
@@ -489,7 +471,6 @@ class UploadTest(unittest.TestCase):
             self.assertEqual(command[:6], ['aws', 's3', 'cp', str(self.work / 'site'),
                                            f's3://example-ui-gallery/ui-gallery/pr/{PULL}/{HEAD}/', '--recursive'])
             self.assertEqual(command[6:8], ['--exclude', '*'])
-            # Put only: no ACL, no listing (sync) and no deletion.
             self.assertFalse({'--acl', '--delete', 'sync', 'rm'} & set(command))
 
     def test_fails_when_a_copy_fails(self):
@@ -512,10 +493,8 @@ class UploadTest(unittest.TestCase):
             publish.upload(self.env, run=run)
         self.assertEqual(commands, [])
 
-
 SERVED = {'X-Robots-Tag': 'noindex, nofollow', 'X-Content-Type-Options': 'nosniff',
           'Content-Security-Policy': '; '.join(publish.PREVIEW_CSP)}
-
 
 class ProbeTest(unittest.TestCase):
     def setUp(self):
@@ -562,7 +541,6 @@ class ProbeTest(unittest.TestCase):
                 headers = {**SERVED, 'Content-Security-Policy': served}
                 self.probe([(200, headers), (200, headers)])
 
-
 class CommentTest(unittest.TestCase):
     def comment(self, comments=(), pull=None):
         github = FakeGitHub({f'repos/{REPO}/pulls/{PULL}': pull or pull_request(),
@@ -602,7 +580,6 @@ class CommentTest(unittest.TestCase):
             with self.subTest(pull=pull), self.assertRaises(publish.Skip):
                 self.comment(pull=pull)
 
-
 class Process:
     """A gh api download: the bytes it streams, then its exit, or no exit within the wait."""
 
@@ -623,7 +600,6 @@ class Process:
         if self.hangs and not self.killed:
             raise publish.subprocess.TimeoutExpired('gh', timeout)
         return self.status
-
 
 class GitHubTest(unittest.TestCase):
     def test_reads_a_log_with_escape_sequences_on_every_gh(self):
@@ -689,7 +665,6 @@ class GitHubTest(unittest.TestCase):
         with patch.object(github, '_call', return_value=b''):
             self.assertIsNone(github.send('PATCH', 'x'))
 
-
 class MainTest(unittest.TestCase):
     def run_main(self, env, command='verify'):
         temp = tempfile.TemporaryDirectory()
@@ -750,7 +725,6 @@ class MainTest(unittest.TestCase):
         self.assertEqual((code, outputs), (1, ''))
         self.assertIn('::error title=UI gallery::UI gallery preview refused: digest mismatch: x', printed)
 
-
 class WorkflowTest(unittest.TestCase):
     """ui-gallery-publish.yml holds the writer role: its shape is part of what the role's trust policy relies on."""
     text = (ROOT / '.github/workflows/ui-gallery-publish.yml').read_text()
@@ -778,7 +752,6 @@ class WorkflowTest(unittest.TestCase):
                         publish_job.index('aws-actions/configure-aws-credentials@'))
 
     def test_runs_only_the_default_branch_script_with_values_from_env(self):
-        # Step scripts only: a job output may also be called run.
         runs = re.findall(r'(?m)^ {6}(?:- | {2})run: ?(.*)$', self.text)
         self.assertEqual(sorted(runs), sorted(f'python3 -I tooling/ui-gallery-publish.py {command}'
                                               for command in ('verify', 'fetch', 'upload', 'probe', 'comment')))
@@ -789,13 +762,11 @@ class WorkflowTest(unittest.TestCase):
         for checkout in checkouts:
             self.assertIn('ref: ${{ github.workflow_sha }}', checkout)
             self.assertIn('persist-credentials: false', checkout)
-        # The publisher imports the receipt check's digest, so every job checks out both.
         for checkout in checkouts:
             self.assertIn('sparse-checkout: |\n            tooling/ui-gallery-publish.py\n            '
                           'tooling/ui-gallery-receipt.py\n', checkout)
 
     def test_runs_from_the_files_its_jobs_check_out(self):
-        # Each job's sparse checkout alone, as the runner leaves it: an unconfigured run ends with a notice.
         for job, body in self.jobs().items():
             with self.subTest(job=job):
                 listed = re.search(r'sparse-checkout: (\|\n(?: {12}\S+\n)+|\S+\n)', body).group(1)
@@ -839,7 +810,6 @@ class WorkflowTest(unittest.TestCase):
     def test_reads_the_repository_variables_in_verify_only(self):
         jobs = self.jobs()
         self.assertEqual([name for name, body in jobs.items() if 'vars.' in body], ['verify'])
-
 
 if __name__ == '__main__':
     unittest.main()

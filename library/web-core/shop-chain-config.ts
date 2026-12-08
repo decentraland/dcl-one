@@ -53,7 +53,6 @@ export function createShopChainConfig<Chain extends number>({
     return value && value.trim() ? value.trim() : undefined;
   }
 
-  /** A test's or a local build's override from the page; none in a production build (see shop-chain-env). */
   function fromWindow(): ShopChainOverrides {
     return pageOverride<ShopChainOverrides>("__SHOP_CHAIN__") ?? {};
   }

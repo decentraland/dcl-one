@@ -1,6 +1,3 @@
-/* Key Bindings tab body (rendered inside SettingsPanel's card). Row labels match the
-   settings grid's field labels; the group heading is local to this tab — deliberately a
-   size up from the rows so sections scan at a glance. */
 .root {
   display: flex;
   flex-direction: column;
@@ -20,7 +17,6 @@
   row-gap: 12px;
   align-items: start;
 }
-/* An opposite pair (auto-bound together on analog capture) is boxed as one unit. */
 .pairBox {
   display: flex;
   flex-direction: column;
@@ -29,13 +25,9 @@
   border: 1px solid var(--fill-3);
   border-radius: 10px;
 }
-/* Unboxed rows get the box's horizontal inset (12px padding + 1px border) so all labels
-   and chips line up regardless of boxing. */
 .rows > .row {
   padding: 0 13px;
 }
-/* The camera-direction 4-set: one box spanning the full grid row, its four rows side by
-   side (wrapping on narrow widths). Visual only — analog capture still mirrors per pair. */
 .quadBox {
   grid-column: 1 / -1;
   display: grid;
@@ -86,7 +78,6 @@
 .chip:hover {
   background: var(--fill-4);
 }
-/* A fixed binding (the wheel's scroll role): displayed but not clickable or removable. */
 .chipFixed {
   cursor: default;
   color: var(--ink-7);

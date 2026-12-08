@@ -23,7 +23,6 @@ type Props = {
   category: WearableCategory;
   /** The avatar's body shape; empty for a player's own. */
   bodyShape: string;
-  /** What the slot holds now, highlighted. */
   wornId?: string;
   /** Eyes, eyebrows and mouth: None brings back the base item instead of emptying the slot. */
   mandatory: boolean;

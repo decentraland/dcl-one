@@ -44,7 +44,6 @@ export default function RentalTxModal({ kind, asset, rental, account, provider, 
   const [txHash, setTxHash] = useState<string | null>(null);
   const [outcome, setOutcome] = useState<TxOutcome | null>(null);
   const busy = stage !== null && outcome === null;
-  // Each press is the owner's confirmation (`@shop/model/review`), ended when the modal goes.
   const attempts = useReviewAttempts();
   const sent = txHash !== null;
 

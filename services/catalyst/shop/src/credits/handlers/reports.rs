@@ -33,7 +33,6 @@ const KNOWN_SOURCES: &[&str] = &[
     "sale_royalty",
     "grant",
     "studio_grant",
-    // This node's own: a grant the migration loaded without its old source.
     "migrated",
 ];
 

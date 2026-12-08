@@ -4,29 +4,19 @@ import type { AuthIdentity } from "../../auth/types";
 import { CatalystError, getJSON, signedGetJSON } from "../client";
 
 /**
- * The communities a profile lists, from two reads of the social API. Client-safe: the browser reads
- * the same routes.
- *
- * - `/v1/members/:address/communities`, unsigned: the member's public, listed communities, each with
- *   its id, its name and the member's role, and nothing else.
- * - `/v1/communities?onlyMemberOf=true`, signed by the member: every community of the signer, private
- *   and unlisted ones too, with the members count, the privacy and the picture the API names.
+ * The communities a profile lists, from two social API reads. Client-safe. The unsigned read gives the member's public listed communities; the signed one the signer's own, private ones included.
  */
 export type ProfileCommunity = {
   id: string;
   name: string;
   role: "owner" | "moderator" | "member";
-  /** Only the member's own signed list carries the count and the privacy. */
   membersCount: number | null;
   privacy: "public" | "private" | null;
-  /** The picture the API names, when it names one; otherwise the page reads the image by id. */
   thumbnailUrl: string | null;
 };
 
-/** `total` is the node's count: more than the rows when the member has more than one page. */
 export type ProfileCommunities = { communities: ProfileCommunity[]; total: number };
 
-/** One request; the profile shows no second page. */
 export const PROFILE_COMMUNITIES_LIMIT = 100;
 
 const PageSchema = z.object({ data: z.object({ results: z.array(z.unknown()), total: z.number() }) });
@@ -44,7 +34,6 @@ function roleOf(value: string | null | undefined): ProfileCommunity["role"] {
   return value === "owner" || value === "moderator" ? value : "member";
 }
 
-/** A page that is not the API's envelope is a failure; a row that is not a community is left out. */
 function readPage(raw: unknown, url: string): ProfileCommunities {
   const page = PageSchema.safeParse(raw);
   if (!page.success) throw new CatalystError("Profile communities failed validation", url);

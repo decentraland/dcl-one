@@ -7,7 +7,6 @@
   align-items: center;
   justify-content: center;
   overflow-y: auto;
-  /* The source page gradient, the same as the editor's background. */
   background: radial-gradient(52.86% 115.71% at 9.01% 25.79%, var(--dcl-profile-gradient-start) 0%, var(--dcl-profile-gradient-middle) 37.11%, var(--dcl-profile-gradient-end) 100%);
   color: var(--dcl-text-primary);
 }

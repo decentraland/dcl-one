@@ -25,12 +25,10 @@ fn snapshot_files_keep_the_legacy_keys_and_skip_what_cannot_be_a_row() {
             "face": format!("https://peer.example/content/contents/{face}"),
             "body": body,
             "face128": "not-a-cid",
-            // Only the render names are read, so a key stays short.
             ("x".repeat(3000)): cid("long name"),
             "extra": cid("extra"),
         }}},
         {"avatar": {"snapshots": {"face128": 7}}},
-        // A second avatar's `face` would reuse `face.png`; the first one keeps the key.
         {"avatar": {"snapshots": {"face": other_face}}},
         {"avatar": {"snapshots": "a string is not snapshots"}},
     ]);
@@ -44,7 +42,6 @@ fn snapshot_files_keep_the_legacy_keys_and_skip_what_cannot_be_a_row() {
             ("face.png".to_string(), face)
         ]
     );
-    // A key `content[]` holds under another hash is left to it.
     let taken = vec![("body.png".to_string(), cid("old body"))];
     assert!(
         !snapshot_files(
@@ -56,7 +53,6 @@ fn snapshot_files_keep_the_legacy_keys_and_skip_what_cannot_be_a_row() {
     );
     assert!(snapshot_files(None, &[]).is_empty());
 
-    // Older profiles name CIDv0 renders, bare or as a URL.
     let (v0_face, v0_body) = (hash_bytes(b"v0 face"), hash_bytes(b"v0 body"));
     assert!(v0_face.starts_with("Qm"));
     let avatars = json!([{"avatar": {"snapshots": {
@@ -197,7 +193,6 @@ async fn repair_adds_no_row_to_a_profile_superseded_during_the_pass() {
     .await;
     let newer = insert_profile(&pool, &format!("newer-{tag}"), json!([])).await;
 
-    // The peer supersedes the profile before it answers: after the scan, before the insert.
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
     let (peer_pool, raced) = (pool.clone(), render_hash.clone());
@@ -268,8 +263,6 @@ async fn a_store_fault_ends_the_repair() {
     .await;
     let (storage, tmp) = temp_storage("snapshot-repair-fault").await;
     let _tmp = RemoveOnDrop(tmp.clone());
-    // A dangling link where the render's shard belongs: a read finds it absent, a write cannot
-    // create the shard (even as root).
     let shard = storage
         .root()
         .join(crate::storage::hex_prefix(&render_hash));
@@ -340,7 +333,6 @@ async fn repair_leaves_no_row_on_a_deployment_deleted_concurrently() {
     let _tmp = RemoveOnDrop(tmp);
     storage.store(&held_hash, held.into()).await.unwrap();
 
-    // The prune's transaction: its rows deleted, not yet committed.
     let mut prune = pool.begin().await.unwrap();
     sqlx::query("DELETE FROM content.content_files WHERE deployment = $1")
         .bind(profile)
@@ -355,7 +347,6 @@ async fn repair_leaves_no_row_on_a_deployment_deleted_concurrently() {
 
     let client = crate::sync::test_sync_client(reqwest::Client::new());
     let pass = repair(&pool, &storage, &client, &[], 100);
-    // Commits the prune once the pass waits on a lock (or after 10 s, when it never does).
     let release = async {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
         while std::time::Instant::now() < deadline {

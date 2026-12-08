@@ -24,7 +24,6 @@ export function setAdminConfig(config: AdminConfigInput, entity: Entity) {
   injectedEntity = entity;
 }
 
-/** Drops the config `entity` injected, e.g. when its Admin Tools item is removed. */
 export function clearAdminConfig(entity: Entity) {
   if (injectedEntity !== entity) return;
   injectedConfig = undefined;

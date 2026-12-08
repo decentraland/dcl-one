@@ -1,4 +1,3 @@
-/* The carousel as decentraland.org draws it. */
 .carousel {
   position: relative;
   width: 100%;
@@ -8,7 +7,6 @@
   cursor: grab;
 }
 
-/* The current slide in the middle; its neighbours overflow at the sides, clipped by the section. */
 .track {
   display: flex;
   user-select: none;
@@ -35,8 +33,6 @@
   transition: none;
 }
 
-/* Phones: the slide spans the width less 16px a side, every slide at full opacity. Source's tablet
-   slide is 70% and its desktop slide 750px, with 24px between slides. */
 .slide {
   flex: none;
   width: var(--carousel-slide-width);
@@ -53,7 +49,6 @@
   min-width: 0;
 }
 
-/* Source's nav buttons show on hover only (and here on focus); phones and tablets have none. */
 .arrow {
   position: absolute;
   top: 45%;
@@ -85,7 +80,6 @@
   background: var(--dcl-transparencies-black-60);
 }
 
-/* The arrow is the button's only content: as a block it sits in the middle, not on a text baseline. */
 .arrow svg {
   display: block;
 }
@@ -104,8 +98,6 @@
   padding-top: var(--dcl-space-24);
 }
 
-/* Source's sm breakpoint: neighbours fade and shrink, masked at their outer edge; the current slide
-   lifts. */
 @media (min-width: 600px) {
   .track {
     --carousel-slide-width: 70%;
@@ -141,7 +133,6 @@
   }
 }
 
-/* Source's desktop (useDesktopMediaQuery, 991px): the 750px slide and the arrows. */
 @media (min-width: 991px) {
   .track {
     --carousel-slide-width: 750px;

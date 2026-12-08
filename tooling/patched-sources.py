@@ -122,7 +122,6 @@ EXPLORER = "rendering/bevy-explorer"
 PATCHES = EXPLORER + "/patches"
 WORKSPACE = EXPLORER + "/source"
 MIRROR = "https://github.com/decentraland/dcl-one"
-# The other git repositories that the Explorer takes a crate from, each with the commit of the lock file.
 OTHER_GIT = {"https://github.com/gltf-rs/gltf": "50d65229477fe5f785c2c90df21eb59c93ea2261"}
 IDENT = "patched-sources <patched-sources@invalid> 0 +0000"
 STAMP = ".patched-stamp.json"
@@ -148,19 +147,15 @@ PROBE_SECONDS = 60
 PUSH_SECONDS = 1200
 LOCK_SECONDS = 1200
 
-
 class Failure(ValueError):
     pass
-
 
 def require(condition, message):
     if not condition:
         raise Failure(message)
 
-
 def note(message):
     print(f"patched-sources: {message}", file=sys.stderr)
-
 
 def chunks(files):
     for name, path in sorted(files):
@@ -168,13 +163,11 @@ def chunks(files):
         yield name.encode("utf-8") + b"\0" + len(data).to_bytes(8, "little")
         yield data
 
-
 def sha256(files):
     digest = hashlib.sha256()
     for chunk in chunks(files):
         digest.update(chunk)
     return digest.hexdigest()
-
 
 def crc32(files):
     value = 0
@@ -182,14 +175,11 @@ def crc32(files):
         value = zlib.crc32(chunk, value)
     return f"{value:08x}"
 
-
 def blob_id(data):
     return hashlib.sha1(b"blob %d\0" % len(data) + data).hexdigest()
 
-
 def content(path):
     return os.fsencode(os.readlink(path)) if path.is_symlink() else path.read_bytes()
-
 
 def walk(directory, skip=()):
     """(relative POSIX path, Path) of every file below a directory; links are entries, never followed."""
@@ -209,7 +199,6 @@ def walk(directory, skip=()):
                     found.append((relative, Path(entry.path)))
     return sorted(found)
 
-
 def file_mode(path, known="100644"):
     if path.is_symlink():
         return "120000"
@@ -217,12 +206,10 @@ def file_mode(path, known="100644"):
         return known if known in ("100644", "100755") else "100644"
     return "100755" if path.stat().st_mode & 0o100 else "100644"
 
-
 def scan(dest, skip, known=None):
     """{path: (mode, blob id)} of the files in a dest. Windows keeps the mode a file is known by."""
     known = known or {}
     return {name: (file_mode(path, known.get(name, ("",))[0]), blob_id(content(path))) for name, path in walk(dest, skip)}
-
 
 def compare(rows, disk):
     """(changed, missing, added) paths of a dest against the rows it was written from."""
@@ -230,13 +217,10 @@ def compare(rows, disk):
             sorted(path for path in rows if path not in disk),
             sorted(path for path in disk if path not in rows))
 
-
 def counted(changed, missing, added):
     return f"{len(changed)} changed, {len(missing)} missing, {len(added)} added"
 
-
 def replace(temporary, path):
-    # On Windows the rename fails while a reader holds the file open.
     for attempt in range(5):
         try:
             os.replace(temporary, path)
@@ -245,7 +229,6 @@ def replace(temporary, path):
             if attempt == 4:
                 raise
             time.sleep(0.1 * (attempt + 1))
-
 
 def write_atomic(path, data, temporary=None, sync=False):
     """Readers see the old file or the new one, never a part of it."""
@@ -262,7 +245,6 @@ def write_atomic(path, data, temporary=None, sync=False):
             temporary.unlink()
         raise
 
-
 def try_lock(handle):
     try:
         if os.name == "nt":
@@ -275,7 +257,6 @@ def try_lock(handle):
     except OSError:
         return False
     return True
-
 
 @contextlib.contextmanager
 def locked(path, label):
@@ -308,7 +289,6 @@ def locked(path, label):
             with contextlib.suppress(OSError):
                 path.unlink()
 
-
 def git_environment(index=None):
     # Inherited repository, index and config redirects must not change what is built.
     environment = {key: value for key, value in os.environ.items()
@@ -320,7 +300,6 @@ def git_environment(index=None):
         environment["GIT_INDEX_FILE"] = str(index)
     return environment
 
-
 def remote_environment():
     # A push needs the credentials of the caller, so its configuration is read. The id fixes what is pushed.
     environment = git_environment()
@@ -328,7 +307,6 @@ def remote_environment():
     environment.update({key: value for key, value in os.environ.items()
                         if key.startswith(("GIT_CONFIG_", "GIT_ASKPASS", "GIT_SSH"))})
     return environment
-
 
 class Repo:
     """A bare repository: the object store of one source. Every tree lives in a scratch index."""
@@ -356,7 +334,6 @@ class Repo:
         except subprocess.TimeoutExpired as error:
             raise Failure(f"git exceeded {timeout} seconds") from error
         if ok is not None and result.returncode not in ok:
-            # The hints of git say what to do next in a checkout, never what failed.
             lines = [line for line in result.stderr.decode("utf-8", "replace").strip().splitlines()
                      if not line.startswith("hint:")]
             raise Failure("; ".join(lines[-3:]) or f"git exit {result.returncode}")
@@ -476,7 +453,6 @@ class Repo:
             process.stdout.close()
             process.wait()
 
-
 def is_license(text):
     """Whether a text is an SPDX licence expression: ids joined by AND, OR and WITH, with parentheses."""
     tokens = re.findall(r"[()]|[^\s()]+", text)
@@ -506,15 +482,12 @@ def is_license(text):
 
     return len(tokens) <= 64 and expression(0) == len(tokens)
 
-
 def is_ref(value):
     """A tag or branch name. A commit id or a name under refs/ or pull/ is on no branch that upstream owns."""
     return bool(REF.fullmatch(value)) and ".." not in value and not OID.fullmatch(value) and not value.startswith(("refs/", "pull/"))
 
-
 def is_url(value):
     return value.startswith(URL_SCHEMES) and not re.search(r"[\s\\\x00-\x1f\x7f]", value)
-
 
 class Source:
     def __init__(self, root, name):
@@ -592,7 +565,6 @@ class Source:
     def ref(self):
         return f"refs/patched-sources/{self.name}/{self.rev}"
 
-
 def names(root, selected=()):
     directory = Path(root) / PATCHES
     known = sorted(path.name for path in directory.iterdir() if (path / "source.toml").is_file()) if directory.is_dir() else []
@@ -600,16 +572,13 @@ def names(root, selected=()):
         require(name in known, f"{name}: no {PATCHES}/{name}/source.toml")
     return list(selected) or known
 
-
 def safe_path(path):
     parts = path.split("/")
     return (not any(part in ("", ".", "..") or part.lower() == ".git" for part in parts)
             and "\\" not in path and ":" not in parts[0])
 
-
 def cache_directory():
     return Path(os.environ.get("DCL_PATCHED_SOURCES_CACHE") or Path.home() / ".cache/dcl-one/patched-sources")
-
 
 @contextlib.contextmanager
 def workspace(source, base_dir=None):
@@ -623,17 +592,14 @@ def workspace(source, base_dir=None):
         with locked(path.with_name(path.name + ".lock"), source.name):
             yield Repo(path), index
 
-
 def diff_of(patch):
     """The diff of a patch file: what follows the `---` line that ends its header."""
     at = patch.find(b"\n---\ndiff --git ")
     return patch[at + 5:] if at >= 0 else patch
 
-
 def binary_patches(source):
     """The names of the patch files that hold a binary hunk, which no review can read."""
     return [patch.name for patch in source.patches() if BINARY_HUNK.search(diff_of(patch.read_bytes()))]
-
 
 def build(source, repo, index, offline=False, base_dir=None):
     """Fill the index with the base under paths and exclude, then the series; (base tree, tree)."""
@@ -659,26 +625,22 @@ def build(source, repo, index, offline=False, base_dir=None):
             repo.git("apply", "--cached", "--whitespace=nowarn", "-", index=index, stdin=diff_of(patch.read_bytes()))
         except Failure as error:
             raise Failure(f"{source.name}: series/{patch.name} does not apply: {error}") from error
-    # GitHub refuses a push of a commit with a workflow file from the token of a workflow, and from a token without the
-    # workflow scope, so neither the CI job nor every contributor could publish the rev.
+    # GitHub refuses a push of a commit with a workflow file from a token without the workflow scope, so the CI job and contributors cannot publish it.
     workflows = repo.rows(index, ":(top).github/workflows")
     require(not workflows, f"{source.name}: the tree holds {workflows[0][2] if workflows else ''}: "
                            "add \".github\" to exclude in source.toml")
     return base_tree, repo.write_tree(index)
-
 
 def differences(source, base_tree, tree):
     return [f"{source.name}: {key} is {built}, source.toml has {recorded or 'none'}"
             for key, built, recorded in (("base_tree", base_tree, source.base_tree), ("tree", tree, source.tree))
             if built != recorded]
 
-
 def built(source, repo, index, offline=False, base_dir=None):
     base_tree, tree = build(source, repo, index, offline, base_dir)
     wrong = differences(source, base_tree, tree)
     require(not wrong, "; ".join(wrong))
     return tree
-
 
 def submodule_rows(source, repo, submodule, offline, base_dir):
     exported = Path(base_dir) / source.name / submodule["path"] if base_dir else None
@@ -688,7 +650,6 @@ def submodule_rows(source, repo, submodule, offline, base_dir):
     label = f"{source.name}: submodule {submodule['path']}"
     repo.fetch(submodule["url"], submodule["commit"], offline, label)
     return [row for row in repo.tree_rows(submodule["commit"]) if row[0] != "160000"]
-
 
 def resolve(entries, read, path):
     """What a link is written as: the file it names in the same tree, else its own target text."""
@@ -702,7 +663,6 @@ def resolve(entries, read, path):
         seen.add(path)
         mode, oid = entries[path]
     return mode, oid
-
 
 def layout(source, repo, index, offline=False, base_dir=None):
     """({path: (mode, blob id of the bytes on disk)}, submodule prefixes) of the dest for the tree in the index."""
@@ -727,23 +687,19 @@ def layout(source, repo, index, offline=False, base_dir=None):
                 files[name] = resolve(entries, read, path) if mode == "120000" else (mode, oid)
     return files, tuple(prefix for prefix, _entries in groups[1:])
 
-
 def commit_of(name, tree):
     """The commit a source is published as: the tree of its files as written, no parent, one fixed author and time."""
     return f"tree {tree}\nauthor {IDENT}\ncommitter {IDENT}\n\npatched source {name}\n".encode("utf-8")
 
-
 def rev_of(name, tree):
     data = commit_of(name, tree)
     return hashlib.sha1(b"commit %d\0" % len(data) + data).hexdigest()
-
 
 def write_commit(source, repo, index):
     """Write the commit of a source for the tree in the index, which is overwritten; (its id, the files of the dest)."""
     files = layout(source, repo, index)[0]
     tree = repo.tree_of(index, files)
     return repo.text("hash-object", "-t", "commit", "-w", "--stdin", stdin=commit_of(source.name, tree)), files
-
 
 def read_stamp(dest):
     try:
@@ -760,17 +716,14 @@ def read_stamp(dest):
             return None
     return stamp
 
-
 def write_stamp(dest, **values):
     dest.mkdir(parents=True, exist_ok=True)
     write_atomic(dest / STAMP, (json.dumps(values, sort_keys=True) + "\n").encode("ascii"),
                  temporary=dest.with_name(f".{dest.name}.patched-stamp"))
 
-
 def local_names(files):
     """Names in a dest that are not its content: Cargo writes a lock file where the tree has none."""
     return LOCAL | ({"Cargo.lock"} - set(files))
-
 
 def record(source, repo, index, files):
     """Keep the tree of the files as written in the repository; the stamp of a dest that holds them."""
@@ -785,14 +738,11 @@ def record(source, repo, index, files):
     return {"crc32": crc32(source.inputs()), "executable": sorted(name for name, (mode, _oid) in files.items() if mode == "100755"),
             "files": digest.hexdigest(), "local": sorted(local_names(files) - LOCAL), "tree": source.tree, "written": written}
 
-
 def matches_inputs(source, stamp):
     return stamp.get("crc32") == crc32(source.inputs()) and stamp.get("tree") == source.tree
 
-
 def stamp_local(stamp):
     return LOCAL | frozenset(stamp.get("local", ()))
-
 
 def inspect(source, dest):
     """(missing | current | stale | edited, the stamp) of a dest."""
@@ -811,7 +761,6 @@ def inspect(source, dest):
         return "edited", stamp
     return ("current" if matches_inputs(source, stamp) else "stale"), stamp
 
-
 def written_rows(source, stamp):
     """{path: (mode, blob id)} a dest was written from, or None when the cache does not hold that tree."""
     path, tree = cache_directory() / f"{source.name}.git", stamp.get("written")
@@ -820,14 +769,12 @@ def written_rows(source, stamp):
     repo = Repo(path)
     return {name: (mode, oid) for mode, oid, name in repo.tree_rows(tree)} if repo.has(tree, "tree") else None
 
-
 def edits_of(source, dest, stamp):
     """How an edited dest differs from what was written, in words."""
     rows = written_rows(source, stamp)
     if rows is None:
         return "not counted: the cache does not hold the tree it was written from"
     return counted(*compare(rows, scan(dest, stamp_local(stamp), rows)))
-
 
 def write_files(repo, dest, files, keep=()):
     """Make dest hold exactly `files`, and the names to keep: only changed bytes are written; (written, removed)."""
@@ -859,7 +806,6 @@ def write_files(repo, dest, files, keep=()):
             if os.name != "nt" and file_mode(path) != mode:
                 path.chmod(0o755 if mode == "100755" else 0o644)
     return written, removed
-
 
 def carry(source, repo, index, dest, stamp, files):
     """The edits of a dest merged into `files`, the new tree: (the files to write, the patch, lines to print).
@@ -916,7 +862,6 @@ def carry(source, repo, index, dest, stamp, files):
                       f"{source.dest} is unchanged; --force drops the edits, and the saved patch can be applied by hand")
     return merged, patch, lines
 
-
 def refresh(source, dest, force=False, offline=False, base_dir=None):
     """Write one dest when it is not current; True when it is. The caller holds its lock."""
     name = source.name
@@ -949,10 +894,8 @@ def refresh(source, dest, force=False, offline=False, base_dir=None):
         print(f"{name}: the edits are in {source.dest}: export turns them into a patch")
     return False
 
-
 def lock_of(dest):
     return dest.with_name(f".{dest.name}.patched-lock")
-
 
 def materialise(root, options):
     dest_root = Path(options.dest_root) if options.dest_root else Path(root)
@@ -964,14 +907,12 @@ def materialise(root, options):
                 print(f"{name}: current")
     return 0
 
-
 def unfilled(source, repo, index):
     """A line for each gitlink of the tree in the index that no [[submodule]] fills."""
     filled = {submodule["path"] for submodule in source.submodules}
     # An exported base holds no gitlink, so one that nothing fills must not be in the tree.
     return [f"{source.name}: gitlink {path} has no [[submodule]]: add one, or exclude the path"
             for mode, _oid, path in repo.rows(index) if mode == "160000" and path not in filled]
-
 
 def verify(root, options):
     failed = 0
@@ -994,17 +935,14 @@ def verify(root, options):
             print(f"{name}: ok")
     return 1 if failed else 0
 
-
 def status(root, options):
     for name in names(root, options.names):
         source = Source(root, name)
         print(f"{name}: {inspect(source, Path(root) / source.dest)[0]}")
     return 0
 
-
 def slug(subject):
     return re.sub(r"[^a-z0-9]+", "-", subject.lower()).strip("-")[:60].rstrip("-") or "patch"
-
 
 def patch_date():
     seconds = os.environ.get("SOURCE_DATE_EPOCH")
@@ -1015,10 +953,8 @@ def patch_date():
         raise Failure(f"SOURCE_DATE_EPOCH is no time in seconds: {seconds!r}") from error
     return moment.replace(microsecond=0).isoformat()
 
-
 def is_junk(path):
     return any(fnmatch.fnmatchcase(posixpath.basename(path), pattern) for pattern in JUNK)
-
 
 def with_tree(source, raw, tree, rev, binary, base_tree=None):
     """The bytes of source.toml with a new tree and rev, the base_tree when one is given and, when it grew, the
@@ -1042,7 +978,6 @@ def with_tree(source, raw, tree, rev, binary, base_tree=None):
         listed, count = re.subn(rb"(?m)^(?=base_tree\s*=)", lambda _match: line, updated)
     require(count == 1, f"{source.name}: source.toml needs one base_tree line, which the binary list goes before")
     return listed
-
 
 def export(root, options):
     name, subject = options.name, options.message.strip()
@@ -1082,7 +1017,6 @@ def export(root, options):
             repo.git("read-tree", tree, index=index)
             repo.git("apply", "--cached", "--whitespace=nowarn", "-", index=index, stdin=diff)
             require(repo.write_tree(index) == new_tree, f"{name}: the new patch does not reproduce the dest")
-            # Copies of links follow the files they name, so the dest is again what materialise writes.
             rev, files = write_commit(source, repo, index)
             updated = with_tree(source, source.file.read_bytes(), new_tree, rev, binary)
             with explorer(root) as (cargo, texts):
@@ -1106,13 +1040,11 @@ def export(root, options):
     print(f"{name}: {patch.relative_to(Path(root)).as_posix()}, tree {new_tree}, rev {rev}")
     return 0
 
-
 def parsed(text, label):
     try:
         return tomllib.loads(text)
     except tomllib.TOMLDecodeError as error:
         raise Failure(f"{label}: {error}") from error
-
 
 def cargo_texts(root):
     """(Cargo.toml, Cargo.lock) of the Explorer and their texts; nothing when the root has no such manifest."""
@@ -1122,7 +1054,6 @@ def cargo_texts(root):
     require(files[1].is_file(), f"no {WORKSPACE}/Cargo.lock")
     return files, tuple(file.read_bytes().decode("utf-8") for file in files)
 
-
 @contextlib.contextmanager
 def explorer(root):
     """The Explorer's two Cargo files and their texts, locked when the root has them."""
@@ -1131,12 +1062,10 @@ def explorer(root):
             stack.enter_context(locked(lock_of(Path(root) / WORKSPACE), "Cargo.toml"))
         yield cargo_texts(root)
 
-
 def write_texts(files, old, new):
     for file, before, after in zip(files, old, new):
         if after != before:
             write_atomic(file, after.encode("utf-8"), sync=True)
-
 
 def entries_of(manifest):
     """(key, table) of each table of a manifest that names a path or a git repository, wherever it is."""
@@ -1148,10 +1077,8 @@ def entries_of(manifest):
         pending.extend((name, value) for name, value in table.items() if isinstance(value, dict))
     return sorted(found, key=lambda entry: entry[0])
 
-
 def crate_of_entry(key, table):
     return table["package"] if isinstance(table.get("package"), str) else key
-
 
 def dest_of(path):
     """The dest that a path of the Explorer manifest is in, or None."""
@@ -1161,24 +1088,19 @@ def dest_of(path):
         return None
     return "/".join(parts[:depth + (1 if parts[depth] == "bevy" else 2)])
 
-
 def path_entries(manifest, dest):
     """The keys of the entries of a parsed manifest that read a dest by path."""
     return [key for key, table in entries_of(manifest) if isinstance(table.get("path"), str) and dest_of(table["path"]) == dest]
 
-
 def rev_entries(manifest, rev):
     return [key for key, table in entries_of(manifest) if table.get("git") == MIRROR and table.get("rev") == rev]
-
 
 def lock_blocks(text):
     """A lock file as blocks, each a list of lines. Blank lines part them, and `lock_text` gives the text back."""
     return [block.split("\n") for block in text.split("\n\n")]
 
-
 def lock_text(blocks):
     return "\n\n".join("\n".join(block) for block in blocks)
-
 
 def package_of(block):
     """(name, version, source or "") of a package block of a lock file, (None, None, "") of another block."""
@@ -1188,13 +1110,11 @@ def package_of(block):
     require("name" in fields and "version" in fields, "Cargo.lock: a package has no name or no version")
     return fields["name"], fields["version"], fields.get("source", "")
 
-
 def dependency(line):
     """(name, version or None, source or "") that a dependency line of a lock file names."""
     match = LOCK_DEPENDENCY.fullmatch(line)
     require(match, f"Cargo.lock: this is no dependency: {line.strip()}")
     return match.group(1), match.group(2), match.group(3) or ""
-
 
 def dependencies_of(block):
     """(start, end) of the dependency lines of a block."""
@@ -1202,7 +1122,6 @@ def dependencies_of(block):
         return 0, 0
     start = block.index("dependencies = [") + 1
     return start, block.index("]", start)
-
 
 def source_order(source):
     """Where Cargo puts a source among packages of one name and version: a path, then a registry, then git."""
@@ -1212,7 +1131,6 @@ def source_order(source):
     kind, _mark, value = reference.partition("=")
     return 2, {"tag": 0, "branch": 1, "rev": 2}.get(kind, 3), value, url
 
-
 def in_order(items, identity, moved):
     """Items as Cargo writes them: a run of one name and version in `moved` is sorted again, by source."""
     result = []
@@ -1220,7 +1138,6 @@ def in_order(items, identity, moved):
         run = list(run)
         result.extend(sorted(run, key=lambda item: source_order(identity(item)[2])) if same in moved else run)
     return result
-
 
 def lock_as_path(text, rev):
     """A lock file with the packages of a rev as path packages: no source, and none where another package names them."""
@@ -1239,7 +1156,6 @@ def lock_as_path(text, rev):
                 named.add(dependency(block[at])[:2])
         block[start:end] = in_order(block[start:end], dependency, named)
     return lock_text(in_order(blocks, package_of, moved))
-
 
 def lock_as_git(text, rev, roots, barrier, label):
     """A lock file with the path packages of a source as packages of a rev.
@@ -1291,7 +1207,6 @@ def lock_as_git(text, rev, roots, barrier, label):
         block[start:end] = in_order(block[start:end], dependency, named)
     return lock_text(in_order(blocks, package_of, moved))
 
-
 def package_name(data):
     """The name of the package of a manifest, or None."""
     try:
@@ -1299,7 +1214,6 @@ def package_name(data):
     except (UnicodeDecodeError, tomllib.TOMLDecodeError):
         return None
     return package["name"] if isinstance(package, dict) and isinstance(package.get("name"), str) else None
-
 
 def crate_directories(dest):
     """{package name: [directory in the dest]} of the manifests of a dest."""
@@ -1310,20 +1224,17 @@ def crate_directories(dest):
             found.setdefault(package, []).append(posixpath.dirname(name))
     return found
 
-
 def crates_of(repo, files):
     """The names of the packages of a dest that holds these files."""
     with repo.blobs() as read:
         found = {package_name(read(oid)) for path, (_mode, oid) in files.items() if posixpath.basename(path) == "Cargo.toml"}
     return found - {None}
 
-
 def require_one_line(name, keys, what):
     """Fail on the entries that a rewrite of the manifest left as they were."""
     if keys:
         raise Failure(f'{name}: Cargo.toml {what} for {keys[0]} in a form this tool does not change: '
                       f'write it on one line: {keys[0]} = {{ git = "{MIRROR}", rev = "..." }}')
-
 
 def as_path(source, dest, manifest, lock):
     """The texts of Cargo.toml and Cargo.lock with a source read from its dest instead of its rev."""
@@ -1345,7 +1256,6 @@ def as_path(source, dest, manifest, lock):
     require_one_line(name, rev_entries(after, rev), "names the rev")
     require(path_entries(after, source.dest), f"{name}: Cargo.toml has no entry with rev {rev}")
     return manifest, lock_as_path(lock, rev)
-
 
 def as_git(source, rev, manifest, lock, old=None):
     """The texts of Cargo.toml and Cargo.lock with a source taken at a rev.
@@ -1382,12 +1292,10 @@ def as_git(source, rev, manifest, lock, old=None):
         manifest, lock = manifest.replace(old, rev), lock.replace(old, rev)
     return manifest, lock
 
-
 def package_rev(source):
     """The rev at which a source line of the lock file takes a package from MIRROR, or None."""
     match = re.fullmatch(re.escape(f"git+{MIRROR}") + r"\?rev=([0-9a-f]{40})#\1", source)
     return match.group(1) if match else None
-
 
 def pinned(root, source, rev, crates, manifest, lock):
     """The texts of Cargo.toml and Cargo.lock with a source taken at a rev, whatever they name for it now.
@@ -1409,7 +1317,6 @@ def pinned(root, source, rev, crates, manifest, lock):
     for stray in sorted(other for other, held in found.items() if other not in known and held <= crates):
         manifest, lock = manifest.replace(stray, rev), lock.replace(stray, rev)
     return as_git(source, rev, manifest, lock, old)
-
 
 def repin(root, options):
     for name in names(root, options.names):
@@ -1440,7 +1347,6 @@ def repin(root, options):
                     f"{name}: Cargo.lock has no package of this source: write its source as git+{MIRROR}?rev={rev}#{rev}")
     return 0
 
-
 def edit(root, options):
     name = options.name
     names(root, [name])
@@ -1463,14 +1369,12 @@ def edit(root, options):
           + (f"name rev {source.rev}" if options.stop else f"read {source.dest}"))
     return 0
 
-
 def canonical(url):
     """A git URL without what GitHub does not read: the case of the letters, `.git` and `/` at the end."""
     url = url.lower()
     while url.endswith(("/", ".git")):
         url = url.removesuffix("/").removesuffix(".git")
     return url
-
 
 def pins(root, _options):
     sources = [Source(root, name) for name in names(root)]
@@ -1521,13 +1425,11 @@ def pins(root, _options):
     # A source that Cargo.toml reads by path is in neither file; one message says so.
     wrong.extend(f"{source.name}: rev {source.rev} is not in {file}" for source in sources for file in named
                  if source.rev and source.dest not in paths and source.rev not in named[file])
-    # A key that two tables of Cargo.toml hold is one problem.
     for line in dict.fromkeys(wrong):
         note(line)
     if not wrong:
         print(f"pins: {len(sources)} revs in Cargo.toml and Cargo.lock")
     return 1 if wrong else 0
-
 
 def served(remote, shown, rev):
     """Whether the remote serves the commit rev by id, with or without a ref: Cargo fetches a rev that way.
@@ -1536,7 +1438,6 @@ def served(remote, shown, rev):
     """
     with tempfile.TemporaryDirectory(prefix="patched-sources-") as directory:
         repo = Repo(directory)
-        # The commit alone, without its tree.
         fetch = repo.command(["fetch", "-q", "--no-tags", "--depth", "1", "--filter=tree:0", "--end-of-options", remote, rev])
         try:
             result = Repo.run(fetch, environment=remote_environment(), timeout=PROBE_SECONDS, ok=None)
@@ -1549,7 +1450,6 @@ def served(remote, shown, rev):
             return False
         lines = [line for line in error.replace(remote, shown).strip().splitlines() if not line.startswith(("hint:", "warning:"))]
         raise Failure(f"publish: {shown}: cannot check {rev}: {'; '.join(lines[-3:]) or f'git exit {result.returncode}'}")
-
 
 def publish(root, options):
     require(options.check or not options.fetchable, "publish: --fetchable needs --check")
@@ -1592,13 +1492,11 @@ def publish(root, options):
         print(f"{name}: pushed {source.ref}")
     return 1 if options.check and missing else 0
 
-
 def crate_of(path, crates):
     directory = posixpath.dirname(path)
     while directory and directory not in crates:
         directory = posixpath.dirname(directory)
     return directory or ("." if "" in crates else "(no crate)")
-
 
 def divergence(root, options):
     for name in names(root, options.names):
@@ -1619,7 +1517,6 @@ def divergence(root, options):
         for crate, (files, added, deleted) in sorted(by_crate.items(), key=lambda item: (-item[1][0], item[0])):
             print(f"  {crate}: {files} files, +{added} -{deleted}")
     return 0
-
 
 def main(arguments=None, root=ROOT):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -1672,7 +1569,6 @@ def main(arguments=None, root=ROOT):
     except KeyboardInterrupt:
         note("interrupted")
         return 130
-
 
 if __name__ == "__main__":
     sys.exit(main())

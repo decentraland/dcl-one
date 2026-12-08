@@ -8,16 +8,13 @@ import { hat, picture, preloaded, preloads, SIGNED_OUT } from "./pictures.test-h
 import { ANONYMOUS, CART_KEY_PREFIX } from "@shop/checkout/persistenceKeys";
 import { createCartStore } from "@dcl/one-ui/apps/shop/wallet-account";
 
-// No session here: apps/sites/src/routes/shop/cart-pictures.test.ts signs in with the site's own session writers.
 const run = () => new Function(cartPicturesScript(CART_PICTURES, SIGNED_OUT))();
 
-/** The pictures of the first lines as the cart store reads them back: the lines the cart page draws first. */
 function storeFirst(): string[] {
   const lines = createCartStore().getSnapshot().lines.slice(0, PRIORITY_LINE_COUNT);
   return lines.flatMap((line) => (line.display.thumbnail ? [line.display.thumbnail] : []));
 }
 
-/** Changes the anonymous cart's record as the store wrote it. */
 function edit(change: (record: { version: number; lines: Record<string, unknown>[] }) => void) {
   const key = CART_KEY_PREFIX + ANONYMOUS;
   const record = JSON.parse(localStorage.getItem(key)!);

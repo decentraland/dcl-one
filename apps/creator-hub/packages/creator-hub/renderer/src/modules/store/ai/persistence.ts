@@ -14,8 +14,6 @@ import type { AiMessage, AiPart, AiSessionMeta } from './types';
 
 const INDEX_PREFIX = 'creator-hub:ai-index:';
 const SESSION_PREFIX = 'creator-hub:ai-session:';
-// Per-project dismissal of the "uses your own account" billing hint (#1505). Kept apart
-// from the transcripts so clearing a chat doesn't bring the hint back.
 const BILLING_DISMISSED_PREFIX = 'creator-hub:ai-billing-dismissed:';
 const MAX_BYTES = 1_000_000;
 const EMPTY_TRANSCRIPT_BYTES = JSON.stringify({ messages: [] }).length;
@@ -30,12 +28,11 @@ function newestWithinBudget<T>(messages: T[]): T[] {
   }
   return messages.slice(start);
 }
-// Cap the history per scene so it can't grow without bound; oldest sessions fall off.
 export const MAX_SESSIONS = 20;
 
 export interface SessionIndex {
   current: string;
-  sessions: AiSessionMeta[]; // newest first
+  sessions: AiSessionMeta[];
 }
 
 function indexKey(path: string): string {
@@ -112,9 +109,6 @@ function legacyParts(m: LegacyMessage): AiPart[] {
   return parts;
 }
 
-// Guard a persisted part so a malformed entry (e.g. a `text` part missing its `text`) can't
-// reach the transcript renderer. The write path always builds these correctly, so this only
-// defends against hand-edited or corrupt storage.
 function isValidPart(p: unknown): p is AiPart {
   if (p === null || typeof p !== 'object') return false;
   const part = p as {
@@ -147,7 +141,6 @@ function normalizeMessage(x: unknown): AiMessage | null {
     id: m.id,
     role: m.role,
     parts: Array.isArray(m.parts) ? m.parts.filter(isValidPart) : legacyParts(m),
-    // A persisted message is a finished turn; never rehydrate it as still in-flight.
     done: true,
     ...(typeof m.error === 'string' ? { error: m.error } : {}),
     ...(typeof m.mutations === 'number' ? { mutations: m.mutations } : {}),

@@ -147,7 +147,6 @@ describe("useRemindMe", () => {
       http.postJSON.mockRejectedValueOnce(new Error("401"));
       ({ hook, client } = setup(identity));
       await waitFor(() => expect(hook.result.current.active).toBe(true));
-      // The refetch after the failure never answers, so only the rollback can bring `true` back.
       http.signedGetJSON.mockReturnValue(new Promise(() => {}));
       act(() => hook.result.current.toggle());
       await waitFor(() => expect(hook.result.current.failed).toBe(true));
@@ -169,7 +168,6 @@ describe("useRemindMe", () => {
       await waitFor(() => expect(hook.result.current.pending).toBe(false));
       act(() => hook.result.current.toggle());
       await waitFor(() => expect(client.getQueryData(attendanceKeys.attending("0xab", "e1"))).toBe(true));
-      // Sign-out as the app orders it: the account leaves the context, then usePrivateQueryLifecycle removes its entries.
       hook.rerender({ who: null });
       client.removeQueries({ queryKey: ["private", "0xab"] });
       await act(async () => fail(new Error("401")));

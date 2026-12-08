@@ -1,5 +1,3 @@
-/* Places, on the menu's 1920x1080 canvas: a 68px header band,
-   the category chips, and a five-column grid. Shared by the in-world PlacesPage and the picker. */
 .page {
   position: relative;
   height: 100%;
@@ -20,7 +18,6 @@
   display: flex;
   align-items: center;
   height: 68px;
-  /* a presenting card keeps its close button clear of the row (--menu-title-end) */
   padding: 0 var(--menu-title-end, 20px) 0 20px;
   background: var(--scrim-head);
 }

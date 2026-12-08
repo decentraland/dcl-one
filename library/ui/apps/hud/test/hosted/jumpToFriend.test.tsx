@@ -1,6 +1,3 @@
-// Jump to Location: offered for a friend who is not offline — in the profile card (the friend row's
-// menu, chat names, nametags, the voice panel), on the friend row, and in the passport — and it
-// travels to where the friend is, as unity-explorer does.
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
@@ -146,7 +143,6 @@ describe('friends panel row', () => {
     const { friends } = renderPanel([ONLINE], onJump)
     await userEvent.click(screen.getByRole('button', { name: /^Jump to .*'s location$/ }))
     expect(onJump).toHaveBeenCalledWith('0xf')
-    // let the jump's answer reach the panel before checking it did not close
     await new Promise((resolve) => setTimeout(resolve, 0))
     expect(friends.toggle).not.toHaveBeenCalled()
   })

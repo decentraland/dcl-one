@@ -2,8 +2,7 @@ import { describe, it, expect, vi } from 'vitest'
 import { fireEvent, render, screen } from '@testing-library/react'
 import { IconButton } from '../design'
 
-// The HUD's IconButton is the shared RailButton (library/ui/components/RailButton, tested there) holding
-// one of the HUD's icons: a glyph by name, a piece of art, or the player's picture.
+// The HUD's IconButton: the shared RailButton (tested in library/ui) with the HUD's icons.
 describe('IconButton', () => {
   it('draws the named glyph at 24px in a pressable button named by its label', () => {
     const onClick = vi.fn()

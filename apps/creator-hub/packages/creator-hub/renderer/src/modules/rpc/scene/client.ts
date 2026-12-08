@@ -73,7 +73,6 @@ export interface ViewportRect {
 }
 
 type CatalogHit = { id: string; name: string; category: string; tags: string[] };
-// The editor's scene budget counters (mirrors the inspector's SceneMetrics).
 type SceneMetrics = {
   triangles: number;
   entities: number;
@@ -111,7 +110,6 @@ export type Params = {
     }[];
   };
   [Method.NOTIFY_SCENE_BUILD]: SceneBuildEvent;
-  /** `paths`: the changed files, relative to the project; omitted when unknown. */
   [Method.NOTIFY_ASSETS_CHANGED]: { paths?: string[] };
   [Method.CREATE_ENTITY]: { name?: string; parent?: number };
   [Method.REMOVE_ENTITY]: { entity: number };
@@ -195,7 +193,6 @@ const REQUEST_TIMEOUT_MS = 5000;
 // that was about to succeed.
 const SAVE_SCENE_TIMEOUT_MS = 60_000;
 
-/** No inspector answered within the request's timeout: none is listening, or it hung. */
 export class SceneRpcTimeoutError extends Error {
   constructor(readonly method: string) {
     super(`Scene RPC "${method}" timed out (no renderer response)`);
@@ -203,7 +200,6 @@ export class SceneRpcTimeoutError extends Error {
   }
 }
 
-/** The inspector answered, but predates `method` (mini-rpc has no handler for it). */
 export class SceneRpcUnsupportedError extends Error {
   constructor(readonly method: string) {
     super(`Method "${method}" not implemented`);
@@ -265,10 +261,6 @@ export class SceneRpcClient extends RPC<Method, Params, Result> {
     return this.request('take_screenshot', { width, height, precision });
   };
 
-  /**
-   * Flushes the Inspector's pending writes (composite + scene.json) to disk. Rejects when
-   * the flush failed, which means the project on disk is NOT what the editor is showing.
-   */
   saveScene = () => {
     return this.request('save_scene', {});
   };
@@ -289,8 +281,6 @@ export class SceneRpcClient extends RPC<Method, Params, Result> {
     return this.request('set_debug_console_enabled', { enabled });
   };
 
-  // Tell the inspector the console has been popped out into a separate window (#1272), so its
-  // inline console tab shows a placeholder instead of the logs.
   setConsoleDetached = (detached: boolean) => {
     return this.request('set_console_detached', { detached });
   };
@@ -384,8 +374,6 @@ export class SceneRpcClient extends RPC<Method, Params, Result> {
     return this.request('clear_selection', {} as Record<string, never>);
   };
 
-  // Start/stop the inspector's side of the session recorder. Stopping flushes its buffered
-  // events before resolving, so the host can close the session right after.
   setRecording = (enabled: boolean) => {
     return this.request('set_recording', { enabled });
   };

@@ -1,6 +1,3 @@
-// SystemPanel — the panel the System button opens: the settings and, under a rule, the ways to get
-// help. The bar places it and closes it; the page actions and their keys come in by props, and a
-// row whose action the bar does not pass is not drawn. The help rows open their page in a new tab.
 
 import { Icon } from '../../../design'
 import { bugReportUrl } from '@explorer-core/lib/bugReport'
@@ -15,23 +12,17 @@ import discordIcon from '../../../assets/sidebar-rail/system-discord.svg?no-inli
 import { MenuDivider, MenuList, MenuPanel, MenuRow } from '@dcl/one-ui'
 
 export interface SystemPanelProps {
-  /** The key bound to the Settings page, drawn as "[P]" after the label. */
   settingsKey?: string
-  /** The key bound to the key and mouse controls. */
   controlsKey?: string
   onSettings: () => void
-  /** Open the settings on the key and mouse controls. */
   onControls?: () => void
-  /** Open the scene editor, where this build offers it. */
   onCreate?: () => void
-  /** Called after a row's action, so the bar closes the panel. */
   onClose: () => void
 }
 
 /** The community's Discord server, as the web pages link it. */
 export const DISCORD_URL = 'https://dcl.gg/discord'
 
-// Each picture is the design's icon centred in the row's 28px box.
 const art = (src: string): React.JSX.Element => <img src={src} alt="" width={28} height={28} draggable={false} />
 
 const openTab = (url: string): void => {

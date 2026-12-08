@@ -229,7 +229,6 @@ async fn owned_items_response(
     item_category: &str,
     query_string: &str,
 ) -> Response {
-    // The 502 names the address as the path spelled it, as lamb2's does.
     let path_address = address;
     let address = &address.to_lowercase();
     let params = parse_query_string(query_string);
@@ -402,8 +401,6 @@ pub async fn user_names(
                 }
             }
         } else {
-            // The subgraph, as lamb2 read it: the whole walk, and on an
-            // outage the last good list for its 120 s.
             super::lambdas_metrics::record_owner_memo_read(
                 crate::chain_index::graph::all_owned_names_memoized(&state.index, &address),
             );
@@ -457,7 +454,6 @@ async fn items_by_owner(
     extract: fn(&Value, &str) -> Option<Value>,
 ) -> Response {
     if let Some(collection_id) = collection_id {
-        // The provider's mapped wearables the owner holds on chain (`third_party`).
         let Some(provider) = collection_provider(collection_id) else {
             return bad_request("'collectionId' must be a valid third-party collection URN");
         };
@@ -484,8 +480,6 @@ async fn items_by_owner(
         Ok(gate) => gate,
         Err(envelope) => return envelope,
     };
-    // The gate's own snapshot reads the copies (memoized), so the body
-    // below reads the index no second time.
     let publications = gate.publications();
     let copies = match owned_items::owned_copies(state, gate, owner, category).await {
         Ok(copies) => copies,
@@ -825,8 +819,6 @@ mod tests {
 
     #[test]
     fn without_order_by_the_groups_come_in_the_marketplace_order() {
-        // The marketplace API's grouped order (captures/lambdas-items/
-        // LI-18-marketplace-api-wearables-grouped.json): rarest first, then urn.
         let mk = || {
             vec![
                 item("urn:c", "C", "exotic", 0, 0),

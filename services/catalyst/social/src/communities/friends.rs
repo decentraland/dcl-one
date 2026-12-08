@@ -360,7 +360,6 @@ mod tests {
 
     #[tokio::test]
     async fn a_failed_friendship_lookup_is_a_server_error_not_a_refusal() {
-        // A database of this test's own: the fault is a missing table.
         let Some(pool) = crate::db::scratch::isolated_pool(1).await else {
             return;
         };
@@ -375,7 +374,6 @@ mod tests {
             .expect_err("the lookup failed");
         let response = error.into_response();
         assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
-        // The community handlers' database envelope: one `message` string.
         let bytes = axum::body::to_bytes(response.into_body(), 1 << 16)
             .await
             .unwrap();

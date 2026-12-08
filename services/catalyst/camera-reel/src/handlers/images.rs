@@ -442,8 +442,7 @@ async fn finalize_upload(
     Ok((StatusCode::OK, Json(response)).into_response())
 }
 
-// Candidate retry policy: recent uploads get the existing minute cadence; old
-// incomplete uploads are probed again an hour after a complete cold sweep.
+// Recent uploads retry on the minute cadence; old incomplete ones are probed an hour after a cold sweep.
 const RANKING_RECENT_AGE: chrono::TimeDelta = chrono::TimeDelta::minutes(10);
 const RANKING_TICK: Duration = Duration::from_secs(60);
 const RANKING_COLD_RETRY: Duration = Duration::from_secs(60 * 60);

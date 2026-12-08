@@ -1,5 +1,3 @@
-// Events — a full-screen MainMenuShell page: the calendar of the coming days with the highlighted
-// events beside it, and one day's events in a grid. Every visit opens on the calendar at today.
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { EventData } from '@explorer-core/engine/protocol'
@@ -17,7 +15,6 @@ import { useEventActions } from './useEventActions'
 import styles from './EventsPage.module.css'
 import { Button, MaskIcon } from '@dcl/one-ui'
 
-/** The days a calendar shows; the highlighted carousel takes the last one's place. */
 export const CALENDAR_DAYS = 5
 
 type View = { kind: 'calendar' } | { kind: 'day'; day: Date }
@@ -32,7 +29,6 @@ export function EventsPage({
   events: EventsState
   profile: ProfileState
   friends: FriendsState
-  /** Shown in the lobby's section modal; `onTravel` closes it once a jump goes ahead. */
   compact?: { onTravel: () => void }
   onNavigate: (page: string) => void
 }): React.JSX.Element | null {
@@ -52,7 +48,6 @@ export function EventsPage({
     }
     return { ...eventActions, jumpIn }
   }, [eventActions, onTravel])
-  // the modal leaves no events behind, unless the full page took over the store
   const pageOpen = useRef(open)
   pageOpen.current = open
   useEffect(() => {
@@ -99,7 +94,6 @@ export function EventsPage({
     actions,
     onOpen: (event: EventData) => {
       openEventDetail(event.id, inModal ? actions.jumpIn : undefined)
-      // away from the Events page the calendar reports as the lobby's
       track('event_card_clicked', { ...eventAnalytics(event), source: inModal ? 'lobby' : 'explore' })
     }
   }

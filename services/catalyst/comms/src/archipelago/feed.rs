@@ -749,7 +749,6 @@ mod tests {
             1
         );
         tokio::time::advance(crate::topology::TOPOLOGY_RECEIPT_TTL).await;
-        // Healthy discovery cannot renew stopped topology.
         bus.bus.inject(
             DISCOVERY_SUBJECT,
             &crate::protocol::bus::topology::encode_discovery("pulse", "pin", 1, 1),
@@ -1218,9 +1217,6 @@ mod tests {
         let (assigned, _assigned_events, _) = state.registry.on_peer_connected(ASSIGNED, SESSION);
         assigned.assignment_sent();
 
-        // The first pass and its follow-ups (0, 5 and 10 s) announce both; the round at 15 s
-        // only the unassigned one, the next full sweep being due at 40 s. Pulse does not answer
-        // yet, so the unassigned socket holds no island.
         tokio::time::sleep(Duration::from_secs(11)).await;
         let (fresh_before, assigned_before) = (pulse.asked(FRESH), pulse.asked(ASSIGNED));
         assert!(fresh_before >= 1 && assigned_before >= 1);
@@ -1228,7 +1224,6 @@ mod tests {
         assert!(pulse.asked(FRESH) > fresh_before);
         assert_eq!(pulse.asked(ASSIGNED), assigned_before);
 
-        // Down from 16 s to 19 s, between the rounds at 15 s and 20 s; Pulse answers from now on.
         bus.set_connected(false);
         pulse.answer();
         tokio::time::sleep(Duration::from_secs(3)).await;
@@ -1288,20 +1283,14 @@ mod tests {
         let state = state_with_island_feed(Settings::for_tests(), bus.clone(), &jobs).await;
         let (socket, mut events, _) = state.registry.on_peer_connected(MOVED, SESSION);
 
-        // The first pass and its follow-ups (0, 5 and 10 s) hand the socket island-c1, which its
-        // writer forwards: from then on the 5 s rounds leave it alone, the next full sweep being
-        // due at 40 s.
         tokio::time::sleep(Duration::from_secs(11)).await;
         let first = island_in(&mut events).expect("the socket got its first island");
         assert_eq!(first.island_id, "island-c1");
-        // Model the writer consuming every accepted follow-up, including repeats.
         while let Some(repeated) = island_in(&mut events) {
             assert_eq!(repeated.island_id, "island-c1");
         }
         socket.assignment_sent();
 
-        // Down from 16 s to 19 s; Pulse moves the wallet to c2 meanwhile, and the cluster change
-        // it publishes for the move never reaches this process.
         tokio::time::sleep(Duration::from_secs(5)).await;
         bus.set_connected(false);
         pulse.move_to(MOVED, "c2");
@@ -1311,7 +1300,6 @@ mod tests {
             "nothing moved the socket while down"
         );
 
-        // Within half a second: the readiness sample's sweep, not the 5 s round at 20 s.
         bus.set_connected(true);
         tokio::time::sleep(Duration::from_millis(500)).await;
         let moved = island_in(&mut events)
@@ -1356,9 +1344,6 @@ mod tests {
                 .collect()
         };
 
-        // Up from the start, the first sweep announces one session every 10 ms. Down at 115 ms,
-        // between two announcements: the readiness poll (every 100 ms) next samples the link at
-        // 200 ms, so only the check made before each announcement can stop the sweep sooner.
         tokio::time::sleep(Duration::from_millis(115)).await;
         bus.set_connected(false);
         let at_drop = bus.requested().len();
@@ -1408,8 +1393,6 @@ mod tests {
             Some("island-session")
         );
 
-        // What the island subscriber counts as undelivered: no socket of that wallet, or none
-        // under that session, in this process.
         let elsewhere = "0x000000000000000000000000000000000000000d";
         assert_eq!(
             state.deliver_island(elsewhere, SESSION, &assignment("island-x"), None),

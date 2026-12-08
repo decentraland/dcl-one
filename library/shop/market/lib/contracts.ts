@@ -24,7 +24,6 @@ const c = (chainId: ChainId, address: string, name: string, version: string): Co
 const MARKETPLACE_POLYGON = "DecentralandMarketplacePolygon";
 const MARKETPLACE_ETHEREUM = "DecentralandMarketplaceEthereum";
 
-/** decentraland-transactions OffChainMarketplaceV3, V2 and V1, per chain. */
 const OFF_CHAIN_MARKETPLACES: Record<"v3" | "v2" | "v1", Partial<Record<ChainId, ContractData>>> = {
   v3: {
     [CHAIN.ETHEREUM]: c(CHAIN.ETHEREUM, "0x0f11d0d1671519683bd48abf3dbe779e300941cd", MARKETPLACE_ETHEREUM, "1.0.0"),
@@ -45,14 +44,12 @@ const OFF_CHAIN_MARKETPLACES: Record<"v3" | "v2" | "v1", Partial<Record<ChainId,
   },
 };
 
-/** Upstream `getLatestOffChainMarketplaceContract`: where a NEW listing or bid is signed. */
 export function latestOffChainMarketplace(chainId: ChainId): ContractData {
   const found = OFF_CHAIN_MARKETPLACES.v3[chainId] ?? OFF_CHAIN_MARKETPLACES.v2[chainId];
   if (!found) throw new Error(`No off-chain marketplace contract exists on chain ${chainId}`);
   return found;
 }
 
-/** Upstream `getMarketplaceForTrade`: the deployed version a trade names on its own chain, or null. */
 export function marketplaceForTrade(trade: { contract: string; chainId: number }): ContractData | null {
   const wanted = trade.contract.toLowerCase();
   for (const version of ["v3", "v2", "v1"] as const) {
@@ -62,7 +59,6 @@ export function marketplaceForTrade(trade: { contract: string; chainId: number }
   return null;
 }
 
-/** Every off-chain marketplace version on a chain, newest first (grants on older ones stay live). */
 export function deployedOffChainMarketplaces(chainId: ChainId): ContractData[] {
   return (["v3", "v2", "v1"] as const).flatMap((v) => OFF_CHAIN_MARKETPLACES[v][chainId] ?? []);
 }
@@ -80,7 +76,6 @@ export function manaToken(chainId: ChainId): ContractData {
   return found;
 }
 
-/** The legacy (pre-trades) marketplaces: `executeOrder`/`cancelOrder` on existing on-chain orders. */
 export const LEGACY_MARKETPLACE: Partial<Record<ChainId, ContractData>> = {
   [CHAIN.ETHEREUM]: c(CHAIN.ETHEREUM, "0x8e5660b4ab70168b5a6feea0e0315cb49c8cd539", "Decentraland Marketplace", "1"),
   [CHAIN.SEPOLIA]: c(CHAIN.SEPOLIA, "0xccf0c17da6cd68041b1bf0f7e015767242077d8c", "Decentraland Marketplace", "1"),
@@ -88,7 +83,6 @@ export const LEGACY_MARKETPLACE: Partial<Record<ChainId, ContractData>> = {
   [CHAIN.AMOY]: c(CHAIN.AMOY, "0x0c8ad1f6aadf89d2eb19f01a100a6143108fe2b0", "Decentraland Marketplace", "2"),
 };
 
-/** The legacy on-chain Bid contracts (a bid without a trade id). */
 export const LEGACY_BID: Partial<Record<ChainId, ContractData>> = {
   [CHAIN.ETHEREUM]: c(CHAIN.ETHEREUM, "0xe479dfd9664c693b2e2992300930b00bfde08233", "Decentraland Bid", "1"),
   [CHAIN.SEPOLIA]: c(CHAIN.SEPOLIA, "0x2c2835b95852fd975e087b3b25297322728792e2", "Decentraland Bid", "1"),
@@ -96,7 +90,6 @@ export const LEGACY_BID: Partial<Record<ChainId, ContractData>> = {
   [CHAIN.AMOY]: c(CHAIN.AMOY, "0x4b66eab79cc03a96fb6275cfcdf23c0db431606d", "Decentraland Bid", "2"),
 };
 
-/** CouponManager V3 (the one OffChainMarketplaceV3 redeems through) and V2, per chain. */
 export const COUPON_MANAGERS: Record<"v3" | "v2", Partial<Record<ChainId, ContractData>>> = {
   v3: {
     [CHAIN.ETHEREUM]: c(CHAIN.ETHEREUM, "0xf9180eed9fcd5f8b3921c1b8caeb771c10faeb26", "CouponManager", "1.0.0"),
@@ -150,7 +143,6 @@ const ASSET_COMPONENTS = [
   { name: "extra", type: "bytes" },
 ] as const;
 
-/** `IMarketplace.Trade` (the pinned structs.json layout). */
 const TRADE_COMPONENTS = [
   { name: "signer", type: "address" },
   { name: "signature", type: "bytes" },
@@ -159,7 +151,6 @@ const TRADE_COMPONENTS = [
   { name: "received", type: "tuple[]", components: ASSET_COMPONENTS },
 ] as const;
 
-/** `CouponTypes.Coupon`. */
 const COUPON_COMPONENTS = [
   { name: "signature", type: "bytes" },
   { name: "checks", type: "tuple", components: CHECKS_COMPONENTS },
@@ -230,5 +221,4 @@ export const LEGACY_MARKETPLACE_ABI = parseAbi([
 
 export const LEGACY_BID_ABI = parseAbi(["function cancelBid(address _tokenAddress, uint256 _tokenId)"]);
 
-/** ERC721 `safeTransferFrom(from, bidContract, tokenId, bidId)`: how the owner accepts a legacy bid. */
 export const LEGACY_ACCEPT_BID_ABI = parseAbi(["function safeTransferFrom(address from, address to, uint256 tokenId, bytes data)"]);

@@ -22,9 +22,7 @@ export function Generic({ severity, message, description, onClose }: Props) {
           ),
         }
       : { severity };
-  // Carries the severity so a test can assert an error was surfaced, not merely some
-  // notification. The snackbar layer around it is presentational and would break on a
-  // style refactor.
+  // Carries the severity so tests can assert an error was surfaced, not just a notification.
   const testId = `snackbar-generic-${severity}`;
 
   if (description) {

@@ -171,8 +171,6 @@ pub(crate) async fn stream_body<S: DecodedSink>(
         let Some(chunk) = stream.next().await else {
             break;
         };
-        // A body error names the URL, which is stripped as `SendError` strips it from a
-        // transport error.
         let chunk = chunk.map_err(|e| e.without_url().to_string())?;
         stats.wire_len += chunk.len() as u64;
         if stats.wire_len > cap as u64 {
@@ -181,7 +179,6 @@ pub(crate) async fn stream_body<S: DecodedSink>(
         rate.check(chunk.len() as u64, read_started.elapsed())
             .map_err(|e| e.to_string())?;
         for piece in chunk.chunks(decoder.input_step()) {
-            // `run` holds decoded bytes not yet counted in `decoded_len`.
             let left = to_usize(len_u64(cap).saturating_sub(stats.decoded_len));
             decoder.push(piece, &mut run, left).map_err(|e| {
                 if run.len() > left {
@@ -468,7 +465,6 @@ async fn evict_corrupt_entity_file_locked(
                     it was kept and a later retry will re-check it");
         }
     };
-    // A staging-style name: never addressable, and reclaimed by the leased sweep if this process dies.
     let aside = path.with_file_name(format!(
         "{entity_id}.evict-{}.tmp",
         uuid::Uuid::new_v4().simple()
@@ -495,7 +491,6 @@ async fn settle_moved_entity_file(
         .map(|bytes| verify_cached_entity(&bytes, entity_id));
     if matches!(verified, Ok(CachedEntityVerification::Mismatch)) {
         if let Err(e) = tokio::fs::remove_file(aside).await {
-            // Not addressable under its moved name; the leased staging sweep removes it.
             warn!(entity_id, error = %e, "the moved corrupt entity file was not unlinked");
         }
         metrics::corrupt_entity_file_evicted();
@@ -503,7 +498,6 @@ async fn settle_moved_entity_file(
     }
     match tokio::fs::hard_link(aside, path).await {
         Ok(()) => {}
-        // A newer copy took the path: it stays.
         Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
         Err(_) => {
             if !tokio::fs::try_exists(path).await.unwrap_or(true) {
@@ -747,7 +741,6 @@ async fn download_entity(
         entity_files(&entity_data).map_err(|e| entity_parse_error(entity_id, verification, e))?;
     let snapshot_hashes: HashSet<&str> = files.snapshots.iter().map(|(_, h)| h.as_str()).collect();
 
-    // Only a file proven to hash to its id may discard: any other file is left to validation.
     if discard_overtaken
         && verification == CachedEntityVerification::Match
         && deployer.is_overtaken(&entity_data, entity_id).await?
@@ -780,8 +773,6 @@ async fn download_missing_files(
         if exists {
             continue;
         }
-        // Only the producer waits for capacity. Reap completed tasks while admitting new
-        // downloads so neither waiting tasks nor finished handles grow with the file list.
         let permit = source.content_semaphore.clone().acquire_owned().await;
         while let Some(result) = tasks.try_join_next() {
             record_download_result(result, &mut first_error);
@@ -818,7 +809,6 @@ fn record_download_result(
 ) {
     let result =
         result.unwrap_or_else(|error| Err(SyncError::Other(format!("task join error: {error}"))));
-    // Missing peers leave the deployment unevaluated even if another file failed.
     if let Err(error) = result
         && (first_error.is_none() || matches!(error, SyncError::NoServers))
     {
@@ -975,7 +965,6 @@ pub async fn download_file(
             _ => break,
         };
         if let Some(delay) = delay.take() {
-            // Select again after waiting to use the latest peer membership.
             tokio::time::sleep(delay).await;
             continue;
         }
@@ -995,8 +984,6 @@ pub async fn download_file(
                     failure = Some(error);
                 }
                 if required && !live_peers {
-                    // A definitive miss eliminates one fixed source. The backoff budget
-                    // still applies to transient failures.
                     continue;
                 }
             }
@@ -1147,7 +1134,6 @@ mod tests {
     #[tokio::test]
     async fn the_sync_client_dials_private_addresses_only_for_configured_sources() {
         let hash = "bafkreihdwdcefgh4dqkjv67uzcmw7ojee6xedzdetojuzjevtenosa7776";
-        // `peer.localhost` answers the loopback without DNS and is no configured source.
         let (port, hits) = crate::sync_test_support::redirecting_peer("/contents/{hash}", |port| {
             format!("http://peer.localhost:{port}/target")
         })
@@ -1182,7 +1168,6 @@ mod tests {
 
     #[tokio::test]
     async fn a_snapshot_list_is_never_followed_through_a_redirect() {
-        // A same-origin target on a configured source: only the redirect policy refuses it.
         let (port, hits) = crate::sync_test_support::redirecting_peer("/snapshots", |port| {
             format!("http://localhost:{port}/target")
         })
@@ -1209,9 +1194,6 @@ mod tests {
     async fn a_file_download_redirect_to_a_private_address_is_refused() {
         use crate::http::{CheckedRedirectClient, PublicAddressResolver, ReservedNamesResolver};
         use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
-        // Every name answers the loopback, as a public-looking name can;
-        // `lookups` counts those of public.example. The other-origin client is
-        // the one passed in, so its lookup goes through this resolver.
         let lookups = Arc::new(AtomicUsize::new(0));
         let counted = lookups.clone();
         let loopback = ReservedNamesResolver::over(move |host| {
@@ -1405,7 +1387,6 @@ mod tests {
                 ("face.png".to_string(), face.clone()),
             ]
         );
-        // The type is read as the deployment stores it.
         assert_eq!(files_of(entity("Profiles")).snapshots.len(), 2);
         assert!(files_of(entity("wearable")).snapshots.is_empty());
     }
@@ -1552,7 +1533,6 @@ mod tests {
                     "face256": face256_hash, "body": body_hash, "face": face_hash,
                     "face128": face128_hash,
                 }}},
-                // A second avatar's `body` would reuse `body.png`: the flush must not see it.
                 {"avatar": {"snapshots": {"body": second_body_hash}}},
             ]},
         }))
@@ -1567,7 +1547,6 @@ mod tests {
         .await;
         let (storage, tmp) = temp_storage("profile-renders").await;
         let _tmp = RemoveOnDrop(tmp.clone());
-        // A render the store already holds, past the collector's age floor.
         storage.store(&face128_hash, face128.into()).await.unwrap();
         let held = storage.file_path(&face128_hash).await.unwrap().unwrap();
         std::fs::File::options()
@@ -1716,7 +1695,6 @@ mod tests {
         let runtime = tokio::runtime::Handle::current().metrics();
         let baseline = runtime.num_alive_tasks();
 
-        // The current-thread runtime cannot run the two admitted children during this poll.
         let mut downloads = Box::pin(download_missing_files(
             &source,
             &budget,
@@ -1773,8 +1751,6 @@ mod tests {
         let (storage, tmp, id, render_hash, render) =
             stored_profile_with_a_render("render-store").await;
         let _tmp = RemoveOnDrop(tmp.clone());
-        // A dangling link where the render's shard belongs: a read finds it absent, a write
-        // cannot create the shard (even as root).
         let shard = storage.root().join(hex_prefix(&render_hash));
         assert_ne!(hex_prefix(&render_hash), hex_prefix(&id));
         std::os::unix::fs::symlink(tmp.join("nowhere"), &shard).unwrap();
@@ -2509,7 +2485,6 @@ mod tests {
             .unwrap();
         let path = storage.file_path(&entity_id).await.unwrap().unwrap();
         let aside = path.with_file_name(format!("{entity_id}.evict-test.tmp"));
-        // The eviction's move, then another process's unlocked store of a valid copy.
         tokio::fs::rename(&path, &aside).await.unwrap();
         storage
             .store(&entity_id, bytes::Bytes::from_static(RACED_JSON))
@@ -2602,7 +2577,6 @@ mod tests {
         assert!(storage.exist(&entity_id).await.unwrap());
 
         writer.rollback().await.unwrap();
-        // Within the backoff this process does not ask for the lock again.
         let outcome = evict_corrupt_entity_file(&pool, &storage, &entity_id)
             .await
             .unwrap();

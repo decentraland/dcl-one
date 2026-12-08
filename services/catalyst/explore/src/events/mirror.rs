@@ -329,8 +329,7 @@ async fn pass(
 ) -> Result<PassOutcome> {
     let base = source.base();
     if mirror_state::adopted(pool, EVENTS_MIRROR).await? {
-        // A replica still configured with the upstream after the cut-over
-        // would write `origin = 'upstream'` rows nothing adopts again.
+        // A replica still configured with the upstream after cut-over would write `origin = 'upstream'` rows nothing adopts again.
         tracing::warn!(
             "event catalogue: adopted as this node's; the mirror writes nothing (unset EVENTS_MIRROR_UPSTREAM)"
         );
@@ -342,8 +341,7 @@ async fn pass(
     }
     let start = mirror_state::begin_pass(pool, EVENTS_MIRROR, base).await?;
     let mut out = PassOutcome {
-        // The cursor does not record the pages or rows skipped before the
-        // interruption, so a resumed pass never counts as complete.
+        // The cursor does not record pages or rows skipped before an interruption, so a resumed pass never counts as complete.
         complete: !start.resumed,
         fetched_all: true,
         resumed_from: start.resumed.then_some(start.offset),

@@ -100,8 +100,6 @@ const PREVIEW_ID = 'item-editor-preview'
 const EMPTY_ITEMS: Item[] = []
 const SPRING_BONES_PUSH_DELAY_MS = 500
 
-// Panel sizes as react-resizable-panels wants them, percentages of the group. The sidebar sits
-// outside the group with a fixed, animated width.
 const CENTER_MIN_PCT = 25
 const RIGHT_DEFAULT_PCT = 26
 const RIGHT_MIN_PCT = 20
@@ -127,13 +125,11 @@ const ItemEditorPage = () => {
   const committee = useCommittee(address)
   const isCurator = committee.isCurator
   const mode = useMemo(() => getEditorMode(searchParams, isCurator), [searchParams, isCurator])
-  // Until the committee answers, a review link can't tell a curator from someone with no access.
   const isResolvingReviewer = searchParams.get('reviewing') === 'true' && !!address && committee.isLoading
   const showToast = useNotifications(state => state.showToast)
   const isMobile = useMediaQuery(media.maxWidth('mobile'))
 
   const collectionQuery = useCollection(address, collectionId ?? undefined)
-  // Linked collections belong to a third party: its managers, not the collection's roles, may edit them.
   const isLinked = !!collectionQuery.data && isLinkedCollection(collectionQuery.data)
   const thirdParty = useThirdParty(address, isLinked ? collectionQuery.data : undefined)
   const isManager = isLinked && !!thirdParty.data && isThirdPartyManager(thirdParty.data, address)
@@ -160,9 +156,7 @@ const ItemEditorPage = () => {
   const [isRenameOpen, setRenameOpen] = useState(false)
 
   const collection = collectionQuery.data
-  // Linked collections have no owner: their third party's managers are who works on them.
   const hasRole = !!collection && (isLinked ? isManager : hasCollectionRole(collection, address))
-  // The automated review locks the items it judges and dresses them with its findings.
   const autoCuration = useFeatureFlag(FeatureFlag.AUTO_CURATION_REVIEW_FLOW).enabled
   const reviewCuration = useCollectionCuration(
     mode === 'review' || (canReadCuration && autoCuration) ? address : undefined,
@@ -184,7 +178,6 @@ const ItemEditorPage = () => {
     [reviewEvents, itemsQuery.data]
   )
   const items = itemsQuery.data ?? EMPTY_ITEMS
-  // A linked collection under review: the sidebar sets apart the items this review is about.
   const pendingLinked = usePendingLinkedItems(address, mode === 'review' && isLinked ? collection : undefined)
   const [reviewedIds, setReviewedIds] = useState<ReadonlySet<string>>(() => new Set())
   const sidebarReview = useMemo(
@@ -199,7 +192,6 @@ const ItemEditorPage = () => {
     [resolved, repairedMetrics]
   )
 
-  // Avatar state (session-only store).
   const bodyShape = useAvatarPreview(state => state.bodyShape)
   const skin = useAvatarPreview(state => state.skin)
   const eyes = useAvatarPreview(state => state.eyes)
@@ -213,20 +205,17 @@ const ItemEditorPage = () => {
   const clearDressed = useAvatarPreview(state => state.clearDressed)
   const setBodyShape = useAvatarPreview(state => state.setBodyShape)
   const seedBaseWearables = useAvatarPreview(state => state.seedBaseWearables)
-  // The store's own mapping, memoized on the fields it reads: subscribing to the selector directly
-  // would hand the bridge a new object on every store change and rebuild the preview.
+  // The store's mapping, memoized on the fields it reads, so the bridge does not rebuild the preview on every store change.
   const avatar = useMemo<AvatarAttributes>(
     () => selectAvatarAttributes({ bodyShape, skin, eyes, hair, baseWearables: baseSelection }),
     [bodyShape, skin, eyes, hair, baseSelection]
   )
 
   useEffect(() => clearDressed(), [collectionId, clearDressed])
-  // The mannequin's outfit is picked the moment the catalog arrives, whether or not the customizer is open.
   useEffect(() => {
     if (baseWearables.data) seedBaseWearables(baseWearables.data)
   }, [baseWearables.data, seedBaseWearables])
   const selectedId = selected?.id ?? null
-  // Read inside async work (a save in flight) where the closed-over selection may already be stale.
   const selectedIdRef = useRef(selectedId)
   selectedIdRef.current = selectedId
   const selectedType = selected?.type ?? null
@@ -235,7 +224,6 @@ const ItemEditorPage = () => {
     if (selectedId && selectedType) dress({ id: selectedId, type: selectedType, category: selectedCategory })
   }, [selectedId, selectedType, selectedCategory, dress])
 
-  // Form state.
   const form = useItemForm(selected)
   const { springBones } = form
   const [activeSpringHash, setActiveSpringHash] = useState<string | null>(null)
@@ -243,7 +231,6 @@ const ItemEditorPage = () => {
 
   const previewSelected = useMemo(() => (selected ? toPreviewItem(selected, form.draft) : null), [selected, form.draft])
   const previewItems = useMemo(() => {
-    // A wearable whose new file dropped its category has no slot to render in until one is picked.
     const unplaceable = previewSelected?.type === ItemType.WEARABLE && form.draft.category === null
     const withDraft = previewSelected
       ? items.flatMap(item => {
@@ -272,7 +259,6 @@ const ItemEditorPage = () => {
   const subjectEmote = useMemo(() => previewItems.find(item => item.type === ItemType.EMOTE) ?? null, [previewItems])
   const previewedWearables = useMemo(() => previewItems.filter(item => item.type === ItemType.WEARABLE), [previewItems])
 
-  // Phones validate nothing.
   const validationSource = useMemo<ValidationSource | null>(
     () => (previewSelected && !isMobile ? { kind: 'item', item: previewSelected } : null),
     [previewSelected, isMobile]
@@ -307,8 +293,7 @@ const ItemEditorPage = () => {
     () => getValidationStatus(validationIssues, validation.isLoading || thumbnailValidation.isLoading),
     [validationIssues, validation.isLoading, thumbnailValidation.isLoading]
   )
-  // The stored files' size, against the limit of the category being edited (skins get 9 MB). A new thumbnail or
-  // rarity image is measured exactly when it is saved.
+  // The stored files' size against the limit of the category being edited (skins get 9 MB); new files are measured when saved.
   const sizeItems = useMemo(() => (selected ? [selected] : []), [selected])
   const storedSizes = useCatalystItemSizes(sizeItems)
   const storedBytes = selected ? storedSizes.sizes.get(selected.id)?.bytes : undefined
@@ -339,11 +324,9 @@ const ItemEditorPage = () => {
     [selectedId, validationStatus]
   )
 
-  // Preview controller: spring bones are pushed on edits (debounced), on every load and on play.
   const [controller, setController] = useState<WearablePreviewController | null>(null)
   const [loadCount, setLoadCount] = useState(0)
   const onPreviewLoad = useCallback(() => setLoadCount(count => count + 1), [])
-  // Reported for diagnostics only: the iframe shows its own error state.
   const onPreviewError = useCallback((error: Error) => console.error('Avatar preview failed:', error), [])
   const currentSpringHash = useMemo(() => {
     const byShape = springBones.models.find(model => model.bodyShapes.includes(bodyShape))
@@ -360,13 +343,10 @@ const ItemEditorPage = () => {
     const timer = window.setTimeout(pushSpringBones, SPRING_BONES_PUSH_DELAY_MS)
     return () => window.clearTimeout(timer)
   }, [pushSpringBones])
-  // A reloaded scene and a restarted emote both come up with no chains, so they get the params
-  // again. Through the ref: this fires on the load/play edge only, with whatever is current then.
   useEffect(() => {
     if (loadCount > 0 || isPlaying) pushSpringBonesRef.current()
   }, [loadCount, isPlaying])
 
-  // Selection: the URL is the only source of truth; a dirty draft asks before switching.
   const [pending, setPending] = useState<PendingNavigation | null>(null)
   const navigateToItem = useCallback(
     (item: Item | null) => {
@@ -392,14 +372,12 @@ const ItemEditorPage = () => {
     void (isPlaying ? controller.emote.pause() : controller.emote.play()).catch(() => undefined)
   }, [controller, isPlaying])
 
-  // Add items: the modal's new item becomes the selection once the list refetches.
   const [addItemsFiles, setAddItemsFiles] = useState<File[] | null>(null)
   const knownIdsRef = useRef<Set<string> | null>(null)
   const [awaitingNewItem, setAwaitingNewItem] = useState(false)
   async function addItems() {
     const files = await pickFiles({ accept: ITEM_EXTENSIONS.join(','), multiple: true })
     if (files.length === 0) return
-    // Snapshot the list before the upload so the item the modal creates can be told apart afterwards.
     knownIdsRef.current = new Set(items.map(item => item.id))
     setAddItemsFiles(files)
   }
@@ -410,21 +388,17 @@ const ItemEditorPage = () => {
   useEffect(() => {
     if (!awaitingNewItem || !knownIdsRef.current || itemsQuery.isFetching) return
     const known = knownIdsRef.current
-    // Several files can be uploaded at once: the last one created is the one to open.
     const added = items
       .filter(item => !known.has(item.id))
       .reduce<Item | null>((latest, item) => (!latest || item.createdAt > latest.createdAt ? item : latest), null)
-    // The refetch that follows the upload may not have landed yet; keep waiting for it.
     if (!added) return
     setAwaitingNewItem(false)
     knownIdsRef.current = null
     navigateToItem(added)
   }, [awaitingNewItem, items, itemsQuery.isFetching, navigateToItem])
 
-  // Save / revert.
   const [springWarning, setSpringWarning] = useState(false)
   const isDraftCollection = !!collection && !collection.isPublished && !isCollectionLocked(collection)
-  // A linked collection keeps taking items after publishing; only its name and URN freeze.
   const canGrow = isLinked ? isManager && !!collection && !isCollectionLocked(collection) : isDraftCollection
   const canRename = isLinked ? canGrow && !collection?.isPublished : isDraftCollection
   const editable =
@@ -441,15 +415,13 @@ const ItemEditorPage = () => {
       ? linkedCurations.isSuccess && !isLinkedItemPublished(selected, linkedCurations.data.get(selected.id) ?? null)
       : canDeleteItem(collection, address))
 
-  // Metrics are part of the Catalyst entity hash, so nothing published is rewritten behind its owner's back: there
-  // the corrected numbers are shown and ride along with the owner's next save.
+  // Metrics are part of the entity hash, so published content is not rewritten: corrected numbers ride along with the owner's next save.
   const repairAttemptedRef = useRef(new Set<string>())
   const isLinkedItemDraft =
     !isLinked ||
     (!!selected &&
       linkedCurations.isSuccess &&
       !isLinkedItemPublished(selected, linkedCurations.data.get(selected.id) ?? null))
-  // A linked item's status is its content hash, so on one sent for review the corrected metrics would ask for a push.
   const saveBase = isLinkedItemDraft ? selected : resolved
   const isResolvingRepairGate =
     isResolvingReviewer || isSaving || (isLinked && (thirdParty.isLoading || linkedCurations.isLoading))
@@ -462,7 +434,6 @@ const ItemEditorPage = () => {
       track('bd_item_metrics_repaired', { item_id: itemId, saved: false })
       return
     }
-    // A failed save is reported by the query client's mutation handler.
     runSave(() => saveItemAsync({ item: selected, blobs: {}, background: true })).then(
       saved => {
         queryClient.setQueryData<Item[]>(allCollectionItemsKey(address, collectionId ?? undefined), current =>
@@ -498,12 +469,10 @@ const ItemEditorPage = () => {
       showToast(t('item_editor.image_refresh_skipped'), { type: 'warn' })
     }
     const saved = await commit(item, built)
-    // The selection may have moved on while the save was in flight; resetting then would wipe the
-    // form of whichever item is on screen now with this item's data.
+    // The selection may have moved on during the save; resetting then would wipe the form of the item now on screen.
     if (selectedIdRef.current === saved.id) form.reset(saved)
   }
 
-  /** PUTs the built item, refreshes the cached list and toasts. */
   async function commit(item: Item, save: SaveItemVariables): Promise<Item> {
     const saved = await saveItemAsync({ ...save, previous: item, previousVideo: item.video })
     queryClient.setQueryData<Item[]>(allCollectionItemsKey(address, collectionId ?? undefined), current =>
@@ -529,10 +498,6 @@ const ItemEditorPage = () => {
     showToast(t(locked ? 'item_editor.save_error_locked' : 'item_editor.save_error'), { type: 'error' })
   }
 
-  // The change-file modal saves on confirm, like the legacy builder's: the file change alone, built
-  // from the saved item. Spring-bone params ride along as they stand in the form (chains are keyed by
-  // model, so they move with the file); every other unsaved panel edit stays pending, except what the
-  // file change decided (category, thumbnail).
   async function saveFileChange(change: ItemFileChange): Promise<void> {
     if (!saveBase) throw new Error('No item selected')
     const base = saveBase
@@ -559,14 +524,11 @@ const ItemEditorPage = () => {
         }
       }
     } catch (error) {
-      // The modal shows an oversized result itself, next to the file that caused it.
       if (!isItemTooBigError(error)) reportSaveError(error, 'item_file_change')
       throw error
     }
   }
 
-  // A new thumbnail saves on confirm, like a file change, so the size the panel shows is always the stored one.
-  // The modal shows a failure itself and stays open.
   async function saveThumbnail(thumbnail: Blob): Promise<void> {
     if (!selected || !saveBase) return
     try {
@@ -594,8 +556,6 @@ const ItemEditorPage = () => {
     })
   }
 
-  // Read off `form` before the memo: `form` itself is a fresh object every render, so depending on it
-  // would defeat the caching and re-render the properties panel on every keystroke.
   const { springBoneParams, setSpringBoneParams } = form
   const springBonesForm = useMemo<SpringBonesFormProps | null>(() => {
     if (!selected || springBones.models.length === 0) return null
@@ -609,7 +569,6 @@ const ItemEditorPage = () => {
       activeHash,
       onActiveHashChange: hash => {
         setActiveSpringHash(hash)
-        // The tab pair doubles as a body-shape switch so the preview shows the edited model.
         const model = springBones.models.find(candidate => candidate.hash === hash)
         const shape = model?.bodyShapes.find(isBodyShape)
         if (shape) setBodyShape(shape)
@@ -623,26 +582,21 @@ const ItemEditorPage = () => {
     saveCollection.reset()
   }, [saveCollection])
 
-  // Layout.
   const { sidebarCollapsed, toggleSidebar, panelStorage } = useEditorLayout()
   const [isCustomizerOpen, setCustomizerOpen] = useState(false)
   const closeCustomizer = useCallback(() => setCustomizerOpen(false), [])
 
-  // States.
   const isLoading =
     !restored ||
     isResolvingReviewer ||
     (!!address && !!collectionId && (collectionQuery.isLoading || itemsQuery.isLoading || thirdParty.isLoading)) ||
-    // Whether a viewer without a role gets a back link depends on the committee, so wait for it.
     (mode === 'edit' && !!collection && !hasRole && committee.isLoading)
   const isThirdPartyNotFound = thirdParty.isError && isOutOfReach(thirdParty.error)
   const isNotFound =
     (!!collectionParam && !collectionId) ||
     (!!collectionId &&
       ((collectionQuery.isError && isOutOfReach(collectionQuery.error)) ||
-        // Drafts are private to their roles; published collections, linked ones included, open read-only here to any
-        // signer, the editor being their only public view (curators review through mode === 'review', which skips
-        // the gate).
+        // Drafts are private to their roles; published collections open read-only to any signer. Curators review through mode === 'review', which skips the gate.
         (!!collection &&
           mode === 'edit' &&
           (isLinked
@@ -805,8 +759,6 @@ const ItemEditorPage = () => {
       />
     ) : null
 
-  // The detail page is for the collection's roles; a curator with none goes back to the curation list, and anyone
-  // else reached a published collection by link and has nowhere to go back to.
   const editBack: EditorBack | undefined = collection
     ? hasRole
       ? { to: `/create/collections/${collection.id}`, label: t('item_editor.sidebar.back') }
@@ -821,7 +773,6 @@ const ItemEditorPage = () => {
     setPending({ kind: 'away', to })
     return false
   }
-  // Phones get no sidebar and no review bar, so this strip is the only way back out of the editor.
   const mobileHeader = collection ? (
     <div className={styles.mobileEditorHeader} data-testid="mobile-editor-header">
       {mobileBack && (
@@ -858,8 +809,6 @@ const ItemEditorPage = () => {
         selectedId={selectedId}
         dressedIds={dressedItemIds}
         bodyShape={bodyShape}
-        // The strip is the phone's only item control, so a tap does what the sidebar's row and dress
-        // button do together: put the item on the avatar and edit it, or take it back off.
         onTap={item => {
           if (!dressedItemIds.includes(item.id)) navigateToItem(item)
           toggleDressed({ id: item.id, type: item.type, category: item.data.category })

@@ -137,7 +137,6 @@ describe('fetchDeploymentStatus', () => {
   const statusUrl = (registry: string) => `${registry}/entities/status/${SCENE_ID}`;
   const requestedUrls = () => fetchMock.mock.calls.map(([url]) => url.toString());
 
-  /** The registry's `/entities/status/:id` body, pending everywhere unless overridden. */
   const registryResponse = (overrides: Record<string, unknown> = {}) => ({
     ok: true,
     status: 200,
@@ -289,7 +288,6 @@ describe('checkDeploymentStatus', () => {
     let result: unknown;
 
     beforeEach(async () => {
-      // 18 polls of at least 10 s each: 3 minutes without an answer.
       fetchStatus = vi.fn();
       for (let i = 0; i < 18; i++) fetchStatus.mockRejectedValueOnce(unanswered());
       fetchStatus.mockResolvedValueOnce(COMPLETE);

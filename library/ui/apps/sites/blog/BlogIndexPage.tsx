@@ -10,27 +10,19 @@ import { BLOG_HOME, type BlogCard, type BlogCategory } from './blogModel'
 import styles from './BlogIndexPage.module.css'
 
 export type BlogIndexPageProps = {
-  /** The categories the tabs show. */
   categories: readonly BlogCategory[]
-  /** The highlighted tab ("" is All articles); null highlights none (an author or a search). */
   activeCategory: string | null
   title: string
   subtitle: string
-  /** The search shown in the field; with `searched`, the page is its results. */
   query: string
   searched?: boolean
   desktopSearch?: ReactNode
-  /** The posts loaded so far, newest first (search: best match first). */
   posts: readonly BlogCard[]
-  /** Every post the list has, loaded or not. */
   total: number
-  /** The link that loads the next page, or null at the end. */
   nextHref: string | null
-  /** Shown when there are no posts. */
   emptyText: string
 }
 
-/** A list of posts (the home, a category, an author or a search): hero, a featured post, the grid, "Load more". */
 export function BlogIndexPage({
   categories,
   activeCategory,

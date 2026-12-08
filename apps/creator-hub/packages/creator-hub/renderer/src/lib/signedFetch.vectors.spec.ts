@@ -16,25 +16,13 @@ import {
 import { signedFetchFactory, signedHeaders } from './signedFetch';
 
 /**
- * The signer of this app must give the same bytes as the packages it replaced.
+ * The signer must give the same bytes as the packages it replaced. The vectors were made by a Node
+ * script running `@dcl/crypto` 3.7.0 and `decentraland-crypto-fetch` 3.0.0 (see `madeWith`) with the
+ * clock stopped at `clock.now`. Keys are throwaway test keys derived from each `label`; nothing here
+ * uses a real wallet or server.
  *
- * How the vectors were made: a Node script ran `@dcl/crypto` 3.7.0 and `decentraland-crypto-fetch`
- * 3.0.0 (the versions in `madeWith`) with the clock stopped at `clock.now`. It made each key from
- * the SHA-256 of its `label`, by giving that value to `createUnsafeIdentity` as its random bytes.
- * Then it recorded the result of `Authenticator.initializeAuthChain` for each identity,
- * `Authenticator.signPayload` for each payload, `signedHeaderFactory()` for each header case and
- * the `Request` that `signedFetchFactory({ fetch })` gave to `fetch` for each call. The cases are
- * the methods, paths, queries and metadata this app sends. `validSignature` records that
- * `Authenticator.validateSignature` accepted the chain.
- *
- * Time zone: the replaced packages add the minutes of an expiration to the local clock, and
- * `createIdentity` does the same. The script set `TZ=UTC` for its own process (`clock.timeZone`),
- * so the vectors do not depend on the zone of the machine that made them, and the renderer tests
- * run in UTC (`renderer/vite.config.js`). The `localTime` cases are the exception: the script made
- * each one in the zone it names, to record how the expiration moves when the clocks change.
- *
- * The keys are throwaway test keys made for the fixture. Nothing here uses a real wallet or a
- * server. The suite runs in Node so `Headers`, `Request` and `URL` are the platform ones.
+ * The script ran with `TZ=UTC`, so the vectors do not depend on the machine's zone; the `localTime`
+ * cases record each expiration in the zone they name.
  */
 type IdentityVector = (typeof vectors.identities)[number];
 
@@ -42,7 +30,6 @@ const { throwawayTestKeys: keys } = vectors;
 
 const stored = new Map(vectors.identities.map(vector => [vector.name, vector.identity]));
 
-/** The identity as the app holds it: the stored JSON with `expiration` as a date. */
 function identityNamed(name: string): AuthIdentity {
   const identity = stored.get(name)!;
   return { ...identity, expiration: new Date(identity.expiration) } as AuthIdentity;
@@ -115,10 +102,9 @@ describe('when making an identity', () => {
 });
 
 /**
- * The expiration is the local clock plus the minutes. When the clocks of the zone change in that
- * span, the expiration is not `minutes` after now: it moves by the change. The replaced packages
- * did the same, and each case records what they gave in its zone. The test changes the zone of its
- * own process, so it needs a pool that gives each worker a process (`forks`, the default).
+ * The expiration is the local clock plus the minutes. When the zone's clocks change in that span,
+ * the expiration moves by the change, as the replaced packages did. The test changes its zone, so it
+ * needs `forks` (the default) to give each worker a process.
  */
 describe('when the clocks of the time zone change before the expiration', () => {
   afterEach(() => {
@@ -166,7 +152,6 @@ describe('when signing a payload', () => {
 describe('when checking the signatures of a recorded chain', () => {
   const checked = vectors.payloads.filter(vector => 'validSignature' in vector);
 
-  /** The address that signed each link after the first, in order. */
   async function signersOf(chain: AuthChain) {
     return Promise.all(
       chain

@@ -1,5 +1,3 @@
-// Shop item preview with avatar, wearable, and emote states. On the web the avatar is the wearable-preview iframe that
-// decentraland.org's Shop embeds; inside the Explorer it is the Explorer's own preview host, fed the worn outfit.
 
 import { useEffect, useState } from "react";
 import { PreviewSurface, WebItemPreview } from "@dcl/one-ui/apps/shop/preview";
@@ -33,7 +31,6 @@ async function fetchWornOutfit(profile: WearerProfile, tryOn: { urn: string; cat
   const avatar = profile?.avatar;
   if (!avatar?.bodyShape) return null;
   const worn = [...new Set((avatar.wearables ?? []).map(wornItemUrn))];
-  // The body and the item join this read; the preview, given the same base, mounts them next from the same entity cache.
   const rules = await fetchWearableRules(worn, [avatar.bodyShape, ...(tryOn ? [tryOn.urn] : [])], base);
   const kept = new Set(keepEquipped(rules, tryOn ? [tryOn.category] : []).map((u) => u.toLowerCase()));
   const known = new Set(rules.map((r) => r.urn.toLowerCase()));
@@ -70,8 +67,6 @@ function ExplorerItemPreview({ item, avatarShape = null, renderer }: ItemPreview
   const tryOn = isEmote ? null : { urn: urn!, category: item.wearableCategory ?? "" };
   const wearer = account ?? defaultProfileFor(urn ?? item.id);
   const profile = useWearerProfile(wearer, canPreview && show3d);
-  // One Catalyst for the outfit's rules read and the scene, so the scene finds the entities that read cached, when one
-  // peer serves the whole outfit. Otherwise each keeps its own: the rules read its network's peer, the scene its default.
   const base = urn && profile.data !== undefined ? sharedEntityBase([urn, profile.data?.avatar?.bodyShape ?? "", ...(profile.data?.avatar?.wearables ?? [])].filter(Boolean)) : undefined;
   const worn = useShopQuery(profile.data !== undefined ? ["worn-outfit", wearer, urn, tryOn?.category ?? null] : null, () => fetchWornOutfit(profile.data!, tryOn, base), { staleMs: 5 * 60_000 });
   const waiting = canPreview && show3d && (profile.isLoading || worn.isLoading);
@@ -82,12 +77,8 @@ function ExplorerItemPreview({ item, avatarShape = null, renderer }: ItemPreview
   const mismatch = !!shopperShape && !shapes.includes(shopperShape);
   const outfit = worn.data && !mismatch && (!wornShape || shapes.includes(wornShape)) ? worn.data : undefined;
   const failed = status === "error" || status === "empty";
-  // The scene's WebGL start runs during the outfit's entity read (during the profile read the page still renders), and
-  // the scene loads its parts after that read; the thumbnail stays over the canvas until the first drawn frame.
   const preview3d = show3d && canPreview && !failed && (isEmote || view === "avatar");
   const scene = preview3d && !profile.isLoading;
-  // A scene unmounted while it was ready (a new wearer's profile loads, the item view is picked) starts over when it
-  // mounts again: until it draws, the thumbnail is back over the box instead of a blank canvas.
   useEffect(() => {
     if (!scene && !failed) setStatus("loading");
   }, [scene, failed]);
@@ -129,8 +120,6 @@ function WebPreviewHost({ item, avatarShape = null, renderer }: ItemPreviewProps
   const urn = item.urn ?? itemUrn(item);
   const canPreview = !!urn && item.category !== "ens";
   const [show3d, setShow3d] = useState(renderer === "full");
-  // Read on the client only: the device decides between Unity and Babylon, and whether to mount at all without WebGL.
-  // An item with no preview (a NAME) never asks, so it never pays for the link probe.
   const [fullDevice, setFullDevice] = useState<boolean | null>(renderer ? renderer === "full" : null);
   useEffect(() => {
     if (renderer || !canPreview) return;
@@ -161,7 +150,6 @@ function WebPreviewHost({ item, avatarShape = null, renderer }: ItemPreviewProps
     />
   );
 }
-/** A NAME has no 3D preview and no image (the index gives it none): its art, as its card draws it, in their place. */
 function NamePreview({ item }: ItemPreviewProps) {
   return (
     <PreviewSurface name={item.name} status="name" overlay={false} loading={false} unavailable={false}>

@@ -19,15 +19,11 @@ type Props = {
   isEditing: boolean
   isSaving: boolean
   saveError: boolean
-  /** Replaces the generic save error, for a failure the creator can act on (an item over its size limit). */
   saveErrorMessage?: string
-  /** False when no row can act, so the table drops the actions column. */
   withActions: boolean
   canEdit: boolean
   canDelete: boolean
-  /** Other rows lock while one is being edited. */
   locked: boolean
-  /** Data URL of a thumbnail picked during this edit, shown instead of the saved one. */
   pendingThumbnail: string | null
   onEdit: () => void
   onEditThumbnail: () => void
@@ -36,7 +32,6 @@ type Props = {
   onDelete: () => void
 }
 
-/** One item of the review table: read-only, or inline-editing its name and rarity. */
 export function PublishItemRow({
   item,
   isEditing,

@@ -28,9 +28,7 @@ export type ServerCredit = {
 };
 
 /**
- * Credits committed to a purchase not yet proven to have happened; they come back on their own.
- * `balanceCents` has ALREADY subtracted them. `releasesAtSeconds` null means no honest estimate
- * (waiting on chain processing), never zero and never a countdown that ran out.
+ * Credits committed to a purchase not yet proven; they come back on their own. `balanceCents` already excludes them. `releasesAtSeconds` null means no estimate, never zero.
  */
 export type HeldCredits = {
   cents: UsdCents;
@@ -118,19 +116,14 @@ export async function getUsdBalance(address: string, client: ShopClient, signal?
   return usd ?? { balanceCents: ZERO_CENTS, credits: 0 };
 }
 
-/** One checkout line: what is bought and what it is quoted at. The credit that pays for it is shared. */
 export type CheckoutLine = CreditLineRequest;
 
 /** The session a Credits part is judged on, signed with its request as the quote's was (`walletKind`). */
 export type SignedSession = { walletKind: "web3" | "web2" };
 
 /**
- * ONE credit for ONE settlement group (POST /shop-api/v1/credit-authorizations/batch). useCredits
- * consumes a list of credits in order until the call is covered, so per-line credits leave an
- * unreachable tail; one credit per transaction has none. Call once per group, never per item.
- * A group of ONE line of one unit may carry that line's `creditsCents` (the Credits part, the rest
- * paid in MANA), with `session` signed beside it: the node authorizes a part only for a signed web3
- * session, and refuses it beside any other line.
+ * One credit for one settlement group (POST .../credit-authorizations/batch). The node consumes credits in order, so one credit per group, never per item.
+ * A one-unit group may carry that line's `creditsCents` with a `session` signed beside it: the node authorizes a part only for a signed web3 session.
  */
 export async function authorizeUsdCreditGroup(
   lines: CheckoutLine[],
@@ -140,9 +133,7 @@ export async function authorizeUsdCreditGroup(
   review: ReviewToken,
   session?: SignedSession,
   /**
-   * The purchase the request names (see CreditBatchRequest), sent at the top level of the body beside `items`, and the
-   * caller's last check once it is signed (`beforeSend`: a throw keeps it from being sent). An id that isn't a UUID is
-   * refused before anything is signed.
+   * The purchase the request names, sent beside `items`. `beforeSend` is the caller's last check once signed: a throw keeps it from being sent.
    */
   named?: NamedAuthorization,
 ): Promise<CreditBatchAuthorization> {
@@ -156,8 +147,7 @@ export async function authorizeUsdCreditGroup(
 }
 
 /**
- * A named authorization's check once it is signed, right before it is sent: the caller's own, then the confirmation it is
- * for, still live (else it is never sent, whoever called the helper).
+ * A named authorization's check once signed, right before it is sent: the caller's own, then the confirmation it is for, still live.
  */
 function lastCheck(named: NamedAuthorization, review: ReviewToken): () => void {
   return () => {
@@ -166,7 +156,6 @@ function lastCheck(named: NamedAuthorization, review: ReviewToken): () => void {
   };
 }
 
-/** A credit authorization that names its purchase: the id, and the caller's last check before it is sent. */
 export type NamedAuthorization = { operationId: string; beforeSend?: () => void };
 
 const OPERATION_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -177,10 +166,8 @@ function assertOperationId(id: unknown): asserts id is string {
 }
 
 /**
- * One line's credit (POST /shop-api/v1/credit-authorizations): single purchases and NAME registrations. `usdPriceCents`
- * is the line's whole quoted price; `creditsCents` asks for a credit for that part of it alone, the rest paid in MANA
- * (the node reserves and signs only the part), with `session` signed beside it: the node authorizes a part only for a
- * signed web3 session. A whole-price request needs no session.
+ * One line's credit (POST .../credit-authorizations): `usdPriceCents` is the whole quoted price; `creditsCents` asks for that part alone,
+ * with `session` signed beside it. A whole-price request needs no session.
  */
 export async function authorizeUsdCredit(
   usdPriceCents: number,
@@ -213,7 +200,6 @@ export async function authorizeUsdCredit(
   }, signed);
 }
 
-/** One row of the purchase history: SETTLED on chain, PENDING reserved, EXPIRED released. */
 export type PurchaseRecord = {
   id: string;
   tradeId: string | null;
@@ -225,7 +211,6 @@ export type PurchaseRecord = {
   status: "PENDING" | "SETTLED" | "EXPIRED";
   createdAt: number;
   manaSettledWei: string | null;
-  /** The settlement hash, derived from on-chain consumption (shared by every line of one transaction). */
   txHash: string | null;
   /** The transaction the credit was SUBMITTED in, reported by the client: what tells a revert from an abandoned modal. */
   submittedTxHash: string | null;
@@ -266,8 +251,7 @@ function pageTotal(json: Json, skip: number, first: number | undefined, count: n
 }
 
 /**
- * The buyer's purchase history, paginated; `all` includes pending and expired intents. `returned`: the rows the server
- * sent, the ones the decoder drops (a status it does not know) included, which is where its next page starts.
+ * The buyer's purchase history, paginated; `all` includes pending and expired. `returned` counts every row the server sent, dropped ones included.
  */
 export async function fetchUserPurchases(
   address: string,
@@ -288,16 +272,13 @@ export async function fetchUserPurchases(
 }
 
 /**
- * Pack-order statuses accepted by Shop. In order status reads, Catalyst uses `processing`
- * for unsettled orders, including unpaid ones. `initiated` remains payable. A provider returning
- * `crediting` has confirmed payment and is still granting Credits. `credited`, `failed`, and
- * `abandoned` end the order.
+ * Pack-order statuses. Catalyst reads `processing` for unsettled orders; `initiated` stays payable, `crediting` has confirmed payment,
+ * and `credited`, `failed` and `abandoned` end the order.
  */
 export type CreditOrderStatus = "initiated" | "processing" | "crediting" | "credited" | "failed" | "abandoned";
 
 export type CreditOrder = { id: string; credits: number; usdCents: number; status: CreditOrderStatus; createdAt: number };
 
-/** A seller payout row the credit-orders endpoint may carry; the unified Shop pays no resale proceeds in credits, so it is only read. */
 export type Payout = { txHash?: string; credits?: number; status?: string; availableAt?: number };
 
 const ORDER_STATUSES: readonly CreditOrderStatus[] = ["initiated", "processing", "crediting", "credited", "failed", "abandoned"];
@@ -309,7 +290,6 @@ export function decodeCreditOrder(v: unknown): CreditOrder | null {
   return { id: o.id, credits: num(o.credits), usdCents: num(o.usdCents), status, createdAt: num(o.createdAt) };
 }
 
-/** A credit order's status in the Activity pill's vocabulary. */
 export function creditOrderPill(status: CreditOrderStatus): "SETTLED" | "PENDING" | "UNFINISHED" | "FAILED" {
   if (status === "credited") return "SETTLED";
   if (status === "failed" || status === "abandoned") return "FAILED";

@@ -28,7 +28,6 @@ const show = (msg: TextureOptimizationMessage, reload: (scene: string) => void =
   act(() => showTextureOptimization(msg, reload))
 
 afterEach(() => {
-  // enabled:false takes a scene's toast down and forgets its progress
   for (const sceneId of ['scene-1', 'scene-2', 'bafkpreview']) {
     act(() => showTextureOptimization(status({ sceneId, enabled: false }), () => undefined))
   }
@@ -125,7 +124,6 @@ describe('texture optimization toast', () => {
     expect(progress).toHaveTextContent('Optimizing textures… 4 / 5')
     expect(progress).toHaveAttribute('aria-busy', 'true')
     expect(screen.queryByRole('button', { name: /reload/i })).toBeNull()
-    // no Dismiss: the next update would bring it back
     expect(screen.queryByRole('button', { name: 'Dismiss' })).toBeNull()
 
     show(status({ state: 'ready', done: 5 }), reload)
@@ -142,13 +140,11 @@ describe('texture optimization toast', () => {
     render(<ToastHost />)
     show(status({ done: 1 }))
     act(() => vi.advanceTimersByTime(PROGRESS_STALE_MS - 1000))
-    // an update restarts the wait
     show(status({ done: 2 }))
     act(() => vi.advanceTimersByTime(PROGRESS_STALE_MS - 1000))
     expect(screen.getByRole('status')).toHaveTextContent('Optimizing textures… 2 / 5')
     act(() => vi.advanceTimersByTime(1000))
     expect(screen.queryByRole('status')).toBeNull()
-    // a later replayed READY is no longer news to this HUD
     show(status({ state: 'ready', replay: true }))
     expect(screen.queryByRole('status')).toBeNull()
   })
@@ -209,7 +205,6 @@ describe('texture optimization toast', () => {
     // scene 1's progress was never shown here: its replay leaves scene 2 alone
     show(status({ sceneId: 'scene-1', state: 'ready', replay: true }), reload)
     expect(screen.getByText('Optimizing textures… 2 / 5')).toBeInTheDocument()
-    // scene 2's replayed READY is news: its progress was shown
     show(status({ sceneId: 'scene-2', state: 'ready', replay: true }), reload)
     const buttons = screen.getAllByRole('button', { name: 'Reload scene to see optimized textures' })
     expect(buttons).toHaveLength(2)

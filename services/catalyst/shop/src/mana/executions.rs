@@ -396,11 +396,7 @@ async fn expectation(
                         contract: Some(contract),
                         token_id,
                         reference: Some(hashed_signature.clone()),
-                        // The signed price. A coupon is not resolved here: the
-                        // tracker reads the one the transaction carried from its
-                        // calldata and discounts this price by it, so a coupon
-                        // that ends, runs out or is outbid after sending does not
-                        // move the expectation (`tracker::expected_price`).
+                        // The signed price. A coupon is not resolved here: the tracker reads the one the transaction carried and discounts this price by it, so a coupon that ends after sending does not move the expectation (`tracker::expected_price`).
                         price: if usd_pegged {
                             None
                         } else {

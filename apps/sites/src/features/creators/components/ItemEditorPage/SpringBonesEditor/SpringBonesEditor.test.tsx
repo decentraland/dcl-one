@@ -8,7 +8,6 @@ import { TranslationProvider } from '@/data/lib/creators/intl'
 import { getDefaultSpringBoneParams, type BoneNode } from '@/data/lib/creators/springBones'
 import { SpringBonesEditor } from './SpringBonesEditor'
 
-// Armature (not a joint) → Hips → [Tail_springbone_1 → Tail_springbone_2, Hair_springbone]
 const bones: BoneNode[] = [
   { name: 'Armature', nodeId: 0, type: 'avatar', isJoint: false, children: [1] },
   { name: 'Hips', nodeId: 1, type: 'avatar', isJoint: true, children: [2, 4] },
@@ -59,9 +58,7 @@ describe('SpringBonesEditor', () => {
       { wrapper: TranslationProvider }
     )
     await userEvent.click(screen.getByTestId('spring-bones-Tail_springbone_1-center'))
-    // The tree shows the skeleton, not the model's other nodes.
     expect(screen.queryByTestId('spring-bones-Tail_springbone_1-center-option-Armature')).toBeNull()
-    // Only ordinary bones are pivots; spring bones are listed for context but cannot be picked.
     await userEvent.click(screen.getByTestId('spring-bones-Tail_springbone_1-center-option-Tail_springbone_2'))
     expect(onChange).not.toHaveBeenCalled()
     await userEvent.click(screen.getByTestId('spring-bones-Tail_springbone_1-center-option-Hips'))

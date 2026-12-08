@@ -11,12 +11,10 @@ import { installHostSignIn } from "../auth/signin-store";
 
 let adopted: CreatorHubHost | null = null;
 
-/** The identity arrives from the Explorer's window: copy it into this one. */
 function own(identity: AuthIdentity | null): AuthIdentity | null {
   return identity ? (JSON.parse(JSON.stringify(identity)) as AuthIdentity) : null;
 }
 
-/** Call before hydrating, so the first client render already signs as the Explorer account. */
 export function adoptExplorerHost(win: Window): CreatorHubHost | null {
   const host = creatorHubHost(win);
   if (!host) return null;
@@ -33,16 +31,10 @@ export function explorerHost(): CreatorHubHost | null {
 
 let accountReloads = 0;
 
-/** Whether the hub is reloading its data for an Explorer account switch, which root's loader joins. */
 export function reloadingForAccount(): boolean {
   return accountReloads > 0;
 }
 
-/**
- * Follows the Explorer's account switches: the session changes in place and `onChange` reloads the
- * page's data, counting as an account reload until what it returns settles. The subscription ends
- * when this document unloads, before the Explorer calls into it.
- */
 export function followExplorerIdentity(win: Window, onChange: () => void | Promise<void>): () => void {
   if (!adopted) return () => {};
   const off = adopted.subscribe((identity) => {
@@ -83,11 +75,6 @@ export function installHubFrame(win: Window, host: CreatorHubHost, reload: () =>
 
 type HubLocation = { pathname: string; search: string; hash: string; key: string };
 
-/**
- * Keeps a framed hub on its own pages. A location outside /create goes to the Explorer once (a
- * jump in, or a new tab), and the returned path is where the hub steps back to: the last hub page
- * it showed. Null means stay.
- */
 export function hubLocationKeeper(host: CreatorHubHost): (location: HubLocation, base: string) => string | null {
   let last: string | null = null;
   let handled: string | null = null;
@@ -104,10 +91,6 @@ export function hubLocationKeeper(host: CreatorHubHost): (location: HubLocation,
   };
 }
 
-/**
- * The account menu's actions. Framed by the Explorer the account is the Explorer's: switching
- * opens its sign-in, and signing out is left to the Explorer's own menu.
- */
 export function hubAccountActions(signOut: () => void): { onSignOut?: () => void; onSwitchAccount?: () => void } {
   const host = adopted;
   return host ? { onSwitchAccount: () => host.signIn() } : { onSignOut: signOut };

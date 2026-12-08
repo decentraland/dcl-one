@@ -18,26 +18,20 @@ import styles from './ItemDraftModal.module.css'
 
 const PREVIEW_ID = 'draft-processor'
 const THUMBNAIL_SIZE = 1024
-// A controller call against a scene being replaced throws ("The scene was disposed, a newer render
-// has replaced it"); a few attempts absorb that without hiding a genuinely broken file.
+// A controller call against a scene being replaced throws; a few attempts absorb that without hiding a broken file.
 const MAX_ATTEMPTS = 4
 const RETRY_DELAY_MS = 750
-// A Unity scene that never loads wedges the instance for every later draft, so a run that overruns its budget
-// remounts the iframe once and then fails the draft instead of holding the queue. A fresh iframe has to boot first.
+// A Unity scene that never loads wedges the instance, so an overrunning run remounts the iframe once, then fails the draft.
 export const BOOT_BUDGET_MS = 45_000
 export const RUN_BUDGET_MS = 20_000
-// Once the model's LOAD is in, the reads may still wait out Unity reloads (up to 30s each) and retries.
 export const READ_BUDGET_MS = 75_000
 
 export type PreviewFailure = 'timeout' | 'error'
 
 type Props = {
   draft: PreviewDraft
-  /** Tags the error report and the telemetry event. */
   flow: 'add_items' | 'item_file_change'
-  /** Files in the batch the draft belongs to. */
   batchSize?: number
-  /** Apply with `applyPreviewResult`, onto the draft as it is by then. */
   onResult: (id: string, result: PreviewResult) => void
   onError: (id: string, reason: PreviewFailure) => void
 }
@@ -46,7 +40,6 @@ type Run = {
   runKey: string
   done: boolean
   busy: boolean
-  /** A LOAD landed while an attempt was running; that attempt may have read the previous scene. */
   loadPending: boolean
   attempts: number
   retryTimer: number
@@ -56,19 +49,10 @@ type Run = {
 
 type LoadPhase = 'idle' | 'update-sent' | 'loaded'
 
-/**
- * Off-screen preview that fills a draft's metrics and auto thumbnail, one draft at a
- * time (the parent passes the next draft that still needs preview data). Categories with a
- * thumbnail pose are rendered offscreen instead of screenshotting the preview, and re-rendered
- * when the category change alters the pose.
- */
 export function DraftProcessor({ draft, flow, batchSize = 1, onResult, onError }: Props) {
   const renderer = usePreviewRenderer()
   const [mountCount, setMountCount] = useState(0)
-  // A controller call can still fail mid-flight when the scene is being replaced, so attempts are
-  // retried until one round-trip completes against a live scene.
   const pose = draft.type === ItemType.WEARABLE ? getThumbnailPose(draft.category) : null
-  // A pose change on an already-processed draft is a new run against the same iframe.
   const runKey = `${draft.id}:${pose ?? ''}`
   const runRef = useRef<Run>({
     runKey: '',
@@ -92,15 +76,12 @@ export function DraftProcessor({ draft, flow, batchSize = 1, onResult, onError }
       attempts: 0,
       retryTimer: 0,
       startedAt: performance.now(),
-      // A pose change on the same draft keeps its remount count, so "remount once, then fail" still holds.
       mounts: previous.runKey.startsWith(`${draft.id}:`) ? previous.mounts : 1
     }
   }
 
   const isEmote = draft.type === ItemType.EMOTE
-  // Emote-only options are URL params, so a type switch is a fresh iframe too.
   const iframeKey = `${isEmote ? 'emote' : 'wearable'}-${mountCount}`
-  // Until a fresh iframe's first LOAD, the run's budget also covers the boot.
   const bootedRef = useRef({ iframeKey: '', booted: false })
   if (bootedRef.current.iframeKey !== iframeKey) bootedRef.current = { iframeKey, booted: false }
 
@@ -123,9 +104,7 @@ export function DraftProcessor({ draft, flow, batchSize = 1, onResult, onError }
     onError(draft.id, reason)
   }
 
-  // The iframe is kept across drafts (a remount reboots the whole preview app), so a new draft's
-  // model travels as an UPDATE message. Until that message is out, any LOAD still belongs to the
-  // previous scene and must not trigger an attempt.
+  // The iframe is kept across drafts, so a new model travels as an UPDATE message. Until it is out, any LOAD belongs to the previous scene.
   const loadRef = useRef<{ draftId: string; phase: LoadPhase }>({ draftId: '', phase: 'idle' })
   if (loadRef.current.draftId !== draft.id) {
     loadRef.current = { draftId: draft.id, phase: 'idle' }
@@ -145,11 +124,9 @@ export function DraftProcessor({ draft, flow, batchSize = 1, onResult, onError }
           itemType: draft.type
         })
         fail(run, 'timeout')
-        // The wedged instance would otherwise make the next draft wait out a whole budget too.
         setMountCount(count => count + 1)
         return
       }
-      // A fresh run object orphans whatever the wedged iframe still owes the old one.
       window.clearTimeout(run.retryTimer)
       runRef.current = {
         ...run,
@@ -178,19 +155,15 @@ export function DraftProcessor({ draft, flow, batchSize = 1, onResult, onError }
         const controller = createWearablePreviewController(PREVIEW_ID)
 
         if (draft.type === ItemType.EMOTE) {
-          // Screenshot a random frame, like the legacy modal.
           const length = await controller.emote.getLength()
           if (length > 0) {
             await controller.emote.goTo(Math.floor(Math.random() * length))
           }
         }
 
-        // Waiting out a Unity reload is not a failed attempt: the item is still on its way into the scene.
         const screenshot = () =>
           retryWhilePreviewReloads(() => controller.scene.getScreenshot(THUMBNAIL_SIZE, THUMBNAIL_SIZE))
-        // The iframe also announces its initial, model-less render, and that LOAD can land after the UPDATE
-        // was sent: metrics read against that empty scene have no geometry on Babylon, an error on Unity. Not a
-        // failure, the model just isn't in yet; the real render's own LOAD starts the next read.
+        // The initial model-less render's LOAD can land after the UPDATE; metrics read from that empty scene are not a failure.
         const metrics: ItemMetrics | null =
           draft.type === ItemType.WEARABLE
             ? await retryWhilePreviewReloads(() => controller.scene.getMetrics()).catch((error: unknown) => {
@@ -233,7 +206,6 @@ export function DraftProcessor({ draft, flow, batchSize = 1, onResult, onError }
     })()
   }
 
-  // The iframe's onLoad only fires once per draft: a later pose change has to kick off its run here.
   useEffect(() => {
     if (loadRef.current.phase === 'loaded') attempt()
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -246,7 +218,6 @@ export function DraftProcessor({ draft, flow, batchSize = 1, onResult, onError }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [runKey, iframeKey, renderer])
 
-  // Rewrapping the same contents each render would reload the iframe endlessly.
   const blob = useMemo(
     () => (isEmote ? toEmoteWithBlobs(draft.contents, draft.id) : toWearableWithBlobs(draft.contents, draft.id)),
     [isEmote, draft.contents, draft.id]
@@ -268,8 +239,7 @@ export function DraftProcessor({ draft, flow, batchSize = 1, onResult, onError }
             if (loadRef.current.phase === 'idle') loadRef.current.phase = 'update-sent'
           }}
           onLoad={() => {
-            // A LOAD before this iframe's UPDATE went out is its model-less boot scene: only a later one says the
-            // model is on its way in.
+            // A LOAD before this iframe's UPDATE is its model-less boot scene; only a later one means the model is coming.
             if (loadRef.current.phase === 'idle') return
             bootedRef.current.booted = true
             if (loadRef.current.phase === 'update-sent') armWatchdog(READ_BUDGET_MS)
@@ -277,7 +247,6 @@ export function DraftProcessor({ draft, flow, batchSize = 1, onResult, onError }
             attempt()
           }}
           onError={() => {
-            // Iframe-level errors also count as attempts so a broken preview can't hang forever.
             const run = runRef.current
             if (run.done || run.busy) return
             run.attempts++

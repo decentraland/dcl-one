@@ -45,9 +45,7 @@ function Page() {
   return <ProfilePage address={params.address ?? ""} tabSegment={params.tab} ownOnServer={undefined} sid="sid" />;
 }
 
-/** A client navigation: no server reading of the cookie, and nothing in the cache. */
 function open(path: string) {
-  // The flags read asks for its own retries; they follow one another at once here.
   const client = new QueryClient({ defaultOptions: { queries: { retry: false, retryDelay: 0 } } });
   const router = createMemoryRouter(
     [

@@ -51,36 +51,28 @@ export async function createFsCompositeProvider(
 
   return {
     getCompositeOrNull(src: string, _currentPath?: string) {
-      // compositePaths uses fs.join() to generate the .composite file and in windows generates paths like assets\\main.composite
-      // and the src: string parameter has assets/main.composite path.
+      // fs.join() yields backslash paths on Windows, e.g. assets\main.composite.
       function normalizePath(val: string) {
         return val.replace(/\\/g, '/').toLocaleLowerCase();
       }
       return composites.find(item => normalizePath(item.src) === normalizePath(src)) || null;
     },
-    // a lot of questions with this method, it's temporal
-    // => what should they be the params?, it overides? it's a save&replace, save as..., etc
     save: async (composite: Composite.Resource, type: 'json' | 'binary') => {
       let compositeDefinition: Composite.Definition;
       if (type === 'binary') {
         const bytes = Buffer.from(Composite.toBinary(composite.composite));
         await fs.writeFile(composite.src, bytes);
 
-        // deep clone (*)
         compositeDefinition = Composite.fromBinary(bytes);
       } else {
         const text = JSON.stringify(Composite.toJson(composite.composite), null, 2);
         await fs.writeFile(composite.src, Buffer.from(text, 'utf-8'));
 
-        // deep clone (*)
         compositeDefinition = Composite.fromJson(JSON.parse(text));
       }
 
-      // (*) deep clone: the `composite.composite` could be used, but this would assign
-      // the reference and at this point we don't have control about it
+      // Deep clone: `composite.composite` would share a reference that this code does not control.
 
-      // If the composite resource exists in our list, we replaced the definition
-      //  with a cloned definition
       const existingComposite = composites.find(item => item.src === composite.src);
       if (existingComposite) {
         existingComposite.composite = compositeDefinition;

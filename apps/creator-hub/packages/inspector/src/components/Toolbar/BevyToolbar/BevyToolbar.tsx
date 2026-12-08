@@ -34,10 +34,6 @@ import type { ViewportMenuOption } from '../ViewportMenu';
 
 import styles from './BevyToolbar.module.css';
 
-/**
- * The viewport toolbar under Bevy, around the Run preview. Autosave is always on
- * (`useAutosaveAlwaysOn`), so there is no Save button and no save shortcut.
- */
 const BevyToolbar = withSdk(({ sdk }) => {
   const canUndo = useAppSelector(selectCanUndo);
   const canRedo = useAppSelector(selectCanRedo);
@@ -48,10 +44,7 @@ const BevyToolbar = withSdk(({ sdk }) => {
   const showSceneInfoButton = !!sceneInfoContent;
   const isSceneInfoPanelOpen = !!uiState?.sceneInfoPanelVisible;
 
-  // Editor camera — only for renderers whose native camera isn't already a free
-  // editor camera (Bevy exposes `editorCamera`; Babylon omits it). Tracks the mode
-  // so the viewport menu shows the current choice, also when Run, Stop or Shift+C
-  // change it.
+  // Editor camera: only for renderers without a native free camera (Bevy exposes `editorCamera`).
   const editorCamera = sdk.renderer.editorCamera;
   const [cameraMode, setCameraMode] = useState<EditorCameraMode>(
     editorCamera?.getMode() ?? 'avatar',
@@ -74,10 +67,7 @@ const BevyToolbar = withSdk(({ sdk }) => {
     [editorCamera],
   );
 
-  // Run / Pause / Stop — only for renderers that execute the scene's SDK7 code
-  // (Bevy exposes `sceneRun`; Babylon omits it). The editor default is stopped
-  // (frozen at its initial state). The camera and the viewport outline follow the
-  // preview state in `Renderer/PreviewStatus`.
+  // Run / Pause / Stop: only for renderers that run SDK7 code (Bevy exposes `sceneRun`). Starts stopped.
   const sceneRun = sdk.renderer.sceneRun;
   const previewState = useScenePreview();
   const handleRunScene = useCallback(() => {
@@ -98,8 +88,6 @@ const BevyToolbar = withSdk(({ sdk }) => {
     void sceneRun?.reset();
   }, [sceneRun]);
 
-  // "Mute" toggle — only for renderers that play the scene's audio (Bevy exposes
-  // `audio`; Babylon omits it). Silences a looping sound while editing (#1569).
   const audio = sdk.renderer.audio;
   const [muted, setMuted] = useState<boolean>(audio?.isMuted() ?? false);
   useEffect(() => {
@@ -141,7 +129,6 @@ const BevyToolbar = withSdk(({ sdk }) => {
     await sdk.operations.dispatch();
   }, [sdk]);
 
-  // The ⋮ menu holds the camera choice and what the Scene Info button did.
   const menuOptions: ViewportMenuOption[] = [];
   if (showSceneInfoButton) {
     menuOptions.push({

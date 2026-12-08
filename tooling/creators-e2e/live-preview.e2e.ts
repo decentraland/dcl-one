@@ -27,7 +27,6 @@ describe('Blender live preview', () => {
       builder: { collections: [draft] },
       flags: { 'builder-blender-live-preview': true },
       bridge,
-      // The page keeps polling the bridge, so the network never goes idle.
       waitUntil: 'domcontentloaded'
     })
     const { page } = app

@@ -42,17 +42,13 @@ function reviewUrl(collection: Collection): string {
 export function CurationRow({ collection, curation, address, onAssign }: Props) {
   const { t } = useTranslation()
   const intl = useIntl()
-  // Only a pending request needs the timeline to tell its step. A decided one carries its reviewer, which
-  // only a server with the timeline writes, so its stage needs no request per row.
   const pending = curation?.status === 'pending'
-  // A curator's request for fixes is the other case with a conversation: the creator may answer it in writing.
   const fixesRequested =
     curation?.status === 'rejected' && !!curation.reviewedBy && curation.reviewedBy !== VALIDATOR_REVIEWER
   const recent = useRecentCollectionEvents(address, collection.id, pending || fixesRequested)
   const events = pending ? (recent.data ?? null) : recent.flagEnabled && curation?.reviewedBy ? NO_EVENTS : null
   const stage = useMemo(() => getReviewStage(collection, curation, events), [collection, curation, events])
   const curatorState = getCuratorState(collection, curation, stage)
-  // Only the current request's result says why it is in the queue; an older run belongs to another request.
   const verdict = useMemo(() => (events ? getCurrentVerdict(events, curation) : null), [events, curation])
   const automatedStatus =
     stage === ReviewStage.REJECTED_BY_VALIDATOR ? 'rejected' : pending && verdict ? verdict.outcome : null
@@ -85,7 +81,6 @@ export function CurationRow({ collection, curation, address, onAssign }: Props) 
         {collection.owner ? (
           <ProfileBadge address={collection.owner} testId="curation-row-owner" />
         ) : (
-          // Linked collections belong to a third party, not a wallet.
           <span className={styles.unassigned} data-testid="curation-row-owner">
             {t('curation_page.list.third_party')}
           </span>

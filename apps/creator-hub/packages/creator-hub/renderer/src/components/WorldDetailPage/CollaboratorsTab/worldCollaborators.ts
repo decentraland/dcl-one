@@ -17,7 +17,6 @@ type Source = {
 
 const lower = (addresses: string[]) => addresses.map(address => address.toLowerCase());
 
-/** The World's collaborators: every wallet with a deploy or stream permission but the owner, with both scopes. */
 export function getWorldCollaborators({
   owner,
   permissions,
@@ -49,13 +48,11 @@ export function getWorldCollaborators({
   });
 }
 
-/** Which remove confirm a selection takes: one row, every row, or several. */
 export function removalKind(count: number, total: number): 'one' | 'several' | 'all' {
   if (count === 1) return 'one';
   return count === total ? 'all' : 'several';
 }
 
-/** Whether anyone may stream into the World: its streaming permission is unrestricted, not an allow-list. */
 export function isStreamOpen(permissions: WorldPermissions | null) {
   return permissions?.streaming.type === WorldPermissionType.Unrestricted;
 }

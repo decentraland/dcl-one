@@ -18,14 +18,11 @@ export type LiveBridgeErrorCode = LivePreviewErrorCode | 'unreachable' | 'permis
 export type LiveBridge = {
   status: LiveBridgeStatus
   errorCode: LiveBridgeErrorCode | null
-  /** Chromium's Local Network Access permission; null where no prompt applies. */
   permission: PermissionState | null
   state: BridgeState | null
   glb: Blob | null
   lastUpdateAt: number | null
-  /** When a refresh (button or tab return) last confirmed the model on screen is the latest export. */
   lastCheckedAt: number | null
-  /** How many models this session applied. */
   pushCount: number
   isRefreshing: boolean
   connect: () => void
@@ -33,17 +30,11 @@ export type LiveBridge = {
   refresh: () => void
 }
 
-// Bridges that don't long-poll answer `/state?since=` at once; this is the interval between asks then.
 const POLL_INTERVAL_MS = 2_000
 // A `since` reply this fast with an unchanged version means the bridge ignored the param.
 const LONG_POLL_FALLBACK_MS = 1_000
 const ERROR_POLL_INTERVAL_MS = 15_000
 
-/**
- * Watches the Blender bridge: long-polls `/state`, pulls `/model.glb` when the version moves and hands
- * the fresh blob over, skipping re-exports that changed nothing. Pauses while the tab is hidden and asks
- * again on return; a forced refresh cuts an in-flight long-poll short.
- */
 export function useLiveBridge(bridgeUrl: string): LiveBridge {
   const [status, setStatus] = useState<LiveBridgeStatus>('disconnected')
   const [errorCode, setErrorCode] = useState<LiveBridgeErrorCode | null>(null)
@@ -55,7 +46,6 @@ export function useLiveBridge(bridgeUrl: string): LiveBridge {
   const [pushCount, setPushCount] = useState(0)
   const [isRefreshing, setRefreshing] = useState(false)
 
-  // The loop reads these without re-subscribing.
   const connectedRef = useRef(false)
   const pollingRef = useRef(false)
   const versionRef = useRef<BridgeState['version'] | null>(null)
@@ -63,10 +53,8 @@ export function useLiveBridge(bridgeUrl: string): LiveBridge {
   const glbRef = useRef<Blob | null>(null)
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const abortRef = useRef<AbortController | null>(null)
-  // A refresh asks without `since`: a long-polling bridge would otherwise hold the request, and the
-  // spinner with it, until the next export.
+  // A refresh omits `since`: a long-polling bridge would hold the request, and the spinner, until the next export.
   const forcedRef = useRef(false)
-  // Funnel events fire once per connection, and once per failure kind.
   const announcedRef = useRef(false)
   const lastErrorRef = useRef<LiveBridgeErrorCode | null>(null)
   const lastPushAtRef = useRef<number | null>(null)
@@ -92,7 +80,6 @@ export function useLiveBridge(bridgeUrl: string): LiveBridge {
         since: forced ? null : previousVersion,
         signal: controller.signal
       })
-      // After every await: a disconnect mid-flight must not overwrite the disconnected status.
       if (!connectedRef.current) return
       setStatus('connected')
       setErrorCode(null)
@@ -115,7 +102,6 @@ export function useLiveBridge(bridgeUrl: string): LiveBridge {
       const sameBytes = glbRef.current !== null && (await blobsAreEqual(glbRef.current, model))
       if (!connectedRef.current) return
       versionRef.current = next.version
-      // A save or an exporter side effect re-exported an unchanged scene: nothing to redraw.
       if (sameBytes && isSameModelMetadata(stateRef.current, next)) {
         if (forced) setLastCheckedAt(Date.now())
         return
@@ -138,7 +124,6 @@ export function useLiveBridge(bridgeUrl: string): LiveBridge {
       lastPushAtRef.current = now
     } catch (error) {
       if (controller.signal.aborted) {
-        // A refresh cut the request short: the next tick runs at once.
         delay = 0
       } else {
         if (!connectedRef.current) return
@@ -151,7 +136,6 @@ export function useLiveBridge(bridgeUrl: string): LiveBridge {
           if (current) setPermission(current.state)
           if (current?.state === 'denied') code = 'permission_denied'
         } else {
-          // The bridge is there but the pair no longer agree on the contract: schema drift to look into.
           captureError(error, { flow: 'live_preview', step: 'poll', bridge_status: (error as LivePreviewError).status })
         }
         setStatus('error')
@@ -164,9 +148,7 @@ export function useLiveBridge(bridgeUrl: string): LiveBridge {
     } finally {
       pollingRef.current = false
       if (abortRef.current === controller) abortRef.current = null
-      // An aborted tick is followed at once by the one the refresh asked for: keep the spinner until then.
       if (!controller.signal.aborted || !connectedRef.current) setRefreshing(false)
-      // The visibility handler restarts the loop when the tab comes back.
       if (connectedRef.current && !document.hidden) {
         timerRef.current = setTimeout(() => void poll(), delay)
       }
@@ -205,8 +187,7 @@ export function useLiveBridge(bridgeUrl: string): LiveBridge {
     else void poll()
   }, [poll])
 
-  // Mount-only on purpose: reconnecting is the creator's call through Connect, never a reaction to the
-  // URL field changing.
+  // Mount-only on purpose: reconnecting is the creator's call through Connect, not a reaction to the URL field.
   useEffect(() => {
     connect()
     return stop
@@ -229,8 +210,6 @@ export function useLiveBridge(bridgeUrl: string): LiveBridge {
     }
   }, [])
 
-  // Polling pauses while hidden but keeps running while merely unfocused: Blender side by side with the
-  // browser is the main case. Either return asks the bridge right away.
   useEffect(() => {
     const onReturn = () => {
       if (!document.hidden) refresh()

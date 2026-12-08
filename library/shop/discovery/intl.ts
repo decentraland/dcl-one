@@ -688,7 +688,6 @@ export function format(message: string, vars: Vars = {}): string {
     const key = name!.trim();
     if (kind?.trim() === "plural") {
       const n = Number(vars[key] ?? 0);
-      // The chosen arm can carry placeholders of its own ("# came back, {pct}%"), filled in the same pass.
       out += format(pluralArm(rest.join(","), Number.isFinite(n) ? n : 0), vars);
     } else {
       out += key in vars ? String(vars[key]) : `{${key}}`;

@@ -5,7 +5,6 @@ import { createWindow, focusWindow, getWindow } from './modules/window';
 
 export const MAIN_WINDOW_ID = 'main';
 
-/** The narrowest the main window may get; the navbar fits from here up. */
 export const MAIN_WINDOW_MIN_WIDTH = 1080;
 
 async function createMainWindow(id: string) {
@@ -14,12 +13,8 @@ async function createMainWindow(id: string) {
   window.maximize();
 
   /**
-   * If the 'show' property of the BrowserWindow's constructor is omitted from the initialization options,
-   * it then defaults to 'true'. This can cause flickering as the window loads the html content,
-   * and it also has show problematic behaviour with the closing of the window.
-   * Use `show: false` and listen to the  `ready-to-show` event to show the window.
-   *
-   * @see https://github.com/electron/electron/issues/25012 for the afford mentioned issue.
+   * Omitting `show` defaults it to true, which flickers while the html loads and misbehaves on close.
+   * Use `show: false` and show on `ready-to-show`. See electron/electron#25012.
    */
   window.on('ready-to-show', () => {
     window.show();
@@ -29,23 +24,12 @@ async function createMainWindow(id: string) {
     }
   });
 
-  /**
-   * Load the main page of the main window.
-   */
   if (import.meta.env.DEV && import.meta.env.VITE_DEV_SERVER_URL !== undefined) {
-    /**
-     * Load from the Vite dev server for development.
-     */
     await window.loadURL(import.meta.env.VITE_DEV_SERVER_URL);
   } else {
     /**
-     * Load from the local file system for production and test.
-     *
-     * Use BrowserWindow.loadFile() instead of BrowserWindow.loadURL() for WhatWG URL API limitations
-     * when path contains special characters like `#`.
-     * Let electron handle the path quirks.
-     * @see https://github.com/nodejs/node/issues/12682
-     * @see https://github.com/electron/electron/issues/6869
+     * Load from the file system with `BrowserWindow.loadFile()` rather than `loadURL()`: `loadURL` mishandles
+     * special characters such as `#` in paths.
      */
     await window.loadFile(
       fileURLToPath(new URL('./../../renderer/dist/index.html', import.meta.url)),
@@ -55,18 +39,6 @@ async function createMainWindow(id: string) {
   return window;
 }
 
-/**
- * Restores an existing main window or creates a new one if none exists.
- * This function ensures only one main window is active at a time.
- *
- * The function will:
- * 1. Check if a main window already exists
- * 2. Create a new window if none exists
- * 3. Restore the window if it's minimized
- * 4. Focus the window to bring it to the foreground
- *
- * @returns {Promise<Electron.BrowserWindow>} A promise that resolves to the main window instance
- */
 export async function restoreOrCreateMainWindow(): Promise<BrowserWindow> {
   const id = MAIN_WINDOW_ID;
   let window = getWindow(id);

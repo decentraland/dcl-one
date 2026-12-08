@@ -1,5 +1,3 @@
-/* The Announcements tab: the composer for owners and moderators, a separator, then one card per
-   announcement, newest first. */
 .list {
   display: flex;
   flex-direction: column;
@@ -97,13 +95,10 @@
 .delete {
   margin-left: auto;
 }
-/* The like's heart: the favourite outline, and the solid one tinted in the brand red once liked
-   (MaskIcon takes the button's colour). */
 .heart {
   position: relative;
   display: inline-flex;
 }
-/* The like's mark: grows to twice its size and fades out, once. */
 .burst {
   position: absolute;
   inset: 0;
@@ -153,7 +148,6 @@
 .count + :last-child {
   margin-left: 0;
 }
-/* The suggestions and the emoji panel open over the list, under the composer's buttons. */
 .suggest,
 .picker {
   position: absolute;

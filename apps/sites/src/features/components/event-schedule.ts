@@ -38,7 +38,6 @@ export function recurrenceLabel(
   return eventText(locale, interval > 1 ? labels[1] : labels[0], { count: interval });
 }
 
-/** The hero line: "Wed, Nov 11 - 5:00 PM", or "Every Wednesday - 5:00 PM" for a weekly event. */
 export function heroWhen(event: DetailSchedule, timeZone: Zone, locale: EventsLocale = "en"): EventCardTime | undefined {
   const { start } = eventOccurrence(event);
   if (!start || Number.isNaN(Date.parse(start))) return undefined;
@@ -53,7 +52,6 @@ export function heroWhen(event: DetailSchedule, timeZone: Zone, locale: EventsLo
   return { label: `${formatDate(start, timeZone, locale)} - ${time}`, dateTime: start };
 }
 
-/** The schedule line: "Wed, Nov 11 · 5:00 PM – 7:00 PM", prefixed "Starting" for a recurring event. */
 export function scheduleLine(event: DetailSchedule, timeZone: Zone, locale: EventsLocale = "en"): (EventCardTime & { recurrence?: string }) | undefined {
   const { start, finish } = eventOccurrence(event);
   if (!start || Number.isNaN(Date.parse(start))) return undefined;

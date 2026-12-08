@@ -1,4 +1,3 @@
-// The shared site top bar over the docs chrome: SUMMARY.md sidebar, the rendered page, its outline, page navigation and the theme switcher.
 import { useEffect, useRef, useState } from "react";
 
 import { useChromeNav } from "@dcl/one-ui";

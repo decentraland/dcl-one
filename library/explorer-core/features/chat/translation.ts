@@ -1,9 +1,4 @@
-// Chat translation, from the server unity-explorer uses: autotranslate-server, a LibreTranslate.
-// A message goes as its text runs only, with links, coordinates, worlds, @mentions, bold and
-// italic tags and emoji
-// kept back (the server drops emoji and whatever follows them in a run), all runs in one batch
-// request; the answers go back between the parts kept. Translations live for the session only:
-// nothing here is stored with the DM history. A failed request just leaves the original.
+// Chat translation, from the server unity-explorer uses: autotranslate-server, a LibreTranslate. Translations live for the session only: nothing here is stored with the DM history.
 
 import { LANGUAGES } from '../../engine/generated'
 import type { Setting } from '../../engine/protocol'
@@ -12,7 +7,6 @@ import { PREF, getPref, setPref } from '../../lib/prefs'
 import { STYLE_TAG_PATTERN } from '../../engine/mention'
 import { parseMessage } from './chatParse'
 
-/** The server language for a BCP 47 tag ("pt-BR", "zh-TW", "de-AT"), or null if it has none. */
 export function matchLanguage(tag: string): string | null {
   const t = tag.trim().toLowerCase()
   const exact = LANGUAGES.find((l) => l.code.toLowerCase() === t)
@@ -24,7 +18,6 @@ export function matchLanguage(tag: string): string | null {
   return LANGUAGES.find((l) => l.code === code)?.code ?? null
 }
 
-/** The first of the browser's languages the server has, else English. */
 export function systemLanguage(tags: readonly string[] = navigator.languages ?? [navigator.language]): string {
   for (const tag of tags) {
     const code = matchLanguage(tag)
@@ -33,18 +26,14 @@ export function systemLanguage(tags: readonly string[] = navigator.languages ?? 
   return 'en'
 }
 
-/** The engine setting holding the player's language. Variant 0 follows the system; the others
- *  are named with LANGUAGES' native names. */
 const LANGUAGE_SETTING = 'Language'
 
-/** The server code the engine's Language setting picks, else the system's. */
 export function languageFromSettings(settings: readonly Setting[]): string {
   const setting = settings.find((s) => s.name === LANGUAGE_SETTING)
   const name = setting != null && setting.value > 0 ? setting.namedVariants[setting.value]?.name : undefined
   return LANGUAGES.find((l) => l.native === name)?.code ?? systemLanguage()
 }
 
-/** "Spanish" for "es"; the code itself for one we have no name for. */
 export function languageName(code: string): string {
   const match = LANGUAGES.find((l) => l.code === code) ?? LANGUAGES.find((l) => l.code === code.split('-')[0])
   if (match != null) return match.name
@@ -64,7 +53,6 @@ interface Part {
   translate: boolean
 }
 
-/** `text` as the matches of `kept`, kept as they are, and the runs between them. */
 function cut(text: string, kept: RegExp): Part[] {
   const parts: Part[] = []
   let last = 0
@@ -78,7 +66,6 @@ function cut(text: string, kept: RegExp): Part[] {
   return parts
 }
 
-/** A message cut into the runs sent for translation and the parts kept as they are. */
 export function splitForTranslation(text: string): Part[] {
   const parts: Part[] = []
   for (const token of parseMessage(text)) {
@@ -86,14 +73,11 @@ export function splitForTranslation(text: string): Part[] {
       parts.push({ value: token.value, translate: false })
       continue
     }
-    // a bold or italic tag shown as written (it styles no text) is kept back as a hidden one is
     for (const part of cut(token.value, STYLE_TAG_RE)) parts.push(...(part.translate ? cut(part.value, EMOJI_RUN) : [part]))
   }
-  // runs without a letter (numbers, punctuation, spaces) need no translating
   return parts.map((p) => (p.translate && !LETTER.test(p.value) ? { ...p, translate: false } : p))
 }
 
-/** Does a message have anything to translate? */
 export function hasTranslatableText(text: string): boolean {
   return splitForTranslation(text).some((p) => p.translate)
 }
@@ -106,13 +90,9 @@ interface BatchResponse {
   detectedLanguage?: { language: string }[]
 }
 
-/**
- * `text` in `target`, with the language it was detected in; null when there was nothing to
- * translate or it is already in `target`. Throws on a failed or malformed answer.
- */
+/** `text` in `target`, with the language it was detected in; null when there was nothing to translate or it is already in `target`. */
 export async function translateText(text: string, target: string): Promise<{ text: string; from: string } | null> {
   const parts = splitForTranslation(text)
-  // each run goes without its outer spaces, which are put back around its translation
   const runs = parts.flatMap((p, i) => {
     if (!p.translate) return []
     const lead = /^\s*/.exec(p.value)?.[0] ?? ''
@@ -141,7 +121,6 @@ export async function translateText(text: string, target: string): Promise<{ tex
     throw new Error('translate: malformed answer')
   }
 
-  // the language of most of the text
   const weight = new Map<string, number>()
   runs.forEach((r, k) => {
     const lang = body.detectedLanguage?.[k]?.language
@@ -158,14 +137,9 @@ export async function translateText(text: string, target: string): Promise<{ tex
   return translated === text ? null : { text: translated, from }
 }
 
-// ── Settings ────────────────────────────────────────────────────────────────
-
 export interface TranslationPrefs {
-  /** The server code messages are translated into: the engine's Language setting. */
   language: string
-  /** The auto-translate state of a conversation not switched on or off by hand. */
   autoDefault: boolean
-  /** Conversations switched on or off by hand ('Nearby' or a lowercase wallet). */
   channels: Readonly<Record<string, boolean>>
 }
 
@@ -198,13 +172,11 @@ function updatePrefs(next: TranslationPrefs): void {
   listeners.forEach((l) => l())
 }
 
-/** Calls `listener` on every change of the prefs. */
 export function subscribeTranslationPrefs(listener: () => void): () => void {
   listeners.add(listener)
   return () => listeners.delete(listener)
 }
 
-/** Follow the engine's settings list (pushed at start and after every change). */
 export function applyLanguageSetting(settings: readonly Setting[]): void {
   const language = languageFromSettings(settings)
   if (language !== translationPrefs().language) updatePrefs({ ...translationPrefs(), language })
@@ -225,28 +197,22 @@ export function setAutoTranslate(channel: string, on: boolean): void {
   updatePrefs({ ...translationPrefs(), channels })
 }
 
-/** Back to the default for a conversation, or (no channel) for all of them. */
 export function clearAutoTranslate(channel?: string): void {
   const channels = channel == null ? {} : Object.fromEntries(Object.entries(translationPrefs().channels).filter(([c]) => c !== channel))
   setPref(PREF.chatAutoTranslateChannels, JSON.stringify(channels))
   updatePrefs({ ...translationPrefs(), channels })
 }
 
-// ── Translations ────────────────────────────────────────────────────────────
-
 export type Translation =
   | { status: 'pending' }
   | { status: 'done'; text: string; from: string; showOriginal: boolean }
-  /** Nothing to translate, or already in the language (`to`); `manual`: asked for by hand, so it is shown. */
   | { status: 'same'; manual: boolean; to: string }
-  /** `manual`: asked for by hand, so the failure is shown. */
   | { status: 'failed'; manual: boolean }
 
 const MAX_ENTRIES = 500
 const MAX_IN_FLIGHT = 4
 const MAX_QUEUED = 30
-// After this many failures in a row, auto-translation pauses for a while rather than send every
-// new message to a server that isn't answering.
+// After this many failures in a row, auto-translation pauses for a while rather than send every new message to a server that isn't answering.
 const FAILURES_TO_PAUSE = 3
 const PAUSE_MS = 60_000
 
@@ -267,7 +233,6 @@ function setEntry(key: string, entry: Translation | null): void {
   else {
     entries.delete(key)
     entries.set(key, entry)
-    // the oldest go first; a pending one is re-requested if it is still wanted
     if (entries.size > MAX_ENTRIES) entries.delete(entries.keys().next().value as string)
   }
   version++
@@ -285,8 +250,6 @@ function pump(): void {
   }
 }
 
-/** A message's translation into `target`, if one was asked for this session. */
-/** Calls `listener` whenever a translation changes; `translationsVersion` counts the changes. */
 export function subscribeTranslations(listener: () => void): () => void {
   entryListeners.add(listener)
   return () => entryListeners.delete(listener)
@@ -300,10 +263,7 @@ export function getTranslation(id: string, target: string): Translation | undefi
   return entries.get(entryKey(id, target))
 }
 
-/**
- * Translate a message into `target`. `id` names it across renders. A message already translated
- * or on its way is left alone; one that failed is retried only by hand.
- */
+/** Translate a message into `target`. `id` names it across renders. A message already translated or on its way is left alone; one that failed is retried only by hand. */
 export function requestTranslation(id: string, text: string, target: string, manual: boolean): void {
   const key = entryKey(id, target)
   const existing = entries.get(key)
@@ -327,12 +287,10 @@ export function requestTranslation(id: string, text: string, target: string, man
       }
     }
   })
-  // a burst keeps the newest: the oldest waiting go unasked, and can be asked again
   while (queue.length > MAX_QUEUED) setEntry(queue.shift()!.key, null)
   pump()
 }
 
-/** Show a translated message in its original words, or its translation again. */
 export function showOriginal(id: string, target: string, original: boolean): void {
   const key = entryKey(id, target)
   const entry = entries.get(key)
@@ -340,7 +298,6 @@ export function showOriginal(id: string, target: string, original: boolean): voi
   setEntry(key, { ...entry, showOriginal: original })
 }
 
-/** Forget everything: for tests. */
 export function resetTranslations(): void {
   entries.clear()
   queue.length = 0

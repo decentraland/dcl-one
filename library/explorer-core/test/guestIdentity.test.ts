@@ -95,7 +95,6 @@ describe('guest identity', () => {
     expect(webGuestBackendFor({ hostname: 'example.com', search: '?guestWallet=local' })).toBe(localGuestBackend)
   })
 
-  // a returning guest reaches the same wallet only through the session kept here
   it('keeps the session id of a thirdweb login that succeeded', async () => {
     vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ token: 't', walletAddress: '0x1' }), { status: 200 })))
     try {
@@ -118,8 +117,7 @@ describe('guest identity', () => {
     }
   })
 
-  // the guard forgets a guest's sign-in a day before it expires; the kept thirdweb session brings the
-  // same wallet back even when the page was opened without the parameter
+  // The guard forgets a guest's sign-in a day before expiry; the kept thirdweb session restores the wallet.
   it('keeps using thirdweb once this browser holds a thirdweb guest session', () => {
     localStorage.setItem(GUEST_SESSION_KEY, 'kept')
     try {

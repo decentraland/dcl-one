@@ -69,7 +69,6 @@ async fn udp_passes_both_ways_and_a_stall_stops_one_direction() {
     );
     let first_source = seen.recv().await.unwrap();
 
-    // uplink stalled: the server hears nothing, so nothing comes back
     link.set(Direction::Uplink, Fault::Stall);
     client.send(b"two").await.unwrap();
     assert_eq!(receive(&client, QUIET).await, None);
@@ -79,7 +78,6 @@ async fn udp_passes_both_ways_and_a_stall_stops_one_direction() {
     );
     assert_eq!(link.counters().dropped, 1);
 
-    // downlink stalled: the server hears it, the answer is lost
     link.set(Direction::Uplink, Fault::Pass);
     link.set(Direction::Downlink, Fault::Stall);
     client.send(b"three").await.unwrap();
@@ -90,7 +88,6 @@ async fn udp_passes_both_ways_and_a_stall_stops_one_direction() {
     );
     assert_eq!(receive(&client, QUIET).await, None);
 
-    // restored: the stalled packets are gone for good, new ones pass
     link.restore();
     client.send(b"four").await.unwrap();
     assert_eq!(
@@ -121,12 +118,10 @@ async fn udp_half_open_silences_the_old_socket_and_cut_moves_the_flow_to_a_new_p
         "a half-open flow is silent"
     );
     assert!(seen.try_recv().is_err());
-    // restoring the link does not revive it
     link.restore();
     old.send(b"still there?").await.unwrap();
     assert_eq!(receive(&old, QUIET).await, None);
 
-    // a new socket of the same client is a new flow and passes
     let new = UdpSocket::bind(ANY).await.unwrap();
     new.connect(link.address()).await.unwrap();
     new.send(b"again").await.unwrap();
@@ -137,7 +132,6 @@ async fn udp_half_open_silences_the_old_socket_and_cut_moves_the_flow_to_a_new_p
     let new_source = seen.recv().await.unwrap();
     assert_ne!(new_source, old_source);
 
-    // cut: the same client socket continues from another upstream port
     link.cut();
     new.send(b"after the cut").await.unwrap();
     assert_eq!(
@@ -173,7 +167,6 @@ async fn udp_half_open_then_cut_leaves_the_half_open_flow_silent() {
     let between_source = seen.recv().await.unwrap();
     link.cut();
 
-    // the half-open flow is not revived by the cut
     for _ in 0..3 {
         first.send(b"anyone?").await.unwrap();
         assert_eq!(
@@ -186,7 +179,6 @@ async fn udp_half_open_then_cut_leaves_the_half_open_flow_silent() {
         seen.try_recv().is_err(),
         "the server heard the half-open flow"
     );
-    // the flow made between the two is cut: it continues from another upstream port
     between.send(b"after").await.unwrap();
     assert_eq!(
         receive(&between, SOON).await.as_deref(),
@@ -209,7 +201,6 @@ async fn udp_cut_then_half_open_leaves_the_cut_flow_to_start_again() {
     seen.recv().await.unwrap();
     link.half_open();
 
-    // the cut flow starts a new flow with its next packet; the half-open one is silent for good
     cut.send(b"again").await.unwrap();
     assert_eq!(
         receive(&cut, SOON).await.as_deref(),
@@ -228,7 +219,6 @@ async fn a_delayed_packet_does_not_hold_the_port_after_the_link_is_dropped() {
         .await
         .unwrap();
     let client = udp_client(&link).await;
-    // the answer is held for far longer than this test runs
     link.set(
         Direction::Downlink,
         Fault::Delay {
@@ -239,7 +229,6 @@ async fn a_delayed_packet_does_not_hold_the_port_after_the_link_is_dropped() {
     assert_eq!(receive(&client, QUIET).await, None);
     let address = link.address();
     drop(link);
-    // the port is free again at once, not when the delay is over
     let mut bound = None;
     for _ in 0..50 {
         match std::net::UdpSocket::bind(address) {
@@ -364,7 +353,6 @@ async fn tcp_passes_and_a_stall_holds_the_bytes_until_restore() {
     assert_eq!(read_some(&mut client, QUIET).await, None);
     assert!(seen.try_recv().is_err(), "the server read during a stall");
 
-    // unlike UDP, the stream is intact after the stall
     link.restore();
     assert_eq!(
         read_some(&mut client, SOON).await.as_deref(),
@@ -382,8 +370,6 @@ async fn a_tcp_delay_makes_everything_late_by_the_delay_and_no_slower() {
     let by = Duration::from_millis(300);
     link.set(Direction::Uplink, Fault::Delay { by });
 
-    // far more than the relay reads at once: a relay that waited out the delay after every read
-    // would take it dozens of times over
     let sent: Vec<u8> = (0..512 * 1024u32)
         .map(|index| (index % 251) as u8)
         .collect();
@@ -393,7 +379,6 @@ async fn a_tcp_delay_makes_everything_late_by_the_delay_and_no_slower() {
     let outgoing = sent.clone();
     let writer = tokio::spawn(async move {
         writing.write_all(&outgoing).await.unwrap();
-        // the connection stays open until the echo has been read
         writing
     });
     let mut echoed = vec![0u8; sent.len()];
@@ -436,7 +421,6 @@ async fn half_open_keeps_the_tcp_socket_open_and_silent() {
     assert_eq!(seen.recv().await, Some("read"));
 
     link.half_open();
-    // the write succeeds, nothing reaches the server, and neither side sees a close
     stale.write_all(b"anyone?").await.unwrap();
     assert_eq!(
         read_some(&mut stale, QUIET).await,
@@ -454,7 +438,6 @@ async fn half_open_keeps_the_tcp_socket_open_and_silent() {
         "a stale socket does not come back"
     );
 
-    // the same client connects again and is served
     let mut fresh = TcpStream::connect(link.address()).await.unwrap();
     fresh.write_all(b"again").await.unwrap();
     assert_eq!(
@@ -464,8 +447,6 @@ async fn half_open_keeps_the_tcp_socket_open_and_silent() {
     assert_eq!(seen.recv().await, Some("accepted"));
     assert_eq!(seen.recv().await, Some("read"));
 
-    // a cut ends the fresh connection on both sides; the half-open one was ended by the half-open
-    // and stays silent and open
     link.cut();
     assert_eq!(
         read_some(&mut fresh, SOON).await.as_deref(),
@@ -479,7 +460,6 @@ async fn half_open_keeps_the_tcp_socket_open_and_silent() {
         "the half-open socket is still silent and not closed"
     );
     assert_no_event(&mut seen, "ended").await;
-    // the link going away releases it
     drop(link);
     expect_events(&mut seen, "ended", 1).await;
 }
@@ -542,7 +522,6 @@ async fn tcp_half_open_then_cut_leaves_the_half_open_connection_silent() {
     let (_ctx, link, mut seen) = tcp_link("tcp-half-then-cut").await;
     let mut first = served(&link).await;
     link.half_open();
-    // a connection made between the two is cut, the half-open one is not
     let mut between = served(&link).await;
     link.cut();
     assert_eq!(
@@ -557,7 +536,6 @@ async fn tcp_half_open_then_cut_leaves_the_half_open_connection_silent() {
         "a half-open connection stays silent for good: no data, no close"
     );
     assert_no_event(&mut seen, "ended").await;
-    // a connection made after both passes
     let mut after = served(&link).await;
     after.write_all(b"more").await.unwrap();
     assert!(read_some(&mut after, SOON).await.is_some());
@@ -569,7 +547,6 @@ async fn tcp_half_open_then_cut_leaves_the_half_open_connection_silent() {
 async fn tcp_orphan_then_cut_closes_later_connections_and_keeps_the_orphans() {
     let (_ctx, link, mut seen) = tcp_link("tcp-orphan-then-cut").await;
     let mut orphaned = served(&link).await;
-    // back to back: the cut must not change what the orphan already was
     link.orphan().unwrap();
     link.cut();
     assert_eq!(
@@ -587,7 +564,6 @@ async fn tcp_orphan_then_cut_closes_later_connections_and_keeps_the_orphans() {
         "a later connection is closed by the cut"
     );
     expect_events(&mut seen, "ended", 1).await;
-    // the orphan's stack side is still open until the link goes
     assert_no_event(&mut seen, "ended").await;
     drop(link);
     expect_events(&mut seen, "ended", 1).await;
@@ -597,7 +573,6 @@ async fn tcp_orphan_then_cut_closes_later_connections_and_keeps_the_orphans() {
 async fn tcp_cut_then_half_open_leaves_the_cut_connection_closed() {
     let (_ctx, link, mut seen) = tcp_link("tcp-cut-then-half").await;
     let mut cut = served(&link).await;
-    // back to back: the half-open must not change what the cut already was
     link.cut();
     link.half_open();
     assert_eq!(
@@ -628,9 +603,6 @@ async fn restore_after_the_client_left_is_a_no_op() {
     let tcp = FaultLink::tcp(&ctx, "tcp", ANY.parse().unwrap(), tcp_server)
         .await
         .unwrap();
-    // UDP has no leave the link can see, so the first client's socket stays bound until the next
-    // client has bound its own: released earlier, its port could go to the next client, whose
-    // datagrams the link would then take for the old, half-opened flow.
     let left = UdpSocket::bind(ANY).await.unwrap();
     left.connect(udp.address()).await.unwrap();
     left.send(b"bye").await.unwrap();
@@ -646,7 +618,6 @@ async fn restore_after_the_client_left_is_a_no_op() {
         link.cut();
         link.restore();
     }
-    // and the links still work for the next client
     let client = UdpSocket::bind(ANY).await.unwrap();
     let ports = (
         left.local_addr().unwrap().port(),
@@ -744,18 +715,15 @@ async fn an_orphaned_tcp_connection_ends_for_the_client_and_stays_open_for_the_s
     assert_eq!(seen.recv().await, Some("read"));
 
     link.orphan().unwrap();
-    // the client is told at once that its socket is gone
     assert_eq!(
         read_some(&mut client, SOON).await.as_deref(),
         Some(&b""[..])
     );
-    // the server is told nothing: it still holds the old connection
     assert!(
         tokio::time::timeout(QUIET, seen.recv()).await.is_err(),
         "the server saw the orphaned connection end"
     );
 
-    // the client dials again and is served, while the old connection is still held
     let mut fresh = TcpStream::connect(link.address()).await.unwrap();
     fresh.write_all(b"again").await.unwrap();
     assert_eq!(
@@ -765,7 +733,6 @@ async fn an_orphaned_tcp_connection_ends_for_the_client_and_stays_open_for_the_s
     assert_eq!(seen.recv().await, Some("accepted"));
     assert_eq!(seen.recv().await, Some("read"));
 
-    // the link going away releases what it kept
     drop(link);
     let mut ended = 0;
     while ended < 2 {
@@ -794,7 +761,6 @@ async fn a_closed_udp_port_is_unreachable_and_reopens_with_the_flow_intact() {
     let source = seen.recv().await.unwrap();
 
     link.close_port().unwrap();
-    // a packet to a closed port comes back as an error on the socket, not as silence
     let mut refused = false;
     let mut buffer = [0u8; 64];
     for _ in 0..100 {
@@ -816,7 +782,6 @@ async fn a_closed_udp_port_is_unreachable_and_reopens_with_the_flow_intact() {
     );
 
     link.restore();
-    // the flow continues from the same upstream port: the server sees the same client
     assert!(
         echoes_again(&client).await,
         "nothing passed after the port reopened\n{}",
@@ -875,7 +840,6 @@ async fn a_port_taken_while_closed_is_bound_again_once_it_is_free() {
     );
 
     link.close_port().unwrap();
-    // the client is refused, so the link has given the port up or reserved it
     let mut refused = false;
     let mut buffer = [0u8; 64];
     for _ in 0..100 {
@@ -897,7 +861,6 @@ async fn a_port_taken_while_closed_is_bound_again_once_it_is_free() {
     }
 
     link.restore();
-    // the other socket holds the port for longer than a link once waited for it
     tokio::time::sleep(Duration::from_secs(4)).await;
     drop(other);
     assert!(
@@ -927,8 +890,6 @@ async fn a_dropped_link_frees_its_port_for_the_next_one() {
     let ctx = ctx("ports");
     let (udp_server, _seen) = udp_echo().await;
     let (tcp_server, _events) = tcp_echo().await;
-    // The first links take the ports the operating system gives them. The next ones bind those
-    // same ports, as the fronts of an explorer do from one scenario to the next.
     let mut udp_port: SocketAddr = ANY.parse().unwrap();
     let mut tcp_port: SocketAddr = ANY.parse().unwrap();
     for round in 0..3 {
@@ -939,7 +900,6 @@ async fn a_dropped_link_frees_its_port_for_the_next_one() {
             .await
             .unwrap_or_else(|error| panic!("round {round}: {error:#}"));
         (udp_port, tcp_port) = (udp.address(), tcp.address());
-        // a live flow and a live connection: what a scenario leaves behind when it ends
         let client = UdpSocket::bind(ANY).await.unwrap();
         client.connect(udp.address()).await.unwrap();
         client.send(b"hello").await.unwrap();
@@ -993,7 +953,6 @@ async fn a_link_delays_each_way_and_its_jitter_never_reorders() {
         "a round trip took {took:?}"
     );
 
-    // jitter: each packet waits 20 to 100 ms each way, and none overtakes the one before it
     link.set(
         Direction::Both,
         Fault::Link {
@@ -1019,7 +978,6 @@ async fn a_link_delays_each_way_and_its_jitter_never_reorders() {
         "a packet overtook another"
     );
 
-    // spaced out so no packet waits behind another: the round trips spread over the window
     let mut round_trips = Vec::new();
     for index in 0..8u8 {
         let started = std::time::Instant::now();
@@ -1068,7 +1026,6 @@ async fn a_lossy_link_loses_its_share_and_the_same_packets_for_the_same_seed() {
         while receive(&client, QUIET).await.is_some() {
             echoed += 1;
         }
-        // the first packet is the one `udp_client` sent before the fault
         let lost: Vec<usize> = link
             .history(Direction::Uplink)
             .iter()
@@ -1119,7 +1076,6 @@ async fn a_queue_keeps_what_arrives_up_to_its_limit_and_releases_it_together_in_
         [[Fate::Queued; 5].as_slice(), [Fate::Lost; 3].as_slice()].concat()
     );
 
-    // the queue ends: what it kept goes on at once, in the order it came
     link.set(Direction::Uplink, Fault::Pass);
     let started = std::time::Instant::now();
     let mut back = Vec::new();
@@ -1138,14 +1094,11 @@ async fn a_queue_keeps_what_arrives_up_to_its_limit_and_releases_it_together_in_
     );
     assert_eq!(link.counters().released, 5);
 
-    // released into a delayed link: they wait the delay, and arrive together
     link.set(Direction::Uplink, Fault::Queue { limit: 10 });
     for index in 10..13u8 {
         client.send(&[index]).await.unwrap();
     }
     assert_eq!(receive(&client, QUIET).await, None);
-    // Read before the release, which starts each packet's delay: read after it, a pause
-    // between the two would shorten the delay measured.
     let started = std::time::Instant::now();
     link.set(
         Direction::Uplink,
@@ -1226,7 +1179,6 @@ async fn the_history_notes_each_packet_as_it_arrives_with_its_size_and_fate() {
         sizes,
         [(10, Fate::Passed), (100, Fate::Lost), (30, Fate::Delayed)]
     );
-    // the downlink saw the two echoes, each the datagram and `echo:`
     let down: Vec<(usize, Fate)> = link
         .history(Direction::Downlink)
         .iter()
@@ -1235,7 +1187,6 @@ async fn the_history_notes_each_packet_as_it_arrives_with_its_size_and_fate() {
     assert_eq!(down, [(15, Fate::Passed), (35, Fate::Passed)]);
     assert!(up.windows(2).all(|pair| pair[0].at <= pair[1].at));
     assert!(up[0].at >= before && up[2].at <= after);
-    // both directions together, in the order they arrived
     let both = link.history(Direction::Both);
     assert_eq!(both.len(), 5);
     assert!(both.windows(2).all(|pair| pair[0].at <= pair[1].at));
@@ -1331,7 +1282,6 @@ async fn the_history_notes_what_a_half_open_flow_or_a_closed_port_drops() {
         .await
         .unwrap();
     let client = udp_client(&link).await;
-    // the datagram is on its way to the stack when the flow goes half-open: its answer is dropped
     link.set(
         Direction::Uplink,
         Fault::Link {
@@ -1368,8 +1318,6 @@ async fn the_history_notes_what_a_half_open_flow_or_a_closed_port_drops() {
         .collect();
     assert_eq!(down, [(7, Fate::Passed), (9, Fate::Lost)]);
 
-    // a new flow; its datagram waits on the uplink while the port closes, so the answer comes
-    // back to a closed port
     let other = udp_client(&link).await;
     let before = link.history(Direction::Downlink).len();
     let noted = link.history(Direction::Uplink).len();
@@ -1421,7 +1369,6 @@ async fn a_delay_keeps_packets_in_order() {
         ));
     }
     assert_eq!(back, [1, 2], "a delayed packet overtook one before it");
-    // a burst under one delay arrives in the order it was sent
     for index in 10..60u8 {
         client.send(&[index]).await.unwrap();
     }

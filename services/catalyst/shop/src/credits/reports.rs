@@ -190,7 +190,6 @@ impl Credits {
             rows = credit_rows()
         );
 
-        // The page and its total read one snapshot, so the count describes the page's view.
         let mut tx = self.read_snapshot().await?;
         let page = sqlx::query(sqlx::AssertSqlSafe(page_sql))
             .bind(filters.address.as_deref())
@@ -278,7 +277,6 @@ impl Credits {
         sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
             .execute(&mut *tx)
             .await?;
-        // Each report statement is bounded, as the market's reads are.
         sqlx::query("SET LOCAL statement_timeout = '10s'")
             .execute(&mut *tx)
             .await?;

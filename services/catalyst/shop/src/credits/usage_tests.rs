@@ -282,8 +282,6 @@ async fn the_usage_index_resumes_after_a_kill_folds_each_credit_once_and_gates_t
             .unwrap()
     };
 
-    // A bounded first pass: the endpoint refuses the 4,991-block window and
-    // names its limit, then two 1,000-block windows; the budget pauses it.
     let first = super::usage::UsageIndex::new(
         credits(),
         Outbound::for_tests(),
@@ -304,7 +302,6 @@ async fn the_usage_index_resumes_after_a_kill_folds_each_credit_once_and_gates_t
         "a paused pass folds nothing"
     );
 
-    // The kill -9 shape: a new index; only the cursor row survives.
     drop(first);
     let index = super::usage::UsageIndex::new(
         credits(),
@@ -365,7 +362,6 @@ async fn the_usage_index_resumes_after_a_kill_folds_each_credit_once_and_gates_t
         "folded at the finalized block, just now"
     );
 
-    // An idle pass re-publishes and moves nothing.
     let out = index.run_pass(None, true).await.unwrap();
     assert!(
         out.published && out.usages_written == 0 && out.consumed == 0,
@@ -373,8 +369,6 @@ async fn the_usage_index_resumes_after_a_kill_folds_each_credit_once_and_gates_t
     );
     assert!(balance_is(&pool, &w1.address, "100").await);
 
-    // The replay (CREDITS_USAGE_REPLAY_FROM_BLOCK = the start): the lane
-    // closes, the rebuild re-reads the log and arrives at the same rows.
     let replay = super::usage::UsageIndex::new(
         credits(),
         Outbound::for_tests(),
@@ -398,7 +392,6 @@ async fn the_usage_index_resumes_after_a_kill_folds_each_credit_once_and_gates_t
     assert_eq!(usages().await, 6);
     assert!(balance_is(&pool, &w1.address, "100").await);
 
-    // Another manager on the same chain is refused until replayed.
     let other = super::usage::UsageIndex::new(
         credits(),
         Outbound::for_tests(),
@@ -411,7 +404,6 @@ async fn the_usage_index_resumes_after_a_kill_folds_each_credit_once_and_gates_t
     );
     let err = other.run_pass(None, true).await.unwrap_err().to_string();
     assert!(err.contains("CREDITS_USAGE_REPLAY_FROM_BLOCK"), "{err}");
-    // An endpoint serving another chain is refused before any log is read.
     let wrong = super::usage::UsageIndex::new(
         credits(),
         Outbound::for_tests(),
@@ -422,7 +414,6 @@ async fn the_usage_index_resumes_after_a_kill_folds_each_credit_once_and_gates_t
     );
     let err = wrong.run_pass(None, true).await.unwrap_err().to_string();
     assert!(err.contains("serves chain 137"), "{err}");
-    // With OPS_WRITES_ENABLED off the pass indexes but never folds or publishes.
     chain.lock().unwrap().finalized = 6_000;
     let read_only = super::usage::UsageIndex::new(
         credits(),
@@ -432,8 +423,6 @@ async fn the_usage_index_resumes_after_a_kill_folds_each_credit_once_and_gates_t
     let out = read_only.run_pass(None, false).await.unwrap();
     assert!(!out.published && out.indexed_to == 6_000, "{out:?}");
 
-    // The expiry sweep waits for the index: s3's pledge expired an hour ago
-    // by the clock, but the chain has been read only to about 2.2 h ago.
     sqlx::query("UPDATE credits.authorizations SET expires_at = $2 WHERE id = $1")
         .bind(&s3)
         .bind(super::store::now() - chrono::Duration::hours(1))
@@ -470,7 +459,6 @@ async fn the_usage_index_resumes_after_a_kill_folds_each_credit_once_and_gates_t
         "without an index no pledge is released"
     );
 
-    // The authorize lane over the ready index, then the reconciler's CreditUsed pass.
     let signer_key = "0x4c0883a69102937d6231471b5dbb6204fe512961708279f2e3e8a5d4b8e3e3e3";
     let mut settings = Settings::parse(RawSettings {
         writes_enabled: true,
@@ -545,7 +533,6 @@ async fn the_usage_index_resumes_after_a_kill_folds_each_credit_once_and_gates_t
     );
     assert!(!report.ok);
 
-    // A stale fold closes the lane again: 503 naming the source, nothing reserved.
     sqlx::query("UPDATE credits.usage_index_cursor SET folded_at = folded_at - interval '11 minutes' WHERE chain_id = 137").execute(&pool).await.unwrap();
     let (status, headers, v) = {
         let headers = signed_headers(&w1, "post", "/credits/credits/authorize").await;
@@ -576,9 +563,6 @@ async fn the_usage_index_resumes_after_a_kill_folds_each_credit_once_and_gates_t
     .unwrap();
     assert_eq!(pledges, 1, "the stale lane reserved nothing new");
 
-    // A new manager on the chain: a partial replay is still refused and leaves the
-    // cursor alone; a full one (CREDITS_USAGE_REPLAY_FROM_BLOCK = the start, as the
-    // refusal says) rebinds the cursor and indexes the new manager from the start.
     let new_manager = "0x00000000000000000000000000000000000000bb";
     let partial = super::usage::UsageIndex::new(
         credits(),
@@ -617,7 +601,6 @@ async fn the_usage_index_resumes_after_a_kill_folds_each_credit_once_and_gates_t
             .unwrap()
     };
     let settled = settlements().await;
-    // A rewind whose write fails is not consumed: the same index retries it.
     sqlx::query(
         "CREATE FUNCTION credits.refuse_cursor_update() RETURNS trigger LANGUAGE plpgsql \
          AS $$ BEGIN RAISE EXCEPTION 'cursor write refused by the test'; END $$",
@@ -666,9 +649,6 @@ async fn the_usage_index_resumes_after_a_kill_folds_each_credit_once_and_gates_t
     assert_eq!(usages().await, 6, "the old manager's rows are kept");
     assert_eq!(settlements().await, settled, "and nothing new settles");
 
-    // The rewind itself. A manager switch starts the new log exactly at its start,
-    // even when the old cursor stood before it; a same-manager rewind never moves
-    // the cursor forward; a partial rewind leaves another manager's cursor alone.
     let at = |start_block: u64, manager: &str| super::usage::Settings {
         start_block,
         ..usage_settings(&rpc, chain_id, manager, 50)
@@ -735,8 +715,6 @@ async fn the_usage_index_resumes_after_a_kill_folds_each_credit_once_and_gates_t
         "a partial rewind for another manager writes nothing"
     );
 
-    // After the switch, the new manager's fold never releases a credit signed for the
-    // old one: it could have been used on a chain nothing reads any more.
     sqlx::query(
         "UPDATE credits.usage_index_cursor SET folded_block = last_block, \
          folded_block_time = timezone('UTC', now()), folded_at = timezone('UTC', now()) WHERE chain_id = $1",
@@ -827,7 +805,6 @@ async fn a_pledge_signed_under_the_index_stays_held_while_the_node_runs_without_
     let pledge = salt();
     let expired = super::store::now() - chrono::Duration::minutes(1);
     authorization(&pool, &pledge, &buyer.address, 1_000, "authorized", expired).await;
-    // Its use sits at block 1,500; the index had folded through block 1,000.
     let index = one_used_credit_index(&pool, &buyer.address, &pledge).await;
     folded_through_block_1000(&pool, index.settings.contract.as_deref().unwrap()).await;
 
@@ -876,7 +853,6 @@ async fn only_a_published_fold_moves_the_expiry_bound() {
     let buyer = scratch_wallet();
     seed_wallet(&pool, &buyer.address, "0", "150").await;
     let (used, unused) = (salt(), salt());
-    // Both expire between the chain times of blocks 1,500 and 1,800.
     let expiry = super::store::now() - chrono::Duration::seconds(16_700);
     authorization(&pool, &used, &buyer.address, 1_000, "authorized", expiry).await;
     authorization(&pool, &unused, &buyer.address, 500, "authorized", expiry).await;
@@ -1066,7 +1042,6 @@ async fn the_usage_pass_folds_and_publishes_only_while_the_switch_lets_it() {
     assert_eq!(auth_status(&pool, &pledge).await, "consumed");
     assert!(index.ready_at(chrono::Utc::now()).await.is_some());
 
-    // A skipped fold says why in the job's report.
     let jobs = crate::jobs::Jobs::new();
     {
         let (index, gate) = (index.clone(), gate.clone());
@@ -1276,7 +1251,6 @@ async fn a_stale_usage_pass_commits_no_window() {
     assert_eq!(auth_status(&pool, &pledge).await, "authorized");
     assert_eq!(credit_used_spends(&pool, &pledge).await, 0);
 
-    // A window read on top of another block than the cursor's.
     let mut conn = pool.acquire().await.unwrap();
     assert!(matches!(
         super::usage::set_cursor(&mut conn, 137, &contract, standing + 7, standing + 9).await,
@@ -1285,8 +1259,6 @@ async fn a_stale_usage_pass_commits_no_window() {
     drop(conn);
     assert_eq!(cursor().await, Some((contract, standing)));
 
-    // The log is indexed but not settled (the operator plane's writes held):
-    // the cursor stands at the target with an unsettled usage behind it.
     let out = index.run_pass(None, false).await.unwrap();
     assert!(!out.published && out.consumed == 0, "{out:?}");
     let (_, caught_up) = cursor().await.unwrap();
@@ -1295,8 +1267,6 @@ async fn a_stale_usage_pass_commits_no_window() {
         "the log's block is indexed: {caught_up}"
     );
 
-    // A stale pass with nothing to index goes straight to the fold: it
-    // settles nothing and publishes nothing.
     let refused = format!(
         "{:#}",
         index.run_pass(Some(&stale), true).await.unwrap_err()
@@ -1317,7 +1287,6 @@ async fn a_stale_usage_pass_commits_no_window() {
     assert!(out.published && out.consumed == 1, "{out:?}");
     assert_eq!(auth_status(&pool, &pledge).await, "consumed");
 
-    // With every log settled, the stale pass still publishes nothing.
     let refused = format!(
         "{:#}",
         index.run_pass(Some(&stale), true).await.unwrap_err()

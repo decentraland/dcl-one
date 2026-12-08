@@ -24,7 +24,6 @@ beforeEach(() => {
 })
 afterEach(() => { act(resetPopups); vi.useRealTimers() })
 
-// DOMAIN: the screens that end an entry, Session Ended and Connection Error.
 describe('loading failure', () => {
   it('Session Ended comes first and only exits, and Escape does not close it', async () => {
     expect(loadingFailure({ sessionEnded: true, loadingTimedOut: true })).toBe('sessionEnded')
@@ -37,7 +36,6 @@ describe('loading failure', () => {
     expect(screen.getByRole('alertdialog', { name: 'Session Ended' })).toBeVisible()
     await userEvent.click(screen.getByRole('button', { name: 'Exit Application' }))
     expect(exitApplication).toHaveBeenCalledTimes(1)
-    // leaving is the only way on: the world behind it stays covered until the page or engine goes
     expect(screen.getByRole('alertdialog', { name: 'Session Ended' })).toBeVisible()
   })
 
@@ -50,7 +48,6 @@ describe('loading failure', () => {
     expect(screen.getAllByRole('button').map(button => button.textContent)).toEqual(['Exit Application', 'Continue'])
     await userEvent.click(screen.getByRole('button', { name: 'Continue' }))
     expect(returnToLobby).toHaveBeenCalledTimes(1)
-    // a loading that finishes after all closes it
     rerender(<><PopupHost /><LoadingFailure advances={0} loading={false} state={idle} /></>)
     expect(screen.queryByRole('alertdialog')).toBeNull()
   })
@@ -66,7 +63,6 @@ describe('loading failure', () => {
   it('a loading that keeps moving forward never times out; one that stops for two minutes does', () => {
     vi.useFakeTimers()
     const { rerender } = render(<><PopupHost /><LoadingFailure advances={0} loading state={idle} /></>)
-    // a slow loading: a step forward every 90 s, for five minutes
     for (let step = 1; step <= 3; step++) {
       act(() => { vi.advanceTimersByTime(90_000) })
       rerender(<><PopupHost /><LoadingFailure advances={step} loading state={idle} /></>)
@@ -74,10 +70,8 @@ describe('loading failure', () => {
     expect(screen.queryByRole('alertdialog')).toBeNull()
     act(() => { vi.advanceTimersByTime(LOADING_TIMEOUT_MS) })
     expect(screen.getByRole('alertdialog', { name: 'Connection Error' })).toBeVisible()
-    // Escape and the scrim leave it up: its buttons are the way on
     act(closeTopPopup)
     expect(screen.getByRole('alertdialog', { name: 'Connection Error' })).toBeVisible()
-    // a step forward after the dialog closes it, and the loading goes on
     rerender(<><PopupHost /><LoadingFailure advances={4} loading state={idle} /></>)
     expect(screen.queryByRole('alertdialog')).toBeNull()
   })
@@ -91,7 +85,6 @@ describe('loading failure', () => {
     expect(screen.getByRole('alertdialog', { name: 'Connection Error' })).toBeVisible()
     rerender(<><PopupHost /><LoadingFailure advances={0} loading={false} state={idle} /></>)
     expect(screen.queryByRole('alertdialog')).toBeNull()
-    // the next loading gets its own two minutes
     rerender(<><PopupHost /><LoadingFailure advances={0} loading state={idle} /></>)
     act(() => { vi.advanceTimersByTime(LOADING_TIMEOUT_MS - 1) })
     expect(screen.queryByRole('alertdialog')).toBeNull()

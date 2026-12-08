@@ -644,10 +644,8 @@ mod tests {
             });
             received.await.unwrap();
             tokio::time::pause();
-            // Awaiting the task lets the runtime drive its timer and advance
-            // only to the next deadline. advance()+yield_now() does not promise
-            // that expired timers have run. The driver rounds both the deadline
-            // and the remaining parking duration up to millisecond boundaries.
+            // Awaiting the task lets the runtime advance to the next deadline;
+            // advance()+yield_now() does not guarantee expired timers have run.
             let (elapsed, result) = pending.await.unwrap();
             let error = result.unwrap_err();
             assert!(error.to_string().contains("time budget"), "{error}");

@@ -1,6 +1,4 @@
-// The module the bundler gives to a package that imports `ws`. The wallet packages import `ws` only
-// as a fallback for a runtime with no WebSocket global; browsers and the Node versions this app
-// supports have one.
+// The bundler's module for a package that imports `ws`: wallets use it only as a fallback, and every supported runtime has a WebSocket global.
 const PlatformWebSocket = globalThis.WebSocket;
 
 export { PlatformWebSocket as WebSocket };

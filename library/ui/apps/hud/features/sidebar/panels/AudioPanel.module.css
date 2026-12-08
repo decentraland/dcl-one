@@ -18,7 +18,6 @@
   font-weight: var(--fw-semibold);
   line-height: 17px;
 }
-/* the slider's 26px pin stands past its 12px track on both sides */
 .slider {
   display: flex;
   align-items: center;

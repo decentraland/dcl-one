@@ -48,7 +48,6 @@ async function askToLeave(user: User) {
   return screen.getByRole("dialog", { name: "Leave Marketplace Credits?" });
 }
 
-/** The confirmation's own Leave Program, not the card's one behind it. */
 function confirmLeave(user: User, dialog: HTMLElement) {
   return user.click(within(dialog).getByRole("button", { name: "Leave Program" }));
 }

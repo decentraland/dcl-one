@@ -294,7 +294,6 @@ async fn drain(
                 )
             })
             .collect();
-        // Every sale before the first held one is described.
         let held = decisions.iter().position(|d| *d == Waited::Hold);
         let ready = &rows[..held.unwrap_or(rows.len())];
         let batch: Vec<NewNotification> = ready
@@ -329,7 +328,6 @@ async fn drain(
             notice_cursor::advance(&mut txn, producer, None, to_block, to_log).await?;
         }
         txn.commit().await?;
-        // The cursor stands at `published` once a page read everything.
         notice_cursor::report_lag(producer, published, to_block);
         if !full {
             break;
@@ -359,7 +357,6 @@ pub fn spawn(
         move |ctx| {
             let (pool, base) = (pool.clone(), base.clone());
             async move {
-                // One venue's failure never starves the other.
                 let orders = run_once(&pool, &base).await;
                 let bids = run_bids_once(&pool, &base, items_mirror_enabled).await;
                 for (venue, pass) in [("orders", &orders), ("bids", &bids)] {
@@ -493,8 +490,6 @@ mod tests {
 
         item(&pool, 1, "1", Some(BENEFICIARY)).await;
         item(&pool, 2, "2", None).await;
-        // The seller of every test sale collects this item's royalties, and
-        // hears of them.
         item(
             &pool,
             3,
@@ -787,7 +782,6 @@ mod tests {
             .unwrap()
         };
 
-        // Published through 105, then rewound: the row stays, the sale waits.
         owning::own(&pool, "matic", 137, 105, 60).await;
         owning::rewind(&pool, "matic").await;
         assert_eq!(
@@ -796,7 +790,6 @@ mod tests {
         );
         assert!(stored().await.is_empty(), "held while withdrawn");
 
-        // The new branch's fold names another beneficiary.
         sqlx::query("UPDATE shop.items SET beneficiary = $1 WHERE contract_address = $2")
             .bind(OTHER)
             .bind(COLLECTION)
@@ -886,7 +879,6 @@ mod tests {
             return;
         };
         let name = pool.connect_options().get_database().unwrap().to_string();
-        // Item n's first token is n << 216.
         let token = |item: u32| (alloy_primitives::U256::from(item) << 216usize).to_string();
         item(&pool, 1, &token(1), Some(BENEFICIARY)).await;
         item(&pool, 2, &token(2), None).await;
@@ -909,7 +901,6 @@ mod tests {
             "the first pass replays no history"
         );
 
-        // A zero-address string beneficiary pays the creator.
         item(
             &pool,
             3,
@@ -921,7 +912,6 @@ mod tests {
         bid_sale(&pool, 102, &token(2), CREATOR, "1000000000000000000").await;
         bid_sale(&pool, 103, &token(1), seller, "0").await;
         bid_sale(&pool, 104, &token(3), seller, "4000000000000000000").await;
-        // An item the mirror does not hold yet holds the cursor.
         bid_sale(&pool, 105, &token(7), seller, "4000000000000000000").await;
         sqlx::query("UPDATE shop.chain_cursor SET last_block = 110, fold_through = 106, folded_block = 106 WHERE indexer = 'sales'")
             .execute(&pool)
@@ -946,7 +936,6 @@ mod tests {
             Pass::Emitted(1)
         );
         assert_eq!(cursor().await, (106, i32::MAX));
-        // With the items mirror off an unmirrored item's sale waits for nothing.
         bid_sale(&pool, 107, &token(8), seller, "4000000000000000000").await;
         sqlx::query("UPDATE shop.chain_cursor SET last_block = 107, fold_through = 107, folded_block = 107 WHERE indexer = 'sales'")
             .execute(&pool)
@@ -1056,7 +1045,6 @@ mod tests {
             trade_chains: (1, 137),
         };
 
-        // The sale notice describes the token through its collection.
         sqlx::query(
             "INSERT INTO shop.collections (network, contract_address, chain_id, name, creator, owner, urn, is_completed, is_approved, is_editable, created_at, updated_at, reviewed_at, mirrored_at) \
              VALUES ('matic', $1, 137, 'Coll', $2, $2, 'urn:coll', true, true, false, 1, 1, 1, timezone('UTC', now()))",

@@ -2,15 +2,12 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 
 interface PopoverDismissOptions {
   popoverRef: React.RefObject<HTMLElement>;
-  /** The control that opened the popover: a mousedown on it is left to its own handler. */
   anchorRef?: React.RefObject<HTMLElement>;
   open: boolean;
   onDismiss: () => void;
-  /** A selector for elements outside the popover that belong to it, such as a panel it opens. */
   inside?: string;
 }
 
-/** Dismisses an open popover on a mousedown outside it, or on a scroll outside it. */
 export function usePopoverDismiss({
   popoverRef,
   anchorRef,
@@ -49,7 +46,6 @@ interface PopoverPositionOptions {
   onDismiss: () => void;
   /** Omit to measure the rendered popover instead — required when it sizes to its own content. */
   width?: number;
-  /** Which popover edge lines up with the same edge of the anchor. */
   align?: 'left' | 'right';
   /**
    * `bottom` (the default) opens below the anchor, or above it when clipped. `left` opens beside
@@ -124,8 +120,6 @@ export function usePopoverPosition({
       commit(Math.max(gap, top), left);
     };
     place();
-    // A popover that sizes to its content changes size while open (a searchable list filtering
-    // its options), so it is placed again whenever its size changes.
     const resizeObserver =
       width === undefined && popoverRef.current && typeof ResizeObserver !== 'undefined'
         ? new ResizeObserver(place)

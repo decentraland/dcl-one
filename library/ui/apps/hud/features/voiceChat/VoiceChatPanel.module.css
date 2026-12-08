@@ -7,8 +7,6 @@
   --panel-h: 46px;
   --chat-h: 46px;
   position: fixed;
-  /* lined up with the chat input below: 5px in from each side of the chat's 356px column
-     (Chat.module.css .inputRow) */
   left: calc((56px + 5px) * var(--ui-scale));
   bottom: calc((12px + var(--chat-h) + 3px) * var(--ui-scale));
   z-index: var(--z-hud);
@@ -62,8 +60,6 @@
   gap: 4px;
 }
 
-/* The private call titlebar (46px): the peer and two text lines on the
-   left, the round buttons on the right. */
 .bar {
   display: flex;
   align-items: center;
@@ -150,7 +146,6 @@
   to { opacity: 1; }
 }
 
-/* The round 28px call buttons (hang up, accept, microphone). */
 .hangUp {
   background: var(--error);
   color: var(--text);
@@ -197,7 +192,6 @@
   color: var(--error);
 }
 
-/* The community stream body. */
 .body {
   flex: 1;
   min-height: 0;
@@ -327,7 +321,6 @@
   color: var(--text-dim);
 }
 
-/* Footer controls (expanded) or the collapsed strip. */
 .foot {
   display: flex;
   align-items: center;
@@ -341,8 +334,6 @@
   flex: 1;
 }
 
-/* The "stream in this scene" banner (50px) in the panel's dock: it
-   composes .root. */
 .banner {
   gap: 10px;
   padding: 0 10px;
@@ -371,7 +362,6 @@
   color: var(--text-dim);
 }
 
-/* read by assistive technology only */
 .srOnly {
   position: absolute;
   width: 1px;

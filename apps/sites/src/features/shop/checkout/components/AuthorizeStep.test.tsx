@@ -1,7 +1,5 @@
 // @vitest-environment jsdom
 import "../../test-setup";
-// The approval step waits on the wallet: what follows the grant is the step's callback as it is then, and nothing once the
-// step is gone.
 
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
@@ -16,7 +14,6 @@ const auth: ShopAuthorization = {
   chainId: 137,
 };
 
-/** A grant the test answers: the wallet's prompt, held open. */
 function heldGrant() {
   let answer: () => void = () => {};
   const grant = vi.fn(() => new Promise<void>((resolve) => (answer = resolve)));

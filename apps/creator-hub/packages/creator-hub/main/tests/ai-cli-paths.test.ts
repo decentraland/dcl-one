@@ -3,8 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-// The managed-CLI paths/state module reads/writes under getUserDataPath(); point that at a
-// throwaway temp dir so the tests exercise real fs without touching the user's data.
+// Throwaway temp dir for the managed-CLI state, so the tests use real fs without touching user data.
 const TEMP = path.join(os.tmpdir(), 'ch-ai-cli-paths-test');
 vi.mock('../src/modules/electron', () => ({ getUserDataPath: () => TEMP }));
 
@@ -49,10 +48,8 @@ describe('ai-cli-paths', () => {
   });
 
   it('gates signed-in on being installed AND the persisted marker', () => {
-    // Marker without an install must not read as signed in.
     setSignedIn('claude', true);
     expect(isSignedIn('claude')).toBe(false);
-    // Once the binary exists too, the marker counts.
     makeInstalled('claude');
     expect(isSignedIn('claude')).toBe(true);
   });
@@ -76,9 +73,7 @@ describe('ai-cli-paths', () => {
     });
   });
 
-  // On Windows npm links the CLI as `<bin>.cmd`; the bare extensionless file it also writes is a
-  // POSIX shebang script that CreateProcess can't run (ERROR_BAD_EXE_FORMAT). managedBinPath must
-  // target the `.cmd`, and isInstalled must gate on it — not the unrunnable bare file.
+  // On Windows npm also writes a POSIX shebang file CreateProcess can't run: managedBinPath targets the `.cmd`.
   describe('on Windows', () => {
     const realPlatform = process.platform;
     beforeEach(() => {
@@ -93,7 +88,7 @@ describe('ai-cli-paths', () => {
     });
 
     it('treats only the .cmd as installed, not the bare shebang file', () => {
-      makeInstalled('claude'); // the bare, unrunnable file
+      makeInstalled('claude');
       expect(isInstalled('claude')).toBe(false);
       makeInstalled('claude.cmd');
       expect(isInstalled('claude')).toBe(true);

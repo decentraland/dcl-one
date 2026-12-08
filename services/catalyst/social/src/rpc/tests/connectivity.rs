@@ -15,7 +15,6 @@ async fn a_member_update_reaches_the_subscriber_only_when_current_and_co_member(
     let Some(pool) = scratch_pool().await else {
         return;
     };
-    // The server runs the private-voice expiry sweep against the scratch pool.
     let _turn = VOICE_TABLE.lock().await;
     let server = spawn_server(Some(pool.clone()), 5).await;
     let (me, _client, social) = explorer_as(&server, &PrivateKeySigner::random()).await;
@@ -38,11 +37,8 @@ async fn a_member_update_reaches_the_subscriber_only_when_current_and_co_member(
         })
     };
     let pubsub = server.state.ctx.pubsub();
-    // No presence was received, so ONLINE is not the current status: dropped.
     pubsub.publish(&me, update(&me, ConnectivityStatus::Online));
-    // Not a member of the community: dropped.
     pubsub.publish(&me, update(&stranger, ConnectivityStatus::Offline));
-    // The subscriber's own, current: delivered.
     pubsub.publish(&me, update(&me, ConnectivityStatus::Offline));
     let got = next_update(&mut updates).await;
     assert_eq!(got.member.map(|m| m.address), Some(me.clone()));
@@ -154,8 +150,6 @@ async fn a_live_update_published_after_subscribing_follows_the_snapshot() {
     .await;
     let first = next_update(&mut updates).await.friend.unwrap();
     assert_eq!(first.address, bob);
-    // Source resolves the profile at RPC delivery, so publisher-provided display
-    // fields cannot mark an event. Consume the initial item before publishing.
     let mut marked = crate::rpc::profiles::friend_profile(&bob, None);
     marked.name = "publisher placeholder".into();
     server.state.ctx.pubsub().publish(
@@ -191,7 +185,6 @@ async fn a_membership_change_reaches_the_departed_wallet_and_the_members() {
     )
     .await;
     let pubsub = server.state.ctx.pubsub();
-    // `me` is not a member (it left): it still hears its own OFFLINE
     pubsub
         .community_member_status(&pool, community, &me, ConnectivityStatus::Offline)
         .await;
@@ -220,7 +213,6 @@ async fn a_membership_change_reaches_the_departed_wallet_and_the_members() {
         .community_member_status(&pool, community, &joiner, ConnectivityStatus::Online)
         .await;
     let membership_join = raw.try_recv().unwrap();
-    // The self event also proves that the stream advanced past the offline co-member's join.
     pubsub
         .community_member_status(&pool, community, &me, ConnectivityStatus::Online)
         .await;

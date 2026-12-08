@@ -1,5 +1,3 @@
-// Detail pages and checkout share the node's PurchaseOffer source. The server decides price and
-// eligibility; failed quotes keep the payment choices visible but unavailable, with a retry.
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
@@ -17,7 +15,6 @@ export function useOfferSource(): OfferSource {
   return useMemo(() => offerSource ?? purchaseOfferSource(client), [offerSource, client]);
 }
 
-/** The same source as cart/revalidate's fetcher: one query per cart line, keyed by its id. */
 export function cartOfferFetcher(source: OfferSource, session: Session): OfferFetcher {
   return (lines: CartLine[], signal: AbortSignal) =>
     source(
@@ -39,11 +36,6 @@ export function offerQueryKey(asset: AssetId, listing: CartListingRef = {}): str
   return `${assetKey(asset)}|${via}`;
 }
 
-/**
- * The offers for `queries` under `session`, re-asked whenever the queries, the session or `revision`
- * (the wallet's account/network revision) change. A failed answer keeps nothing from before: prices are
- * money, and an old answer for a different session is not this one's.
- */
 export function useOffers(queries: OfferQuery[], session: Session, revision = ""): OffersState {
   const source = useOfferSource();
   const [tick, setTick] = useState(0);
@@ -81,12 +73,10 @@ export function useOffers(queries: OfferQuery[], session: Session, revision = ""
   }, [source, asked]);
 
   const retry = useCallback(() => setTick((n) => n + 1), []);
-  // Until the effect has asked for THESE queries, an older answer is not theirs: report loading.
   if (state.asked !== asked) return { status: queries.length ? "loading" : "idle", offers: {}, error: null, retry };
   return { status: state.status, offers: state.offers, error: state.error, retry };
 }
 
-/** The MANA guidance's after-switch note for an offer's (re)quote. */
 export function offersRevalidation(status: OffersStatus, retry: () => void): GuidanceRevalidation | null {
   switch (status) {
     case "loading":

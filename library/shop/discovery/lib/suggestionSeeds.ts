@@ -30,7 +30,6 @@ export function buildSuggestionSeeds(sources: {
   return seeds;
 }
 
-/** An order-independent key for the seed set. */
 export function seedsKey(seeds: string[]): string {
   return [...seeds].sort().join(",");
 }

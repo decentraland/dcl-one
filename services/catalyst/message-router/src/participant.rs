@@ -83,7 +83,6 @@ impl Router {
                     "connecting to the LiveKit room"
                 );
                 let mut options = RoomOptions::default();
-                // the router reads data packets only
                 options.auto_subscribe = false;
                 let (room, events) = Room::connect(&url, &answer.token, options).await.map_err(
                     |e| {

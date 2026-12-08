@@ -1,6 +1,3 @@
-/* decentraland.org's AdminPageContainer: the events page's radial purple (EventsPage.module.css), the
-   title 160px from the top under its overlaid header, 64px gutters (32px under 1280px, 24px under 1024px,
-   16px and a flat dark violet on phones). */
 .root {
   min-height: 100vh;
   background: radial-gradient(
@@ -34,7 +31,6 @@
   margin-top: var(--dcl-space-48);
 }
 
-/* A page's failure notice with its retry under it, or the sign-in prompt. */
 .status {
   display: flex;
   flex-direction: column;
@@ -43,7 +39,6 @@
   margin: var(--dcl-space-24) 0;
 }
 
-/* The outcome of an approval, rejection or permission save, as the source's snackbar. */
 .toast {
   position: fixed;
   bottom: var(--dcl-space-24);

@@ -1,22 +1,14 @@
 /**
- * Regenerates, or checks, the optimizer toolchain lockfile of its pinned package.json:
- *   main/src/modules/optimizer/tools/optimizer-tools.package.json      (edit versions here)
- *   main/src/modules/optimizer/tools/optimizer-tools.package-lock.json (generated, commit it)
+ * Regenerates, or checks, the optimizer toolchain lockfile. Edit the versions in
+ * `optimizer-tools.package.json`; the generated `optimizer-tools.package-lock.json` is committed.
  *
- * The lockfile is what the app installs with `npm ci` on first use (see tools.ts), so every
- * package the optimizer downloads is pinned to an exact registry tarball + integrity hash.
- * `npm ci` downloads whatever `resolved` names and never compares it with the entry's name, so
- * the check here is what binds each entry to the registry tarball of its own name and version.
- * An entry with a `name` that is not the name of its key (an npm alias) is refused: the lock itself
- * cannot show that the alias is intended.
+ * The app installs that lock with `npm ci`, which never compares `resolved` with the entry's name.
+ * So this check binds each entry to the registry tarball of its own name and version, and refuses npm
+ * aliases, which the lock cannot show are intended.
  *
- * `pnpm run lock:optimizer-tools`, after bumping a version, writes the new lockfile only when it
- * passes the checks of `--check`, every integrity in it is the one the registry publishes for
- * that release, and every release in it is older than the workspace's `minimumReleaseAge`
- * (pnpm-workspace.yaml). pnpm holds the workspace's own installs to that age; the app installs
- * exactly this lockfile, so here the age is checked when the lock is made.
- *
- * `pnpm run check:optimizer-tools` (`--check`) reads the committed files only, with no network.
+ * `pnpm run lock:optimizer-tools` writes the lock only when it passes these checks and every release is
+ * older than `minimumReleaseAge` (pnpm-workspace.yaml). `pnpm run check:optimizer-tools` (`--check`)
+ * reads the committed files only, with no network.
  */
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -47,7 +39,6 @@ function readJson(file) {
   return JSON.parse(fs.readFileSync(file, 'utf8'));
 }
 
-/** Each entry with its key, the package name its key gives (`keyName`) and its `name`. */
 function lockEntries(lock) {
   return Object.entries(lock.packages ?? {})
     .filter(([key]) => key !== '')
@@ -57,14 +48,12 @@ function lockEntries(lock) {
     });
 }
 
-/** The one registry tarball of a release; undefined when the name or version is not well formed. */
 export function registryTarball(name, version) {
   if (typeof name !== 'string' || typeof version !== 'string') return undefined;
   if (!PACKAGE_NAME.test(name) || !VERSION.test(version)) return undefined;
   return `${REGISTRY}${name}/-/${name.slice(name.indexOf('/') + 1)}-${version}.tgz`;
 }
 
-/** The problems of a lock against the pinned package.json; none when the list is empty. */
 export function checkLock(manifest, lock, expectedInstallScripts = EXPECTED_INSTALL_SCRIPTS) {
   const problems = [];
   const pins = manifest.dependencies ?? {};
@@ -100,7 +89,6 @@ export function checkLock(manifest, lock, expectedInstallScripts = EXPECTED_INST
   return problems;
 }
 
-/** Minutes, as pnpm reads the setting; undefined when the file does not set it. */
 export function readMinimumReleaseAge(workspaceYaml) {
   const match = /^minimumReleaseAge:[ \t]*(\d+)[ \t]*(?:#.*)?$/m.exec(workspaceYaml);
   return match ? Number(match[1]) : undefined;
@@ -123,7 +111,6 @@ export async function fetchRegistryPackages(names, fetchImpl = fetch) {
   return packages;
 }
 
-/** The entries of a lock whose integrity is not the one the registry publishes for the release. */
 export function registryIntegrityProblems(lock, packages) {
   const problems = [];
   for (const { name, version, integrity } of lockEntries(lock)) {
@@ -137,7 +124,6 @@ export function registryIntegrityProblems(lock, packages) {
   return problems;
 }
 
-/** The entries of a lock that are not yet `minimumReleaseAge` minutes old, or have no date. */
 export function releaseAgeProblems(lock, packages, minimumReleaseAge, now = Date.now()) {
   const problems = [];
   for (const { name, version } of lockEntries(lock)) {
@@ -160,13 +146,11 @@ function quoteForShell(arg) {
   return SHELL_SPECIAL.test(arg) ? `"${arg.replace(/"/g, '""')}"` : arg;
 }
 
-/** How to start npm here: the Windows `.cmd` shim needs a shell, and a shell needs quoting. */
 export function npmRun(args) {
   if (process.platform !== 'win32') return { command: 'npm', args, options: {} };
   return { command: 'npm.cmd', args: args.map(quoteForShell), options: { shell: true } };
 }
 
-/** Writes a new lock, or throws and leaves the committed one as it is. */
 export async function writeCheckedLock(
   lockText,
   {

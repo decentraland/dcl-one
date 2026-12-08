@@ -328,7 +328,6 @@ describe("relaying a meta-transaction", () => {
       posts.push(init?.body);
       return new Response(JSON.stringify({ ok: true, txHash: `0x${"ab".repeat(32)}` }), { status: 200 });
     }) as unknown as typeof fetch;
-    // The contract's nonce reads 7.
     for (const exactNonce of [6n, 8n]) {
       const moved = relayMetaTransaction({ review: reviewAttempt(), provider, reader: fakeReader(), target, from, functionData: "0x12", fetchImpl, exactNonce });
       await expect(moved).rejects.toBeInstanceOf(NonceMovedError);
@@ -353,13 +352,11 @@ describe("relaying a meta-transaction", () => {
       posts.push(init?.body);
       return new Response(JSON.stringify({ ok: true, txHash: `0x${"ab".repeat(32)}` }), { status: 200 });
     }) as unknown as typeof fetch;
-    // The contract's nonce reads 7. Both options at once, as an untyped caller could pass them.
     const both = (exactNonce: bigint, minNonce: bigint) =>
       ({ provider, reader: fakeReader(), target, from, functionData: "0x12" as Hex, fetchImpl, exactNonce, minNonce, review: reviewAttempt() }) as unknown as Parameters<typeof relayMetaTransaction>[0];
     await expect(relayMetaTransaction(both(7n, 8n))).rejects.toBeInstanceOf(RangeError);
     expect(asked).toEqual([]);
     expect(posts).toEqual([]);
-    // A minimum at or below it is no conflict: the exact nonce is the one signed.
     expect(await relayMetaTransaction(both(7n, 6n))).toMatchObject({ nonce: 7n });
     expect(asked.map((r) => r.method)).toEqual(["eth_signTypedData_v4"]);
     expect((JSON.parse(String(asked[0]!.params![1])) as { message: { nonce: string } }).message.nonce).toBe("7");
@@ -373,18 +370,13 @@ describe("relaying a meta-transaction", () => {
     const quota = { ok: false, error: "quota_reached", message: "Max amount of transactions reached for address. Quota: 30", not_sent: true, retryAt: 1_767_230_000, quota: 30 };
     await expect(relay(answering(429, quota))).rejects.toMatchObject({ reason: "relayer-rejected", refusal: { error: "quota_reached", retryAt: 1_767_230_000, quota: 30 } });
     await expect(relay(answering(429, { ok: false, error: "relay_budget_spent", message: "spent", not_sent: true }))).rejects.toMatchObject({ refusal: { error: "relay_budget_spent" } });
-    // Each field only in its own shape: no code without a string, no time or count but a positive whole number.
     const odd = { ok: false, error: 7, retryAt: "soon", quota: -1, not_sent: true };
     await expect(relay(answering(429, odd))).rejects.toMatchObject({ refusal: {} });
     expect(relayRefusal({ error: "", retryAt: 1.5, quota: -1 })).toEqual({});
-    // A quota of none is kept: the account gets no fee-free transactions.
     expect(relayRefusal({ error: "quota_reached", quota: 0 })).toEqual({ error: "quota_reached", quota: 0 });
-    // The code from `code` (upstream's, and dcl-one's relay too), else `error` (dcl-one's, before it answered `code`).
     expect(relayRefusal({ code: "quota_reached" })).toEqual({ error: "quota_reached" });
     expect(relayRefusal({ code: "quota_reached", error: "invalid_transaction" })).toEqual({ error: "quota_reached" });
     expect(relayRefusal({ code: "", error: "relay_budget_spent" })).toEqual({ error: "relay_budget_spent" });
-    // Marked as not sent, a code-only refusal (upstream's shape) is a refusal like any; unmarked, a forwarded 429
-    // proves nothing was sent no more than any other status does.
     await expect(relay(answering(429, { ok: false, code: "quota_reached", message: "quota", not_sent: true }))).rejects.toMatchObject({ reason: "relayer-rejected", refusal: { error: "quota_reached" } });
     await expect(relay(answering(429, { ok: false, code: "quota_reached", message: "quota" }))).rejects.toMatchObject({ reason: "relayer-unreachable" });
     expect(relayRefusal(null)).toEqual({});
@@ -395,7 +387,6 @@ describe("relaying a meta-transaction", () => {
     const answering = (status: number, body: unknown) =>
       (async () => new Response(typeof body === "string" ? body : JSON.stringify(body), { status })) as unknown as typeof fetch;
     const relay = (fetchImpl: typeof fetch) => relayMetaTransaction({ review: reviewAttempt(), provider, reader: fakeReader(), target, from, functionData: "0x12", fetchImpl });
-    // The relay marks its refusals before any send, whatever their status.
     for (const [status, error] of [
       [400, "invalid_transaction"],
       [429, "quota_reached"],
@@ -404,15 +395,11 @@ describe("relaying a meta-transaction", () => {
     ] as const) {
       await expect(relay(answering(status, { ok: false, error, message: error, not_sent: true })), `${status}`).rejects.toMatchObject({ reason: "relayer-rejected" });
     }
-    // The same statuses without that evidence, as a relay of another version or a transactions-server
-    // answers them, can follow a send: a 400 for a send the node answered with a revert, a 500 when the
-    // hash could not be recorded or the relayer failed after signing.
     for (const status of [400, 429, 500, 503, 501, 502, 504, 520, 524]) {
       await expect(relay(answering(status, { ok: false, error: "unknown", message: "Unknown error" })), `${status}`).rejects.toMatchObject({
         reason: "relayer-unreachable",
       });
     }
-    // Evidence that is not exactly `true`, or a body that is not the relay's JSON, is no evidence.
     for (const body of [
       { ok: false, not_sent: "true" },
       { ok: false, not_sent: false },
@@ -432,24 +419,18 @@ describe("relaying a meta-transaction", () => {
     const answering = (status: number, body: unknown) =>
       (async () => new Response(JSON.stringify(body), { status })) as unknown as typeof fetch;
     const relay = (fetchImpl: typeof fetch) => relayMetaTransaction({ review: reviewAttempt(), provider, reader: fakeReader(), target, from, functionData: "0x12", fetchImpl });
-    // This relay (services/catalyst/shop, evm/tests.rs): refusals before any send carry the evidence.
     const estimateReverted = { ok: false, error: "invalid_transaction", message: "gas estimation reverted: execution reverted", not_sent: true };
     await expect(relay(answering(400, estimateReverted))).rejects.toMatchObject({ reason: "relayer-rejected" });
     const aboveTheFeeCap = { ok: false, error: "high_congestion", message: "the fee per gas 2000 wei exceeds RELAYER_MAX_FEE_PER_GAS_WEI 1000: not sent", not_sent: true };
     await expect(relay(answering(503, aboveTheFeeCap))).rejects.toMatchObject({ reason: "relayer-rejected" });
-    // This relay after a send attempt: a 504 without it.
     const afterTheSend = {
       ok: false,
       error: "unknown",
       message: `transaction 0x${"ab".repeat(32)} may have been broadcast: eth_sendRawTransaction failed (rpc error 3: execution reverted)`,
     };
     await expect(relay(answering(504, afterTheSend))).rejects.toMatchObject({ reason: "relayer-unreachable" });
-    // An upstream's answer passed through, or a transactions-server this client is pointed at: a
-    // failure after its submission is a 500 without the evidence.
     const broadcastFailed = { ok: false, message: "Transaction failed: execution reverted", code: "expectation_failed" };
     await expect(relay(answering(500, broadcastFailed))).rejects.toMatchObject({ reason: "relayer-unreachable" });
-    // An earlier version of this relay, after the send: 500 (the hash not recorded) or 400 (a revert
-    // answered to the send), without the evidence.
     await expect(relay(answering(500, { ok: false, error: "unknown", message: "Unknown error" }))).rejects.toMatchObject({ reason: "relayer-unreachable" });
     await expect(relay(answering(400, { ok: false, error: "invalid_transaction", message: "transaction reverted: execution reverted" }))).rejects.toMatchObject({
       reason: "relayer-unreachable",

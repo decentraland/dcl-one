@@ -138,42 +138,25 @@ const UNRECOGNISED_PARAMS = unrecognisedEntryParams(params, [
   ...hostEntryParams()
 ])
 
-/** The Shop page a host renders in the HUD's Shop surface. */
 export interface HudShopProps {
   session: EngineSession
   onNavigate: (page: string) => void
-  /** the mock bridge drives the HUD: no engine behind it */
   mock: boolean
-  /** Over the lobby: a modal with its own close and no menu bar, as the Backpack and the lobby's sections open. */
   modal?: boolean
 }
 
-/** What a host gives the HUD that its `@hud-host` module cannot: classes and components, which would
- *  load HUD code with the host module. */
 export interface HudAppHost {
-  /** The web engine's login driver. */
   createEngineDriver(rpc: EngineRpc): LoginDriver
-  /** The bridge's login driver, for native and the mock. */
   createBridgeClient(): LoginDriver
-  /** The host's Shop page. */
   ShopPage: ComponentType<HudShopProps>
-  /** Opens the host's purchase confirmation for one collection item a scene asked to sell, and
-   *  resolves with how it ended. Absent where the host cannot buy: such a request is unavailable. */
   purchaseSceneItem?: PurchaseSceneItem
-  /** After the Shop surface crashed, before it opens again. */
   onShopCrash?(): void
-  /** Providers around the whole HUD (/play's query client). */
   Providers?: ComponentType<{ children: ReactNode }>
 }
 
-/** The Explorer HUD: each host's App renders it with its own drivers and Shop page. */
 export function HudApp(host: HudAppHost): React.JSX.Element {
   const Providers = host.Providers ?? Fragment
   const showFps = useFpsToggle()
-  // Probe the GPU before booting the engine — but only on the real boot path (a sync gate already
-  // decided, mock, native, or the design showcase all skip it). Native renders through the host's
-  // bevy/wgpu, not WebGPU in this webview, so probing there would gate a HUD that runs fine.
-  // 'checking' shows a brief spinner.
   const gpu = useGpuProbe(GATE_REASON != null || MODE === 'mock' || MODE === 'native' || SHOWCASE)
   // The one GPU finding the player can act on: a Windows browser on its integrated GPU (the
   // engine's probe path only; native renders through the host's own wgpu). Told once signed in.
@@ -207,8 +190,6 @@ export function HudApp(host: HudAppHost): React.JSX.Element {
   )
 }
 
-// Perf overlay visibility: on via ?fps=1, toggle anytime with Ctrl/Cmd+Shift+F
-// (works even when the engine holds keyboard focus — see useWindowKeyDown).
 function useFpsToggle(): boolean {
   const [on, setOn] = useState(params.get('fps') === '1')
   useWindowKeyDown((e) => {
@@ -220,10 +201,6 @@ function useFpsToggle(): boolean {
   return on
 }
 
-// Async pre-boot GPU probe. 'checking' → 'ok' (boot) or 'blocked' (→ the no-GPU gate), with what the
-// adapter reports about itself once known. `skip` (a sync gate already decided, mock, native, or
-// showcase) resolves immediately to 'ok'. `?nogate=1` and the shared bypass cookie skip the gate too;
-// `?gate=gpu` is handled synchronously in gateReason(), so this only runs the real detection path.
 type GpuProbeState = { state: 'checking' | 'ok' | 'blocked'; adapter: GpuAdapterInfo | null }
 function useGpuProbe(skip: boolean): GpuProbeState {
   const [probe, setProbe] = useState<GpuProbeState>({ state: skip ? 'ok' : 'checking', adapter: null })
@@ -266,17 +243,12 @@ function Hud({ integratedGpu, host }: { integratedGpu: GpuAdapterInfo | null; ho
   }, [])
 
   const session = useEngineSession(createDriver, { purchaseSceneItem: host.purchaseSceneItem })
-  // The tip emote once the host says a tip was sent (Donate, where the host can sign one).
   useTipEmote(session.emotes.play)
   useGiftTransfers(session.profile.data?.address, session.playSound)
-  // The signed-in account the places discovery reads for its favourites, once the profile names it.
   const discoveryAccount = session.profile.data?.address
-  // mounted for good once wanted: `?editor`, or Create opened
   const [editorWanted, setEditorWanted] = useState(params.has('editor'))
   if (EDITOR_BUILD && EDITOR && !editorWanted && session.create.open) setEditorWanted(true)
 
-  // A link with params the Explorer doesn't know gets an ordinary dialog listing what was ignored
-  // and what it accepts — informational, nothing is frozen behind it.
   useEffect(() => {
     if (UNRECOGNISED_PARAMS.length === 0) return
     return openEntryParamsDialog(UNRECOGNISED_PARAMS)
@@ -468,7 +440,6 @@ function Hud({ integratedGpu, host }: { integratedGpu: GpuAdapterInfo | null; ho
       <host.ShopPage session={session} onNavigate={goToMenuPage} mock={MODE === 'mock'} modal={modal} />
     </SurfaceBoundary>
   )
-
 
   // A full-screen MainMenuShell page is open (covers the whole HUD).
   const pageOpen =

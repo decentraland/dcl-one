@@ -68,17 +68,14 @@ export interface SpawnAreasBridgeOptions {
    * default spawn. Call `refresh()` after it changes. Optional (tests) → shown.
    */
   isShown?: () => boolean;
-  /** Test seam: the channel to post on. Defaults to a real BroadcastChannel. */
   channel?: Channel;
 }
 
 export interface SpawnAreasBridge {
-  /** Re-post after `isShown()` changes. */
   refresh(): void;
   disconnect(): void;
 }
 
-/** The axis midpoint: the single value, or the middle of the range. */
 function coordCenter(coord: Coord | undefined): number {
   if (!coord) return 0;
   if (coord.$case === 'range') {
@@ -89,7 +86,6 @@ function coordCenter(coord: Coord | undefined): number {
   return coord.value;
 }
 
-/** The axis half-extent: half the range span, or 0 for a single value (a point). */
 function coordHalfExtent(coord: Coord | undefined): number {
   if (coord?.$case === 'range' && coord.value.length === 2) {
     return Math.abs(coord.value[1] - coord.value[0]) / 2;
@@ -128,7 +124,6 @@ export function createSpawnAreasBridge(options: SpawnAreasBridgeOptions): SpawnA
   // resolved fresh each read so it self-corrects once the host's load lands.
   const activeScene = () =>
     resolveActiveSceneComponent(context.engine) as unknown as SpawnSceneComponent;
-  // All SceneMetadata version ids, so onChange matches whichever the host streams.
   const sceneComponentIds = new Set(
     (VERSIONS_REGISTRY['inspector::SceneMetadata'] ?? [])
       .map(v => context.engine.getComponentOrNull(v.versionName)?.componentId)

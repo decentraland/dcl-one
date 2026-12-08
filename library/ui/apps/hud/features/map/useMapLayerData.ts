@@ -1,6 +1,3 @@
-// What the marker layers draw, from the one read both maps share (explorer-core's mapLayerData).
-// Live events and points of interest are held from the first time the map shows them until it
-// goes; the players only while it shows them.
 
 import { useEffect, useMemo, useRef, useSyncExternalStore } from 'react'
 import { userMarkerPosition, type Vec2 } from '@explorer-core/features/map/mapCoords'
@@ -13,19 +10,16 @@ import { mapPins, type PinMarker } from '@explorer-core/features/map/mapPins'
 export interface MapLayerData {
   liveEvents: EventMarker[]
   pois: PlaceMarker[]
-  /** The connected players, as map positions. */
   people: Vec2[]
   pins: readonly PinMarker[]
 }
 
 const NO_PINS: readonly PinMarker[] = []
 
-/** Holds `layer` while `on`. */
 function useLayer(layer: MarkerLayer, on: boolean): void {
   useEffect(() => (on ? mapLayerData.want(layer) : undefined), [layer, on])
 }
 
-/** Holds `layer` from the first time `on` until the map goes. */
 function useLayerFromFirstShow(layer: MarkerLayer, on: boolean): void {
   const release = useRef<(() => void) | null>(null)
   useEffect(() => {
@@ -40,10 +34,6 @@ function useLayerFromFirstShow(layer: MarkerLayer, on: boolean): void {
   )
 }
 
-/**
- * @param shown the map is shown
- * @param self  the local player's address, left out of the people layer
- */
 export function useMapLayerData(shown: boolean, layers: ReadonlySet<MapLayer>, self: string | undefined): MapLayerData {
   const data = useSyncExternalStore(mapLayerData.subscribe, mapLayerData.getSnapshot)
   const nearby = useSyncExternalStore(nearbyPlayers.subscribe, nearbyPlayers.getSnapshot)

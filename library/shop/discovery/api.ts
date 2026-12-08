@@ -14,11 +14,6 @@ import { catalogCategoryParams } from "./lib/categories";
 import { toCatalogItem, type CatalogItem, type CatalogNetwork, type ListingAcquisition, type ListingSource, type RawCollectionItem } from "./lib/catalogItem";
 import type { QueryParams } from "../api/client";
 
-/**
- * What a read is made with, all of it the host's: its client, whether creators' running sales show, and the caller's
- * signal. `creatorSales` is the host's creator-sales switch, asked when the answer is mapped (as it was when the read
- * asked the page itself): the switch may answer while a read is in flight. Off, a listing reads at its full price.
- */
 export type Opts = { client: ShopClient; creatorSales: () => boolean; signal?: AbortSignal };
 export type PageMeta = { freshness: IndexFreshness | null };
 export type ItemsPage<T = CatalogItem> = { items: T[]; total: number; meta: PageMeta };
@@ -75,7 +70,6 @@ export type ShopListingFilters = {
   itemIds?: string[];
   itemId?: string;
   creator?: string;
-  /** Any of these creators (the browse page's creators filter); wins over `creator`. */
   creators?: string[];
   rarities?: string[];
   wearableCategories?: string[];
@@ -90,7 +84,6 @@ export type ShopListingFilters = {
   listingType?: "primary" | "secondary";
 } & EmoteAttributeFilters;
 
-/** The emote attributes both catalog routes filter on. */
 export type EmoteAttributeFilters = {
   emotePlayMode?: "simple" | "loop";
   emoteHasSound?: boolean;
@@ -241,8 +234,7 @@ export async function fetchShopItems({ first = 100, ...filters }: ShopListingFil
 }
 
 /**
- * Items like the anchor, for the item page's rail. `network` names the anchor's network: Ethereum and Polygon contracts
- * can share an address, and without it the route reads Polygon's item first.
+ * Items like the anchor, for the item page's rail. `network` names the anchor's network, since Ethereum and Polygon can share an address.
  */
 export async function fetchRelatedItems(
   contractAddress: string,
@@ -308,23 +300,17 @@ export async function fetchSuggestedItems(
 }
 
 /**
- * Every catalogue row for these `contract-itemId` ids. Ethereum and Polygon contracts can share an address, so one id can
- * have a row on each network: a caller that has to tell them apart reads them all here.
+ * Every catalogue row for these `contract-itemId` ids, on both networks when they share an address.
  */
 export async function fetchCatalogRowsByIds(ids: string[], opts: Opts): Promise<CatalogItem[]> {
   return (await catalogRowsByIds<RawCollectionItem>(opts.client, ids, opts.signal)).map(toCatalogItem);
 }
 
-/** One item per ID, the first row the catalogue lists for it. A caller that tells the networks apart reads every row (above). */
 export async function fetchCatalogByIds(ids: string[], opts: Opts): Promise<CatalogItem[]> {
   const byId = firstRowPerKey(await fetchCatalogRowsByIds(ids, opts), (item) => item.id);
   return ids.map((id) => byId.get(id)).filter((item): item is CatalogItem => !!item);
 }
 
-/**
- * These items as the catalogue lists them, in this order, with the sale each one's creator is running on its listing
- * (`withRunningSales`): the prices a grid of chosen items (the in-world Shop's favourites) shows, as its catalogue does.
- */
 export async function fetchCatalogByIdsWithSales(ids: string[], opts: Opts): Promise<CatalogItem[]> {
   return withRunningSales(await fetchCatalogByIds(ids, opts), {}, opts);
 }
@@ -334,7 +320,6 @@ export type CatalogItemsFilters = {
   skip?: number;
   category?: string;
   creator?: string;
-  /** Any of these creators (the browse page's creators filter); wins over `creator`. */
   creators?: string[];
   contractAddress?: string;
   contractAddresses?: string[];
@@ -350,18 +335,8 @@ export type CatalogItemsFilters = {
 } & EmoteAttributeFilters;
 
 /**
- * The catalogue's rows with the sale each one's creator is running: `/v3/catalog/items` joins no coupon, so it knows list
- * prices only. A page scoped to a creator or a collection reads that scope's primary listings; any other page (a search,
- * the whole catalogue) asks for exactly the items on it, so a search result shows the same sale its item page does
- * (upstream's shop#575). Only the listings feed takes `items=`.
- *
- * A sale is laid on a row only when it is for the listing that row names: the same trade on the same chain. The two
- * reads are not one snapshot (the creator may have replaced the listing in between), and an Ethereum and a Polygon
- * collection can share an address and an item id, so matching by those alone could price a row with another listing's
- * sale. A row naming no trade (a classic MANA listing) carries no coupon here and keeps its price.
- *
- * Skipped with creator sales off, since the mapping strips every sale anyway, and asked again once the read is back, so
- * a switch turned off meanwhile still wins. Silent on failure: an overlay that cannot resolve leaves the page as it was.
+ * Lays each catalogue row's creator sale on it, matched by the same trade on the same chain. Only the listings feed takes `items=`.
+ * Skipped with creator sales off, and silent on failure: an overlay that cannot resolve leaves the page as it was.
  */
 async function withRunningSales(items: CatalogItem[], scope: { creator?: string; contractAddress?: string }, opts: Opts): Promise<CatalogItem[]> {
   const keyed = items.filter((i) => i.itemId != null && i.tradeId != null);
@@ -393,7 +368,6 @@ async function withRunningSales(items: CatalogItem[], scope: { creator?: string;
   }
 }
 
-/** The primary listings of these `<contract>-<itemId>` items, from the listings feed (one page of up to 1000 rows). */
 async function primaryListingsOf(itemIds: string[], opts: Opts): Promise<UnifiedListingRaw[]> {
   const json = await opts.client.catalog.unified<DataTotal<UnifiedListingRaw>>(unifiedQuery(1000, { itemIds, listingType: "primary" }), o(opts));
   return json.data ?? [];
@@ -439,7 +413,6 @@ export async function fetchCatalogItems(
   Object.assign(q, emoteAttributeParams(emote));
   const json = await opts.client.catalog.items<DataTotal<RawCollectionItem>>(q, o(opts));
   const rows = (json.data ?? []).map(toCatalogItem);
-  // Not-for-sale rows have no listing to carry a sale, so there is nothing to ask for.
   const items = isOnSale === false ? rows : await withRunningSales(rows, { creator, contractAddress }, opts);
   return { items, total: json.total ?? skip + items.length, meta: { freshness: readFreshness(json) } };
 }

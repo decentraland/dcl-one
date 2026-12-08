@@ -23,15 +23,9 @@ type LandTradeBuyProps = {
    quoted: ManaWei;
   onClose(): void;
   onDone?(txHash: string): void;
-  /** The sale was sent and is still confirming: the dialog stays on its notice, and the page may read the LAND again. */
   onPending?(txHash: string): void;
    loadTrade?: (tradeId: string) => Promise<Trade>;
-  /** The LAND on sale, as its page's queries key it: a purchase reads that token again, not every token. */
   land?: { contractAddress: string; tokenId: string };
-  /**
-   * The page has moved from the order the buyer opened this on (another trade, price, network or token): Buy stays off
-   * and the press's token (`@shop/model/review`) is revoked for good. Buying it takes closing and confirming again.
-   */
   changed?: boolean;
 };
 
@@ -53,8 +47,6 @@ export default function LandTradeBuy({ name, tradeId, quoted, onClose, onDone, o
   const qc = useQueryClient();
   const [phase, setPhase] = useState<Phase>({ kind: "review" });
   const [accepted, setAccepted] = useState(false);
-  // Each Buy press is a confirmation with a review token of its own (`@shop/model/review`): revoked for good on the first
-  // change of the order on the page, and when the dialog goes.
   const attempts = useReviewAttempts(changed);
   const [trade, setTrade] = useState<{ value: Trade | null; failed: boolean }>({ value: null, failed: false });
   useEffect(() => {
@@ -68,7 +60,6 @@ export default function LandTradeBuy({ name, tradeId, quoted, onClose, onDone, o
     };
   }, [tradeId, loadTrade]);
 
-  // Only the trade this dialog shows: one loaded for an earlier order (the page replaced it meanwhile) is never bought.
   const current = trade.value && trade.value.id === tradeId ? trade.value : null;
   const price = current ? tradeManaPrice(current) : null;
   const chainId = (current?.chainId ?? 1) as ChainId;
@@ -107,14 +98,12 @@ export default function LandTradeBuy({ name, tradeId, quoted, onClose, onDone, o
         },
       });
       setPhase({ kind: "success", txHash: hash });
-      // The trade spent MANA: the balances, the token and the buyer's lists are read again.
       invalidateAfterPurchase(qc, land);
       onDone?.(hash);
     } catch (e) {
       const failure = purchaseFailure(e, sent);
       setPhase(failure);
       if (failure.kind === "pending") {
-        // The sale sent but not confirmed: the MANA is probably spent, so the balances are read again here too.
         invalidateAfterPurchase(qc, land);
         onPending?.(failure.txHash);
       }

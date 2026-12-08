@@ -28,7 +28,6 @@ import { fetchStore } from "./lib/store";
 import { identitySigner } from "@web-core/auth/shopRequest";
 import { sitesShopClient as shopClient } from "@/data/lib/auth/shop-client";
 
-/** The Shop signer for the signed-in account's own identity; null when signed out or expired. */
 export function useSellerSigner(): ShopSigner | null {
   const { host } = useShopWallet();
   return useMemo(() => identitySigner(host?.identity ?? null), [host?.identity]);
@@ -58,15 +57,10 @@ const EMPTY_SAVES = new Map<string, number>();
 const PUBLIC_CATALOGUE_TIMEOUT_MS = 6_000;
 const EMPTY_ROWS: SaleRow[] = [];
 
-/** A plain period as the range the reads take, pinned to today's day boundaries. */
 export function periodRange(period: StorePeriod, now = Date.now()): ResolvedRange {
   return resolveRange({ key: period }, now);
 }
 
-/**
- * Upstream `useStoreStats`: the reads the store dashboard runs over a period, composed into one figure set, and
- * the same figures one period earlier so every one of them can say which way it is going.
- */
 export function useStoreStats(address: string | null, range: ResolvedRange) {
   const signer = useSellerSigner();
   const { days, from, to: now } = range;
@@ -74,7 +68,6 @@ export function useStoreStats(address: string | null, range: ResolvedRange) {
 
   const sales = useQuery({ queryKey: ["store-sales", address, ...period], enabled: !!address, queryFn: () => fetchSellerSales({ seller: address!, from, to: now }, {}, shopClient()) });
   const summary = useQuery({ queryKey: ["store-summary", address, ...period], enabled: !!address, retry: false, queryFn: () => fetchSalesSummary({ seller: address!, from, to: now }, shopClient()) });
-  // Skipped for all time, which has nothing before it to compare against.
   const before = comparisonRange(range, "previous");
   const previous = useQuery({
     queryKey: ["store-summary-previous", address, ...period],
@@ -88,8 +81,7 @@ export function useStoreStats(address: string | null, range: ResolvedRange) {
     enabled: !!address && !!signer,
     queryFn: () => fetchPublishableItems(address!, builderInventoryReads({ signer: signer!, includeSoldOut: true })),
   });
-  // Fail-soft and bounded: the Builder's catalogue is enough to run the page, this only fills the collections it
-  // missed, so a slow or failing feed must not hold the page or replace it with an error.
+  // Fail-soft and bounded: the Builder's catalogue runs the page; this only fills the collections it missed, and a slow feed must not hold it.
   const publicCatalogue = useQuery({
     queryKey: ["store-public-catalogue", address],
     enabled: !!address && !!signer,
@@ -163,7 +155,6 @@ export function useStoreStats(address: string | null, range: ResolvedRange) {
     });
   }, [catalogue.data, sales.data, mints.data, summary.data, saleState.data, days, now]);
 
-  // Only the Builder's collections: one it did not return has none of the Builder state a discount needs.
   const saleable = useMemo(() => toSaleableCollections(builderCatalogue.data ?? [], saleState.data?.states), [builderCatalogue.data, saleState.data]);
 
   const trend = useMemo(() => {
@@ -183,13 +174,10 @@ export function useStoreStats(address: string | null, range: ResolvedRange) {
     stats,
     trend,
     saves: saves.data ?? EMPTY_SAVES,
-    /** The period's own sales rows, for the chart: the same read the tables are built from. */
     sales: { rows: sales.data?.rows ?? EMPTY_ROWS, truncated: !!sales.data?.truncated, isFetching: sales.isFetching },
-    /** The previous window's earnings in dollars, for the delta when the page is written in dollars. */
     previousEarnedUsd: previous.data?.earnedUsd != null ? Number(previous.data.earnedUsd) : null,
     saleable,
     catalogue: catalogue.data ?? null,
-    /** The Builder's own items: the only ones with an established write target (issue, list, reward). */
     builderCatalogue: builderCatalogue.data ?? null,
     saleState: saleState.data?.states ?? {},
     needsSigner: !signer,
@@ -207,17 +195,11 @@ export function useStoreStats(address: string | null, range: ResolvedRange) {
   };
 }
 
-/**
- * Keeps the previous page on screen while the next one of the same list loads, so a paged table does not blink
- * empty. A list for another account or period starts empty instead: its old rows would sit under the new period.
- * The first `listKeyLength` entries of a query key name the list; the rest only the page.
- */
 function samePagedList<T>(listKeyLength: number) {
   return (previous: T | undefined, previousQuery: { queryKey: readonly unknown[] } | undefined, queryKey: readonly unknown[]): T | undefined =>
     previousQuery && previousQuery.queryKey.slice(0, listKeyLength).every((part, i) => part === queryKey[i]) ? previous : undefined;
 }
 
-/** One page of the seller's sales over a period, how many pages there are, and whether the read is still out or failed. */
 export function useStoreSalesPage(address: string | null, range: ResolvedRange, page: number, perPage: number) {
   const queryKey = ["store-sales-page", address, range.from ?? null, range.to, perPage, page] as const;
   const keep = samePagedList<Awaited<ReturnType<typeof fetchSalesPage>>>(5);
@@ -238,7 +220,6 @@ export function useStoreSalesPage(address: string | null, range: ResolvedRange, 
   };
 }
 
-/** The sales of the window the chart compares the period against; null while there is none. */
 export function useStoreComparison(address: string | null, range: ResolvedRange, mode: CompareMode, enabled = true) {
   const against = comparisonRange(range, mode);
   const query = useQuery({
@@ -266,12 +247,10 @@ export function useManaUsdRates(range: ResolvedRange, enabled: boolean) {
   return { book: query.data ?? EMPTY_RATES, isFetching: query.isFetching, isError: query.isError };
 }
 
-/** Who holds the store's items now, ranked and paged on the server; the list can run to thousands. */
 export function useTopOwners(address: string | null, sort: ColumnSort<TopOwnersSort>, page: number, perPage: number, enabled = true) {
   return useQuery({
     queryKey: ["store-top-owners", address, sort.key, sort.dir, page, perPage],
     enabled: enabled && !!address,
-    // Holders change slowly, and the server caches them for ten minutes anyway.
     staleTime: 5 * 60_000,
     placeholderData: keepPreviousData,
     retry: (count, error) => !(error instanceof TopOwnersUnavailableError) && count < 1,
@@ -279,7 +258,6 @@ export function useTopOwners(address: string | null, sort: ColumnSort<TopOwnersS
   });
 }
 
-/** Each resale of the creator's items in the period and the royalty it paid, read only once the list is opened. */
 export function useStoreRoyalties(address: string | null, range: ResolvedRange, page: number, perPage: number, enabled: boolean) {
   const queryKey = ["store-royalties", address, range.from ?? null, range.to, perPage, page] as const;
   const keep = samePagedList<Awaited<ReturnType<typeof fetchRoyalties>>>(5);

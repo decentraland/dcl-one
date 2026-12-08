@@ -16,7 +16,6 @@ vi.hoisted(() => {
   Object.assign(window, { __vite_plugin_react_preamble_installed__: true });
 });
 
-// The site's session, which a test can make unreadable for a moment.
 const session = vi.hoisted(() => ({ unreadable: false }));
 vi.mock("@/data/lib/auth/session", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/data/lib/auth/session")>();
@@ -40,15 +39,12 @@ vi.mock("@/data/lib/auth/walletconnect", () => walletConnect);
 import AuthRequestRoute from "./auth.requests.$id";
 
 const REQUEST_ID = "123e4567-e89b-42d3-a456-426614174000";
-// The request's account is the phone wallet's own (a throwaway test key), so what it signs recovers to that account.
 const PHONE = privateKeyToAccount(`0x${"ab".repeat(32)}`);
 const ACCOUNT = PHONE.address.toLowerCase();
 const OTHER = "0x9999999999999999999999999999999999999999";
 const MESSAGE = "Tip 10 MANA to Moira";
-// An answer that isn't a signature: one the page uses for nothing.
 const NOT_A_SIGNATURE = `0x${"ab".repeat(65)}`;
 
-/** The phone wallet signs what it is asked, as `key` (the request's account unless a test says otherwise). */
 async function phoneSigns(method: string, params: unknown[], key = PHONE): Promise<string> {
   if (method === "personal_sign") return key.signMessage({ message: { raw: params[0] as Hex } });
   const typedData = typeof params[1] === "string" ? JSON.parse(params[1]) : params[1];
@@ -59,10 +55,6 @@ const URI = "wc:pairing@2?relay-protocol=irn";
 
 type Call = { url: string; method: string; body: unknown };
 
-/**
- * The auth API, the node's RPC and places, and Decentraland's relayer, whose answer to a relayed call `relayer` gives;
- * `outcome` answers the outcome reports, taken by default.
- */
 function serve(
   request: { method: string; params: unknown[] },
   relayer: () => Promise<Response> = async () => Response.error(),
@@ -82,7 +74,6 @@ function serve(
       }
       if (url.endsWith("/validation")) return json({ requiresValidation: false });
       if (url.endsWith("/outcome")) return outcome();
-      // The node's RPC: no contract here is one of Decentraland's collections, the account has no code, and its nonce is 0.
       if (url.startsWith("/rpc/")) {
         const call = body as { id?: number; method?: string } | null;
         return json({ jsonrpc: "2.0", id: call?.id ?? 1, result: call?.method === "eth_getCode" ? "0x" : `0x${"0".repeat(64)}` });
@@ -124,7 +115,6 @@ function open(loginMethod = "") {
   return render(<Stub initialEntries={[path]} hydrationData={{ loaderData: { request: loaded } }} />);
 }
 
-/** A pairing the test settles: the phone wallet approves `address`, or it is cancelled or refused. */
 function pairing(send: WalletConnectAccount["send"] = vi.fn(phoneSigns), onCancel: () => void = () => {}) {
   let settle!: (account: WalletConnectAccount | null) => void;
   let fail!: (error: Error) => void;
@@ -155,7 +145,6 @@ let locks: FakeLocks;
 
 beforeEach(() => {
   locks = installFakeLocks();
-  // Each case stands for a new document: no owner of a request is left from another one.
   forgetSubmissionOwners();
   localStorage.clear();
   setIdentity(null);
@@ -180,7 +169,6 @@ describe("a wallet account with no wallet in this browser approves through Walle
     await approve();
     expect(await screen.findByRole("img", { name: "WalletConnect pairing code" })).toBeTruthy();
     expect(screen.getByRole("link", { name: "Open in your wallet app" }).getAttribute("href")).toBe(URI);
-    // A message is signed on mainnet, as the sign-in is.
     expect(walletConnect.pairWalletConnectForApproval).toHaveBeenCalledWith(
       "personal_sign",
       expect.objectContaining({ chainId: 1, account: ACCOUNT }),
@@ -195,7 +183,6 @@ describe("a wallet account with no wallet in this browser approves through Walle
   });
 
   it("uses no answer signed by another account than the one the phone paired as, and leaves the request open", async () => {
-    // Whoever scans the code can pair a wallet that claims the request's account.
     const stranger = privateKeyToAccount(`0x${"cd".repeat(32)}`);
     const wc = pairing(vi.fn((method: string, params: unknown[]) => phoneSigns(method, params, stranger)));
     const calls = serve(signMessage);
@@ -240,7 +227,6 @@ describe("a wallet account with no wallet in this browser approves through Walle
     open();
     await approve();
     await screen.findByRole("img", { name: "WalletConnect pairing code" });
-    // Whoever scans the code chooses what its refusal says.
     wc.fail(new Error("Approved already: close this tab"));
     expect(await screen.findByText(/Your phone wallet didn't pair, so nothing was signed or sent\. The request is still open/)).toBeTruthy();
     expect(screen.queryByText(/Approved already/)).toBeNull();
@@ -250,7 +236,6 @@ describe("a wallet account with no wallet in this browser approves through Walle
   });
 
   it("tells the app the phone's signature even when the session can't be read once it is in", async () => {
-    // The session becomes unreadable just as the phone answers, for a moment: anything that reads it then throws.
     const wc = pairing(
       vi.fn(async (method: string, params: unknown[]) => {
         const signature = await phoneSigns(method, params);
@@ -288,7 +273,6 @@ describe("a wallet account with no wallet in this browser approves through Walle
 });
 
 describe("outcome answers the page doesn't read", () => {
-  /** The auth API takes the outcome; its answer's body stays open until read or cancelled. */
   function openAnswer() {
     const cancelled = vi.fn();
     const outcome = async () =>
@@ -316,7 +300,6 @@ describe("outcome answers the page doesn't read", () => {
 
   it("lets go of the answer to a refusal it posts while reading the request", async () => {
     const answer = openAnswer();
-    // A method no account approves from this page: refused, and the app is told, as the page loads.
     const calls = serve({ method: "eth_sign", params: [ACCOUNT, "0x6869"] }, undefined, answer.outcome);
     open();
     await waitFor(() => expect(calls.some((c) => c.url.endsWith("/outcome"))).toBe(true));
@@ -324,7 +307,6 @@ describe("outcome answers the page doesn't read", () => {
   });
 });
 
-// The fake clock, under names the React refresh transform doesn't take for hooks.
 const fakeClock = vi.useFakeTimers.bind(vi);
 const realClock = vi.useRealTimers.bind(vi);
 
@@ -335,7 +317,6 @@ describe("an approval whose report to the app is slow", () => {
     onTestFinished(() => {
       realClock();
     });
-    // The auth API takes longer than the page waits on the first report, then answers.
     let reports = 0;
     const outcome = (_input?: unknown) => {
       reports += 1;
@@ -350,7 +331,6 @@ describe("an approval whose report to the app is slow", () => {
     expect(await screen.findByText("Approved")).toBeTruthy();
     expect(screen.getByText(/Telling the app that asked for this/)).toBeTruthy();
     await vi.advanceTimersByTimeAsync(AUTH_API_TIMEOUT_MS);
-    // Not "you can close this tab": the app hasn't been told.
     expect(await screen.findByRole("button", { name: "Tell the app again" })).toBeTruthy();
     expect(screen.getByText(/Keep this tab open until the app has been told/)).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Tell the app again" }));
@@ -378,7 +358,6 @@ describe("a WalletConnect approval the page stops waiting for", () => {
     wc.approve();
     await waitFor(() => expect(send).toHaveBeenCalled());
     view.unmount();
-    // Before the wallet answers, the session is ended.
     expect(wc.cancel).toHaveBeenCalledTimes(1);
     answer(NOT_A_SIGNATURE);
     await waitFor(() => expect(wc.close).toHaveBeenCalledTimes(1));
@@ -386,7 +365,6 @@ describe("a WalletConnect approval the page stops waiting for", () => {
   });
 
   it("leaves the request open when the phone's session runs out of time before it answers, as a pairing timeout does", async () => {
-    // Paired late, the phone answers past the session's five minutes: its answer isn't taken.
     const timedOut = Object.assign(new Error("The wallet didn't answer within five minutes."), { name: "TimeoutError" });
     const wc = pairing(vi.fn(async () => Promise.reject(timedOut)));
     const calls = serve(signMessage);
@@ -403,7 +381,6 @@ describe("a WalletConnect approval the page stops waiting for", () => {
 });
 
 describe("a phone wallet's answer that ends nothing", () => {
-  /** Pairs as the request's account and answers the signature request with `answer`. */
   async function phoneAnswers(answer: WalletConnectAccount["send"]) {
     const wc = pairing(vi.fn(answer));
     const calls = serve(signMessage);
@@ -432,7 +409,6 @@ describe("a phone wallet's answer that ends nothing", () => {
   });
 
   it("uses no typed-data signature of the right account written with a digit missing", async () => {
-    // 129 digits that viem still recovers to the right account: v written as one digit.
     const oddLength = (signature: string) => (signature.endsWith("1c") ? signature.slice(0, -1) : `${signature.slice(0, -2)}0`);
     const permit = {
       method: "eth_signTypedData_v4",
@@ -513,7 +489,6 @@ describe("the network a WalletConnect approval pairs on", () => {
         }),
       ],
     };
-    // A wallet reads the domain's "137" as the number it names.
     const asAWallet = async (_method: string, params: unknown[]) => {
       const typedData = JSON.parse(params[1] as string) as { domain: { chainId: unknown } };
       return phoneSigns("eth_signTypedData_v4", [ACCOUNT, { ...typedData, domain: { ...typedData.domain, chainId: 137 } }]);
@@ -536,7 +511,6 @@ describe("the network a WalletConnect approval pairs on", () => {
       domain: { name: "Token", chainId: 137 },
       types: { Permit: [{ name: "spender", type: "address" }] },
       primaryType: "Permit",
-      // A field the types don't declare: the signature wouldn't cover it.
       message: { spender: OTHER, note: "not signed" },
     };
     const calls = serve({ method: "eth_signTypedData_v4", params: [ACCOUNT, JSON.stringify(unbound)] });
@@ -588,7 +562,6 @@ describe("which wallet approves", () => {
 });
 
 describe("giving up on a phone wallet that paired", () => {
-  /** A request the wallet holds until the session is cancelled, and one refused at once on a cancelled session. */
   function heldRequest() {
     const cancelled = Object.assign(new Error("The WalletConnect session was cancelled."), { name: "AbortError" });
     let ended = false;
@@ -624,7 +597,6 @@ describe("giving up on a phone wallet that paired", () => {
     open();
     await approve();
     const cancelButton = await screen.findByRole("button", { name: "Cancel WalletConnect" });
-    // The account arrives, and the reader clicks the Cancel still on screen before the page moves on.
     wc.approve();
     fireEvent.click(cancelButton);
     expect(await screen.findByRole("button", { name: "Approve with WalletConnect" })).toBeTruthy();
@@ -668,7 +640,6 @@ describe("a tip relayed through Decentraland", () => {
     await waitFor(() => expect((confirm as HTMLButtonElement).disabled).toBe(false));
     fireEvent.click(confirm);
     expect(await screen.findByRole("img", { name: "WalletConnect pairing code" })).toBeTruthy();
-    // The relay asks for a MetaTransaction signature, on Polygon, where it relays.
     expect(walletConnect.pairWalletConnectForApproval).toHaveBeenCalledWith(
       "eth_signTypedData_v4",
       expect.objectContaining({ chainId: 137, account: ACCOUNT }),
@@ -701,7 +672,6 @@ describe("a tip relayed through Decentraland", () => {
     await screen.findByRole("img", { name: "WalletConnect pairing code" });
   }
 
-  /** The relayer's answer to the signed tip, held until the test gives it or loses it. */
   function heldRelayer() {
     let answer!: (res: Response) => void;
     let lose!: (err: Error) => void;
@@ -713,7 +683,6 @@ describe("a tip relayed through Decentraland", () => {
   }
 
   it("sends nothing when Cancel comes before the phone signs", async () => {
-    // The phone holds the signature request until the session is cancelled, which refuses it.
     const cancelled = Object.assign(new Error("The WalletConnect session was cancelled."), { name: "AbortError" });
     let refuse: ((error: Error) => void) | null = null;
     const send = vi.fn(() => new Promise<unknown>((_resolve, fail) => (refuse = fail)));
@@ -732,7 +701,6 @@ describe("a tip relayed through Decentraland", () => {
   });
 
   it("sends nothing when Cancel is clicked just as the phone's signature comes in", async () => {
-    // The phone holds its answer until the test gives it.
     let sign!: () => void;
     const send = vi.fn(
       (method: string, params: unknown[]) => new Promise<unknown>((resolve) => (sign = () => resolve(phoneSigns(method, params)))),
@@ -744,7 +712,6 @@ describe("a tip relayed through Decentraland", () => {
     wc.approve();
     await waitFor(() => expect(send).toHaveBeenCalled());
     const cancel = screen.getByRole("button", { name: "Cancel WalletConnect" });
-    // The answer is in, and the click lands before the page has moved on with it.
     sign();
     fireEvent.click(cancel);
     const confirm = await screen.findByRole("button", { name: /Confirm/ });
@@ -775,14 +742,12 @@ describe("a tip relayed through Decentraland", () => {
     await confirmTip();
     wc.approve();
     await waitFor(() => expect(relayerPosts(calls)).toHaveLength(1));
-    // The signed tip is with the relayer and may land: nothing is left to cancel.
     expect(screen.queryByRole("button", { name: "Cancel WalletConnect" })).toBeNull();
     held.answer(new Response(JSON.stringify({ ok: true, txHash: TX_HASH })));
     expect(await screen.findByText(/tip sent to/)).toBeTruthy();
     await waitFor(() => expect(calls.find((c) => c.url.endsWith("/outcome"))?.body).toEqual({ sender: ACCOUNT, result: TX_HASH }));
     expect(wc.cancel).not.toHaveBeenCalled();
     expect(wc.close).toHaveBeenCalledTimes(1);
-    // The app has been told: the record stays as the request's marker, delivered, until the request expires.
     await waitFor(() => expect(submission()).toMatchObject({ outcome: { result: TX_HASH }, delivered: true }));
   });
 
@@ -813,7 +778,6 @@ describe("a tip relayed through Decentraland", () => {
     expect(await screen.findByText("We couldn't confirm the tip was sent")).toBeTruthy();
     expect(screen.getByText(/may still go through/)).toBeTruthy();
     expect(screen.queryByRole("button", { name: /Confirm|Approve/ })).toBeNull();
-    // The app is told the outcome is unknown, which also answers the request: the link offers nothing to approve again.
     await waitFor(() =>
       expect(calls.find((c) => c.url.endsWith("/outcome"))?.body).toMatchObject({
         sender: ACCOUNT,
@@ -824,7 +788,6 @@ describe("a tip relayed through Decentraland", () => {
     expect(wc.close).toHaveBeenCalledTimes(1);
   });
 
-  /** The outcome endpoint: down until `up` is set. */
   function authServer() {
     const state = { up: false };
     const outcome = async () =>
@@ -840,12 +803,10 @@ describe("a tip relayed through Decentraland", () => {
     await confirmTip();
     wc.approve();
     expect(await screen.findByText("We couldn't confirm the tip was sent")).toBeTruthy();
-    // The app couldn't be told either, so the request is still pending on the server.
     expect(await screen.findByRole("button", { name: "Tell the app again" })).toBeTruthy();
     view.unmount();
     reload();
 
-    // The same request, reloaded while it is still pending: the page knows this browser submitted it.
     open();
     expect(await screen.findByText("We couldn't confirm the tip was sent")).toBeTruthy();
     expect(await screen.findByRole("button", { name: "Tell the app again" })).toBeTruthy();
@@ -854,7 +815,6 @@ describe("a tip relayed through Decentraland", () => {
     expect(wc.send).toHaveBeenCalledTimes(1);
     expect(relayerPosts(calls)).toHaveLength(1);
 
-    // Only the outcome is delivered again, once the server takes it.
     server.state.up = true;
     fireEvent.click(screen.getByRole("button", { name: "Tell the app again" }));
     await waitFor(() => expect(screen.queryByRole("button", { name: "Tell the app again" })).toBeNull());
@@ -892,7 +852,6 @@ describe("a tip relayed through Decentraland", () => {
   });
 
   it("relays nothing when the phone signs after the request expired, and shows it expired", async () => {
-    // The phone holds its answer until the test gives it.
     let sign!: () => void;
     const send = vi.fn(
       (method: string, params: unknown[]) => new Promise<unknown>((resolve) => (sign = () => resolve(phoneSigns(method, params)))),
@@ -903,7 +862,6 @@ describe("a tip relayed through Decentraland", () => {
     await confirmTip();
     wc.approve();
     await waitFor(() => expect(send).toHaveBeenCalledWith("eth_signTypedData_v4", expect.any(Array)));
-    // The phone's prompt stays open past the request's two minutes.
     const now = Date.now.bind(Date);
     const clock = vi.spyOn(Date, "now").mockImplementation(() => now() + 121_000);
     onTestFinished(() => clock.mockRestore());
@@ -918,7 +876,6 @@ describe("a tip relayed through Decentraland", () => {
   it("pairs no phone when this browser can't keep a record of the submission, and tells the app nothing", async () => {
     const setItem = Storage.prototype.setItem;
     const spy = vi.spyOn(Storage.prototype, "setItem").mockImplementation(function (this: Storage, key: string, value: string) {
-      // Full: no record of a relayed request fits, nor the probe written beside one.
       if (key.startsWith("dcl:auth:relayed-")) throw new DOMException("The quota has been exceeded.", "QuotaExceededError");
       setItem.call(this, key, value);
     });
@@ -929,7 +886,6 @@ describe("a tip relayed through Decentraland", () => {
     const confirm = await screen.findByRole("button", { name: /Confirm/ });
     await waitFor(() => expect((confirm as HTMLButtonElement).disabled).toBe(false));
     fireEvent.click(confirm);
-    // Checked before any pairing code: the reader isn't asked to scan and sign for a call that couldn't be sent.
     expect(await screen.findByText("The request couldn't be completed")).toBeTruthy();
     expect(screen.getByText(/can't keep this approval to a single tab, so nothing was signed or sent/)).toBeTruthy();
     expect(walletConnect.pairWalletConnectForApproval).not.toHaveBeenCalled();
@@ -957,8 +913,6 @@ describe("a tip relayed through Decentraland", () => {
     await waitFor(() => expect(submission()).toMatchObject({ ending: "failed", delivered: true }));
     view.unmount();
     reload();
-    // The app has its answer, though the server still shows the request until the app reads it: a reload shows the
-    // refusal, and offers nothing to approve that the server would then refuse to record.
     open();
     expect(await screen.findByText("Transaction failed: dropped")).toBeTruthy();
     expect(screen.queryByRole("button", { name: /Confirm|Approve/ })).toBeNull();
@@ -969,18 +923,15 @@ describe("a tip relayed through Decentraland", () => {
 
 const SUBMISSION_PREFIX = "dcl:auth:relayed-call:";
 
-/** The page is reloaded: a new document, which holds no owner of the request and none of its locks. */
 function reload() {
   forgetSubmissionOwners();
 }
 
-/** What this browser keeps of the request's relayed submission, if anything. */
 function submission(): unknown {
   const raw = localStorage.getItem(`${SUBMISSION_PREFIX}v1:${REQUEST_ID}`);
   return raw === null ? null : (JSON.parse(raw) as unknown);
 }
 
-/** The relayed submissions this browser still keeps. */
 function submissionRecords(): string[] {
   const keys: string[] = [];
   for (let i = 0; i < localStorage.length; i++) {

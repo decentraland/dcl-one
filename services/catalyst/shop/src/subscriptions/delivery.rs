@@ -611,7 +611,6 @@ pub(super) async fn run_eligible_pass(
                 }
             }
         };
-        // One bucket per row: an outcome that did not land is `lost`.
         if !record(pool, row, now_utc(), &outcome).await? {
             summary.lost += 1;
             tracing::info!(

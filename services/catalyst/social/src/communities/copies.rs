@@ -115,7 +115,6 @@ pub async fn gate(State(state): State<SharedState>, request: Request, next: Next
     let freshness = match freshness(&state, read).await {
         Ok(f) => f,
         Err(err) => {
-            // The marker is a stamp, not the data: serve without it.
             tracing::warn!(%err, "communities: reading the mirror's pass marker failed");
             return next.run(request).await;
         }

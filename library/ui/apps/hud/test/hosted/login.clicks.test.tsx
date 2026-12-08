@@ -11,7 +11,6 @@ import { VERIFY_TIMED_OUT, type EngineSession, type LoginFlow } from '../../feat
 import { renderSettled, fakeSession } from '../harness'
 
 vi.mock('../../features/gate/exitApplication', async (importOriginal) => ({ ...(await importOriginal<object>()), exitApplication: vi.fn() }))
-// a build the host recorded; the desktop client where a test says so
 let isNative = false
 vi.mock('@hud-host', async (importOriginal) => ({ ...(await importOriginal<object>()), BUILD_VERSION: 'a1b2c3d', isNativeHud: () => isNative }))
 const { exitApplication } = await import('../../features/gate/exitApplication')
@@ -22,7 +21,6 @@ function flow(over: Partial<LoginFlow>): LoginFlow {
 
 const music = (over: Partial<LoginMusic> = {}): LoginMusic => ({ muted: false, toggleMute: vi.fn(), ...over })
 
-// the footer reads the session (Help on the desktop client); the popup layer shows Connection Error
 function startup(f: LoginFlow, m: LoginMusic = music(), session: EngineSession = fakeSession()): React.JSX.Element {
   return (
     <SessionProvider value={session}>
@@ -123,10 +121,8 @@ describe('startup screens', () => {
     const bar = screen.getByRole('progressbar')
     expect(bar).toHaveTextContent(/Downloading engine · 42%/i)
     expect(bar).toHaveAttribute('aria-valuenow', '42')
-    // the engine can take commands but the lobby stage's avatar hasn't loaded yet: held short of done
     rerenderBar(<BootProgress flow={flow({ status: 'reuse-login-or-new', engineReady: true, avatarLoaded: false, loadProgress: 100, loadStep: null })} />)
     expect(screen.getByRole('progressbar')).toHaveTextContent(/Starting… · 95%/i)
-    // the first avatar loaded: full for a moment, then gone
     rerenderBar(<BootProgress flow={flow({ status: 'reuse-login-or-new', engineReady: true, avatarLoaded: true, loadProgress: 100, loadStep: null })} />)
     expect(screen.getByRole('progressbar')).toHaveTextContent(/Ready · 100%/i)
     await waitFor(() => expect(screen.queryByRole('progressbar')).toBeNull(), { timeout: 2000 })
@@ -138,7 +134,6 @@ describe('startup screens', () => {
     expect(play).toBeEnabled()
     await userEvent.click(play)
     expect(vi.mocked(f.exploreAsGuest)).toHaveBeenCalledTimes(1)
-    // the click is kept: the CTA dims and shows the live download percent instead of "STARTING…"
     rerender(startup({ ...f, acceptQueued: true }))
     const gated = screen.getByRole('button', { name: /DOWNLOADING/i })
     expect(gated).toHaveTextContent(/DOWNLOADING…?\s*42%/i)
@@ -195,7 +190,6 @@ describe('startup screens', () => {
     expect(exitApplication).not.toHaveBeenCalled()
     expect(screen.getByRole('button', { name: /PLAY AS GUEST/i })).toBeEnabled()
 
-    // the next failure shows it again
     rerender(startup(flow({ status: 'sign-in-or-guest', error: null })))
     rerender(startup(flow({ status: 'sign-in-or-guest', error: 'thirdweb 500' })))
     dialog = await screen.findByRole('dialog')

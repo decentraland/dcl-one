@@ -22,16 +22,12 @@ export type PaymentOption =
   | { method: "mana"; creditsCents: 0; credits: 0; manaWei: ManaWei; state: OptionState }
   | { method: "combined"; creditsCents: UsdCents; credits: number; manaWei: ManaWei; state: OptionState };
 
-/** Held MANA that cannot pay here: said on screen instead of silently dropping the MANA button. */
 export type ManaShortfall = { manaWei: ManaWei; required: ManaWei; short: ManaWei };
 
 export type PaymentOptions = {
-  /** In presentation order: credits, combined, mana. A rail whose price is unavailable is still listed. */
   options: PaymentOption[];
-  /** The main action: credits for an eligible primary line, MANA for a MANA-only one. Never re-routed by balances. */
   preferred: RuleMethod;
   manaShortfall: ManaShortfall | null;
-  /** How much the credits rail is short, for the explicit top-up. */
   topUp: { short: UsdCents; required: UsdCents; balance: UsdCents } | null;
   manaOnly: boolean;
   guidance: WalletGuidance | null;
@@ -74,10 +70,6 @@ export function computePaymentOptions(view: PaymentPresentation): PaymentOptions
 
 const ORDER: Record<PaymentMethod, number> = { credits: 0, combined: 1, mana: 2 };
 
-/**
- * Spread a credit balance across a basket's units in order, for a combined payment: each unit takes
- * what it can, the unit that exhausts the balance takes a partial amount, later units take none.
- */
 export function distributeCreditsAcrossUnits(unitCents: number[], balanceCents: number): number[] {
   let remaining = Number.isFinite(balanceCents) ? Math.max(0, Math.trunc(balanceCents)) : 0;
   return unitCents.map((raw) => {
@@ -88,12 +80,10 @@ export function distributeCreditsAcrossUnits(unitCents: number[], balanceCents: 
   });
 }
 
-/** Can any rail pay right now (ready, not merely offered)? */
 export function hasPayableOption(o: PaymentOptions): boolean {
   return o.options.some((opt) => opt.state.kind === "ready");
 }
 
-/** One rail by method, or null when it is not offered. */
 export function findOption(o: PaymentOptions, method: PaymentMethod): PaymentOption | null {
   return o.options.find((opt) => opt.method === method) ?? null;
 }

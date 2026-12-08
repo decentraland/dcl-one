@@ -9,9 +9,7 @@ export type FallbackProps = {
 };
 
 type Props = {
-  /** Names the boundary in the Sentry report (`boundary` tag). */
   name: string;
-  /** A change in any of these clears a caught error, e.g. navigating to another route. */
   resetKeys?: unknown[];
   fallback: (props: FallbackProps) => ReactNode;
   children: ReactNode;
@@ -22,10 +20,6 @@ type State = {
   hasError: boolean;
 };
 
-/**
- * Without a boundary, one throw during render unmounts the whole React root and leaves
- * the window blank (and the editor tears down its preview and watchers on the way out).
- */
 export class ErrorBoundary extends Component<Props, State> {
   state: State = { error: undefined, hasError: false };
 

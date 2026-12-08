@@ -1,6 +1,3 @@
-// The buttons on a pending request's, invite's or ban's row, shared by the community card's Members
-// sections and the Communities page's Requests Received: ACCEPT and REJECT on a join request, CANCEL
-// on an invite sent, UNBAN on a banned member. Disabled while the row's own answer runs.
 
 import type { CommunityMemberSection } from '@explorer-core/engine/protocol'
 import { Button } from '@dcl/one-ui'

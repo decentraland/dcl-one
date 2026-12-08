@@ -1,6 +1,3 @@
-// Map art: the map's textures (category icons and pins, markers, toolbar and panel icons), kept
-// under assets/map and statically imported (hashed, base-aware; a deleted or renamed file fails
-// the build).
 import catAll from '../../assets/map/categories/all.png'
 import catArt from '../../assets/map/categories/art.png'
 import catBusiness from '../../assets/map/categories/business.png'
@@ -82,7 +79,6 @@ export const CAT_PINS: Record<string, string> = {
   sports: pinSports
 }
 
-/** The sea and shores around Genesis City, rendered once; it covers SEA_SIZE map units square, centred on the origin. */
 export const SEA_ART = sea
 export const SEA_SIZE = 24000
 

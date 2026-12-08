@@ -10,10 +10,8 @@ use crate::protocol::pulse::decentraland::pulse::PendingTakeover;
 
 const CAPACITY: i64 = 10_000;
 const CAPACITY_LOCK: i64 = 4_638_100_557_221;
-// LiveKit verifier leeway plus NumericDate precision and scheduling margin.
-// Keep token expiry and quarantine coverage aligned with these margins:
-// durable_tests::durable_unknown_never_enters_quarantine_final_and_restart_waits_all_issuer_tokens
-// and subscriber::tests::subscriber_caps_programmatic_token_ttl_to_its_quarantine_budget.
+// LiveKit verifier leeway: NumericDate precision and scheduling margin. Token expiry and
+// quarantine coverage must stay aligned with it (durable_tests::durable_unknown_never_enters_quarantine_final_and_restart_waits_all_issuer_tokens, subscriber::tests::subscriber_caps_programmatic_token_ttl_to_its_quarantine_budget).
 pub(super) const LIVEKIT_TOKEN_LEEWAY: std::time::Duration =
     std::time::Duration::from_secs(crate::shared::livekit::TOKEN_LEEWAY);
 pub(super) const TOKEN_EXPIRY_SAFETY: std::time::Duration = std::time::Duration::from_secs(2);
@@ -633,10 +631,8 @@ impl SafetyStore {
         } else if fence.is_some() {
             return Err(GatewayError::Unknown);
         }
-        // Ban writes use their own policy lock. Read after the last possibly
-        // blocking owner-row acquisition so a lock wait cannot stale policy.
-        // A SELECT projection can precede its FOR UPDATE wait. Re-evaluate
-        // expiry after locking, on the database clock, alongside final bans.
+        // Ban writes use their own policy lock, read after the last blocking owner-row acquisition so a
+        // lock wait cannot stale policy. Re-evaluate expiry after locking, on the database clock.
         let denied:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM social.user_bans b WHERE (b.banned_address=$1 OR b.banned_device_id=(SELECT NULLIF(device_id,'') FROM social.player_connections WHERE address=$1)) AND b.lifted_at IS NULL AND (b.expires_at IS NULL OR b.expires_at>timezone('UTC',clock_timestamp()))) OR EXISTS(SELECT 1 FROM social.archipelago_v4_assignments WHERE deployment_audience=$2 AND owner_address=$1 AND lane_key='realm' AND updated_at<timezone('UTC',clock_timestamp())-interval '90 seconds')")
             .bind(&stamp.wallet).bind(audience).fetch_one(&mut *lease.tx).await.map_err(|_|GatewayError::Unknown)?;
         if denied {
@@ -958,10 +954,8 @@ impl SafetyStore {
             let mut lease = self.lock(&wallet).await?;
             sqlx::query("WITH due AS (SELECT r.wallet,r.source_incarnation,r.takeover_id FROM social.island_takeover_receipts r JOIN social.island_cleanup_dispatches d ON d.wallet=r.wallet AND d.dispatch_id=r.latest_dispatch JOIN social.island_admission_fences f ON f.wallet=r.wallet WHERE r.wallet=$1 AND (r.acknowledged OR r.retired_by_source IS NOT NULL) AND d.state='confirmed' AND d.settled_at IS NOT NULL AND f.token_floor>=d.cutoff AND d.cutoff+$2<floor(extract(epoch FROM timezone('UTC',clock_timestamp()))) AND d.settled_at+$2*interval '1 second'<timezone('UTC',clock_timestamp()) ORDER BY r.created_at,r.source_incarnation,r.takeover_id FOR UPDATE OF r SKIP LOCKED LIMIT 64) DELETE FROM social.island_takeover_receipts r USING due WHERE r.wallet=due.wallet AND r.source_incarnation=due.source_incarnation AND r.takeover_id=due.takeover_id")
                 .bind(&wallet).bind(SETTLED_RETENTION_SECONDS).execute(&mut *lease.tx).await.map_err(|_|GatewayError::Unknown)?;
-            // A known rejection never advanced a floor and had no remote
-            // effect. Superseded attempts are positively settled, while the
-            // immutable logical receipt/newer attempt retains the obligation.
-            // Confirmed attempts additionally require their durable floor.
+            // A known rejection never advanced a floor or had a remote effect. Superseded attempts are
+            // settled; the logical receipt or newer attempt keeps the obligation. Confirmed attempts also need their durable floor.
             sqlx::query("WITH due AS (SELECT d.dispatch_id FROM social.island_cleanup_dispatches d JOIN social.island_admission_fences f ON f.wallet=d.wallet WHERE d.wallet=$1 AND d.state IN ('confirmed','rejected','superseded') AND d.settled_at IS NOT NULL AND (d.state<>'confirmed' OR f.token_floor>=d.cutoff) AND d.cutoff+$2<floor(extract(epoch FROM timezone('UTC',clock_timestamp()))) AND d.settled_at+$2*interval '1 second'<timezone('UTC',clock_timestamp()) AND NOT EXISTS(SELECT 1 FROM social.island_takeover_receipts r WHERE r.latest_dispatch=d.dispatch_id) ORDER BY d.settled_at,d.dispatch_id FOR UPDATE OF d SKIP LOCKED LIMIT 64) DELETE FROM social.island_cleanup_dispatches d USING due WHERE d.dispatch_id=due.dispatch_id")
                 .bind(&wallet).bind(SETTLED_RETENTION_SECONDS).execute(&mut *lease.tx).await.map_err(|_|GatewayError::Unknown)?;
             lease.commit().await
@@ -1038,7 +1032,6 @@ mod durable_tests {
             ),
             Some(Settlement::Quarantine(122))
         );
-        // Cross-room subscriber success must not inherit enforcement quarantine.
         assert_eq!(
             classify_removal(
                 Positive,
@@ -1346,7 +1339,6 @@ mod durable_tests {
                 .unwrap()
                 .is_none()
         );
-        // Only a positive settled initial response may establish quarantine.
         store
             .settle(initial.dispatch_id, Settlement::Quarantine(122))
             .await
@@ -1640,7 +1632,6 @@ mod durable_tests {
         let ddl = &sql[start..end];
         let mut old = sql.clone();
         old.replace_range(start..end, "");
-        // Both strings are derived only from the embedded reviewed schema.
         sqlx::raw_sql(sqlx::AssertSqlSafe(old.as_str()))
             .execute(&store.pool)
             .await
@@ -1866,7 +1857,6 @@ mod durable_tests {
             let waiting:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE datname=current_database() AND application_name=$1 AND wait_event_type='Lock' AND query LIKE '%SELECT generation,token_floor%')").bind(&label).fetch_one(&store.pool).await.unwrap();
             if waiting {break;}tokio::time::sleep(std::time::Duration::from_millis(5)).await;
         }}).await.unwrap();
-        // Actual core attempt insertion and pointer change share the wallet transaction.
         let next = store
             .insert_dispatch(
                 &mut lease,
@@ -2020,7 +2010,6 @@ mod durable_tests {
             return;
         };
         let op = takeover("one");
-        // Stamp needs protocol-valid wallet/session shape, unlike internal store keys.
         let wallet = format!("0x00000000{}", Uuid::parse_str(&wallet).unwrap().simple());
         store
             .prepare_takeover(&wallet, "source-a", "next", &op)
@@ -2077,7 +2066,6 @@ mod durable_tests {
             .commit()
             .await
             .unwrap();
-        // Disposal is still bounded by both normal ages, and leaves floor forever.
         store.compact_settled().await.unwrap();
         assert_eq!(
             sqlx::query_scalar::<_, i64>(

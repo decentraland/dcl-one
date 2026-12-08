@@ -4,23 +4,17 @@ import { END_MARKER_RADIUS } from './theme';
 
 export type EndLabel = {
   key: string;
-  /** Epoch milliseconds of the last point with a value. */
   date: number;
   value: number;
   color: string;
   text: string;
 };
 
-/** Vertical room a label needs before it starts touching its neighbour. */
 const MIN_LABEL_GAP = 18;
 
 /**
- * Labels the end of each line rather than every point.
- *
- * When two lines finish close together their labels would overlap. They are
- * pushed apart just enough to clear each other and a thin leader connects the
- * label back to its own line, so a nudged label never reads as belonging to
- * the wrong series.
+ * Labels the end of each line. Labels that finish close together are nudged apart, with a thin leader back to their
+ * own line, so a nudged label never reads as another line's.
  */
 export function EndOfLineLabels({
   labels,
@@ -87,12 +81,10 @@ export function EndOfLineLabels({
   );
 }
 
-/** Gap between a settled label's baseline and the top of its dot. */
 const SETTLED_LABEL_GAP = 14;
 
 type SeriesPoint = { date: number; value: number };
 
-/** End marks for a settling tail: a hollow end dot, and the last final value above its solid dot. */
 export function SettlingEndMarks({
   end,
   lastFinal,

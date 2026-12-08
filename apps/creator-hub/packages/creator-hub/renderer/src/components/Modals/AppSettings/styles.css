@@ -1,4 +1,3 @@
-/* Form Container Styles */
 .AppSettingsModal .FormContainer {
   display: flex;
   flex-direction: column;
@@ -8,13 +7,11 @@
   overflow-y: auto;
 }
 
-/* A field group: a column of a title and its controls. */
 .AppSettingsModal .FormGroup {
   display: flex;
   flex-direction: column;
 }
 
-/* A checkbox row: 42px high, the 18px box drawn in a 24px area, the text 31px from the left. */
 .AppSettingsModal .SettingsCheckbox {
   align-items: center;
   gap: 9px;
@@ -26,7 +23,6 @@
   color: var(--text-tone-primary);
 }
 
-/* The box has the shape it had before: a 2px line, 2px corners, the mark cut out of the fill. */
 .AppSettingsModal .SettingsCheckbox .checkbox__box {
   position: relative;
   z-index: 0;
@@ -52,7 +48,6 @@
   display: none;
 }
 
-/* The 42px disc that shows behind the box while the pointer is on it. */
 .AppSettingsModal .SettingsCheckbox .checkbox__box::after {
   content: '';
   position: absolute;
@@ -81,7 +76,6 @@
   letter-spacing: 0.00938em;
 }
 
-/* A switch row: 38px high, the track 1px and the text 47px from the left. */
 .AppSettingsModal .SettingsToggleRow {
   display: flex;
   align-items: center;
@@ -90,7 +84,6 @@
   cursor: pointer;
 }
 
-/* The switch has the shape it had before: a 34x14 track, a 20px thumb that goes 3px past each end. */
 .AppSettingsModal .SettingsToggleRow .toggle {
   --w: 34px;
   --h: 14px;
@@ -118,7 +111,6 @@
   transform: translateX(20px);
 }
 
-/* The 38px disc that shows behind the thumb while the pointer is on the switch. */
 @media (hover: hover) {
   .AppSettingsModal .SettingsToggleRow .toggle:hover .toggle__knob {
     box-shadow:
@@ -137,7 +129,6 @@
   }
 }
 
-/* The tooltip wrapper takes the place of the sign-out link in the header row. */
 .AppSettingsModal .AgentSignTip {
   margin-left: auto;
 }
@@ -149,7 +140,6 @@
   color: var(--white);
 }
 
-/* The icon of a small button is 18px and starts 2px before the content box (--btn-icon-margin). */
 .AppSettingsModal .AiCopyButton.btn svg {
   font-size: 18px;
 }

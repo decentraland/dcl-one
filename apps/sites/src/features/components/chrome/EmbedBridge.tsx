@@ -17,8 +17,7 @@ export default function EmbedBridge() {
     if (typeof window === "undefined" || !isEmbedded()) return;
     const host = explorerHost();
     if (!host) return installEmbedGuards(window);
-    // An Explorer account switch reloads this page's data: navigating to the same URL revalidates
-    // it, and root's loader (the wallet and its committee seat) joins while the navigation runs.
+    // An Explorer account switch reloads this page's data: navigating to the same URL revalidates it.
     return installHubFrame(window, host, () =>
       latest.current.navigate(latest.current.here, { replace: true, preventScrollReset: true }));
   }, []);

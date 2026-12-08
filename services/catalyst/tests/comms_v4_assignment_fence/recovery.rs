@@ -1,4 +1,3 @@
-// from: catalyrst/crates/catalyrst-comms/tests/v4_assignment_fence/recovery.rs
 #![allow(
     clippy::cast_sign_loss,
     clippy::cast_possible_wrap,
@@ -407,8 +406,6 @@ async fn a_move_during_token_mint_rolls_back_then_recovers_the_current_room() {
     );
 
     *harness.gateway.mint_pause.lock().unwrap() = None;
-    // The unrelated API writer is not retroactively owned. Its finite lease must lapse
-    // before the selected coordinator can acquire the row again.
     sqlx::query("UPDATE social.archipelago_v4_assignments SET updated_at=clock_timestamp()-interval '91 seconds' WHERE deployment_audience=$1 AND owner_address=$2 AND lane_key='realm'")
         .bind(AUDIENCE).bind(WALLET).execute(&fixture.pool).await.unwrap();
     let recovered = harness.claim().await.token_fence();
@@ -567,8 +564,6 @@ async fn periodic_native_retry_case(case: &str) {
             Ok(current.encode_to_vec())
         }));
     if case != "lookup-failure" {
-        // The external owner shares the real allocator domain; lapse must not need
-        // artificial sequence catch-up or an ownership flag in the coordinator.
         let epoch: i64 =
             sqlx::query_scalar("SELECT nextval('social.archipelago_v4_connection_epoch')")
                 .fetch_one(&fixture.pool)
@@ -694,8 +689,6 @@ async fn periodic_native_retry_case(case: &str) {
         "one bounded target remains after acquisition"
     );
     if case == "lookup-failure" {
-        // Silence is unknown even after the SQL lease lapses. It must neither
-        // mint nor erase the only retry hint for this still-authenticated peer.
         authority_available.store(false, Ordering::SeqCst);
         sqlx::query("UPDATE social.archipelago_v4_assignments SET updated_at=timezone('UTC',clock_timestamp())-interval '91 seconds' WHERE deployment_audience=$1 AND owner_address=$2 AND lane_key='realm'")
             .bind(AUDIENCE).bind(WALLET).execute(&fixture.pool).await.unwrap();
@@ -880,7 +873,6 @@ impl RetirementHarness {
             drain_timeout_ms: 0,
             ..Default::default()
         };
-        // This harness serves legacy lookups and same-source retirement.
         let fence = Arc::new(
             super::PgAssignmentFence::unfenced_test_with_limit(
                 pool.clone(),
@@ -1046,8 +1038,6 @@ async fn started_selected_periodic_retirement_reclaims_capacity_across_native_an
                 vec![(wallet.clone(), SESSION.into())],
                 "unknown during an outage retains the legacy retry"
             );
-            // Reclaim source recovery records during the outage. Capacity
-            // recovery must not require an old departure record or another hint.
             harness.pass += 1000;
             harness
                 .source
@@ -1102,13 +1092,9 @@ async fn started_selected_retirement_rejects_a_delayed_negative_after_native_rec
         .expect("periodic job captured a real authoritative absence before reconnect");
         let session = if same_session { SESSION } else { STALE_SESSION };
         let successor = harness.select(WALLET, session, true);
-        // The absence reply is already captured. Freeze new lookups before the
-        // hint can schedule a legitimate successor mint during the SQL awaits below.
         harness.lookup_available.store(false, Ordering::SeqCst);
         harness.hint(&successor).await;
         if same_session {
-            // A real newer selected writer can race the delayed broker response.
-            // It is not used to drive retirement or the churn positive case.
             let lease = harness.fence.lock_selected(&successor).await.unwrap();
             assert!(
                 lease.token_fence().owner_epoch
@@ -1175,8 +1161,6 @@ async fn started_selected_retirement_retains_uncertain_attempt_credit_until_exac
         .fetch_one(&mut *held)
         .await
         .unwrap();
-    // Install the uncertainty observation and SQL blocker before periodic work can
-    // reconcile the attempt. All retirement below still comes from the started runtime.
     harness.runtime.start(&harness.jobs);
     let before = periodic_native_owner_row(&fixture).await;
     let asked = harness.bus.inner.requested().len();
@@ -1299,8 +1283,6 @@ async fn a_retired_wallet_replaces_its_own_fresh_row_and_never_a_changed_one() {
         .await
         .expect("required disposable PostgreSQL");
     let mut harness = RetirementHarness::new(fixture.pool.clone(), 1);
-    // Each sign-in follows the retirement of the last one, inside the 90-second lease.
-    // Before the fourth, a control owner takes the row: it stays a conflict.
     for (minted, native) in [(1, false), (2, false), (3, true), (3, false)] {
         let selected = harness.select(WALLET, SESSION, native);
         harness.hint(&selected).await;

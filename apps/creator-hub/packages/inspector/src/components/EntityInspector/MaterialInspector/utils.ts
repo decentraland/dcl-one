@@ -16,15 +16,13 @@ const toColor4WithAlphaOrUndefined = (
 ): ReturnType<typeof toColor4> | undefined => {
   if (!hex) return undefined;
   const color = toColor4(hex);
-  // an 8-digit hex (#RRGGBBAA) already carries its own alpha
   if (hex.length > 7) return color;
   const parsedAlpha = alpha === undefined || alpha === '' ? NaN : Number(alpha);
   return { ...color, a: isNaN(parsedAlpha) ? color.a : parsedAlpha };
 };
 
-// alpha_test is only read by the explorers in these two modes. Writing it in any other mode
-// is not neutral: the Bevy explorer treats a *present* alpha_test under Auto as a request for
-// masking, so an editor default of 0.5 turned the albedo alpha into an opaque/invisible step.
+// alpha_test is read only in these two modes. Written under Auto, even a default of 0.5 makes the
+// Bevy explorer mask the albedo alpha, so it must stay absent elsewhere.
 export const usesAlphaTest = (transparencyMode: string | number | undefined): boolean => {
   const mode = Number(transparencyMode);
   return (

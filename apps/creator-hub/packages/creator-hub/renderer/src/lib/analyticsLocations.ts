@@ -7,33 +7,20 @@ import type { Land } from './land';
 import { Lands, coordsToId, ownedCoords, parseCoords } from './land';
 import type { MetricLocation } from './metricsApi';
 
-/**
- * A scene the Analytics page can ask about: what to send the API, and what to
- * show for it.
- *
- * Analytics is keyed per scene, not per world, so one world can produce several
- * of these.
- */
 export type AnalyticsPlace = {
-  /** Our own id, used for routing. Deliberately not the API's `location_key`. */
   placeId: string;
   name: string;
   thumbnail: string;
   location: MetricLocation;
-  /** Where it is published: the world's name, or "Genesis City". */
   publishedIn: string;
-  /** Epoch milliseconds of the last deploy, from what the app already knows. */
   lastUpdatedAt: number | null;
 };
 
 const ID_SEPARATOR = '@';
 
 /**
- * Identity for a place, ours to define.
- *
- * The API's `location_key` exists for its logs; building or parsing it here
- * would couple us to a format we are told not to read, so this is a separate
- * encoding that happens to carry the same facts.
+ * Our own place identity. The API's `location_key` is for its logs, so this encoding carries the
+ * same facts without parsing that format.
  */
 export function toLocalId({ world, x, y }: MetricLocation): string {
   const coords = coordsToId(x, y);
@@ -51,13 +38,6 @@ export function fromLocalId(placeId: string): MetricLocation | null {
   return name ? { world: name, ...parsed } : parsed;
 }
 
-/**
- * How a row names itself.
- *
- * A world with one scene is just its name; the coordinates only earn their space
- * when the same world contributes more than one row and the name alone would be
- * ambiguous.
- */
 function label(location: MetricLocation, scenesInWorld: number): string {
   const coords = coordsToId(location.x, location.y);
   if (!location.world) return t('analytics.list.genesis_city', { coords });
@@ -83,11 +63,8 @@ function worldPlaces(projects: ManagedProject[], fallbackThumbnail: string): Ana
 }
 
 /**
- * Genesis City scenes deployed on the wallet's parcels.
- *
- * Only parcels that actually hold a scene become locations: sending every owned
- * parcel would fill the list with rows that can never say anything, and a large
- * estate alone would exceed what one request accepts.
+ * Only parcels that hold a scene become locations: rows for empty parcels could never say anything,
+ * and a large estate would exceed one request's limit.
  */
 async function landPlaces(lands: Land[], fallbackThumbnail: string): Promise<AnalyticsPlace[]> {
   const coords = ownedCoords(lands);
@@ -106,7 +83,6 @@ async function landPlaces(lands: Land[], fallbackThumbnail: string): Promise<Ana
         thumbnail: fallbackThumbnail,
         location,
         publishedIn: t('analytics.detail.place.genesis_city'),
-        // The deployment's own timestamp, in epoch milliseconds.
         lastUpdatedAt: scene.timestamp ?? null,
       },
     ];
@@ -114,15 +90,9 @@ async function landPlaces(lands: Land[], fallbackThumbnail: string): Promise<Ana
 }
 
 /**
- * Every scene the signed-in wallet owns or collaborates on.
- *
- * The analytics service enumerates nothing, so the list is assembled here from
- * the wallet's worlds and its LAND. Both are fetched for this list rather than
- * read off the Manage page, whose own list is narrowed by its search and page.
- *
- * Deduplicated by location, because that is what analytics answers by: two
- * scenes sharing a coordinate are one row, and keeping both would key them to
- * the same metrics and lose one anyway.
+ * Every scene the signed-in wallet owns or collaborates on. Analytics enumerates nothing, so the
+ * list is built from the wallet's worlds and LAND, fetched here rather than from the Manage page.
+ * Deduplicated by location: two scenes on one coordinate would share metrics anyway.
  */
 export async function collectAnalyticsPlaces(
   projects: ManagedProject[],

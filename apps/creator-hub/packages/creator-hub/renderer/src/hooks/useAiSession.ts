@@ -9,25 +9,16 @@ import { recordingAttachmentLabel } from '/@/modules/store/ai/labels';
 import { actions as aiSharingActions, selectSharingView } from '/@/modules/store/aiSharing';
 import { useAuth } from './useAuth';
 
-// Coalesce mirror pushes to the detached window to at most one per this interval (P2-1).
 const MIRROR_THROTTLE_MS = 60;
 
-/** What the editor lends the session; the detached window reaches them as remote commands. */
 export type AiSessionHandlers = {
   onClearSelection?: () => void;
   onCloseAssistant?: () => void;
   onToggleRecording?: () => void;
   onCancelRecording?: () => void;
-  /** Stop the running recording and send it once transcribed. */
   onSendRecording?: () => void;
 };
 
-// The AI session engine, mounted once in the editor (main window) whenever the assistant
-// is enabled — independent of whether the chat is shown inline or popped out (#1504). It
-// owns provider detection, the turn event stream, transcript persistence and conversation
-// loading, so they keep running while the inline panel is hidden. It also bridges the
-// detached window: it mirrors the store's `ai` slice to it and applies the actions it
-// sends back, so the main window stays the single source of truth (no forked store).
 export function useAiSession(
   enabled: boolean,
   projectPath: string | undefined,
@@ -46,7 +37,6 @@ export function useAiSession(
   const latest = useRef({ aiState, projectTitle, sharing, handlers });
   latest.current = { aiState, projectTitle, sharing, handlers };
 
-  // Provider detection + the turn event stream (fold events into the store, persist on done).
   useEffect(() => {
     if (!enabled) return;
     // If the editor was left mid-turn and the CLI child has since exited, its `done` event
@@ -60,14 +50,10 @@ export function useAiSession(
       dispatch(aiActions.applyEvent(event));
       if (event.kind === 'done') {
         dispatch(aiActions.persistConversation());
-        // A stop isn't a failure: don't re-detect providers for it.
         void dispatch(aiActions.recheckAfterTurn(event.ok || event.cancelled === true));
       }
     });
-    // Interactive `ask_user` prompts arrive on their own channel (they block an MCP tool call,
-    // not a stream token) — fold each into the transcript.
     const ask = aiPreload.onAskRequest(req => dispatch(aiActions.pushPrompt(req)));
-    // Main gave up waiting on a prompt: close it so it can't take an answer that goes nowhere.
     const expired = aiPreload.onAskExpired(({ id }) => dispatch(aiActions.expirePrompt(id)));
     return () => {
       stream.cleanup();
@@ -99,7 +85,6 @@ export function useAiSession(
     prevEnabled.current = enabled;
   }, [enabled, dispatch]);
 
-  // Restore the open project's saved conversation when the project changes.
   useEffect(() => {
     if (!enabled) return;
     if (projectPath !== undefined && projectPath !== '') {
@@ -107,8 +92,6 @@ export function useAiSession(
     }
   }, [enabled, projectPath, dispatch]);
 
-  // Learn whether the detached window is open (initial + on change), so the caller can show
-  // the inline panel or a "opened in a separate window" placeholder.
   useEffect(() => {
     if (!enabled) return;
     void aiPreload.isAiWindowOpen().then(setDetachedOpen);
@@ -116,8 +99,6 @@ export function useAiSession(
     return cleanup;
   }, [enabled]);
 
-  // Apply the detached window's actions against this (single) store. `sync` is its request
-  // for the current state on mount — the mirror effect below answers it.
   useEffect(() => {
     if (!enabled) return;
     const { cleanup } = aiPreload.onAiRemoteCommand(command => {
@@ -240,7 +221,6 @@ export function useAiSession(
     }
   }, [enabled, detachedOpen, aiState, projectTitle, sharing]);
 
-  // Cancel a pending mirror push on unmount.
   useEffect(
     () => () => {
       if (mirrorTimer.current !== null) clearTimeout(mirrorTimer.current);
@@ -248,9 +228,6 @@ export function useAiSession(
     [],
   );
 
-  // The detached window relies on this hook (the main window's engine) for its state and
-  // to run its commands. Close it when the editor unmounts (navigating away) or the
-  // assistant is turned off, so it can't linger disconnected.
   useEffect(() => {
     if (!enabled) return;
     return () => {

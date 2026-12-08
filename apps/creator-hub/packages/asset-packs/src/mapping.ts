@@ -21,8 +21,6 @@ import { EntityMappingMode, type LastWriteWinElementSetComponentDefinition } fro
 import type { Counter } from './definitions';
 import { ComponentName } from './enums';
 
-// ─── Id-bearing component metadata ──────────────────────────────────────────
-
 export const COMPONENTS_WITH_ID: string[] = [
   ComponentName.ACTIONS,
   ComponentName.STATES,
@@ -47,8 +45,6 @@ export function requiresId<T extends { id: string }>(
   return COMPONENTS_WITH_ID.includes(component.componentName);
 }
 
-// ─── Numeric id rewrite map (old → new) ─────────────────────────────────────
-
 export interface IdMap {
   remember(oldId: number, newId: number): void;
   resolve(oldId: number): number | undefined;
@@ -69,8 +65,6 @@ export function createIdMap(): IdMap {
     },
   };
 }
-
-// ─── Composite-entity → live-entity rewrite map ─────────────────────────────
 
 export interface EntityMap {
   put(src: Entity, dst: Entity): void;
@@ -124,10 +118,6 @@ export function createEntityMap(): EntityMap {
   return self;
 }
 
-// ─── Trigger reference remap (numeric IdMap variant) ────────────────────────
-
-// Structural shape used by both Action and Condition entries on a Trigger.
-// We only ever read/write `.id`; the rest of the entry is irrelevant.
 type IdHolder = { id?: number | string | unknown };
 type TriggerLike = { actions: IdHolder[]; conditions?: IdHolder[] };
 

@@ -59,7 +59,6 @@ async fn next_batch_from(
 ) -> Option<Vec<PathBuf>> {
     loop {
         let mut batch = Vec::new();
-        // Paths in the batch whose writer has not been seen to finish.
         let mut open: Vec<PathBuf> = Vec::new();
         let mut take = |seen: Seen, batch: &mut Vec<PathBuf>| match seen {
             Seen::Changed(p) => {
@@ -178,10 +177,7 @@ impl FsWatcher {
             }
         }
         let watcher = std::sync::Arc::new(std::sync::Mutex::new(watcher));
-        // A directory that appears at the root later is watched from its own
-        // thread: the watcher's callback cannot add a watch, and the batcher
-        // is not polled while a build runs. The thread ends with the watcher,
-        // whose callback holds the only sender.
+        // A root directory that appears later gets its own watch thread: the watcher's callback cannot add a watch. The thread ends with the watcher, which holds the only sender.
         let weak = std::sync::Arc::downgrade(&watcher);
         let top = root.to_path_buf();
         std::thread::spawn(move || {
@@ -358,7 +354,6 @@ impl WatchSession {
         if let Some(script) = crate::build_script::selected(&project, opts)? {
             let project = Project::load(&project.root)?;
             if initial_build {
-                // The step line is the narration; a second "completed" note would repeat it.
                 let narrated = BuildOptions {
                     quiet: true,
                     ..opts.clone()
@@ -396,8 +391,7 @@ impl WatchSession {
             Self::Builtin(s) => return s.run(fs, notify).await,
             Self::Custom { project, opts } => (project, opts),
         };
-        // A script's output directory must be distinct from its sources. Ignore
-        // it as well as bin/.dcl-one so generated chunks cannot trigger a loop.
+        // A script's output directory must differ from its sources: ignore it and bin/.dcl-one so generated chunks cannot loop the watcher.
         while let Some(mut batch) = fs.next_batch().await {
             let main = match Project::load(&project.root).and_then(|p| p.main_output()) {
                 Ok(main) => project.root.join(main),
@@ -416,14 +410,10 @@ impl WatchSession {
                 continue;
             }
             let _attempt = ux::build_attempt();
-            // Reload package.json and scene.json on every build. Never fall back
-            // to a built-in build when a script reports a failure.
             let narrated = BuildOptions {
                 quiet: true,
                 ..opts.clone()
             };
-            // Said before the script runs: a custom build can take seconds, and its
-            // silence would otherwise read as a save that was never noticed.
             if ux::custom_build_note()
                 && let Ok(Some(script)) = crate::build_script::command(&project.root)
             {
@@ -546,8 +536,6 @@ impl BuiltinWatchSession {
 
     pub async fn run(mut self, mut fs: FsWatcher, notify: impl Fn(ReloadEvent)) -> Result<()> {
         while let Some(batch) = fs.next_batch().await {
-            // A project may opt into a custom script while preview is running.
-            // Check before touching generated files, including on a model save.
             let custom = if self.built_in {
                 false
             } else {
@@ -572,7 +560,6 @@ impl BuiltinWatchSession {
                 };
                 let mut steps = ux::Steps::silent();
                 let started = Instant::now();
-                // Keep this session on failure so the next edit can retry.
                 match WatchSession::create(self.project.clone(), &opts, true, &mut steps).await {
                     Ok(session) => {
                         rebuild_event(session.project(), &batch, started.elapsed());

@@ -13,7 +13,7 @@ import { ShopFilterSection, ShopRarityFilter } from './ShopCategoryFilter'
 import { ShopSkeletonCards } from './ShopLoading'
 import styles from './ShopMyItemsView.module.css'
 
-/** The owned grid while it loads: the catalogue's skeleton cards in the same grid, announced by `label`. */
+/** Skeleton cards while the owned grid loads, announced by `label`. */
 export function ShopInventorySkeleton({ label, count = 10 }: { label: string; count?: number }) {
   return (
     <div className={styles.grid} role="status" aria-label={label} data-testid="grid-loading">
@@ -120,7 +120,6 @@ export function ShopInventorySearch({
   )
 }
 
-/** My Items' Rarity (for wearables and emotes) and Status: shop-filters' filter-rarity and filter-status, each with its divider. */
 export function ShopInventoryFilters({
   rarities,
   showRarity,

@@ -14,7 +14,6 @@
 
 const EMOTE_NAME_SUFFIX = '_emote';
 const ARMATURE_NODE = 'Armature';
-// `Armature_Prop` covers an emote that carries a prop (a sword, a cup) alongside the avatar bones.
 const AVATAR_CHILD_PREFIXES = ['Avatar_', 'Armature_Prop'];
 
 // The name the Creator Hub's own importer gives an emote on import (inspector's

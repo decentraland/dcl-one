@@ -14,13 +14,10 @@ export const putMeshRendererComponent: ComponentOperation = (entity, component) 
     const newValue = component.getOrNull(entity.entityId) as PBMeshRenderer | null;
     entity.ecsComponentValues.meshRenderer = newValue || undefined;
 
-    // for simplicity of the example, we will remove the Mesh on every update.
-    // this is not optimal for production code, re-using when possible is RECOMMENDED
     removeMeshRenderer(entity);
 
     let mesh: Mesh | undefined = undefined;
 
-    // Get the scene - use entity.scene directly as it's more reliable
     const scene = entity.scene || entity.getScene();
 
     if (!scene) {
@@ -28,7 +25,6 @@ export const putMeshRendererComponent: ComponentOperation = (entity, component) 
       return;
     }
 
-    // then proceed to create the desired MeshRenderer
     if (newValue?.mesh?.$case === 'box') {
       mesh = MeshBuilder.CreateBox(entity.entityId.toString(), { updatable: false }, scene);
       setMeshUvs(mesh, newValue.mesh.box.uvs);
@@ -80,7 +76,6 @@ export const putMeshRendererComponent: ComponentOperation = (entity, component) 
       entity.generateBoundingBox();
     }
 
-    // make the renderer interactable only if the entity is Pickable
     if (entity.meshRenderer) {
       entity.meshRenderer.isPickable = true;
       toggleMeshSelection(

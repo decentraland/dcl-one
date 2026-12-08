@@ -191,7 +191,6 @@ pub(super) async fn read_deploy_form(
                     payload_too_large(upload_limits::TOO_MANY_PARTS_MESSAGE).into_response(),
                 ));
             }
-            // Checked on the part's headers, before any of its bytes are written or charged.
             if seen.insert(name.clone(), true).is_some() {
                 return Err(duplicate(&name));
             }
@@ -282,7 +281,6 @@ pub(super) async fn read_deploy_form(
                     Err(e) => return Err(read_failed(e)),
                 }
             }
-            // A field is checked once read, as busboy emits it.
             if seen.insert(name.clone(), false).is_some() {
                 return Err(duplicate(&name));
             }
@@ -450,7 +448,6 @@ Content-Type: application/octet-stream\r\n\r\nbytes\r\n--b--\r\n"
     #[tokio::test]
     async fn a_chunked_body_over_the_route_limit_is_a_413() {
         use axum::extract::FromRequest;
-        // No Content-Length: the limit trips while the stream is read, not up front.
         let mut body =
             b"--b\r\nContent-Disposition: form-data; name=\"bafybig\"; filename=\"f\"\r\n\
 Content-Type: application/octet-stream\r\n\r\n"

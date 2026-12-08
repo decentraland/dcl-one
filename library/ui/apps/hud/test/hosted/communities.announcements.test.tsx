@@ -1,6 +1,3 @@
-// The community card's Announcements tab: pages of 10, posting for owners and moderators, deleting
-// (the owner any, an author their own, asked first), liking one request at a time, the author's marks,
-// the chat's ":" emoji suggestions, and every failure toasted with its own text.
 import { describe, it, expect, vi, afterEach } from 'vitest'
 import { act, render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
@@ -137,7 +134,6 @@ describe('announcements session', () => {
     act(() => h.driver.emit({ kind: 'communityPosts', id: 'c1', page: 1, posts: [post(1)], total: 1 }))
     const before = h.session().communities.posts!.posts[0].likes
     act(() => h.session().communities.likePost('c1', 'p1', true))
-    // the page read after the like already has it in the service's count
     act(() => h.driver.emit({ kind: 'communityPosts', id: 'c1', page: 1, posts: [post(1, { likes: before + 1, likedByMe: true })], total: 1 }))
     act(() => h.driver.emit({ kind: 'communityPostLiked', id: 'c1', postId: 'p1', liked: true, ok: true }))
     expect(h.session().communities.posts?.posts[0]).toMatchObject({ likes: before + 1, likedByMe: true })
@@ -156,7 +152,6 @@ describe('announcements session', () => {
     act(() => h.session().communities.deletePost('c1', 'p1'))
     expect(h.driver.sentOf('deleteCommunityPost')).toEqual([{ kind: 'deleteCommunityPost', id: 'c1', postId: 'p1' }])
     expect(h.session().communities.posts?.deleting).toEqual(['p1'])
-    // a failed delete releases that announcement only
     act(() => h.session().communities.deletePost('c1', 'p2'))
     act(() => h.driver.emit({ kind: 'communityActionFailed', id: 'c1', action: 'deletePost', postId: 'p1', message: 'x' }))
     expect(h.session().communities.posts?.deleting).toEqual(['p2'])
@@ -253,7 +248,6 @@ describe('announcements tab', () => {
   })
 
   it('closes the emoji panel on a press in the field, on POST, and keeps it open on a pick', async () => {
-    // jsdom has no IntersectionObserver: without one every emoji (~3,600 buttons) would mount
     class IdleObserver {
       observe(): void {}
       disconnect(): void {}
@@ -261,7 +255,6 @@ describe('announcements tab', () => {
     vi.stubGlobal('IntersectionObserver', IdleObserver)
     try {
       const card = renderCard('owner', posts([]))
-      // captured before the panel opens: a role query with it open names every emoji button
       const field = screen.getByRole('textbox', { name: 'New announcement' })
       const emoji = screen.getByRole('button', { name: 'Emoji' })
       const post = screen.getByRole('button', { name: 'Post announcement' })

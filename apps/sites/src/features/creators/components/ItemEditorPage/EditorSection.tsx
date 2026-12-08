@@ -7,16 +7,12 @@ type Props = {
   title: string
   children: ReactNode
   defaultOpen?: boolean
-  /** Glyph drawn before the title. */
   icon?: ReactNode
-  /** Header shows only the glyph (collapsed sidebar); the title stays as its accessible name. */
   iconOnly?: boolean
-  /** Drawn after the title so it stays visible while the section is collapsed. */
   adornment?: ReactNode
   testId: string
 }
 
-/** A collapsible surface with an uppercase title, the inspector's container format. */
 export function EditorSection({
   title,
   children,

@@ -19,7 +19,6 @@ vi.mock('@/data/lib/creators/itemFiles', async importOriginal => ({
   loadItemFile: (...args: unknown[]) => loadItemFile(...args)
 }))
 vi.mock('@/data/lib/creators/models', () => ({ analyzeModel: (...args: unknown[]) => analyzeModel(...args) }))
-// Stored files by content hash: the size shown counts everything the item keeps.
 const stored = vi.hoisted<{ sizes: Record<string, number> }>(() => ({ sizes: {} }))
 vi.mock('@/data/lib/creators/builder', async importOriginal => ({
   ...(await importOriginal<typeof import('@/data/lib/creators/builder')>()),
@@ -27,8 +26,6 @@ vi.mock('@/data/lib/creators/builder', async importOriginal => ({
   fetchContent: async () => new Blob(['stored'])
 }))
 vi.mock('../../../hooks/useThumbnailValidation', () => ({ useThumbnailValidation: () => ({ data: undefined }) }))
-// The preview iframe is what fills metrics and the auto thumbnail; here it answers at once (or when the
-// test releases it) and records which draft it was handed.
 const processed = vi.hoisted(() => ({
   runs: [] as Array<{ id: string; model: string; files: string }>,
   defer: false,
@@ -61,7 +58,6 @@ vi.mock('../../ItemDraftModal', async importOriginal => ({
         })
       if (processed.defer) processed.pending.push(deliver)
       else deliver()
-      // The real processor starts a new run for every draft id it is handed.
     }, [draft.id])
     return null
   }
@@ -171,14 +167,12 @@ describe('ChangeFileModal', () => {
   it('shows the size the item will have, with the files it keeps', async () => {
     renderModal(maleOnly)
     await loadFile()
-    // The new model and render, plus the rarity image rendered from it (no canvas here: the render's own bytes).
     expect(await screen.findByTestId('change-file-size')).toHaveTextContent('0.00 / 3.00 MB')
     expect(screen.getByTestId('change-file-size')).not.toHaveAttribute('data-exceeded')
     expect(screen.queryByTestId('change-file-size-error')).not.toBeInTheDocument()
   })
 
   it('refuses one body shape whose new file fits alone but not with the other shape, thumbnail and rarity image', async () => {
-    // Bull&Bear Merch: each shape's model is ~1.5 MB, the whole item 3.09 MB.
     stored.sizes = { bafyFemale: 1_537_136, bafyThumb: 201_089, bafyImage: 87_467 }
     loadItemFile.mockResolvedValue({
       contents: { 'new.glb': new Blob([new Uint8Array(1_417_980)]) },
@@ -282,7 +276,6 @@ describe('ChangeFileModal', () => {
     await loadFile()
     await userEvent.click(screen.getByTestId('body-shape-female'))
     await waitFor(() => expect(processed.pending).toHaveLength(2))
-    // The male run lands late: the female pick must still be waiting for its own.
     processed.pending[0]()
     expect(screen.getByTestId('change-file-save')).toBeDisabled()
     processed.pending[1]()
@@ -324,12 +317,10 @@ describe('ChangeFileModal', () => {
     await userEvent.click(screen.getByTestId('change-file-category-option-eyes'))
     await waitFor(() => expect(screen.getByTestId('change-file-save')).toBeEnabled())
 
-    // A texture can't sit next to the kept male model.
     await userEvent.click(screen.getByTestId('body-shape-female'))
     expect(screen.getByTestId('change-file-pick-error')).toBeInTheDocument()
     expect(screen.getByTestId('change-file-save')).toBeDisabled()
 
-    // Back on Male the category is asked again: the pick that applied to the other shape is gone.
     await userEvent.click(screen.getByTestId('body-shape-male'))
     expect(screen.queryByTestId('change-file-pick-error')).not.toBeInTheDocument()
     expect(screen.getByTestId('change-file-save')).toBeDisabled()

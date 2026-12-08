@@ -226,9 +226,6 @@ async fn dial(ctx: &Ctx, name: &str) -> Result<PulseBot> {
     PulseBot::dial(ctx, name, ConnectOptions::default()).await
 }
 
-// ---------------------------------------------------------------------------------------------
-// pulse-smoke
-
 async fn smoke(ctx: Ctx) -> Result<()> {
     let realm = ctx.realm("plaza");
     let here = meeting_place(&ctx);
@@ -270,7 +267,6 @@ async fn smoke(ctx: Ctx) -> Result<()> {
             SOON,
         )
         .await?;
-        // the traveller sees the observer and is never told about itself
         expect_sees(
             &ctx,
             &traveller,
@@ -309,9 +305,6 @@ async fn smoke(ctx: Ctx) -> Result<()> {
     }
     Ok(())
 }
-
-// ---------------------------------------------------------------------------------------------
-// pulse-refusal-codes
 
 /// Where the refused connections of one scenario stand.
 struct Arena<'a> {
@@ -488,7 +481,6 @@ async fn refusal_codes(ctx: Ctx) -> Result<()> {
         )
         .await?;
 
-    // A handshake with a bad initial state is answered with a refusal, then the connection ends.
     {
         let identity = ctx.identity(8);
         let bot = dial(&ctx, "refused-bad-initial-state").await?;
@@ -507,9 +499,8 @@ async fn refusal_codes(ctx: Ctx) -> Result<()> {
                 },
             )
             .await?;
-        // The server sends a refusal that says why and then ends the connection. On ENet the
-        // refusal can be lost when the disconnect follows it, so either arrival is accepted; the
-        // code is exact, and whether the reason text arrived is noted.
+        // The refusal can be lost on ENet when the disconnect follows it, so either arrival is
+        // accepted; the code is exact, and whether the reason text arrived is noted.
         match outcome {
             HandshakeOutcome::Refused { error: Some(error) } if !error.is_empty() => {
                 ctx.note("bad_initial_state_reply_delivered", true);
@@ -529,7 +520,6 @@ async fn refusal_codes(ctx: Ctx) -> Result<()> {
         bystander.expect_alive()?;
     }
 
-    // Handshake attempts: each stale one is refused and counted; the next is cut off whatever it is.
     {
         let attempts = u32::from(limits.max_handshake_attempts);
         if attempts == 0 {
@@ -538,7 +528,6 @@ async fn refusal_codes(ctx: Ctx) -> Result<()> {
         let identity = ctx.identity(9);
         let bot = dial(&ctx, "refused-third-handshake").await?;
         for attempt in 0..attempts {
-            // an hour old: far outside the skew the server accepts
             let stale = now_ms() - 3_600_000 - i64::from(attempt);
             let outcome = bot
                 .handshake(
@@ -571,7 +560,6 @@ async fn refusal_codes(ctx: Ctx) -> Result<()> {
         bystander.expect_alive()?;
     }
 
-    // A replayed handshake: the same wallet, device and timestamp, on a second connection.
     {
         let identity = ctx.identity(10);
         let timestamp = now_ms();
@@ -595,7 +583,6 @@ async fn refusal_codes(ctx: Ctx) -> Result<()> {
                 messages::reason(expected)
             );
         }
-        // the replay did not touch the session it copied
         stay_connected(
             &ctx,
             "the session whose handshake was replayed",
@@ -605,7 +592,6 @@ async fn refusal_codes(ctx: Ctx) -> Result<()> {
         .await?;
     }
 
-    // Corrupt frames are tolerated up to the budget, the next one ends the connection.
     {
         let (bot, identity) = arena.visible_bot("corrupt-frames", 11).await?;
         let corrupt = || vec![0xff_u8; 16];
@@ -630,7 +616,6 @@ async fn refusal_codes(ctx: Ctx) -> Result<()> {
             .await?;
     }
 
-    // One grossly oversized frame ends the connection at once.
     arena
         .refuse(
             12,
@@ -642,7 +627,6 @@ async fn refusal_codes(ctx: Ctx) -> Result<()> {
         )
         .await?;
 
-    // The server still serves: the bystander moves, and a newcomer sees it there.
     let moved = offset(here, 0.0, 3.0);
     bystander.move_to(moved)?;
     let newcomer_id = ctx.identity(13);
@@ -667,9 +651,6 @@ async fn refusal_codes(ctx: Ctx) -> Result<()> {
     bystander.expect_alive()
 }
 
-// ---------------------------------------------------------------------------------------------
-// pulse-auth-timeout
-
 /// How long the server lets a connection go without a handshake before it ends it.
 const PENDING_AUTH_TIMEOUT: Duration =
     Duration::from_millis(DEFAULT_PENDING_AUTH_CLEAN_TIMEOUT_MS as u64);
@@ -691,9 +672,6 @@ async fn auth_timeout(ctx: Ctx) -> Result<()> {
     ctx.note("auth_timeout_ms", crate::casts::millis(started.elapsed()));
     bystander.expect_alive()
 }
-
-// ---------------------------------------------------------------------------------------------
-// pulse-rate-limits
 
 /// How long a steady rate is held: long enough for the burst to be spent and the refill rate to
 /// be what is tested.
@@ -764,8 +742,6 @@ impl Probe<'_> {
             bot.expect_alive()?;
             self.budget.send(&bot, self.realm, self.here, sent)?;
             sent += 1;
-            // each event is due at its own time, so a late wake-up is made up for and the
-            // average stays exactly at the rate
             tokio::time::sleep_until(tokio::time::Instant::from_std(started + period * sent)).await;
         }
         bot.expect_alive()?;
@@ -824,7 +800,6 @@ async fn rate_limits(ctx: Ctx) -> Result<()> {
         f64::from(limits.input_max_hz),
         f64::from(limits.discrete_rate_per_sec),
     );
-    // the buckets hold at most 255, as the server caps them
     let (input_burst, discrete_burst) =
         (limits.input_burst.min(255), limits.discrete_burst.min(255));
     let probe = |index, budget, kind| Probe {
@@ -861,12 +836,8 @@ async fn rate_limits(ctx: Ctx) -> Result<()> {
             Some(DisconnectReason::DiscreteEventRateExceeded)
         ),
     )?;
-    // each probe checked its own reason; the bystander was never part of it
     bystander.expect_alive()
 }
-
-// ---------------------------------------------------------------------------------------------
-// pulse-same-wallet-race
 
 /// Handshakes sent further apart than this reach the server in the order they were sent, so the
 /// later one must be the one that survives; closer together either order is possible.
@@ -879,7 +850,6 @@ async fn same_wallet_race(ctx: Ctx) -> Result<()> {
     let identity = ctx.identity(0);
     let wallet = identity.address();
     let devices = [identity.same_device(), identity.second_device()];
-    // each device stands somewhere of its own, so what the observers hold says which one is live
     let spots = [offset(here, 1.0, 1.0), offset(here, 3.0, 1.0)];
 
     let observer_ids = [ctx.identity(1), ctx.identity(2)];
@@ -919,7 +889,6 @@ async fn same_wallet_race(ctx: Ctx) -> Result<()> {
     tokio::time::sleep(gap).await;
     connections[second].send_handshake(&devices[second], &options(second, signed_at + 1));
 
-    // exactly one connection is ended, and it is ended as a duplicate
     let (loser, code) = expect_or(
         &ctx,
         "exactly one of the two connections is ended",
@@ -968,7 +937,6 @@ async fn same_wallet_race(ctx: Ctx) -> Result<()> {
     })
     .await?;
 
-    // the survivor walks; every observer ends up with one subject, standing where the survivor is
     let target = offset(spots[survivor], 4.0, 0.0);
     walk(&connections[survivor], spots[survivor], target, 8).await?;
     for observer in &observers {
@@ -988,7 +956,6 @@ async fn same_wallet_race(ctx: Ctx) -> Result<()> {
         roster.sort();
         expect_roster(&ctx, observer, &roster, SOON).await?;
     }
-    // and it stays that way
     holds_for(
         &ctx,
         "every observer holds one subject for the wallet",
@@ -1012,9 +979,6 @@ async fn same_wallet_race(ctx: Ctx) -> Result<()> {
     )
     .await
 }
-
-// ---------------------------------------------------------------------------------------------
-// pulse-handshake-swarm
 
 /// Players over the per-address budget that the swarm adds from one address.
 const EXTRA_BOTS: usize = 8;
@@ -1177,7 +1141,6 @@ async fn handshake_swarm(ctx: Ctx) -> Result<()> {
     };
 
     let phases = async {
-        // (a) within the per-address budget: everything is accepted
         let within = swarm(&ctx, 100, cap, &[]).await;
         if !within.hung.is_empty() || !within.refused.is_empty() || within.admitted.len() != cap {
             bail!(
@@ -1189,7 +1152,6 @@ async fn handshake_swarm(ctx: Ctx) -> Result<()> {
         }
         leave_all(&ctx, within.admitted).await?;
 
-        // (b) over the budget from one address: the excess is refused by address, nothing hangs
         let over = swarm(&ctx, 200, cap + EXTRA_BOTS, &[]).await;
         let refusal = DisconnectReason::PreAuthIpLimitExhausted.code();
         if !over.hung.is_empty() {
@@ -1284,9 +1246,6 @@ async fn handshake_swarm(ctx: Ctx) -> Result<()> {
     .await
 }
 
-// ---------------------------------------------------------------------------------------------
-// pulse-churn
-
 /// How long the churners join and leave.
 const CHURN_WINDOW: Duration = Duration::from_secs(6);
 const CHURNERS: u32 = 4;
@@ -1359,7 +1318,6 @@ async fn churn(ctx: Ctx) -> Result<()> {
 
     let until = Instant::now() + CHURN_WINDOW;
     let work = try_join_all((0..CHURNERS).map(|slot| churner(&ctx, &realm, here, slot, until)));
-    // no wallet is ever held twice by an observer, at any moment of the churn
     let watch = async {
         loop {
             for observer in &observers {
@@ -1398,7 +1356,6 @@ async fn churn(ctx: Ctx) -> Result<()> {
         roster.sort();
         expect_roster(&ctx, observer, &roster, Duration::from_secs(10)).await?;
     }
-    // nobody was ended on the way
     let mut everyone: Vec<&PulseBot> = staying.iter().map(|(bot, _)| bot).collect();
     everyone.extend(observers.iter());
     stay_connected(
@@ -1409,9 +1366,6 @@ async fn churn(ctx: Ctx) -> Result<()> {
     )
     .await
 }
-
-// ---------------------------------------------------------------------------------------------
-// pulse-realm-round-trip
 
 async fn realm_round_trip(ctx: Ctx) -> Result<()> {
     let (realm_a, realm_b) = (ctx.realm("a"), ctx.realm("b"));
@@ -1442,7 +1396,6 @@ async fn realm_round_trip(ctx: Ctx) -> Result<()> {
     let in_b = offset(here, 3.0, 1.0);
     let back_in_a = offset(here, 1.0, 3.0);
 
-    // arrives in A: A's observer sees it, B's does not
     traveller.teleport(&realm_a, in_a)?;
     let seen = expect_sees_at(
         &ctx,
@@ -1472,7 +1425,6 @@ async fn realm_round_trip(ctx: Ctx) -> Result<()> {
         bail!("observer B holds the traveller although it is in realm A");
     }
 
-    // goes to B: A's observer sees one leave, B's observer one join, in B
     traveller.teleport(&realm_b, in_b)?;
     expect_gone(
         &ctx,
@@ -1498,10 +1450,8 @@ async fn realm_round_trip(ctx: Ctx) -> Result<()> {
             seen.realm
         );
     }
-    // the traveller's own picture follows: B's observer is there, A's is gone
     expect_roster(&ctx, &traveller, &[observer_b_id.address()], SOON).await?;
 
-    // returns to A
     traveller.teleport(&realm_a, back_in_a)?;
     expect_gone(
         &ctx,
@@ -1523,7 +1473,6 @@ async fn realm_round_trip(ctx: Ctx) -> Result<()> {
     .await?;
     expect_roster(&ctx, &traveller, &[observer_a_id.address()], SOON).await?;
 
-    // movement after the return is accepted and seen in A
     let walked_to = offset(back_in_a, 4.0, 0.0);
     walk(&traveller, back_in_a, walked_to, 8).await?;
     expect_sees_at(
@@ -1537,13 +1486,10 @@ async fn realm_round_trip(ctx: Ctx) -> Result<()> {
     )
     .await?;
 
-    // each event happened once: A saw the traveller join twice and leave once, B once each
     holds_for(&ctx, "each observer saw each event once", Duration::from_millis(300), || {
         for bot in [&observer_a, &observer_b, &traveller] {
             bot.alive()?;
         }
-        // only this traveller's: the server tells every player about every leave, and other
-        // people come and go on a shared stack
         let (a, b) = (observer_a.view(), observer_b.view());
         let counts = [
             (a.joins_of(&wallet), 2, a.leaves_of(&wallet), 1, "A"),
@@ -1562,9 +1508,6 @@ async fn realm_round_trip(ctx: Ctx) -> Result<()> {
     })
     .await
 }
-
-// ---------------------------------------------------------------------------------------------
-// pulse-emote-lifecycle
 
 /// Moves `walker` back and forth without end, recording where it was last sent; ends only with
 /// an error.
@@ -1639,7 +1582,6 @@ async fn emote_lifecycle(ctx: Ctx) -> Result<()> {
         )
         .await?;
 
-        // a second start while the first plays replaces it: a start for the new one, no stop
         let state = messages::state_at(&grid, *current.lock());
         walker.send(
             messages::emote_start("clap", Some(duration), state, Some(second_mask)),
@@ -1672,7 +1614,6 @@ async fn emote_lifecycle(ctx: Ctx) -> Result<()> {
         )
         .await?;
 
-        // nothing arrives twice
         holds_for(
             &ctx,
             "each emote event arrived once",
@@ -1694,7 +1635,6 @@ async fn emote_lifecycle(ctx: Ctx) -> Result<()> {
         stopped = walk_forever(&walker, here, &current) => return stopped,
     }
 
-    // the walker was moving all along, and the observer followed it
     let view = observer.view();
     let received = (view.deltas + view.full_states).saturating_sub(updates_before);
     ctx.note("observer_updates_during_lifecycle", received);
@@ -1714,9 +1654,6 @@ async fn emote_lifecycle(ctx: Ctx) -> Result<()> {
     .await?;
     Ok(())
 }
-
-// ---------------------------------------------------------------------------------------------
-// pulse-resync-requests
 
 async fn resync_requests(ctx: Ctx) -> Result<()> {
     let realm = ctx.realm("arena");
@@ -1745,15 +1682,12 @@ async fn resync_requests(ctx: Ctx) -> Result<()> {
                     "the stack file names `pulse_metrics`, and the series {series} could not be read from it"
                 );
             }
-            // a pass must not be taken for a checked count
             ctx.note(
                 "resync_metric",
                 "not checked: the stack file has no `pulse_metrics`",
             );
         }
 
-        // the subject's id and the sequence the asker holds of it, then four claims about what the
-        // asker knows, and one request for somebody who is not there
         let id = held.subject_id;
         let sequence = held.sequence;
         let requests: [(&str, u32, u32); 5] = [
@@ -1766,7 +1700,6 @@ async fn resync_requests(ctx: Ctx) -> Result<()> {
         let mut spot = offset(here, 1.0, 1.0);
         for (label, requested, known) in requests {
             asker.send(messages::resync(requested, known), Channel::Reliable);
-            // the subject keeps walking: the asker's picture must stay correct whatever it was sent
             let next = offset(spot, 3.0, 0.0);
             walk(&subject, spot, next, 6).await?;
             spot = next;
@@ -1788,7 +1721,6 @@ async fn resync_requests(ctx: Ctx) -> Result<()> {
                 Duration::from_millis(100),
             )
             .await?;
-            // walk back so the next request starts near the same place
             let back = offset(spot, -3.0, 0.0);
             walk(&subject, spot, back, 6).await?;
             spot = back;
@@ -1810,10 +1742,9 @@ async fn resync_requests(ctx: Ctx) -> Result<()> {
             })?;
             ctx.note("resync_metric_before", before);
             ctx.note("resync_metric_after", after);
-            // The metric is the server's count of resync requests it answered, over every player
-            // of the stack: other players only add to it. The requests this run made for a
-            // subject the asker can see (every one but the unknown subject) each are answered
-            // once the subject next moves, so at least that many must have been added.
+            // The metric counts resync requests answered over every player of the stack. Each request this
+            // run made for a visible subject is answered once that subject moves, so at least that many
+            // must have been added.
             let answered = crate::casts::usize_f64(
                 requests
                     .iter()
@@ -1830,9 +1761,6 @@ async fn resync_requests(ctx: Ctx) -> Result<()> {
     })
     .await
 }
-
-// ---------------------------------------------------------------------------------------------
-// pulse-stall-and-resume
 
 /// A stall shorter than the transport's timeout (its least is 5 s).
 const SHORT_STALL: Duration = Duration::from_secs(2);
@@ -1920,7 +1848,6 @@ async fn stall_and_resume(ctx: Ctx) -> Result<()> {
     )
     .await?;
 
-    // stalls shorter than the timeout: the session lives and the observer sees the walker move
     for (number, direction) in [Direction::Uplink, Direction::Downlink, Direction::Both]
         .into_iter()
         .enumerate()
@@ -1970,7 +1897,6 @@ async fn stall_and_resume(ctx: Ctx) -> Result<()> {
         .await?;
     }
 
-    // a stall past the timeout: a clean end of the connection, then a new handshake is accepted
     let (walker, identity) =
         walker_behind(&ctx, &link, &observer, &realm, 10, offset(here, 1.0, 1.0)).await?;
     let wallet = identity.address();
@@ -1993,7 +1919,6 @@ async fn stall_and_resume(ctx: Ctx) -> Result<()> {
             bail!("the observer's keep-alive ended")
         }
     };
-    // the link is passing again whatever happened, so the connection can end its own way
     ctx.note(
         "transport_timeout_ms",
         crate::casts::millis(stalled_at.elapsed()),
@@ -2005,7 +1930,6 @@ async fn stall_and_resume(ctx: Ctx) -> Result<()> {
             messages::reason(code)
         );
     }
-    // the server drops the silent session as well
     tokio::select! {
         gone = expect_gone(
             &ctx,
@@ -2043,16 +1967,10 @@ async fn stall_and_resume(ctx: Ctx) -> Result<()> {
     .await
 }
 
-// ---------------------------------------------------------------------------------------------
-// pulse-scene-listener
-
 async fn scene_listener(ctx: Ctx) -> Result<()> {
     let grid = ctx.stack().grid;
     let listener_wallet = listener_identity(&ctx)?;
     let (realm, elsewhere) = (ctx.realm("scene"), ctx.realm("elsewhere"));
-    // The area of interest is the four parcels from (0, 0) to (1, 1); the outside player stands
-    // in parcel (4, 0). A listener is exact by parcel, so the distance between players does not
-    // matter to it; the witnesses are regular players, who see within 200 m.
     let inside_1 = grid.parcel_centre(0, 0);
     let inside_2 = grid.parcel_centre(1, 1);
     let outside = grid.parcel_centre(4, 0);
@@ -2071,7 +1989,6 @@ async fn scene_listener(ctx: Ctx) -> Result<()> {
         }),
     );
 
-    // the witness stands in parcel (4, 3): in neither rectangle the listener is given
     let witness = enter_at(
         &ctx,
         "witness",
@@ -2090,7 +2007,6 @@ async fn scene_listener(ctx: Ctx) -> Result<()> {
     .await?;
     let outsider = enter_at(&ctx, "outsider", outside_id, &realm, outside).await?;
     let away = enter_at(&ctx, "away", away_id, &elsewhere, inside_1).await?;
-    // the server has processed both before anyone moves in
     expect_sees(&ctx, &witness, "the outsider", &outside_id.address(), SOON).await?;
     expect_sees(
         &ctx,
@@ -2133,7 +2049,6 @@ async fn scene_listener(ctx: Ctx) -> Result<()> {
                 heard.realm
             );
         }
-        // nobody outside the area or in another realm reaches it
         holds_for(
             &ctx,
             "the listener hears only the players inside",
@@ -2150,7 +2065,6 @@ async fn scene_listener(ctx: Ctx) -> Result<()> {
         )
         .await?;
 
-        // a profile announcement reaches a regular player but never the listener
         first.send(messages::profile_announcement(7), Channel::Reliable);
         expect_or(
             &ctx,
@@ -2181,7 +2095,6 @@ async fn scene_listener(ctx: Ctx) -> Result<()> {
         )
         .await?;
 
-        // what it hears follows the players
         let moved = offset(inside_1, 3.0, 0.0);
         walk(&first, inside_1, moved, 8).await?;
         expect_sees_at(
@@ -2195,9 +2108,6 @@ async fn scene_listener(ctx: Ctx) -> Result<()> {
         )
         .await?;
 
-        // an update of the area takes effect: parcels (0, 0) to (4, 0) hold the first player and
-        // the outsider now, and no longer the second player, who stands in parcel (1, 1); the one
-        // in the other realm stays out
         listener.send(
             messages::scene_listener_update(vec![area((4, 0))]),
             Channel::Reliable,
@@ -2205,7 +2115,6 @@ async fn scene_listener(ctx: Ctx) -> Result<()> {
         let wanted = sorted_wallets(&[first_id, outside_id]);
         expect_roster(&ctx, &listener, &wanted, Duration::from_secs(10)).await?;
 
-        // an invalid area gets its code: at the handshake, and as an update
         let bad = dial(&ctx, "listener-with-invalid-area").await?;
         bad.send_listener_handshake(
             &listener_wallet,

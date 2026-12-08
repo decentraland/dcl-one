@@ -73,8 +73,7 @@ const CollectionsPage = () => {
   const [view, setView] = useState<ViewMode>('grid')
   const contractLink = useCollectionByContractLink(address)
 
-  // Stripe returns every credits purchase to this route; the hand-off record says which collection's
-  // publish wizard it belongs to. Without one there is nothing to resume, so the params are dropped.
+  // Stripe returns every credits purchase here; the hand-off record names the collection's publish wizard. Without one, the params are dropped.
   const topUpReturn = useMemo(() => parseTopUpReturn(searchParams), [searchParams])
   useEffect(() => {
     if (!topUpReturn) return
@@ -89,7 +88,6 @@ const CollectionsPage = () => {
     setSearchParams(prev => stripTopUpReturn(prev), { replace: true })
   }, [topUpReturn, navigate, setSearchParams])
 
-  // The box updates on every keystroke; the URL (and with it the query) lags behind.
   const [searchInput, setSearchInput] = useState(search)
   const searchTimer = useRef<ReturnType<typeof setTimeout>>(undefined)
   useEffect(() => setSearchInput(search), [search])
@@ -108,7 +106,6 @@ const CollectionsPage = () => {
 
   const [isCreateOpen, setCreateOpen] = useState(false)
   const saveCollection = useSaveCollection(address)
-  // Under the Linked chip the page creates linked collections: same button, its own dialog.
   const isLinkedSection = status === LINKED_FILTER
 
   function closeCreateModal() {
@@ -128,7 +125,6 @@ const CollectionsPage = () => {
     const collection = buildNewLinkedCollection(name, address, contract)
     saveCollection.mutate(collection, {
       onSuccess: saved => {
-        // Legacy event and prop names, so the funnel lines up with the old builder's.
         track('bd_linked_collection_created', {
           collection_id: saved.id,
           third_party_id: getThirdPartyId(saved),
@@ -144,7 +140,6 @@ const CollectionsPage = () => {
     })
   }
 
-  // Filter/search/page changes all go through the URL, so back/forward and deep links just work.
   function changeParams(changes: Record<string, string | null>) {
     setSearchParams(
       prev => {
@@ -160,9 +155,6 @@ const CollectionsPage = () => {
     )
   }
 
-  // A chip whose last collection moved on disappears: fall back to All. While searching, the active
-  // chip stays, showing (0) next to the no-results state. The Linked chip always stays: it is where
-  // linked collections are created.
   const isActiveChipGone =
     !!counts &&
     !summary.isPlaceholderData &&
@@ -184,8 +176,7 @@ const CollectionsPage = () => {
     )
   }, [isActiveChipGone, hasContractLink, setSearchParams])
 
-  // The router's setter applies its updater to the params of the render it came from: the debounced search must use
-  // the newest one, or it brings back a filter clicked while it waited.
+  // The router's setter applies to the newest params, so the debounced search must not bring back a filter clicked while waiting.
   const latestChangeParams = useRef(changeParams)
   useEffect(() => {
     latestChangeParams.current = changeParams
@@ -215,13 +206,11 @@ const CollectionsPage = () => {
   const allCount = counts
     ? counts.published + counts.draft + counts.under_review + counts.rejected + counts.disabled + linkedTotal
     : 0
-  // Counts ignore the status filter but follow the search, so only an unsearched list proves there are no collections.
   const isEmpty = !!counts && !search && allCount === 0
   const isLinkedEmpty = !!counts && !search && isLinkedSection && linkedTotal === 0
   const noResults = !!data && total === 0 && hasActiveFilters && !isEmpty && !isLinkedEmpty
   const isLoading =
     !restored || contractLink.isResolving || (!!address && (collections.isLoading || (collections.isFetching && !data)))
-  // Debounce window (input ahead of the URL) or a refetch with a search applied.
   const isSearching = searchInput.trim() !== search || (!!search && collections.isFetching)
 
   return (

@@ -99,7 +99,6 @@ async fn ws_upgrade(
     if client.is_none() && state.sockets_per_ip.enabled() {
         crate::gatekeeper::admission::cluster::metrics::ws_unattributed_upgrade();
     }
-    // Optional protocol names never select the authentication or packet decoder.
     let protocols = headers
         .get("sec-websocket-protocol")
         .and_then(|value| value.to_str().ok())
@@ -416,10 +415,8 @@ async fn handle_socket(
                                         if state.restart.is_cancelled() || tokio::time::Instant::now() >= handshake_deadline {
                                             break;
                                         }
-                                        // Reserve the welcome before exposing a mailbox to concurrent producers.
                                         let Some(welcome_credit) = socket.output_budget().reserve() else { break };
                                         socket.accept_credit(Some(welcome_credit));
-                                        // Final policy completion elects the exact transport synchronously.
                                         let admitted = state.registry.begin_admission(&signer).and_then(|ticket| ticket.commit_with_budget(&session, socket.output_budget()))
                                             .map(|(link, rx, previous)| (link, rx, previous,
                                                 state.gatekeeper.cluster.control_v4_audience.as_ref().map(|_| legacy_fence::LegacyFence::new())));
@@ -484,8 +481,6 @@ async fn handle_socket(
                                 let Some(position) = heartbeat_position(&hb) else { continue };
                                 let realm = hb.desired_room.unwrap_or_else(|| "catalyrst".into());
                                 if !crate::protocol::bus::control_position::valid_realm(&realm) { continue; }
-                                // Selected ownership is reconciled through the bounded local mailbox,
-                                // preserving coalescing without a per-heartbeat owner read.
                                 if current.fence.is_some() {
                                     state.registry.offer_legacy_position(&current.address, &current.link, &realm, position);
                                 } else {

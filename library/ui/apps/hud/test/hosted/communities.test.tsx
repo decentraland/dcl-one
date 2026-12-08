@@ -5,7 +5,6 @@ import type { Community } from '@explorer-core/engine/protocol'
 import { renderSession, enterAsGuest } from '../harness'
 import { peekProfile } from '../../features/session/profileStore'
 
-// DOMAIN: communities — browse list, join/leave, per-community detail.
 describe('communities domain', () => {
   const community: Community = {
     id: 'c1',
@@ -57,7 +56,6 @@ describe('communities domain', () => {
     expect(h.session().communities.detail?.members).toHaveLength(1)
   })
 
-  // A save's answer belongs to the form that asked: one that comes after the form closed is dropped.
   it('drops a save answer that arrives after the form closed', async () => {
     const h = renderSession()
     await enterAsGuest(h)
@@ -88,7 +86,6 @@ describe('communities domain', () => {
     expect(h.session().communities.detail?.id).toBe('cB')
   })
 
-  // The card's place delete: sent as asked, and a refusal is said on the card in unity-explorer's words.
   it('unlinks a place, and says so on the card when it fails', async () => {
     const h = renderSession()
     await enterAsGuest(h)
@@ -98,8 +95,6 @@ describe('communities domain', () => {
     expect(h.session().communities.error).toEqual({ id: 'c1', message: 'There was an error deleting the community place. Please try again.' })
   })
 
-  // The card's member menu: sent as asked, and each refusal said on the card in unity-explorer's words
-  // (MembersListController's error texts).
   it.each([
     ['promote', 'There was an error adding moderator to user. Please try again.'],
     ['demote', 'There was an error removing moderator from user. Please try again.'],
@@ -115,8 +110,6 @@ describe('communities domain', () => {
     expect(h.session().communities.error).toEqual({ id: 'c1', message })
   })
 
-  // The card's members are seeded into the profile store (an unclaimed name with its #tag), so the
-  // member menu and the passport show them.
   it("seeds the card's members into the profile store", async () => {
     const h = renderSession()
     await enterAsGuest(h)
@@ -138,7 +131,6 @@ describe('communities domain', () => {
     expect(peekProfile('0xabcd1234')).toMatchObject({ name: 'Plain#1234', hasClaimedName: false })
   })
 
-  // The form's places are read as it opens; an answer for another form, or after it closed, is dropped.
   it('keeps the place options the open form asked for and drops any other', async () => {
     const h = renderSession()
     await enterAsGuest(h)
@@ -154,7 +146,6 @@ describe('communities domain', () => {
     expect(h.session().communities.placeOptions).toBeNull()
   })
 
-  // The picture's URL does not change on update, so the saved picture is shown from then on.
   it('shows a picture saved by an edit, also after the list is read again', async () => {
     const h = renderSession()
     await enterAsGuest(h)
@@ -191,7 +182,6 @@ describe('communities domain', () => {
     expect(h.session().lobbyData.communitiesLoaded).toBe(false)
   })
 
-  // DOMAIN: the browse grid — a paged, server-searched list.
   describe('browse grid', () => {
     const page = (n: number, from = 0): Community[] => Array.from({ length: n }, (_, i) => ({ ...community, id: `b${from + i}`, name: `B${from + i}` }))
 
@@ -207,13 +197,10 @@ describe('communities domain', () => {
       act(() => h.session().communities.loadMoreBrowse())
       expect(h.driver.last('browseCommunities')).toEqual({ kind: 'browseCommunities', search: 'pix', page: 2 })
       expect(h.session().communities.browse.loadingMore).toBe(true)
-      // a second ask while that page is read sends nothing
       act(() => h.session().communities.loadMoreBrowse())
       expect(h.driver.sentOf('browseCommunities')).toHaveLength(2)
-      // a community already listed (it moved up the order) is listed once
       act(() => h.driver.emit({ kind: 'communityBrowse', search: 'pix', page: 2, communities: [...page(1, 19), ...page(5, 20)], total: 25 }))
       expect(h.session().communities.browse.items).toHaveLength(25)
-      // every one is read: no further page
       act(() => h.session().communities.loadMoreBrowse())
       expect(h.driver.sentOf('browseCommunities')).toHaveLength(2)
     })

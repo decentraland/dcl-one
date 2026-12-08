@@ -350,15 +350,11 @@ async fn the_data_bound_social_api_fixtures_replay_against_their_seeded_rows() {
     let seed = Seed { rig: &rig };
     let mut got = BTreeMap::new();
 
-    // the by-id pages, with the owner's profile (`ownerName`)
     seed.community().await;
     seed.member_row(&rows(fixture("community-members"), "results")[0])
         .await;
     check(&rig, &mut got, &["community-by-id", "community-v2-by-id"]).await;
 
-    // the member pages: each capture's rows alone; the online page also
-    // holds the owner, offline (not in the presence set) and first in member
-    // order, so a page that ignored `onlyOnline` would differ
     let owner = fixture("community-by-id")
         .response
         .body_json
@@ -380,8 +376,6 @@ async fn the_data_bound_social_api_fixtures_replay_against_their_seeded_rows() {
             assert!(!online.contains(&owner), "the owner must be offline here");
             seed.member(COMMUNITY, &owner, "owner", "2025-01-01T00:00:00.000Z")
                 .await;
-            // held, not received: a frame's receipt could expire on a slow run before the read;
-            // half online in a Genesis island, half only inside a World
             let (islands, world) = online.split_at(online.len() / 2);
             topology.hold_for_tests(islands.iter().map(String::as_str));
             for (n, wallet) in world.iter().enumerate() {
@@ -391,7 +385,6 @@ async fn the_data_bound_social_api_fixtures_replay_against_their_seeded_rows() {
         check(&rig, &mut got, &[name]).await;
     }
 
-    // the posts, their authors' profiles and like counts
     seed.community().await;
     let posts = fixture("community-posts");
     for row in rows(posts, "posts") {
@@ -408,7 +401,6 @@ async fn the_data_bound_social_api_fixtures_replay_against_their_seeded_rows() {
     .await;
     check(&rig, &mut got, &["community-posts", "community-posts-v2"]).await;
 
-    // the places, added by the owner, and their destinations in the catalogue
     seed.community().await;
     for row in rows(fixture("community-places"), "results") {
         sqlx::query("INSERT INTO social.community_places (place_id, community_id, added_by) VALUES ($1, $2::uuid, $3)")
@@ -422,8 +414,6 @@ async fn the_data_bound_social_api_fixtures_replay_against_their_seeded_rows() {
     }
     check(&rig, &mut got, &["community-places"]).await;
 
-    // the owner's communities, joined newest first against the capture's
-    // order (it names no join time): both sort by role, then name
     seed.community().await;
     let mine = fixture("member-communities");
     for (joined, row) in ["2025-08-21T19:31:24.575Z", "2025-08-20T19:31:24.575Z"]

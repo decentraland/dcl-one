@@ -763,7 +763,6 @@ async fn the_explorer_boot_shapes_answer_as_the_baseline_did() {
     let app = &rig.app;
     let user = wallet();
 
-    // row 42: unsigned onlyMemberOf is a 401 on the membership filter, not a gate error
     let (status, v) = hit(
         app,
         Case::new(
@@ -775,7 +774,6 @@ async fn the_explorer_boot_shapes_answer_as_the_baseline_did() {
     assert_eq!(status, StatusCode::UNAUTHORIZED, "{v}");
     assert!(v.get("ok").is_none(), "no ok key upstream: {v}");
     assert_eq!(v["error"], "Not Authorized");
-    // rows 43 and 58: no auth chain at all is the upstream 400 gate body
     let (status, v) = hit(
         app,
         Case::new("get", "/social-api/v1/community-voice-chats/active"),
@@ -789,7 +787,6 @@ async fn the_explorer_boot_shapes_answer_as_the_baseline_did() {
     .await;
     assert_gate_400(status, &v, "mutes unsigned");
 
-    // the same three, signed over the gateway path, are the 200 shapes
     let (status, v) = hit(
         app,
         Case::new(
@@ -828,7 +825,6 @@ async fn the_explorer_boot_shapes_answer_as_the_baseline_did() {
     assert_eq!(v["data"]["results"], json!([]));
     assert_eq!(v["data"]["limit"], 100);
 
-    // and signed over the root path they are served at the root too
     let (status, v) = hit(app, Case::new("get", "/v1/mutes").signed(&user).await).await;
     assert_eq!(status, StatusCode::OK, "{v}");
     rig.finish();
@@ -863,7 +859,6 @@ async fn every_route_answers_its_contract() {
     rig.friends(&user, &friend).await;
     let missing = CommunityId::new();
 
-    // thumbnail seeded through the store, as an upload would leave it
     let thumb = png(2048);
     let mut tx = rig.pool.begin().await.unwrap();
     super::thumbnail::store_thumbnail(&mut tx, &rig.state.storage, c1, &thumb)
@@ -871,8 +866,6 @@ async fn every_route_answers_its_contract() {
         .unwrap();
     tx.commit().await.unwrap();
 
-    // The list reads search this test's own rows: sibling tests seed the same
-    // scratch database, and their communities would page c1 out.
     let tag = Uuid::new_v4().simple().to_string();
     sqlx::query("UPDATE social.communities SET description = $2 WHERE id::text = ANY($1)")
         .bind(vec![c1.to_string(), c_priv.to_string()])
@@ -1365,7 +1358,6 @@ async fn every_route_answers_its_contract() {
         "a member may not edit: {v}"
     );
 
-    // upstream `updateEditorChoice`: global moderators only, even over the owner
     let (status, _) = hit(
         app,
         Case::new("patch", &c1_path)
@@ -1443,7 +1435,6 @@ async fn every_route_answers_its_contract() {
         StatusCode::NOT_FOUND,
         "a soft-deleted community reads as missing"
     );
-    // upstream `deleteCommunity`: the owner or a global moderator
     let c_mod_del = rig.community(&user, false).await;
     let mod_del_path = format!("/v1/communities/{c_mod_del}");
     let (status, v) = hit(app, Case::new("delete", &mod_del_path).signed(&m1).await).await;
@@ -1541,9 +1532,6 @@ async fn every_route_answers_its_contract() {
     .await;
     assert_eq!(status, StatusCode::NO_CONTENT);
     assert_eq!(rig.role_of(c1, &m1).await.as_deref(), Some("moderator"));
-    // EditName is owner-only in the capability matrix: a moderator edits the
-    // description (EditInfo) but a rename answers the same 401 envelope; a
-    // name equal to the stored one is not a rename.
     let (mod_upd, mod_ct) = multipart(&[("description", b"edited by a moderator")]);
     let (status, v) = hit(
         app,
@@ -1653,7 +1641,6 @@ async fn every_route_answers_its_contract() {
         StatusCode::UNAUTHORIZED,
         "a moderator does not assign roles: {v}"
     );
-    // the moderator (m1) may kick a member (m2) but not the owner
     let (status, _) = hit(
         app,
         Case::new(
@@ -1666,8 +1653,6 @@ async fn every_route_answers_its_contract() {
     .await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
 
-    // The later V1 ban-row shape requires a resolved profile. The earlier
-    // member read deliberately exercised this wallet without one.
     rig.profile(&m2, "MemberTwo", false).await;
     let ban_path = format!("/v1/communities/{c1}/members/{}/bans", m2.address);
     let (status, _) = hit(app, Case::new("post", &ban_path).signed(&user).await).await;
@@ -1956,7 +1941,6 @@ async fn every_route_answers_its_contract() {
         StatusCode::UNAUTHORIZED,
         "a non-member cannot invite: {v}"
     );
-    // the owner invites req_user, who has a pending request: the two sides meet
     let (status, v) = hit(
         app,
         Case::new("post", &req_priv)
@@ -2197,11 +2181,6 @@ async fn every_route_answers_its_contract() {
     )
     .await;
     assert_eq!(status, StatusCode::FORBIDDEN);
-    // The per-signer send budget: the limiter runs after the signature and
-    // before the body and friendship checks, so `user` has spent 3 of 60 on
-    // this route so far (the send, the blank body, the non-friend). The
-    // bucket refills at one token a second, so the exact count depends on
-    // how long the loop takes; the bound is the budget plus a few seconds.
     let mut sent_ok = 0;
     let mut refused = None;
     for _ in 0..80 {
@@ -2426,7 +2405,6 @@ async fn voice_status_derives_from_the_presence_rows() {
     let app = &rig.app;
     let (owner, a, b, gone, viewer) = (wallet(), wallet(), wallet(), wallet(), wallet());
     let c = rig.community(&owner, false).await;
-    // a non-member sees the room through the community's places
     let world = rig.world_place(c, &owner).await;
     rig.voice(c, &owner, "connected", true).await;
     rig.voice(c, &a, "connected", false).await;
@@ -2506,7 +2484,6 @@ async fn an_unlisted_room_is_listed_only_for_members() {
             .iter()
             .any(|x| x["communityId"] == c.to_string())
     };
-    // Control: while the community is listed, the non-member sees the room.
     let (_, v) = hit(
         app,
         Case::new("get", "/v1/community-voice-chats/active")
@@ -2735,7 +2712,6 @@ async fn raw_thumbnail_cache_control_follows_the_url_version() {
         )
     );
 
-    // an update answers the URL of the new version
     let third = png(1700);
     let (mp, ct) = multipart(&[("thumbnail", &third)]);
     let (status, v) = hit(
@@ -2755,7 +2731,6 @@ async fn raw_thumbnail_cache_control_follows_the_url_version() {
     let (_, cache, _) = get(format!("{path}?v={third_hash}"), None).await;
     assert_eq!(cache.as_deref(), Some("public, max-age=86400, immutable"));
 
-    // a rename sent with a thumbnail announces the new version
     let fourth = png(1800);
     let (mp, ct) = multipart(&[("name", b"Renamed With Thumb"), ("thumbnail", &fourth)]);
     let (status, v) = hit(
@@ -2799,7 +2774,6 @@ async fn raw_thumbnail_cache_control_follows_the_url_version() {
             .versioned_thumbnail_url(c, Some(&super::thumbnail::thumbnail_hash(&fourth)))
     );
 
-    // a thumbnail that fails to store leaves the rename on the stored version
     let collector = crate::storage::gc::lock_store_exclusive(&rig.pool)
         .await
         .unwrap();

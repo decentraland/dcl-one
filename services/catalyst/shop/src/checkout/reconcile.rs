@@ -66,7 +66,6 @@ async fn receipt_batch(
             sweep.position = last.get("id");
             break;
         }
-        // Completed/deleted rows can exhaust a cohort before its ceiling.
         sweep.position = sweep.ceiling;
     }
     sweep.commit().await?;
@@ -270,7 +269,6 @@ mod tests {
         assert_eq!(status("buy").await, "sent");
         assert!(advance("buy", "sent", "confirmed", "0xnew").await);
         assert_eq!(status("buy").await, "confirmed");
-        // The status moved on: the same receipt read by an overlapping pass.
         assert!(!advance("buy", "sent", "confirmed", "0xnew").await);
         db.drop().await;
     }
@@ -369,8 +367,6 @@ mod tests {
             .unwrap();
             let first = receipt_batch(&db.pool, ledger, 137, clock).await.unwrap();
             assert_eq!(first.len(), 100);
-            // Simulate a crash after selection: no outcome is written. A fresh
-            // call reads persisted progress and reaches the ready tail.
             let tail = receipt_batch(&db.pool, ledger, 137, clock).await.unwrap();
             assert_eq!(tail.len(), 1);
             assert_eq!(tail[0].get::<String, _>("tx_hash"), "ready");
@@ -382,8 +378,6 @@ mod tests {
             );
             let retry = receipt_batch(&db.pool, ledger, 137, clock).await.unwrap();
             assert_eq!(retry[0].get::<i64, _>("id"), 1);
-            // Temporarily make a prefix row ineligible; it is rediscovered
-            // after becoming due again, without changing its durable identity.
             sqlx::query(sqlx::AssertSqlSafe(format!(
                 "UPDATE shop.{ledger} SET updated_at = $1 WHERE id = 1"
             )))

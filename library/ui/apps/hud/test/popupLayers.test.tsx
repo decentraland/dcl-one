@@ -5,11 +5,6 @@ import { PopupHost, openPopup, closeTopPopup, hasOpenPopup, showConfirm, showDia
 import { PopupIdContext } from '../design/popups'
 import { setEngineWindow } from '../lib/engineWindow'
 
-// The popup layer keeps the stack, the focus and the close rules, and draws each layer with the shared
-// ModalBackdrop. These tests pin what the layer owns across that seam: the order stacked dialogs close in,
-// where the focus goes, that a dialog's promise takes its first answer only, and that a close guard still
-// refuses. The session's Cancel (Escape) reaches the layer as closeTopPopup(): see popups.test.tsx.
-
 // A layer is what PopupHost mounts in the render container and makes focusable for its trap. Content is never
 // matched, whatever its class names.
 const backdrops = (): HTMLElement[] => [...document.querySelectorAll<HTMLElement>('body > div > [tabindex="-1"]')]
@@ -34,7 +29,6 @@ describe('the layer each popup is drawn on', () => {
     expect(fixed.dataset.fixed).toBe('true')
     expect(fixed).toHaveClass('mine')
     expect(fixed).toHaveAttribute('tabindex', '-1')
-    // the content scales in through one layer between it and the scrim
     expect(screen.getByText('plain').parentElement?.parentElement).toBe(plain)
   })
 
@@ -183,7 +177,7 @@ describe("a confirm's answer", () => {
     const { answer, onAnswer } = open()
     fireEvent.click(screen.getByRole('button', { name: 'Confirm' }))
     expect(await answer).toBe(true)
-    cancel() // nothing left to close
+    cancel()
     await act(async () => {})
     expect(onAnswer).toHaveBeenCalledTimes(1)
     expect(screen.queryByRole('dialog')).toBeNull()
@@ -243,7 +237,7 @@ describe('a dialog closed by its owner', () => {
     expect(await below).toBeNull()
     expect(screen.queryByRole('dialog', { name: 'Below' })).toBeNull()
     expect(screen.getByRole('dialog', { name: 'Above' })).toBeInTheDocument()
-    act(() => owner.abort()) // already closed
+    act(() => owner.abort())
     await act(async () => {})
     expect(onAnswer).toHaveBeenCalledTimes(1)
   })
@@ -268,7 +262,7 @@ describe('a dialog closed by its owner', () => {
       answer = showDialog({ title: 'Nothing to choose', actions: [] })
     })
     const dialog = screen.getByRole('dialog', { name: 'Nothing to choose' })
-    expect(dialog.querySelectorAll('button')).toHaveLength(1) // the × alone
+    expect(dialog.querySelectorAll('button')).toHaveLength(1)
     cancel()
     expect(await answer).toBeNull()
   })
@@ -280,7 +274,6 @@ describe('a close guard', () => {
     const onClose = vi.fn()
     const confirmClose = vi.fn(() => false)
     act(() => {
-      // as a dialog card does, the content keeps its presses from the scrim
       openPopup((close) => <div onClick={(e) => e.stopPropagation()}><button onClick={close}>form close</button></div>, { confirmClose, onClose })
     })
     cancel()
@@ -325,7 +318,7 @@ describe('a close guard', () => {
     act(() => {
       openPopup(() => <div>again</div>, { confirmClose: () => true, onClose })
     })
-    cancel() // a yes at once closes before the next tick
+    cancel()
     expect(screen.queryByText('again')).toBeNull()
     expect(onClose).toHaveBeenCalledTimes(2)
   })
@@ -355,9 +348,6 @@ describe('a close guard', () => {
   })
 })
 
-// A popup that shows something the engine draws under the page (the passport's avatar) says where
-// (lib/engineWindow). The layer opens that spot in the popups under it, whole, and in the owner's own
-// scrim alone, whose class draws it from --popup-hole; a popup over the owner stays whole.
 describe('when a popup shows the engine through the page', () => {
   function Owner(): React.JSX.Element {
     const popup = useContext(PopupIdContext)

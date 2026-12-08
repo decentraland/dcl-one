@@ -48,8 +48,7 @@ URL_PARAMS = {
     'options': 'PGOPTIONS',
 }
 
-# Idempotent and lock-free once applied: a dry run replays it inside its open transaction, so a
-# column or index that already exists must not take a table lock held until the rollback.
+# Idempotent and lock-free once applied: a dry run replays it inside its open transaction, so no table lock may outlive the rollback.
 CHECKPOINT_DDL = """
 SET client_min_messages = warning;
 CREATE SCHEMA IF NOT EXISTS dcl_migration;
@@ -281,12 +280,8 @@ CREATE TABLE IF NOT EXISTS dcl_migration.credit_studio_operator_loaded (
 RESET client_min_messages;
 """
 
-
 class MigrationError(Exception):
     pass
-
-
-# ── manifests ───────────────────────────────────────────────────────────────
 
 @dataclasses.dataclass
 class Step:
@@ -307,7 +302,6 @@ class Step:
     def cursor(self):
         return ([self.watermark] if self.watermark else []) + self.key
 
-
 @dataclasses.dataclass
 class Source:
     name: str
@@ -318,7 +312,6 @@ class Source:
     after: list
     steps: list
     notes: str = ''
-
 
 def load_source(directory):
     path = directory / 'source.toml'
@@ -421,11 +414,9 @@ def load_source(directory):
         raise MigrationError('\n'.join(problems))
     return source
 
-
 def strip_sql_comments(sql):
     sql = re.sub(r'/\*.*?\*/', ' ', sql, flags=re.S)
     return re.sub(r'--[^\n]*', ' ', sql)
-
 
 def lint_sql(step):
     problems = []
@@ -445,7 +436,6 @@ def lint_sql(step):
     if not re.search(r'\bstage\b', load):
         problems.append(f'{where}: load never reads `stage`')
     return problems
-
 
 def discover(sources_dir, names=('all',)):
     """The valid manifests. Problems fail only for the sources `names` selects and the sources they
@@ -480,7 +470,6 @@ def discover(sources_dir, names=('all',)):
         raise MigrationError('\n'.join(failing))
     return {n: src for n, src in sources.items() if n not in problems}
 
-
 def ordered(sources, names):
     """`names` and nothing else, each after the sources it names in `after`."""
     selected = set(sources) if names == ['all'] else set(names)
@@ -505,14 +494,10 @@ def ordered(sources, names):
         visit(name, [])
     return out
 
-
-# ── psql ────────────────────────────────────────────────────────────────────
-
 # Operator TLS settings survive; every other PG* variable is replaced by the URL.
 KEPT_PG_ENV = {'PGSSLMODE', 'PGSSLROOTCERT', 'PGSSLCERT', 'PGSSLKEY', 'PGSSLCRL', 'PGSSLCRLDIR',
                'PGSSLNEGOTIATION', 'PGSSLMINPROTOCOLVERSION', 'PGSSLMAXPROTOCOLVERSION'}
 LOCAL_HOSTS = {'localhost', '127.0.0.1', '::1'}
-
 
 def connection_env(url, read_only=False, extra_options=()):
     """libpq environment for `url`, so credentials never appear in argv.
@@ -559,7 +544,6 @@ def connection_env(url, read_only=False, extra_options=()):
     env['PGOPTIONS'] = ' '.join(options)
     return env
 
-
 @dataclasses.dataclass(frozen=True)
 class Timeouts:
     """Session limits, in milliseconds (0: none). The extract stream stays open for the whole walk, so
@@ -576,16 +560,13 @@ class Timeouts:
     def target(self):
         return (f'-c lock_timeout={self.lock_ms}', f'-c statement_timeout={self.statement_ms}')
 
-
 # transaction_timeout exists from Postgres 17; a startup option naming it fails on older servers.
 SOURCE_SESSION = ('\\set QUIET on\n'
                   "DO $$ BEGIN IF current_setting('server_version_num')::int >= 170000 THEN"
                   " PERFORM set_config('transaction_timeout', '0', false); END IF; END $$;\n")
 
-
 def psql_args(extra=()):
     return ['psql', '-X', '-At', '-F', '\t', '-v', 'ON_ERROR_STOP=1', '-v', f'VERBOSITY={VERBOSITY}', *extra]
-
 
 def psql(url, script=None, *, read_only=False, stdin=None, stdout=None, extra=(), options=()):
     """Runs `script` through psql -f - (or stdin passthrough when stdin is a file)."""
@@ -607,30 +588,23 @@ def psql(url, script=None, *, read_only=False, stdin=None, stdout=None, extra=()
             print(f'    {line.split("NOTICE:  ", 1)[-1] if "NOTICE:" in line else line}', file=sys.stderr, flush=True)
     return proc.stdout.decode(errors='replace') if stdout is None else ''
 
-
 def literal(value):
     if value is None:
         return 'NULL'
     return "'" + str(value).replace("'", "''") + "'"
 
-
 def ident(name):
     return '"' + name.replace('"', '""') + '"'
-
 
 def psql_path(path):
     """`path` as a single-quoted psql meta-command argument."""
     return "'" + str(path).replace('\\', '\\\\').replace("'", "''") + "'"
-
 
 def database_url(env_name):
     url = os.environ.get(env_name)
     if not url:
         raise MigrationError(f'{env_name} is not set')
     return url
-
-
-# ── checkpoints ─────────────────────────────────────────────────────────────
 
 @dataclasses.dataclass
 class Checkpoint:
@@ -641,7 +615,6 @@ class Checkpoint:
     completed_at: str | None = None
     last_completed_walk_started_at: str | None = None
     total_rows: int = 0
-
 
 def read_checkpoints(target_url, source=None):
     exists = psql(target_url, "SELECT to_regclass('dcl_migration.checkpoint') IS NOT NULL;\n").strip()
@@ -659,12 +632,10 @@ def read_checkpoints(target_url, source=None):
             checkpoints[(src, step)] = Checkpoint(**json.loads(payload))
     return checkpoints
 
-
 def same_instant(a, b):
     if a is None or b is None:
         return a is b
     return parse_timestamp(a) == parse_timestamp(b)
-
 
 def parse_timestamp(value):
     text = value.strip().replace(' ', 'T', 1)
@@ -679,7 +650,6 @@ def parse_timestamp(value):
         raise MigrationError(f'timestamp {value!r} needs a time zone (e.g. Z)')
     return moment.astimezone(datetime.timezone.utc)
 
-
 def parse_duration(text):
     match = re.fullmatch(r'(\d+)([smhd])', text.strip())
     if not match:
@@ -687,21 +657,18 @@ def parse_duration(text):
     unit = {'s': 'seconds', 'm': 'minutes', 'h': 'hours', 'd': 'days'}[match.group(2)]
     return datetime.timedelta(**{unit: int(match.group(1))})
 
-
 def iso(moment):
     return moment.astimezone(datetime.timezone.utc).isoformat().replace('+00:00', 'Z')
-
 
 @dataclasses.dataclass
 class Walk:
     """Where one run of a step starts: a fresh walk or the resumption of one."""
     since: str | None
     cursor: list | None
-    started_at: str | None  # None: take the source clock when the walk begins
+    started_at: str | None
     rows: int
     fresh: bool
     reason: str
-
 
 def plan_walk(step, checkpoint, *, since, since_last, overlap, restart):
     """The walk a run takes for `step`, given its stored checkpoint (or None).
@@ -731,8 +698,7 @@ def plan_walk(step, checkpoint, *, since, since_last, overlap, restart):
         return Walk(None, None, None, 0, True, 'full re-scan (no watermark)' + since_note)
     if since is not None:
         return Walk(since, None, None, 0, True, f'since {since}')
-    # From the earlier of the last walk's start and the highest watermark it read, so a row
-    # stamped below either (a slow commit, a lagging app clock) is read again within `overlap`.
+    # From the earlier of the last walk's start and the highest watermark read, so late commits are read again within `overlap`.
     starts = [parse_timestamp(checkpoint.last_completed_walk_started_at or checkpoint.walk_started_at)]
     if checkpoint.cursor:
         mark = str(checkpoint.cursor[0])
@@ -746,15 +712,11 @@ def plan_walk(step, checkpoint, *, since, since_last, overlap, restart):
     how = 'since last' if since_last else 'catching up'
     return Walk(since, None, None, 0, True, f'{how}: since {since} (last walk minus overlap)')
 
-
-# ── a step's batches ────────────────────────────────────────────────────────
-
 def extract_text(step):
     """The step's extract, or a typed empty set for a step whose source lacks the relation it requires."""
     if step.extract is None:
         return 'SELECT ' + ', '.join(f'NULL::{t} AS {ident(c)}' for c, t in step.columns) + ' WHERE false'
     return strip_sql_comments(step.extract.read_text()).strip()
-
 
 def without_missing_source(step, source_url):
     """`step`, reading nothing when the source lacks the relation the step requires."""
@@ -762,7 +724,6 @@ def without_missing_source(step, source_url):
         return step
     present = psql(source_url, f'SELECT to_regclass({literal(step.requires)}) IS NOT NULL;\n', read_only=True)
     return step if present.strip() == 't' else dataclasses.replace(step, extract=None)
-
 
 def extract_sql(step, walk_since, cursor, flagged=True):
     """The walk's one COPY: every row from `cursor` on, in cursor order, in a single snapshot. Text
@@ -795,7 +756,6 @@ def extract_sql(step, walk_since, cursor, flagged=True):
             f" WHEN {at_cursor} THEN 'c' ELSE 'n' END")
     return (SOURCE_SESSION + f'COPY (SELECT {cols}, {flag} FROM (\n{extract}\n) AS e{where}'
             f' WINDOW w AS (ORDER BY {order}) ORDER BY {order}) TO STDOUT;\n')
-
 
 class ExtractStream:
     """A walk's extract, read once from one psql and cut into batches on the client.
@@ -862,7 +822,6 @@ class ExtractStream:
             n += 1
         return n
 
-
 def null_check(step):
     cols = ' OR '.join(f'{ident(c)} IS NULL' for c in step.cursor)
     return ('DO $nulls$ BEGIN\n'
@@ -871,21 +830,17 @@ def null_check(step):
             '  END IF;\n'
             'END $nulls$;')
 
-
 def camera_extract_sql(step, since, cursor):
     sql = extract_sql(step, since, cursor, flagged=False)
     suffix = 'TO STDOUT;\n'
     assert sql.endswith(suffix)
     return sql[:-len(suffix)] + 'TO STDOUT WITH (FORMAT csv);\n'
 
-
 CAMERA = 'camera-reel-service'
 CAMERA_BATCH = 100
-# Pinned uploads share 2 MiB of in-memory multipart data. Allow 4x headroom
-# for PostgreSQL JSONB whitespace/numeric rendering in the exported CSV field.
+# Pinned uploads share 2 MiB of in-memory multipart data; 4x headroom covers PostgreSQL JSONB whitespace in the exported CSV field.
 CAMERA_CSV_FIELD_LIMIT = 8 * 1024 * 1024
-STORE_LOCK_KEY = 0x53544F52455F4743  # services/catalyst/storage/src/gc.rs
-
+STORE_LOCK_KEY = 0x53544F52455F4743
 
 def camera_api_url():
     value = os.environ.get('CAMERA_REEL_IMPORT_API_URL', '')
@@ -895,7 +850,6 @@ def camera_api_url():
             or any(ord(c) < 33 for c in value)):
         raise MigrationError('set CAMERA_REEL_IMPORT_API_URL to the exact literal source and target API base')
     return value
-
 
 def forum_url():
     """The forum origin builder-server is deployed with (`FORUM_URL`): an imported forum link is kept only
@@ -909,7 +863,6 @@ def forum_url():
                              'https://forum.example.test')
     return value
 
-
 def camera_rows(data, report=None):
     """Validate canonical source facts without changing opaque metadata or URL bytes."""
     prefix = camera_api_url() + '/api/images/'
@@ -917,8 +870,7 @@ def camera_rows(data, report=None):
     with Path(data).open(newline='') as stream:
         reader = csv.reader(stream, strict=True)
         while True:
-            # csv's limit is process-global: restore it before validating or
-            # yielding each row, including EOF, malformed input and exceptions.
+            # csv's field limit is process-global: restore it before each row is yielded, including on EOF and errors.
             previous_limit = csv.field_size_limit()
             try:
                 csv.field_size_limit(CAMERA_CSV_FIELD_LIMIT)
@@ -983,10 +935,8 @@ def camera_rows(data, report=None):
                 raise MigrationError(f'camera photo {photo}: {reason}; inventory required, no fabricated values')
             yield row, (url[len(prefix):], thumbnail[len(prefix):])
 
-
 CAMERA_CONTENT_TYPES = frozenset(('image/png', 'image/jpeg'))
 CAMERA_METADATA_LINE_BYTES = 4096
-
 
 def unique_json_fields(pairs):
     result = {}
@@ -995,7 +945,6 @@ def unique_json_fields(pairs):
             raise ValueError('duplicate JSON field')
         result[key] = value
     return result
-
 
 @contextlib.contextmanager
 def camera_object_metadata(path, directory, *, allow_unknown=False):
@@ -1034,11 +983,9 @@ def camera_object_metadata(path, directory, *, allow_unknown=False):
     finally:
         database.close()
 
-
 def object_content_type(metadata, key):
     result = metadata.execute('SELECT content_type FROM object_metadata WHERE object_key=?', (key,)).fetchone()
     return result[0] if result else None
-
 
 def camera_preflight(data, log=print, *, object_metadata=None):
     errors = 0
@@ -1056,7 +1003,6 @@ def camera_preflight(data, log=print, *, object_metadata=None):
     if errors:
         raise MigrationError(f'camera preflight rejected {errors} rows; no fabricated values or skipped photos')
 
-
 def camera_source_preflight(source_url, step, target_url, work_dir=None, timeouts=Timeouts()):
     with tempfile.TemporaryDirectory(prefix='dcl-camera-preflight-', dir=work_dir) as tmp:
         data = Path(tmp) / 'source.csv'
@@ -1069,15 +1015,13 @@ def camera_source_preflight(source_url, step, target_url, work_dir=None, timeout
         if capability != 't':
             raise MigrationError('Camera MIME inventory absent; run blobs camera-reel-service with --object-metadata first')
         inventory = Path(tmp) / 'inventory.jsonl'
-        # Read-only: absence of the additive bookkeeping field requires a fresh
-        # explicit blob+metadata copy, never a guessed header during run.
+        # Read-only: the absence of the additive bookkeeping field needs a fresh explicit blob+metadata copy, never a guessed header.
         with inventory.open('wb') as stream:
             psql(target_url, "SELECT json_build_object('object_key', object_key, 'content_type', content_type) "
                  "FROM dcl_migration.blob_inventory WHERE source='camera-reel-service';",
                  read_only=True, stdout=stream, options=timeouts.target)
         with camera_object_metadata(inventory, tmp, allow_unknown=True) as metadata:
             camera_preflight(data, object_metadata=metadata)
-
 
 def camera_publication(store, inventory):
     """psql client-side file validation while its transaction holds the shared GC lock."""
@@ -1093,7 +1037,6 @@ def camera_publication(store, inventory):
             f"\\copy camera_verified FROM PROGRAM {literal(command)} WITH (FORMAT csv)",
             'DROP TABLE camera_verified;']
 
-
 def step_vars(step, dry_run):
     variables = [f'\\set source {literal(step.source)}', f'\\set step {literal(step.name)}',
                  f"\\set dry_run {'true' if dry_run else 'false'}",
@@ -1105,7 +1048,6 @@ def step_vars(step, dry_run):
         variables.append(f'\\set forum_url {literal(forum_url())}')
     return variables
 
-
 def builder_checks(step, first):
     """The lines a builder-server load runs after: its shared fingerprints and, on a step's first batch,
     the refusal of a node holding builder rows the import did not leave there."""
@@ -1113,7 +1055,6 @@ def builder_checks(step, first):
         return []
     here = step.load.parent
     return [f'\\i {psql_path(here / "fingerprint.sql")}'] + ([f'\\i {psql_path(here / "node_untouched.sql")}'] if first else [])
-
 
 def batch_script(step, walk, *, batch_size, expected, publication=(), dry=False, first=False):
     """The target-side script of one batch; the batch's CSV arrives on psql's stdin.
@@ -1163,7 +1104,6 @@ def batch_script(step, walk, *, batch_size, expected, publication=(), dry=False,
     lines.append('ROLLBACK;' if dry else 'COMMIT;')
     return '\n'.join(lines) + '\n'
 
-
 def checkpoint_upsert(step, walk, batch_size, first_batch):
     """Records the batch staged in `stage` (its last cursor is :'batch_cursor')."""
     src, name = literal(step.source), literal(step.name)
@@ -1189,7 +1129,6 @@ ON CONFLICT (source, step) DO UPDATE SET
   total_rows = c.total_rows + EXCLUDED.total_rows,
   updated_at = now();"""
 
-
 def parse_batch_output(out):
     rows, cursor, tags, in_load = 0, None, [], False
     for line in out.splitlines():
@@ -1206,7 +1145,6 @@ def parse_batch_output(out):
             tags.append(line)
     return rows, cursor, tags
 
-
 def summarize_tags(tags):
     totals = {}
     for tag in tags:
@@ -1215,10 +1153,8 @@ def summarize_tags(tags):
     labels = {'INSERT': 'inserted or upserted', 'UPDATE': 'updated', 'DELETE': 'deleted', 'MERGE': 'merged'}
     return ', '.join(f'{labels[v]} {n}' for v, n in totals.items()) or 'no writes'
 
-
 def source_now(source_url):
     return psql(source_url, 'SELECT now();\n', read_only=True).strip()
-
 
 def run_step(step, source_url, target_url, walk, checkpoint, *, batch_size, log, store=None, dry=False,
              work_dir=None, timeouts=Timeouts()):
@@ -1279,7 +1215,6 @@ def run_step(step, source_url, target_url, walk, checkpoint, *, batch_size, log,
             if batch_size is None or rows < batch_size:
                 return rows_total, summarize_tags(tag_totals)
 
-
 def dry_run(plans, target_url, log, work_dir=None, timeouts=Timeouts()):
     """Loads every planned step in one target transaction and rolls it back, so a step (or a source
     named in `after`) sees the rows the steps before it would have written. Extracts are whole
@@ -1323,16 +1258,13 @@ def dry_run(plans, target_url, log, work_dir=None, timeouts=Timeouts()):
         rows, _, tags = parse_batch_output('\n'.join(segments.get(key, [])))
         log(f'  {key}: {walk.reason}: {rows} rows ({summarize_tags(tags)}, rolled back)')
 
-
-# Financial state is imported only by explicitly naming its source. The
-# guard must accompany any selected financial step, even with --step.
+# Financial state imports only by naming its source; the guard applies to any selected financial step, even with --step.
 EXCLUDED_FROM_ALL = {'credits-server', 'shop-server', 'marketplace-server', 'marketplace-favorites-server'}
 CUTOVER_STEPS = {
     'credits-server': {'cutover_guard', 'wallet', 'wallet_flag', 'purchase', 'card_dispute', 'ledger'},
     'shop-server': {'treasury_guard', 'treasury_ledger', 'treasury_pending_refill'},
 }
 CUTOVER_GUARDS = {'credits-server': 'cutover_guard', 'shop-server': 'treasury_guard'}
-
 
 def run_sources(sources, names, steps=None):
     selected = ordered(sources, names)
@@ -1352,12 +1284,8 @@ def run_sources(sources, names, steps=None):
         selected = [src for src in filtered if src.steps]
     return selected
 
-
-# ── commands ────────────────────────────────────────────────────────────────
-
 def ensure_checkpoint_table(target_url):
     psql(target_url, CHECKPOINT_DDL)
-
 
 def cmd_list(args, sources):
     for source in ordered(sources, ['all']):
@@ -1371,7 +1299,6 @@ def cmd_list(args, sources):
             cutover = ' [cutover only; excluded from run all]' if source.name in EXCLUDED_FROM_ALL else ''
             print(f'  {step.name}: {", ".join(step.targets)} (key {", ".join(step.key)}; {mode}){cutover}')
     return 0
-
 
 def cmd_check(args, sources):
     selected = ordered(sources, args.sources or ['all'])
@@ -1411,7 +1338,6 @@ def cmd_check(args, sources):
     print(f'{len(selected)} source(s) checked, {failures} failure(s)')
     return 1 if failures else 0
 
-
 def validate_worlds_blocked_names(path):
     if path is None:
         raise MigrationError('worlds-content-server requires --worlds-blocked-names: export BLOCKED_WORLD_NAMES as a JSON array (including [] when empty)')
@@ -1424,13 +1350,11 @@ def validate_worlds_blocked_names(path):
     if names:
         raise MigrationError('nonempty BLOCKED_WORLD_NAMES cannot yet be migrated with exact-name semantics; resolve the target blocking policy before cutover')
 
-
 def completed(source, checkpoints):
     """Whether every step of `source` has completed a walk on this target."""
     return source is not None and all(
         (cp := checkpoints.get((source.name, step.name))) and (cp.last_completed_walk_started_at or cp.completed_at)
         for step in source.steps)
-
 
 def allow_empty_steps(selected, names):
     """Marks the named `source/step`s so their empty-upstream guard lets an empty set through."""
@@ -1444,7 +1368,6 @@ def allow_empty_steps(selected, names):
                                             if f'{step.source}/{step.name}' in wanted else step
                                             for step in src.steps])
             for src in selected]
-
 
 def cmd_run(args, sources):
     selected = allow_empty_steps(run_sources(sources, args.sources, args.step), args.allow_empty)
@@ -1486,8 +1409,7 @@ def cmd_run(args, sources):
             walk = plan_walk(step, checkpoints.get((source.name, step.name)), since=since,
                              since_last=args.since == 'last', overlap=args.overlap, restart=args.restart)
             plans.append((step, source_url, walk))
-    # Sources whose loaded rows name blobs end with the --verify check: a store GC'd or copied
-    # into the wrong root since `blobs` fails the run instead of serving missing files.
+    # Sources whose rows name blobs end with --verify: a GC'd or misrooted store fails the run instead of serving missing files.
     verify = sorted({step.source for step, _, _ in plans
                      if step.name in BLOB_SETS.get(step.source, {}).get('steps', ())})
     store = None
@@ -1515,14 +1437,13 @@ def cmd_run(args, sources):
             log(f'  {step.name}: done, {rows} rows in this walk; {writes}')
         for name in verify:
             if name == CAMERA:
-                continue  # Each bounded Camera batch was hash-verified before publication.
+                continue
             log(f'{name}: checking that the store holds every imported blob')
             # Objects upstream itself lost are served as missing, as upstream did.
             if verify_blobs(name, store, target_url, log, recorded_missing(name, target_url)):
                 raise MigrationError(f'{name}: imported rows name blobs missing from {store.contents};'
                                      ' re-run `blobs` (and never run the storage GC between `blobs` and `run`)')
     return 0
-
 
 def cmd_status(args, sources):
     target_url = database_url(args.target_env)
@@ -1540,9 +1461,6 @@ def cmd_status(args, sources):
                   f' cursor {json.dumps(cp.cursor)}')
     return 0
 
-
-# ── blobs ───────────────────────────────────────────────────────────────────
-
 def load_blobs_module():
     # Cached, so every caller sees one module and one set of its classes.
     module = sys.modules.get('dcl_migration_blobs')
@@ -1557,11 +1475,7 @@ def load_blobs_module():
             raise
     return module
 
-
-# Per source: the upstream object keys its imported rows name (on the source), the (owner, key)
-# pairs its imported rows name now (on the target), for --verify, and the steps whose rows name
-# blobs (a `run` of one of them ends with the --verify check). Output is hex-encoded so a key
-# holding a line or field separator stays one value.
+# Per source: the upstream keys its imported rows name, the (owner, key) pairs they name on the target (for --verify), and the steps naming blobs. Output is hex-encoded so separators in a key stay one value.
 BLOB_SETS = {
     CAMERA: {
         'target': "SELECT encode(convert_to(id::text, 'UTF8'), 'hex'), encode(convert_to(h, 'UTF8'), 'hex') "
@@ -1605,7 +1519,6 @@ SELECT encode(convert_to(o, 'UTF8'), 'hex'), encode(convert_to(k, 'UTF8'), 'hex'
 }
 RECORD_BATCH = 1000
 
-
 def hex_rows(out, width):
     """psql rows of hex-encoded columns, decoded."""
     rows = []
@@ -1617,14 +1530,12 @@ def hex_rows(out, width):
             rows.append([bytes.fromhex(f).decode() for f in fields])
     return rows
 
-
 def storage_root(args):
     root = getattr(args, 'to', None) or getattr(args, 'storage_root', None) or os.environ.get('STORAGE_ROOT_FOLDER')
     if not root:
         raise MigrationError('pass the node\'s storage root (--to for blobs, --storage-root for run)'
                              ' or set STORAGE_ROOT_FOLDER')
     return Path(root)
-
 
 def record_blobs(target_url, source, stored, missing, *, content_types=None):
     if not stored and not missing:
@@ -1657,7 +1568,6 @@ def record_blobs(target_url, source, stored, missing, *, content_types=None):
     lines.append('COMMIT;')
     psql(target_url, '\n'.join(lines) + '\n')
 
-
 def record_outcomes(outcomes, record, total, log, batch=RECORD_BATCH):
     """Records stored objects through `record(stored, [])` every `batch` and at the end, also when
     the copy stops part-way. Objects not stored are returned, for the caller to record once the
@@ -1683,11 +1593,9 @@ def record_outcomes(outcomes, record, total, log, batch=RECORD_BATCH):
         record(stored, [])
     return counts, report, missing
 
-
 def record_missing(record, missing, batch=RECORD_BATCH):
     for i in range(0, len(missing), batch):
         record([], missing[i:i + batch])
-
 
 def cmd_camera_blobs(args, sources):
     """Bounded filename extension of the existing copy/inventory pipeline, from an offline snapshot."""
@@ -1699,8 +1607,7 @@ def cmd_camera_blobs(args, sources):
     source = sources[CAMERA]
     step = source.steps[0]
     source_url, target_url = database_url(source.database_env), database_url(args.target_env)
-    # Complete read-only preflight first. Disk spool bounds memory and fixes the row
-    # set for this copy; the source snapshot must be quiescent for the later run.
+    # A complete read-only preflight first: the disk spool fixes the row set, and the source snapshot must stay quiescent until the run.
     with tempfile.TemporaryDirectory(prefix='dcl-camera-blobs-') as tmp:
         data = Path(tmp) / 'source.csv'
         with data.open('wb') as stream:
@@ -1723,19 +1630,15 @@ def cmd_camera_blobs(args, sources):
             print(f'camera objects: {dict(counts)}; inventory of unreferenced objects is a separate cutover prerequisite')
             return int(any(counts[k] for k in ('missing', 'corrupt', 'invalid', 'failed')))
 
-
 SOCIAL = 'social-service-ea'
-# Upstream's communities (on the source) and those of them the node holds without a thumbnail (on the target).
 COMMUNITY_IDS_SOURCE = "SELECT id::text FROM communities ORDER BY id"
 COMMUNITY_THUMBNAIL_BATCH = 200
-
 
 def cmd_community_thumbnails(args, sources):
     """`blobs social-service-ea`: each imported community's upstream thumbnail into the store, then its
     `social.community_thumbnails` row. A thumbnail the node already holds stays (a newer one set here);
     a community upstream has no thumbnail for keeps none, as upstream answers it."""
-    # Not --from-s3: without s3:ListBucket a community with no picture answers 403, which S3Source reads
-    # as unreadable credentials until a probe succeeds, and most communities have none.
+    # Not --from-s3: without s3:ListBucket a missing picture answers 403, which S3Source reads as unreadable credentials until a probe succeeds.
     if args.verify or args.object_metadata or args.refresh or args.retry_missing or args.allow_missing or args.from_s3:
         raise MigrationError(f'{SOCIAL} blobs take only --to and one of --from-url or --from-dir')
     if args.from_url and args.from_dir:
@@ -1761,8 +1664,7 @@ def cmd_community_thumbnails(args, sources):
     stored = []
 
     def flush():
-        # Right after the copy, so the storage GC never sees these blobs unreferenced for long. A row the node
-        # wrote since (a new thumbnail set here) wins.
+        # Right after the copy, so storage GC never sees these blobs unreferenced; a row the node wrote since (a new thumbnail set) wins.
         if stored:
             values = ', '.join(f'({literal(i)}::uuid, {literal(cid)}, timezone(\'UTC\', now()))' for i, cid in stored)
             psql(target_url, 'INSERT INTO social.community_thumbnails (community_id, thumbnail_hash, updated_at)'
@@ -1788,10 +1690,8 @@ def cmd_community_thumbnails(args, sources):
     # most communities have no picture upstream: only a picture that could not be taken fails the run
     return int(any(counts[k] for k in ('corrupt', 'invalid', 'failed')))
 
-
 EVENTS = 'events'
-# The upstream posters the node's events name, (kind, file) as `explore.poster` keys them: the imported
-# `/poster[-vertical]/<file>` path, or the bucket's full URL that mirror-written rows keep.
+# The upstream posters the node's events name, (kind, file) as explore.poster keys them.
 EVENT_POSTERS_NAMED = (
     "WITH named AS (SELECT DISTINCT m[1] AS kind, m[2] AS file FROM explore.event e,"
     " LATERAL (VALUES (e.raw->>'image'), (e.raw->>'image_vertical')) v(url),"
@@ -1799,7 +1699,6 @@ EVENT_POSTERS_NAMED = (
     "/(poster|poster-vertical)/([A-Za-z0-9][A-Za-z0-9._-]{0,199})$') m"
     " WHERE m IS NOT NULL)\n")
 EVENT_POSTER_BATCH = 200
-
 
 def cmd_event_posters(args):
     """`blobs events`: each poster the node's events name on upstream's bucket into the store, then its
@@ -1845,8 +1744,7 @@ def cmd_event_posters(args):
     stored = []
 
     def flush():
-        # Right after the copy, so the storage GC never sees these blobs unreferenced for long. A local upload
-        # indexed since wins; an upstream row is repointed, as the read-through does.
+        # Right after the copy, so GC never sees them unreferenced; a local upload indexed since wins, and an upstream row is repointed as the read-through does.
         if stored:
             values = ', '.join(
                 f"({literal(kind)}, {literal(file)}, {literal(o.cid)}, {literal(o.content_type)}, {o.size},"
@@ -1877,7 +1775,6 @@ def cmd_event_posters(args):
     # a wrong bucket answers every poster absent: absent ones fail the run until reviewed (--allow-missing)
     return int(any(counts[k] for k in ('corrupt', 'invalid', 'failed'))
                or (counts['missing'] > 0 and not args.allow_missing))
-
 
 def cmd_blobs(args, sources):
     if getattr(args, 'object_metadata', None) and args.source != CAMERA:
@@ -1959,7 +1856,6 @@ def cmd_blobs(args, sources):
             log(line)
     return 1 if counts['failed'] else 0
 
-
 # Every string in the badges' and tiers' `assets` documents (on the target).
 BADGE_ART_URLS = """
 SELECT encode(convert_to(o, 'UTF8'), 'hex'), encode(convert_to(u, 'UTF8'), 'hex') FROM (
@@ -1971,7 +1867,6 @@ SELECT encode(convert_to(o, 'UTF8'), 'hex'), encode(convert_to(u, 'UTF8'), 'hex'
     WHERE jsonb_typeof(v) = 'string'
 ) x ORDER BY u, o"""
 
-
 def badge_art_paths(target_url, base):
     """{path: [owner, ...]} for every texture path the catalog names (relative, or under `base`)."""
     paths = {}
@@ -1981,7 +1876,6 @@ def badge_art_paths(target_url, base):
         if path:
             paths.setdefault(path, []).append(owner)
     return paths
-
 
 def cmd_badge_art(args):
     """Mirrors the art the imported badge catalog names from upstream's CDN into BADGES_ASSETS_DIR."""
@@ -2025,11 +1919,9 @@ def cmd_badge_art(args):
         return 1
     return 0
 
-
 def too_many_missing(newly, fresh, args):
     """Newly missing keys over both the --max-missing share of new keys and --max-missing-count."""
     return newly > args.max_missing_count and newly > args.max_missing / 100 * fresh
-
 
 def probe_source(blobs, upstream, keys, reference, skip_probe, log):
     """Fails before copying when no sampled key reads: a wrong folder or bucket, or credentials
@@ -2047,12 +1939,10 @@ def probe_source(blobs, upstream, keys, reference, skip_probe, log):
         ' copying anyway (--skip-probe)')
     upstream.readable = True
 
-
 def recorded_missing(source, target_url):
     return {k for (k,) in hex_rows(psql(
         target_url, "SELECT encode(convert_to(object_key, 'UTF8'), 'hex') FROM dcl_migration.blob_missing"
                     f' WHERE source = {literal(source)};\n'), 1)}
-
 
 def verify_blobs(source, store, target_url, log, skip=frozenset()):
     """Lists every imported row whose blobs the store lacks, but for the keys in `skip`; existence
@@ -2087,13 +1977,9 @@ def verify_blobs(source, store, target_url, log, skip=frozenset()):
     log(f'{source}: {len(checked)} blobs checked in {store.contents}, {len(lacking)} rows with missing blobs')
     return 1 if lacking else 0
 
-
-# ── worlds limits ───────────────────────────────────────────────────────────
-
 MIB = 1024 * 1024
 DIGITS = re.compile(r'\s*[0-9]+\s*')
 INT_MAX, BIGINT_MAX = 2 ** 31 - 1, 2 ** 63 - 1
-
 
 def positive_int(value, ceiling=None):
     """A limit as upstream's JS reads it (`x || default`, then BigInt(x)): a positive integer number
@@ -2105,7 +1991,6 @@ def positive_int(value, ceiling=None):
     if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
         return None
     return min(int(value), ceiling) if ceiling else int(value)
-
 
 def whitelist_rows(whitelist, max_size_mb, warn=lambda line: print(line, file=sys.stderr)):
     """WCS `WHITELIST_URL` entries as worlds.world_limit_overrides rows (limits-manager semantics:
@@ -2139,7 +2024,6 @@ def whitelist_rows(whitelist, max_size_mb, warn=lambda line: print(line, file=sy
         raise MigrationError(f'{len(unsized)} entries have no max_size_in_mb ({", ".join(sorted(unsized)[:5])}...);'
                              ' pass --max-size-mb with the old service\'s MAX_SIZE')
     return rows
-
 
 def cmd_worlds_limits(args, sources):
     try:
@@ -2192,9 +2076,6 @@ WHERE wl.n NOT IN (SELECT n FROM written)
     if kept:
         print(f'kept {len(kept)} rows set on the node that differ from the whitelist: {", ".join(kept)}')
     return 0
-
-
-# ── one-off: quota blocks an older mapping loaded as bans ───────────────────
 
 def cmd_worlds_unban_quota_blocks(args, sources):
     """Deletes from worlds.blocked_wallets the rows the former `blocked_wallet` step loaded there.
@@ -2254,7 +2135,6 @@ DELETE FROM dcl_migration.checkpoint WHERE source = 'worlds-content-server' AND 
     print('a wallet whose upstream block was lifted after the former step ran is no longer in `blocked`'
           ' and cannot be told apart from a node ban; review worlds.blocked_wallets by hand')
     return 0
-
 
 def parser():
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
@@ -2331,7 +2211,6 @@ def parser():
     unban.add_argument('--dry-run', action='store_true', help='delete, report, then roll back')
     return p
 
-
 def main(argv=None):
     global VERBOSITY
     args = parser().parse_args(argv)
@@ -2351,7 +2230,6 @@ def main(argv=None):
     except MigrationError as e:
         print(f'error: {e}', file=sys.stderr)
         return 1
-
 
 if __name__ == '__main__':
     with contextlib.suppress(KeyboardInterrupt):

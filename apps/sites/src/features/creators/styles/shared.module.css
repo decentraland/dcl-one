@@ -43,7 +43,6 @@
     animation: spin 0.8s linear infinite;
   }
 
-  /* Footer of a form/confirm dialog: hairline on top, actions sharing the width, stacking when a label doesn't fit. */
   .modalActions {
     display: flex;
     flex-wrap: wrap;
@@ -60,14 +59,12 @@
       flex: 1 1 0;
       min-width: fit-content;
     }
-    /* A lone acknowledgement sizes to its label, centered, like the success dialog's DONE. */
     &[data-single] > button {
       flex: 0 0 auto;
       margin-inline: auto;
     }
   }
 
-  /* Shared shell for the sign-in / empty / error / no-results states. */
   .panel {
     display: flex;
     flex-direction: column;
@@ -176,7 +173,6 @@
     }
   }
 
-  /* Wraps on desktop so a long chip row never runs under the view toggle; scrolls sideways on mobile. */
   .chips {
     display: flex;
     flex-wrap: wrap;
@@ -189,7 +185,6 @@
       overflow-x: auto;
       scrollbar-width: none;
       padding: 5px 0;
-      /* Only bites when the row actually reaches the edge, i.e. when it scrolls. */
       mask-image: linear-gradient(to right, #000 calc(100% - 24px), transparent);
 
       &::-webkit-scrollbar {

@@ -28,14 +28,12 @@ export type LineSeries = {
 };
 
 type Props = {
-  /** Rendered in fixed order, so each series keeps its color across charts. A lone series wears the brand gradient. */
   series: LineSeries[];
   formatValue: (value: number) => string;
   maxValue?: number;
   height?: number;
 };
 
-/** Several series over the same weeks, each labelled at its last value; the caller renders the legend. */
 export function MultiLineChart({ series, formatValue, maxValue, height }: Props) {
   const isSingle = series.length === 1;
   const id = `series-gradient-${useId().replace(/:/g, '')}`;

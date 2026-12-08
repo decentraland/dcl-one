@@ -10,16 +10,11 @@ import styles from './ComeHangOut.module.css'
 
 type ComeHangOutProps = {
   title: string
-  /** Decorative background supplied by the owning route. */
   background?: ReactNode
-  /** Desktop: the download actions. */
   actions?: DownloadActionsProps
-  /** Phones: one store badge instead. */
   store?: StoreBadgeProps
 }
 
-/** The closing download call on the home page: the title and actions above the avatar group, as
-    source. */
 function ComeHangOut({ title, background: decoration, actions, store }: ComeHangOutProps) {
   const titleId = useId()
   return (

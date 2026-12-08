@@ -241,7 +241,6 @@ pub fn build_comms_config(probe: CommsProbe, settings: &Settings, online: bool) 
         users_count: Some(probe.user_count),
         adapter,
         fixed_adapter,
-        // Also suppress explicitly constructed settings at the response boundary.
         v4: None,
     }
 }
@@ -382,7 +381,6 @@ pub struct SfuHealth {
     probe_url: Option<Arc<str>>,
 }
 
-// The probe URL may carry credentials, so only the sanitized target prints.
 impl std::fmt::Debug for SfuHealth {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("SfuHealth")

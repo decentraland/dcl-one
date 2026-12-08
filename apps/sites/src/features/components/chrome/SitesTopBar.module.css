@@ -56,7 +56,6 @@
   background: var(--dcl-transparencies-black-20);
   box-shadow: none;
 }
-/* The landing page signed out, the reference's minimal nav: the logo, the wordmark and Sign in, no sections or menu. */
 .root[data-bare] {
   --dcl-navbar-menu-button-display: none;
 }
@@ -83,7 +82,6 @@
     width: 160px;
     height: 20px;
   }
-  /* On the landing page the desktop nav floats transparent over the hero, signed out or in. */
   .root[data-landing]::before {
     background: transparent;
     box-shadow: none;

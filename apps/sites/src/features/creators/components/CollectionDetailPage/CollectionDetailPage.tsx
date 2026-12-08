@@ -175,8 +175,7 @@ const CollectionDetailPage = () => {
   const [priceEdit, setPriceEdit] = useState<{ item: Item; listing: ItemListing & { tradeId: string } } | null>(null)
   const filesInputRef = useRef<HTMLInputElement>(null)
 
-  // Back from buying credits: reopen the wizard on the payment step the creator left. Waits for the
-  // session, since a signed-out visitor is sent to sign in and comes back to this same URL.
+  // Back from buying credits: reopen the wizard on the payment step. Waits for the session, since sign-in returns here.
   useEffect(() => {
     if (!topUpReturn || !restored || !session) return
     const resume = readTopUpResume()
@@ -197,8 +196,7 @@ const CollectionDetailPage = () => {
   }, [topUpReturn, restored, session, collectionId, setSearchParams])
 
   const collectionQuery = useCollection(address, collectionId)
-  // Linked collections page their items server-side (they can hold thousands): the whole-list query starts with the
-  // collection's, so standard pages load both in parallel, and stops once the collection turns out to be linked.
+  // Linked collections page their items server-side: the whole-list query starts with the collection's and stops once it turns out linked.
   const itemsQuery = useAllCollectionItems(
     address,
     collectionQuery.data && isLinkedCollection(collectionQuery.data) ? undefined : collectionId
@@ -241,8 +239,7 @@ const CollectionDetailPage = () => {
   const curationAddress = canManage || (committee.isCurator && hasRole) ? address : undefined
   useSyncPublishedItems(canManage ? address : undefined, standardCollection, allItems ?? [])
   useForumPostRecovery(address, standardCollection, allItems ?? [])
-  // Price, Sales and Sale Status exist once the collection is published; the owner can put items on sale
-  // once it has been approved at least once, even if it is under review again.
+  // Price, Sales and Sale Status exist once published; items can go on sale once approved at least once.
   const withMarket = !!standardCollection?.isPublished && hasRole
   const status = useCollectionStatus(curationAddress, standardCollection)
   const showForumPost = !!standardCollection && isForumPostRelevant(standardCollection, status)
@@ -263,8 +260,7 @@ const CollectionDetailPage = () => {
   const listingFor = (item: Item) =>
     listings ? (listings.get(item.tokenId ?? '') ?? null) : listingsQuery.isError ? null : undefined
   const discountFlags = useDiscountFlags()
-  // Only the collection's creator can sign a discount over it: marketplace-server checks the on-chain creator.
-  // While the Shop applies discounts, running ones stay listed and endable even with creation off here.
+  // Only the collection's creator can sign a discount over it; running discounts stay endable even with creation off.
   const canManageDiscounts =
     isApprovedForSale &&
     discountFlags.shopApplies &&
@@ -300,8 +296,7 @@ const CollectionDetailPage = () => {
         : null,
     [listings, standardCollection, allItems, discountReachOptions, manaRate]
   )
-  // Offered when something can take a discount, or is listed at a price the modal explains how to change. Listings
-  // of sold-out items alone leave nothing a discount could reach.
+  // Offered when something can take a discount; listings of sold-out items alone leave nothing to discount.
   const canCreateDiscount = useMemo(
     () => canCreateDiscountHere && !!sale?.items.some(item => item.state === 'discounted' || item.state === 'classic'),
     [canCreateDiscountHere, sale]
@@ -358,8 +353,7 @@ const CollectionDetailPage = () => {
   const clearReviewRequest = useCallback(() => setReviewRequest(null), [])
   // The validator's findings dress the rows and the details modal like the browser's checks do.
   const automatedIssues = useMemo(() => getAutomatedIssuesByItem(events ?? [], allItems ?? []), [events, allItems])
-  // Until the request loads, a pending one looks like none and the push would duplicate it. An automated
-  // rejection of a first review is never pushed: it is reviewed again or sent to a curator.
+  // Until the request loads, a pending one looks like none, so the push waits. An automated first-review rejection is never pushed.
   const curationLoaded = curationQuery.isSuccess
   const showPushChanges = useMemo(
     () =>
@@ -398,9 +392,7 @@ const CollectionDetailPage = () => {
     [standardCollection, rowStatuses]
   )
 
-  // Drafts check every item; published collections only the items with changes waiting for approval.
-  // Only who can fix the findings checks. Small screens are a viewer and check nothing, unless a gated
-  // modal is already open: crossing the breakpoint mid-check must not empty its results and let it through.
+  // Drafts check every item; published collections only the items with changes awaiting approval. Only who can fix the findings checks.
   const validates = canManage && (!compact || publishView === 'wizard' || pushView !== 'closed')
   const validationItems = useMemo(
     () =>
@@ -456,9 +448,8 @@ const CollectionDetailPage = () => {
     (!!address &&
       (collectionQuery.isLoading || (!isLinked && !!collection && itemsQuery.isLoading) || thirdParty.isLoading))
   const isThirdPartyNotFound = thirdParty.isError && isOutOfReach(thirdParty.error)
-  // The detail page is for the collection's roles only (a linked collection's are its third party's managers):
-  // anyone else gets the same "not found" as a rejected request, even once published, when only the editor is public.
-  // A finished transfer can drop the owner's role at once, so the page holds until its success modal is dismissed.
+  // The detail page is for the collection's roles only; others get the same "not found" as a rejected request.
+  // A finished transfer keeps the page until its success modal is dismissed.
   const isNotFound =
     !collectionId ||
     (collectionQuery.isError && isOutOfReach(collectionQuery.error)) ||

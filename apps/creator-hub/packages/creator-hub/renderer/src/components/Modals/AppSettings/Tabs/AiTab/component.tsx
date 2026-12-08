@@ -20,7 +20,6 @@ import type { BaseTabProps } from '../../types';
 
 import './styles.css';
 
-/** A lightweight expand/collapse section built from a chevron and a title. */
 function Accordion({
   title,
   expanded,
@@ -50,7 +49,6 @@ function Accordion({
   );
 }
 
-/** A read-only command line with a copy button and an optional label above it. */
 function CommandField({ label, value }: { label?: string; value: string }) {
   const [copied, setCopied] = useState(false);
   const copy = useCallback(() => {
@@ -86,7 +84,6 @@ function CommandField({ label, value }: { label?: string; value: string }) {
   );
 }
 
-/** One agent in the Connect section: status, in-app sign in/out and a Via Terminal fallback. */
 function AgentConnect({
   info,
   onRecheck,

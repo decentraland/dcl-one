@@ -1,5 +1,3 @@
-// The external NFT contract a linked collection is tied to: address input helpers and the on-chain ERC-165 check
-// the legacy create modal ran, fixed to probe the ERC-721 interface id (legacy probed ERC-165's own id).
 import type { ContractNetwork } from '@dcl/schemas'
 import { parseAbi } from 'viem'
 import { readContract } from './auth'
@@ -13,7 +11,6 @@ export function isContractAddress(value: string): boolean {
   return ADDRESS.test(value)
 }
 
-/** Whether the text could still become an address: the field refuses anything else as it is typed. */
 export function isAddressBeingTyped(value: string): boolean {
   return value === '' || ADDRESS_PREFIX.test(value)
 }
@@ -32,10 +29,6 @@ const defaultSupportsInterface: SupportsInterface = (chainId, address, interface
     interfaceId
   ])
 
-/**
- * Whether the contract answers as an ERC-721 or ERC-1155 token on its network. `not_nft` when it answers but
- * supports neither; `error` when the call itself fails (wrong network, not a contract, RPC down).
- */
 export async function checkLinkedContract(
   network: ContractNetwork,
   address: string,
@@ -54,7 +47,6 @@ export async function checkLinkedContract(
   }
 }
 
-/** Whether a failed save was builder-server refusing a contract another collection of the third party already links. */
 export function isContractInUseError(error: unknown): boolean {
   if (!(error instanceof BuilderServerError)) return false
   const text = `${error.message} ${typeof error.data === 'string' ? error.data : JSON.stringify(error.data ?? '')}`

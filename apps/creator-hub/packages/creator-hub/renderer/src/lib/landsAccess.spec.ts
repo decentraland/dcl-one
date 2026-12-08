@@ -53,17 +53,14 @@ const EMPTY = {
   grantorEstates: [],
 };
 
-/** A real JSON response, as the peer sends it. */
 const answer = (lists: Record<string, unknown>) =>
   new Response(JSON.stringify({ ...EMPTY, ...lists }), {
     status: 200,
     headers: { 'content-type': 'application/json' },
   });
 
-/** Serves a fresh response per request (a body reads once). */
 const serve = (make: () => Response) => fetchMock.mockImplementation(() => Promise.resolve(make()));
 
-/** A body stream that sends `first`, then never ends; `cancelled` flips when it is cancelled. */
 function stalledStream(first: string) {
   const state = { cancelled: false };
   const stream = new ReadableStream<Uint8Array>({

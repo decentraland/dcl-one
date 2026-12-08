@@ -36,7 +36,6 @@ fn database_error(error: sqlx::Error) -> CommError {
     )
 }
 
-// Native ingress exposes contention as retryable service unavailability.
 fn login_database_error(error: sqlx::Error) -> CommError {
     if matches!(
         error
@@ -54,7 +53,6 @@ fn login_database_error(error: sqlx::Error) -> CommError {
 }
 
 const LOGIN_MAX_AGE_MS: i64 = 86_400_000;
-// Login timestamps may run up to five minutes ahead.
 const LOGIN_FUTURE_SKEW_MS: i64 = 300_000;
 /// How long a tier the rewards backend had no supply for waits before it is
 /// asked again.
@@ -225,8 +223,6 @@ impl Referral {
             .parse::<std::net::IpAddr>()
             .map_err(|_| CommError::bad_request("Unable to determine client IP address"))?
             .to_canonical();
-        // Historical source rows may retain other IPv6 spellings, including
-        // IPv4-mapped IPv6. Count those facts without rewriting stored history.
         let alternate_ip = match ip {
             std::net::IpAddr::V4(ip) => format!("::ffff:{ip}"),
             std::net::IpAddr::V6(ip) => ip.to_string(),
@@ -264,9 +260,6 @@ impl Referral {
                 return Ok(());
             }
         };
-        // Source queries recent rows after its committed INSERT, even if the
-        // Slack sender is unavailable. Query errors therefore retain the insert
-        // and reach the handler; notification errors are awaited and swallowed.
         let recent: Vec<chrono::NaiveDateTime> = sqlx::query_scalar(
             "SELECT created_at FROM social.referral_progress WHERE referrer=$1 ORDER BY created_at DESC LIMIT 2"
         ).bind(referrer).fetch_all(&self.pool).await.map_err(database_error)?;
@@ -309,8 +302,6 @@ impl Referral {
                 "Invalid referral status: {current}. Expected: pending"
             )));
         }
-        // Source updateProgress validates the fetched status, then performs an
-        // unconditional signup update. Only the grant transition has a guard.
         sqlx::query("UPDATE social.referral_progress SET status='signed_up',signed_up_at=timezone('UTC',now()),updated_at=timezone('UTC',now()) WHERE invited_user=$1").bind(invited).execute(&self.pool).await.map_err(database_error)?;
         Ok(())
     }
@@ -369,7 +360,6 @@ impl Referral {
         };
         if let Err(error) = self.assert_not_banned(&referrer, ip.as_deref()).await {
             if event.is_some() && matches!(error, CommError::BadRequest(_)) {
-                // Native callers must not learn the referrer's stored IP or ban status.
                 return Ok(());
             }
             return Err(error);
@@ -419,12 +409,9 @@ impl Referral {
             if duplicate {
                 return Ok(());
             }
-            // A date already counted changes nothing: no receipt, no quota slot.
             if below_threshold && days.contains(&today) {
                 return Ok(());
             }
-            // Legacy receipts retain their old expiry after migration; their
-            // backfilled server quota window must also finish before deletion.
             sqlx::query("DELETE FROM social.referral_login_receipts WHERE invited_user=$1 AND expires_at<$2 AND received_at <= $2::timestamp - interval '24 hours'")
                 .bind(&invited).bind(now).execute(&mut *tx).await.map_err(login_database_error)?;
             let count: i64 = sqlx::query_scalar(
@@ -515,14 +502,11 @@ impl Referral {
         .fetch_all(&self.pool)
         .await
         .map_err(database_error)?;
-        // Tiers whose supply was empty in this pass; their unclaimed rows wait
-        // without another POST.
         let mut empty_tiers = std::collections::HashSet::new();
         for (referrer, invited, tier, unclaimed) in rows {
             if unclaimed && empty_tiers.contains(&tier) {
                 continue;
             }
-            // The request path checks this too; a later ban also stops retries.
             if let Err(error) = self.assert_not_banned(&referrer, None).await {
                 tracing::warn!(?error, "pending referral reward is blocked");
                 sqlx::query("UPDATE social.referral_progress SET reward_retry_at=timezone('UTC',now())+interval '1 minute' WHERE invited_user=$1")
@@ -564,7 +548,6 @@ impl Referral {
         else {
             return Ok(RewardAttempt::Settled);
         };
-        // `previous` is the retry time before this attempt; NULL marks a new grant.
         type State = (
             Option<chrono::NaiveDateTime>,
             Option<Value>,
@@ -590,12 +573,8 @@ impl Referral {
             reward
         } else {
             if requested.is_some() {
-                // The original failed attempt reports the error. A later login
-                // cannot resolve this receipt, so leave it for reconciliation
-                // without treating every login as another provider failure.
                 return Ok(RewardAttempt::Settled);
             }
-            // Configuration failures happen before claiming and remain retryable.
             let url = self.settings.reward_server_url.as_deref().ok_or_else(|| {
                 CommError::MessageOnly(
                     StatusCode::INTERNAL_SERVER_ERROR,
@@ -624,8 +603,6 @@ impl Referral {
             let response = self
                 .http
                 .post(url)
-                // Serve's shared client has only an inactivity limit; this
-                // deadline also bounds a provider that keeps trickling body bytes.
                 .timeout(std::time::Duration::from_secs(30))
                 .json(&json!({"campaign_key":key,"beneficiary":referrer}))
                 .send()
@@ -706,9 +683,6 @@ impl Referral {
             .map_err(database_error)?;
             reward
         };
-        // The provider receipt above is durable before these local effects.
-        // Their common transaction either completes the reward or leaves its
-        // confirmed receipt available to the worker without another POST.
         let image = reward["image"].as_str().ok_or(CommError::Internal)?;
         let mut tx = sqlx::Connection::begin(&mut *guard)
             .await
@@ -997,7 +971,6 @@ pub async fn client_login(
         .ok_or_else(|| {
             CommError::bad_request("Signed loginId and occurredAt metadata are required")
         })?;
-    // Check even wallets with no referral, before the domain's no-op path.
     let now = chrono::Utc::now().timestamp_millis();
     if metadata.occurred_at < now - LOGIN_MAX_AGE_MS
         || metadata.occurred_at > now + LOGIN_FUTURE_SKEW_MS
@@ -1359,7 +1332,6 @@ mod tests {
             ..Settings::for_tests()
         };
         let referral = Referral::new(pool.clone(), Outbound::for_tests(), settings);
-        // The node's in-memory explorer denylist, fed from its local overlay.
         let denylist = std::sync::Arc::new(crate::explore::api::denylist::Snapshot::default());
         let mut denied: Vec<String> = Vec::new();
         for case in fixture["cases"]
@@ -1368,8 +1340,6 @@ mod tests {
             .iter()
             .filter(|case| !case["id"].as_str().unwrap().contains("email"))
         {
-            // Map stable fixture wallets into per-test random wallets, while
-            // preserving all source identity relationships across steps.
             let mut addresses = std::collections::HashMap::<String, String>::new();
             let mapped = |raw: &str, addresses: &mut std::collections::HashMap<String, String>| {
                 addresses
@@ -1534,8 +1504,6 @@ mod tests {
             "/schemas/migrations/0024_social_referral_reward_receipt.sql"
         ))
         .replace("social.", &format!("{schema}."));
-        // The additive step owns the column changes. New indexes are created
-        // by the migrator's object pass, covered by the full upgrade test below.
         for _ in 0..2 {
             sqlx::raw_sql(sqlx::AssertSqlSafe(step.clone()))
                 .execute(&pool)
@@ -1656,8 +1624,6 @@ mod tests {
                 .unwrap()
                 .is_empty()
         );
-        // New-object reconciliation must produce the same due-work index
-        // as a fresh bootstrap after the additive column steps have run.
         let index = |name: String| {
             let pool = &pool;
             async move {
@@ -1743,7 +1709,7 @@ mod tests {
         for case in fixture["cases"].as_array().unwrap() {
             if case["startup_error"].is_string() {
                 continue;
-            } // Actual Clap fields reject these in config tests.
+            }
             sqlx::query("DELETE FROM social.referral_progress WHERE referrer=$1")
                 .bind(&referrer)
                 .execute(&pool)

@@ -14,15 +14,12 @@ export function removeEntity(engine: IEngine) {
       EditorComponentNames.Selection,
     ) as EditorComponents['Selection'];
 
-    // Check if entity being removed or any of its children are currently selected
     const entityTree = Array.from(getComponentEntityTree(engine, entity, Transform));
     const wasSelected = entityTree.some(e => Selection.has(e));
 
-    // Get parent and gizmo before removing entity (for potential selection)
     if (wasSelected) {
       const nodes = Nodes.getOrNull(engine.RootEntity)?.value || [];
       const parentToSelect = getParent(entity, nodes);
-      // Find the first selected entity in the tree to get its gizmo
       const firstSelectedEntity = entityTree.find(e => Selection.has(e));
       const selectedGizmo = firstSelectedEntity
         ? Selection.getOrNull(firstSelectedEntity)?.gizmo || 0
@@ -30,7 +27,6 @@ export function removeEntity(engine: IEngine) {
       Selection.createOrReplace(parentToSelect, { gizmo: selectedGizmo });
     }
 
-    // Remove entity and all its children
     for (const entityIterator of getComponentEntityTree(engine, entity, Transform)) {
       Nodes.createOrReplace(engine.RootEntity, { value: removeNode(engine, entityIterator) });
       for (const component of engine.componentsIter()) {

@@ -6,13 +6,11 @@
 
 import type { AssetId } from "../../model/asset";
 
-/** UI layer: a primary (item id, not a minted token) whose creator is the connected account. */
 export function isOwnListing(item: { asset: Pick<AssetId, "token">; creator?: string | null }, address?: string | null): boolean {
   if (!address || !item.creator) return false;
   return item.asset.token.kind === "item" && item.creator.toLowerCase() === address.toLowerCase();
 }
 
-/** Authoritative layer: the trade's seller (signer) is the buyer. */
 export function isOwnTrade(trade: { signer?: string | null }, buyer: string): boolean {
   return !!trade.signer && !!buyer && trade.signer.toLowerCase() === buyer.toLowerCase();
 }

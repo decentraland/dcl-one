@@ -20,7 +20,6 @@ import { cartPicturesHeadScript } from "./cart-pictures";
 const A = "0x4e9c4a2502fdf71e93ed8ed6ca9ddbd891d6f295";
 const B = "0x1111111111111111111111111111111111111111";
 const PRIVATE = `0x${"12".repeat(32)}` as const;
-// With its public half the shared record is written at once.
 const PUBLIC = privateKeyToAccount(PRIVATE).publicKey;
 
 function identity(signer: string, daysLeft: number): AuthIdentity {
@@ -32,17 +31,12 @@ function identity(signer: string, daysLeft: number): AuthIdentity {
   };
 }
 
-/** Fills the cart of an account (null: signed out) through the Shop's cart store. */
 function fill(account: string | null, hats: number[]) {
   const cart = createCartStore();
   cart.scopeTo(account);
   for (const n of hats) cart.add(hat(n));
 }
 
-/**
- * The account that the site's session reader picks on a page load of a production build: a fresh copy of the module
- * reads the storage, and a record that fails the schema check is read as it is.
- */
 async function readerAccount(): Promise<string | null> {
   vi.resetModules();
   const { setValidationDevMode } = await import("@web-core/validate");
@@ -52,7 +46,6 @@ async function readerAccount(): Promise<string | null> {
   return getIdentity()?.signer.toLowerCase() ?? null;
 }
 
-/** The first pictures of the cart that the page opens: the reader's account, merged as the store merges it on sign-in. */
 async function pageFirst(): Promise<string[]> {
   const cart = createCartStore();
   cart.scopeTo(await readerAccount());
@@ -61,19 +54,16 @@ async function pageFirst(): Promise<string[]> {
 
 const run = () => new Function(cartPicturesHeadScript())();
 
-/** The account that the head script's account function finds. */
 const headAccount = (): string | false | null => new Function(`return (${headAccountScript()})()`)();
 
 const sharedKey = (signer: string) => SINGLE_SIGN_ON_PREFIX + signer.toLowerCase();
 
-/** Changes a session record as the site wrote it. */
 function change(key: string, edit: (record: { [field: string]: any }) => void) {
   const record = JSON.parse(localStorage.getItem(key)!);
   edit(record);
   localStorage.setItem(key, JSON.stringify(record));
 }
 
-/** The site's own session record of `signer`, without the shared record that the sign-in also writes. */
 function ownOnly(signer: string) {
   setIdentity(identity(signer, 1));
   localStorage.removeItem(sharedKey(signer));
@@ -126,7 +116,6 @@ describe("the cart document's head script", () => {
     run();
     expect(preloaded()).toEqual([picture(3)]);
     expect(preloaded()).toEqual(await pageFirst());
-    // With the site's own record gone, the shared session stays unused during the switch.
     localStorage.removeItem(SESSION_STORAGE_KEY);
     document.head.querySelectorAll('link[rel="preload"]').forEach((link) => link.remove());
     run();

@@ -6,10 +6,8 @@ import { creatorHubDir } from '../helpers/app';
 import { EditorPage } from '../pages/EditorPage';
 import { ScenesPage } from '../pages/ScenesPage';
 
-/** A `.glb` shipped in the repo, imported from outside the project to cover a filesystem import. */
 const FIXTURE_GLB = join(creatorHubDir, '..', 'asset-packs/packs/western/assets/door_5/Door 5.glb');
 
-/** Finds the scene directory the app created under `<userDataDir>/Scenes`. */
 function findSceneDir(userDataDir: string): string | null {
   const stack = [join(userDataDir, SCENES_DIRECTORY)];
   while (stack.length) {
@@ -34,7 +32,6 @@ function findSceneDir(userDataDir: string): string | null {
   return null;
 }
 
-/** Waits until a `.glb` appears anywhere under the scene directory. */
 function sceneHasGlb(sceneDir: string): boolean {
   const stack = [sceneDir];
   while (stack.length) {

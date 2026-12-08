@@ -19,7 +19,6 @@ async fn community_analytics_payloads_and_no_ops_match_executed_source() {
                     sender
                         .send((headers, serde_json::from_slice::<Value>(&body).unwrap()))
                         .unwrap();
-                    // A rejected analytics request must not change the domain result.
                     StatusCode::SERVICE_UNAVAILABLE
                 }
             },
@@ -118,8 +117,6 @@ async fn community_analytics_payloads_and_no_ops_match_executed_source() {
             .unwrap();
             let mut body = properties;
             body["env"] = json!("fixture");
-            // Going public accepts pending requests only; the source also
-            // accepts and reports a request already decided (a deliberate fix).
             if name == "privacy-accept-all"
                 && let Some(ids) = body["requests_ids"].as_array_mut()
             {
@@ -243,8 +240,6 @@ async fn community_analytics_payloads_and_no_ops_match_executed_source() {
     }
     assert_eq!(scenarios, 17);
     assert_eq!(expected.len(), 10);
-    // Independent fire-and-forget fetches have no completion-order contract.
-    // Match complete payloads, preserving the request-id array order within one.
     while !expected.is_empty() {
         let (headers, payload) =
             tokio::time::timeout(std::time::Duration::from_secs(5), received.recv())

@@ -51,8 +51,7 @@ function getIgnoredUndoRedoComponents() {
 }
 
 /**
- * Checks if a directory is empty and removes it if so.
- * Recursively checks and removes parent directories up to the assets folder.
+ * Removes a directory if empty, then its parents up to the assets folder.
  */
 async function removeEmptyDirectoryRecursive(
   fs: FileSystemInterface,
@@ -66,7 +65,6 @@ async function removeEmptyDirectoryRecursive(
 
   try {
     const entries = await fs.readdir(dirPath);
-    // If directory is empty, remove it and check parent
     if (entries.length === 0) {
       await fs.rmdir(dirPath);
       const parentDir = fs.dirname(dirPath);
@@ -105,7 +103,7 @@ export async function initRpcMethods(
     compositePath: currentCompositeResourcePath,
   });
 
-  addEngineListener(stateManager.createOnChangeHandler()); // register state manager to engine changes
+  addEngineListener(stateManager.createOnChangeHandler());
 
   const sceneProvider = await SceneProvider.create(fs);
   const compositeProvider = await CompositeProvider.create(
@@ -301,14 +299,11 @@ export async function initRpcMethods(
     },
 
     /**
-     * Flushes every editor-owned file to disk and rejects if any of them could not be
-     * written. Callers that read the project back off disk — the publish flow above all —
-     * must await this, otherwise they package whatever scene.json happened to be there.
+     * Flushes every editor-owned file to disk, rejecting if any write fails. Publish reads the project back off disk, so it must flush first.
      */
     async save() {
       await compositeProvider.saveComposite(true);
-      // Picks up Scene-component edits the engine holds but no transaction has merged yet,
-      // then guarantees they reached scene.json.
+      // Picks up Scene-component edits not yet merged by a transaction, then writes them to scene.json.
       await sceneProvider.syncFromEngine(engine);
       await sceneProvider.flush();
       return {};

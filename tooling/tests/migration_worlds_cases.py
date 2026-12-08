@@ -1,6 +1,5 @@
 """Migration regressions for worlds, world permission scopes and event profile state."""
 
-
 class WorldsMigrationCases:
     def migration_sql(self, source, step, kind):
         from tooling.tests import migration_harness as harness
@@ -71,18 +70,15 @@ class WorldsMigrationCases:
             (3, 'scope.eth', 'deployment', '{c}', '2026-01-01', '2026-01-01');""")
         self.sql(db, self.permission_stage() + load)
         self.assertEqual(self.sql(db, 'SELECT count(*) FROM worlds.world_permissions;').strip(), '3')
-        # On the node: a new grant, a revocation, and a parcel edit.
         self.sql(db, f"""INSERT INTO worlds.world_permissions (world_name, permission, address)
                 VALUES ('scope.eth', 'deployment', '{d}');
             DELETE FROM worlds.world_permissions WHERE address = '{b}';
             UPDATE worlds.world_permissions SET updated_at = '2026-06-01' WHERE address = '{c}';""")
-        # Upstream: every grant revoked but the node-revoked one.
         self.sql(db, f"DELETE FROM public.world_permissions WHERE address <> '{b}';")
         self.sql(db, self.permission_stage() + load)
         self.assertEqual(self.sql(db, 'SELECT address FROM worlds.world_permissions ORDER BY address;').strip(),
                          f'{c}\n{d}')
         self.assertEqual(self.sql(db, 'SELECT address FROM dcl_migration.world_permission_loaded;').strip(), b)
-        # Upstream re-creates the grant the node revoked: a new grant, imported.
         self.sql(db, "UPDATE public.world_permissions SET created_at = '2026-07-01', updated_at = '2026-07-01';")
         self.sql(db, self.permission_stage() + load)
         self.assertEqual(self.sql(db, f"SELECT count(*) FROM worlds.world_permissions WHERE address = '{b}';").strip(), '1')
@@ -92,7 +88,6 @@ class WorldsMigrationCases:
         load = self.migration_sql('worlds-content-server', 'world_permission', 'load')
         self.sql(db, "INSERT INTO public.world_permission_parcels VALUES (1, '1,2');")
         self.sql(db, self.permission_stage() + load)
-        # The node's world-wide grant path clears the parcels and leaves updated_at alone.
         self.sql(db, 'DELETE FROM worlds.world_permission_parcels;')
         self.sql(db, self.permission_stage() + load)
         self.assertEqual(self.sql(db, 'SELECT count(*) FROM worlds.world_permission_parcels;').strip(), '0')

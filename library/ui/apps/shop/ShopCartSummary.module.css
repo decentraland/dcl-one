@@ -81,7 +81,6 @@
     }
   }
 
-  /* Scoped past the shared .shop-price__credits (CreditsAmount), whose gap and weight are the cards'. */
   .value .amount {
     display: inline-flex;
     align-items: center;

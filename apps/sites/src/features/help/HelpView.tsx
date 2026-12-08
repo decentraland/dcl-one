@@ -32,9 +32,7 @@ const creatorFundTracking = new Map(CREATOR_FUND_FAQ.map((entry) => [entry.id, e
 export type HelpViewProps = {
   readonly services: readonly Service[];
   readonly statusPageUrl: string;
-  /** Empty: no chat widget. */
   readonly intercomAppId: string;
-  /** A Creator Fund control was used: a question opened, or the contact address clicked. */
   readonly onCreatorFundClick?: (button: string) => void;
   readonly initialTab?: HelpTabId;
 };
@@ -76,7 +74,6 @@ export function HelpView({
 }: HelpViewProps) {
   const [tab, setTab] = useState<HelpTabId>(initialTab);
   const report = useServiceStatus(services);
-  // The signed-in account as the page knows it now, so signing in or out here reaches the chat.
   const { address } = useAuth();
   const [showContact, setShowContact] = useState(false);
   const { chatAvailable, openMessenger } = useIntercom(intercomAppId, INTERCOM_SETTINGS, address);

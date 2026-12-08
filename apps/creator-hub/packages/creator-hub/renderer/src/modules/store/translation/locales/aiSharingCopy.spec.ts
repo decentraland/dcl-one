@@ -4,8 +4,6 @@ import en from './en.json';
 import es from './es.json';
 import zh from './zh.json';
 
-// The AI sharing consent text may only promise what Assistant Insights does
-// (decentraland/dcl-two, docs/adr/2026-11-17-assistant-insights.md).
 const copy = (locale: typeof en) => locale.editor.ai.sharing;
 
 describe('the AI sharing consent text', () => {

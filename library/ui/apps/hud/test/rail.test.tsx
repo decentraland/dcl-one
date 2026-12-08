@@ -4,14 +4,12 @@ import { Rail } from '../design/Rail'
 import arrowLeft from '../assets/rail/arrow-left.png'
 import arrowRight from '../assets/rail/arrow-right.png'
 
-// Renders and lets the Rail's measuring effects settle inside act(), so React reports no stray updates.
 async function renderSettled(ui: React.ReactElement): Promise<void> {
   await act(async () => {
     render(ui)
   })
 }
 
-// jsdom has no element scrolling; a test that follows the scroll replaces this with its own.
 const scrollTo = HTMLElement.prototype.scrollTo
 beforeEach(() => {
   HTMLElement.prototype.scrollTo = function (): void {}
@@ -33,7 +31,6 @@ afterEach(() => {
   vi.unstubAllGlobals()
 })
 
-// The HUD's Rail is the shared PagedRail (library/ui/components/PagedRail, tested there) with the HUD's arrows.
 describe('Rail arrows', () => {
   it('draws the HUD arrow art as masks, the left one on Previous and the right one on Next', async () => {
     vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(280)
@@ -89,7 +86,6 @@ describe('Rail pagination', () => {
     }
   })
 
-  // Five 295px cards 20px apart (1555px), as the Shop's outfits, with the home's 12px bleed on each side.
   const fiveOutfits = (): React.JSX.Element => (
     <Rail perPage={4} gap={20} bleed={12}>
       {Array.from({ length: 5 }, (_, i) => (
@@ -111,15 +107,12 @@ describe('Rail pagination', () => {
   })
 
   it('doesn’t count the end bleed as another page', async () => {
-    // The cards and the start bleed fit; only the end bleed's 12px is past the edge.
     layout(12 + 1555)
     await renderSettled(fiveOutfits())
     expect(paged()).toBe(false)
   })
 
   it('pages eight outfits as two pages, the end bleed being padding, and ends the last one at the very end', async () => {
-    // Eight 295px cards 20px apart with the 12px bleed on each side: 2524px over a 1252px viewport. The
-    // cards travel 1260px, one stride of four; the last 12px are the end bleed.
     vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(295)
     vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(1252)
     vi.spyOn(HTMLElement.prototype, 'scrollWidth', 'get').mockReturnValue(2524)
@@ -145,7 +138,6 @@ describe('Rail pagination', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Previous' }))
     expect(left).toBe(0)
     expect(screen.getByRole('button', { name: 'Page 1' })).toHaveAttribute('aria-current', 'true')
-    // Scrolled by hand to where the last four cards start (a snap point, short of the end bleed): the last page.
     const viewport = screen.getByText('Outfit 1').parentElement!.parentElement!
     viewport.scrollLeft = 1260
     fireEvent.scroll(viewport)

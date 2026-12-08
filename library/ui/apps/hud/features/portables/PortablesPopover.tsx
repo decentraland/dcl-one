@@ -1,8 +1,3 @@
-// Portable experiences popover beside the sidebar's portables button: each portable the engine
-// runs beside the scene (smart wearables and scene-spawned portables, never the HUD's own scene or a
-// startup portable), what it is doing, and Stop (the engine console's `/stop_portable <hash>`) or,
-// for a stopped smart wearable, Restart (`/smart_wearable restart <urn>`). The button shows while the
-// engine lists any.
 
 import type { PortableInfo, PortableInfoKind, PortableState } from '@explorer-core/engine/generated'
 import { useRailPopover } from '../sidebar/useRailPopover'
@@ -23,12 +18,10 @@ const KIND_LABEL: Record<PortableInfoKind, string> = {
   smartWearable: 'Smart wearable'
 }
 
-/** Whether the rail shows the portables button. */
 export function showPortables(list: PortableInfo[]): boolean {
   return list.length > 0
 }
 
-/** The rail button's tooltip: how many run, and how many this scene pauses. */
 export function portablesTooltip(list: PortableInfo[]): string {
   const running = list.filter((p) => p.state === 'running').length
   const paused = list.filter((p) => p.state === 'blocked').length
@@ -47,7 +40,6 @@ export function PortablesPopover({
   onRestart,
   onClose
 }: {
-  /** The sidebar portables button the popover sits beside. */
   anchor: HTMLElement | null
   list: PortableInfo[]
   onStop: (hash: string) => void

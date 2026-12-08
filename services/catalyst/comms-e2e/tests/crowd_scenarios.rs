@@ -90,7 +90,6 @@ fn assert_everyone_saw_everyone(result: &ScenarioResult) {
         "{seen:?}"
     );
     assert!(note(result, "last_sighting_ms").as_u64().is_some());
-    // the join events each client caught: one for every other player, none from outside
     let caught = note(result, "join_events_caught_by_player")
         .as_array()
         .expect("a count per player");
@@ -143,7 +142,6 @@ fn join_events_are_read_per_player_by_index_and_judged() {
         entry("player-1", 8, "0xcc", "r"),
         entry("player-2", 9, "0xaa", "r"),
         entry("player-2", 9, "0xbb", "r"),
-        // another actor's entries and other kinds are not join events of the crowd
         entry("observer", 3, "0xaa", "r"),
         Entry {
             at_ms: 1,
@@ -161,7 +159,6 @@ fn join_events_are_read_per_player_by_index_and_judged() {
     assert_eq!(evidence[2].distinct(), vec![0, 1]);
     join_verdict(&evidence).unwrap();
 
-    // a stranger, a crowd wallet in another realm, a self join and a second join each fail it
     entries.push(entry("player-2", 10, "0xfeed", "r"));
     entries.push(entry("player-1", 11, "0xaa", "elsewhere"));
     entries.push(entry("player-0", 12, "0xaa", "r"));
@@ -177,7 +174,6 @@ fn join_events_are_read_per_player_by_index_and_judged() {
         assert!(failure.contains(expected), "{expected}: {failure}");
     }
 
-    // a missing join names the player it misses
     let short = join_evidence(&entries[1..6], &names, &wallets, "r");
     let failure = join_verdict(&short).unwrap_err();
     assert!(
@@ -252,7 +248,6 @@ async fn a_crowd_larger_than_one_address_may_bring_is_refused_naming_the_limit()
     ] {
         assert!(expectation.contains(expected), "{expected}: {expectation}");
     }
-    // nothing was dialled
     assert!(
         result
             .notes
@@ -323,7 +318,6 @@ async fn the_crowd_fails_when_players_stand_outside_each_others_area_of_interest
             result.outcome
         );
     };
-    // the join events fail it first: no client was told of every other player
     assert!(
         expectation.starts_with("join events: player-0 caught joins of"),
         "{expectation}"
@@ -339,7 +333,6 @@ async fn the_crowd_fails_when_players_stand_outside_each_others_area_of_interest
     let seen = note(&result, "others_seen_by_each")
         .as_array()
         .expect("a count per player");
-    // a corner sees its two neighbours on the grid and the one diagonally next to it
     assert!(
         seen.iter().all(|count| count.as_u64().unwrap() < 19),
         "{seen:?}"
@@ -521,7 +514,6 @@ fn a_failure_keeps_its_error_when_leaving_fails_too() {
             && entry.detail.to_string().contains("a bot could not leave")),
         "{timeline:?}"
     );
-    // a scenario that passed fails on its leave error; otherwise the outcome stands
     assert!(settle(&ctx, Ok(()), Err(anyhow::anyhow!("left badly"))).is_err());
     assert_eq!(settle(&ctx, Ok(5), Ok(())).unwrap(), 5);
 }

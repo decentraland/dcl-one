@@ -17,7 +17,6 @@ import { handoffWithDeadline } from "./auth-api-client";
 import { getSigninDeeplink, launchDeepLink } from "./auth-deeplink";
 import styles from "./auth-mobile.module.css";
 
-/** The app the handoff opens, as upstream names it for the mobile targets. */
 export const MOBILE_APP_NAME = "Decentraland Mobile App";
 const COUNTDOWN_SECONDS = 3;
 
@@ -25,9 +24,7 @@ type Props = {
   identity: AuthIdentity;
   signIn: MobileSignIn;
   authApiUrl: string;
-  /** Back to the start of the mobile sign-in, for the same request. */
   onStartOver: () => void;
-  /** Called once, when the session has been posted for the app: the sign-in's success, as upstream counts it. */
   onHandedOff?: () => void;
 };
 
@@ -40,10 +37,6 @@ type Step =
 
 const APP = { explorerText: MOBILE_APP_NAME };
 
-/**
- * One step of the handoff: its heading is the page's, and takes focus when the step changes (not on the first step, so
- * the page doesn't jump on load), so a screen reader reads where the sign-in is.
- */
 function HandoffStep({ step, title, children }: { step: string; title: string; children: ReactNode }) {
   const heading = useRef<HTMLHeadingElement>(null);
   useEffect(() => {
@@ -156,7 +149,6 @@ function OpenApp({
 }) {
   const [countdown, setCountdown] = useState(COUNTDOWN_SECONDS);
   const launching = useRef(false);
-  // The countdown opens the app once; after that only a click does (Return to…, or Try again's new countdown).
   const autoLaunched = useRef(false);
 
   const launch = useCallback(async () => {
@@ -167,7 +159,6 @@ function OpenApp({
     if (!opened) onFailed();
   }, [deepLinkUrl, onFailed]);
 
-  // The tick stays pure; the launch is the effect below, so a doubled updater can't open the app twice.
   useEffect(() => {
     if (failed) return;
     const interval = setInterval(() => setCountdown((n) => (n <= 0 ? 0 : n - 1)), 1000);

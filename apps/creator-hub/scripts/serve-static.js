@@ -1,7 +1,5 @@
 #!/usr/bin/env node
-// Serves a folder at http://localhost:<port> with the static handler of the Creator Hub app:
-// `node ../../scripts/serve-static.js public 8000`. The inspector e2e workflow starts it.
-// The handler is a TypeScript file that Node loads directly, so this needs Node 22.18 or later.
+// Serves a folder at http://localhost:<port>, e.g. `node ../../scripts/serve-static.js public 8000`. The handler is TypeScript that Node 22.18+ loads directly.
 import { createServer } from 'node:http';
 import { createStaticHandler } from '../packages/creator-hub/main/src/modules/static-server.ts';
 

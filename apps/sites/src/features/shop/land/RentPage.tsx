@@ -89,7 +89,6 @@ const STAGE_TEXT: Record<RentalTxStage, string> = {
 
 export default function RentPage(props: RentPageProps) {
   const params = useParams();
-  // The tenant's confirmation of a rental (`@shop/model/review`): begun on Confirm, ended on cancel and when the page goes.
   const rentAttempts = useReviewAttempts();
   const location = useLocation();
   const contractAddress = (props.contractAddress ?? params.contractAddress ?? "").toLowerCase();

@@ -39,7 +39,6 @@ export function getComponentByType(sdk: SdkContextValue, type: string): any {
   }
 }
 
-// Utility function to check if an entity or any of its children have actions or triggers
 export const useEntityOrChildrenHasComponents = (entity: Entity, sdk: SdkContextValue) => {
   const { Actions, Triggers } = sdk.components;
   const { getChildren } = useTree();
@@ -48,12 +47,10 @@ export const useEntityOrChildrenHasComponents = (entity: Entity, sdk: SdkContext
     const hasActions = Actions.has(entity);
     const hasTriggers = Triggers.has(entity);
 
-    // If the entity itself has the components, return early
     if (hasActions || hasTriggers) {
       return { hasActions, hasTriggers };
     }
 
-    // Check children recursively
     const checkChildren = (parentEntity: Entity): { hasActions: boolean; hasTriggers: boolean } => {
       const children = getChildren(parentEntity);
 
@@ -72,13 +69,11 @@ export const useEntityOrChildrenHasComponents = (entity: Entity, sdk: SdkContext
           childrenHasActions = childrenHasActions || childHasActions;
           childrenHasTriggers = childrenHasTriggers || childHasTriggers;
 
-          // Early return if we found both
           if (childrenHasActions && childrenHasTriggers) {
             break;
           }
         }
 
-        // Recursively check grandchildren if we haven't found both yet
         if (!childrenHasActions || !childrenHasTriggers) {
           const grandChildrenResult = checkChildren(childEntity);
           childrenHasActions = childrenHasActions || grandChildrenResult.hasActions;

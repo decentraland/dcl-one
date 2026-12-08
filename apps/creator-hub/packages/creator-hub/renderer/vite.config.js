@@ -50,7 +50,6 @@ const config = {
       },
       { find: '@shop', replacement: SHOP_SRC },
       { find: '@web-core', replacement: WEB_CORE_SRC },
-      // Only components supported by this React 18 renderer belong in its UI entry.
       { find: /^@dcl\/one-ui$/, replacement: CREATOR_UI },
     ],
     // The library sources sit outside this workspace and must use the React installed here.
@@ -83,7 +82,6 @@ const config = {
   },
   test: {
     environment: 'happy-dom',
-    // CSS modules are injected into the test document, so a spec can read their computed styles.
     css: { include: /\.module\.css$/ },
     setupFiles: ['./tests/setupTests.ts'],
     include: ['./src/**/*.{test,spec}.{js,mjs,cjs,ts,mts,cts,jsx,tsx}'],

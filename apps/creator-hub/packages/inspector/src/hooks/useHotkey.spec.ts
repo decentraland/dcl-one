@@ -30,9 +30,8 @@ describe('when a hotkey is disabled', () => {
     expect(onKey).not.toHaveBeenCalled();
   });
 
-  // The gate has to skip REGISTRATION, not just the callback: the wrapper calls
-  // preventDefault() before it dispatches, so a merely-inert binding would still
-  // swallow the key from whatever owns the screen instead (the UI Designer).
+  // The gate must skip registration, not only the callback: the wrapper calls preventDefault() first,
+  // which would swallow the key from its owner (the UI Designer).
   it('should leave the key alone rather than swallowing it', () => {
     renderHook(() => useHotkey(['f'], vi.fn(), document.body, { enabled: false }));
 
@@ -61,10 +60,7 @@ describe('when a hotkey is disabled', () => {
   });
 });
 
-// hotkeys.unbind(key) drops EVERY handler for that key, across every component.
-// Two components sharing a key is normal here (Gizmos and the Renderer both bind
-// `f`), so an unscoped unbind on one unmount silently killed the other's binding
-// for the rest of the session.
+// hotkeys.unbind(key) drops every handler for that key; Gizmos and Renderer both bind `f`, so unbind by handler.
 describe('when two components bind the same key', () => {
   it('should keep one binding alive after the other unmounts', () => {
     const stays = vi.fn();
@@ -80,9 +76,7 @@ describe('when two components bind the same key', () => {
   });
 });
 
-// Every real call site passes a LIST, which reaches hotkeys-js comma-joined.
-// Unbinding by handler has to cover each key in it or the binding outlives the
-// component.
+// Call sites pass a list, which hotkeys-js joins comma-separated: unbind by handler must cover each key.
 describe('when a hotkey binds several keys at once', () => {
   it('should release all of them on unmount', () => {
     const onKey = vi.fn();

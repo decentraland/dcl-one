@@ -8,7 +8,6 @@ import { isPolygon, nativeGasRequired, type ChainId } from "../model/chain";
 import type { PurchaseOffer } from "../model/purchase";
 import type { Eligibility, Reason, Session } from "../model/settlement";
 
-/** The restrictions that make a line MANA only; empty means credits-eligible. */
 export function restrictions(kind: AssetKind, sale: SaleKind, chainId: ChainId, bundle: boolean): Reason[] {
   const reasons: Reason[] = [];
   if (kind === "parcel" || kind === "estate" || kind === "rental") reasons.push("landOrRental");
@@ -45,11 +44,6 @@ export function present(restricted: Reason[], session: Session, manaChain: Chain
   return { allowed: ["mana"], default: "mana", reasons: [...restricted], guidance };
 }
 
-/**
- * The sale a line's identity allows: a mint sells a collection item, a registration or a resale an
- * existing (or registrar) token. A server answer that pairs a primary sale with the wrong identity is
- * judged as the secondary sale its identity says it is.
- */
 export function identitySale(offer: Pick<PurchaseOffer, "asset" | "kind" | "sale">): SaleKind {
   const form = offer.asset.token.kind;
   if (offer.sale === "primaryMint") return form === "item" ? "primaryMint" : "secondary";
@@ -59,12 +53,10 @@ export function identitySale(offer: Pick<PurchaseOffer, "asset" | "kind" | "sale
   return "secondary";
 }
 
-/** The chain a MANA payment settles on: the MANA settlement key's, else the asset's (`policy::eligibility`). */
 export function manaChainOf(offer: Pick<PurchaseOffer, "asset" | "settlement">): ChainId {
   return offer.settlement.find((s) => s.method === "mana")?.key.chainId ?? offer.asset.chainId;
 }
 
-/** THE rule, as the UI mirrors it for one server-derived line. */
 export function ruleFor(
   offer: Pick<PurchaseOffer, "asset" | "kind" | "sale" | "bundle" | "settlement">,
   session: Session,

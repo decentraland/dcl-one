@@ -220,8 +220,7 @@ async fn assert_voice(base: &str, client: &reqwest::Client, log: &Path) -> Optio
     );
     println!("PASS realm token for {me} accepted by the embedded SFU at {sfu}");
 
-    // Flip the first character of the signature: it carries six bits of it,
-    // where the last one is mostly base64 padding a lenient decoder ignores.
+    // Flip the signature's first character: it carries six bits, where the last is mostly base64 padding a lenient decoder ignores.
     let (signed_part, sig) = token.rsplit_once('.').unwrap();
     let flipped = if sig.starts_with('A') { 'B' } else { 'A' };
     let tampered = format!("{signed_part}.{flipped}{}", &sig[1..]);

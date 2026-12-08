@@ -10,14 +10,12 @@ export type TopOwner = {
   nfts: number;
   items: number;
   collections: number;
-  /** Milliseconds. */
   lastAcquiredAt: number;
   spentWei: string;
 };
 
 export type TopOwnersSort = "nfts" | "items" | "collections" | "recent" | "spent";
 
-/** A store too large for the server to rank answers 503: the panel says so rather than failing. */
 export class TopOwnersUnavailableError extends Error {
   override name = "TopOwnersUnavailableError";
   constructor() {
@@ -45,23 +43,19 @@ export async function fetchTopOwners(
   }
 }
 
-/** One resale of a creator's item and the royalty it paid. */
 export type RoyaltyRow = {
   id: string;
-  /** Milliseconds. */
   timestamp: number;
   contractAddress: string;
   itemId: string | null;
   tokenId: string;
   priceWei: string;
   royaltyWei: string;
-  /** Who received the royalty: the item's beneficiary when one is set, else the creator. Null when not recorded. */
   collector: string | null;
   buyer: string;
   seller: string;
 };
 
-/** A page of a creator's resales, newest first, with how many there are in the window and their royalty total. */
 export async function fetchRoyalties(
   filters: { creator: string; from?: number; to?: number; first: number; skip: number },
   c: ShopClient,

@@ -107,7 +107,7 @@ let
       runHook preBuild
       chmod -R u+w ..
       ln -s "$PWD/node_modules" ../node_modules
-      if grep -rIl '^version https://git-lfs.github.com/spec/v1$' ../../library/ui/apps/sites/assets ../../library/ui/assets ../../library/ui/foundations/typography/fonts; then
+      if grep -rIl '^version https://git-lfs.github.com/spec/v1$' ../../library/ui/apps/sites/assets ../../library/ui/assets ../../library/ui/foundations/typography/fonts src/features/download/assets; then
         echo "Sites media or shared fonts contain Git LFS pointers. Run git lfs pull and build git+file:.?lfs=1#image-sites." >&2
         exit 1
       else

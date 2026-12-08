@@ -13,11 +13,8 @@ export type SignedRequestInit = RequestInit & {
 };
 
 /**
- * The headers of a signed request: `init` plus one header for each link of the chain, the
- * timestamp and the metadata.
- *
- * The signed text is `<method>:<path>:<timestamp>:<metadata>`. Method and path go in lower case.
- * The metadata is signed and sent as the same string, so the signature covers its exact bytes.
+ * Headers of a signed request: `init` plus one header per link of the chain, the timestamp and the
+ * metadata. The signed text is `<method>:<path>:<timestamp>:<metadata>`, method and path in lower case.
  */
 export async function signedHeaders(
   identity: Pick<AuthIdentity, 'ephemeralIdentity' | 'authChain'>,
@@ -40,11 +37,9 @@ export async function signedHeaders(
 }
 
 /**
- * Makes a `fetch` that signs the request when `init.identity` is given and is a plain `fetch`
- * when it is not. The signed path is the path of the URL, without the query.
- *
- * It keeps the `fetch` that exists when the factory runs. A test that replaces the global `fetch`
- * later must give its own with `options.fetch`.
+ * A `fetch` that signs the request when `init.identity` is given, and is a plain `fetch` when not.
+ * The signed path is the URL's path, without the query. It keeps the `fetch` from when the factory
+ * runs; a test replacing the global later must pass its own via `options.fetch`.
  */
 export function signedFetchFactory(options: { fetch?: typeof fetch } = {}) {
   const fetchImpl = options.fetch ?? globalThis.fetch;

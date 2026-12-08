@@ -1,6 +1,4 @@
-// The HUD's gateway resolver over the engine's generated service table (crates/common/src/gateway.rs
-// rules). The endpoint equality with the engine's own resolver is the cross-language contract test
-// (infra/gateway/tests/explorer_routes.py); these cases pin the parse and profile-image edges.
+// Gateway resolver rules of crates/common/src/gateway.rs; the cross-language contract is infra/gateway/tests/explorer_routes.py.
 import { describe, expect, it } from 'vitest'
 import { SERVICES } from '../engine/generated/serviceTable'
 import { gatewayLaunchValue, gatewayLaunchWarning, gatewayProfileImage, gatewayServiceUrl, gatewaySignedPath, isTrustedGatewayLaunchValue, isTrustedGatewayPrefix, parseGateway } from '../lib/gateway'
@@ -69,7 +67,6 @@ describe('isTrustedGatewayPrefix', () => {
   it("trusts the page's origin and https://gateway.<base> of the session's Decentraland deployment", () => {
     expect(isTrustedGatewayPrefix('https://gateway.decentraland.org', 'decentraland.org')).toBe(true)
     expect(isTrustedGatewayPrefix('https://gateway.decentraland.zone', 'decentraland.zone')).toBe(true)
-    // the apex is the website, not a gateway, even when the page is served from it
     expect(isTrustedGatewayPrefix('https://decentraland.org', 'decentraland.org', 'https://decentraland.org')).toBe(false)
     expect(isTrustedGatewayPrefix('https://play.decentraland.org', 'decentraland.org', 'https://play.decentraland.org')).toBe(false)
     expect(isTrustedGatewayPrefix('https://decentraland.org.', 'decentraland.org', 'https://decentraland.org.')).toBe(false)
@@ -168,7 +165,6 @@ describe('the ?gateway= launch gate', () => {
     expect(isTrustedGatewayLaunchValue('https://gateway.decentraland.org', own, 'decentraland.org')).toBe(true)
     const foreign = parseGateway('https://gateway.example.test')
     expect(isTrustedGatewayLaunchValue('https://gateway.example.test', foreign, 'decentraland.org')).toBe(false)
-    // a value the parse refused is never trusted, whatever host it names
     expect(isTrustedGatewayLaunchValue('https://gateway.decentraland.org/?', null, 'decentraland.org')).toBe(false)
   })
 

@@ -12,7 +12,6 @@ export type Friend = {
 
 const PAGE_SIZE = 200
 
-/** Every friend of the signed-in creator, sorted by name. */
 export async function fetchFriends(address: string): Promise<Friend[]> {
   const identity = identityOf(address)
   if (!identity) throw new Error('Not signed in')

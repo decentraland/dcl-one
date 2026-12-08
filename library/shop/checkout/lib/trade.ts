@@ -1,5 +1,3 @@
-// A signed off-chain trade as the Shop API serves it (`GET /v1/trades/{id}`) and the marketplace verifies it: its
-// assets, checks and coupon. Read with the listing; encoding it for a purchase is checkout/purchase/encoding.ts.
 
 import type { ShopCoupon } from "@catalyst-api/market/ShopCoupon";
 
@@ -13,7 +11,6 @@ export type TradeAssetWire = {
   amount?: string;
   tokenId?: string;
   itemId?: string;
-  /** On-chain-shaped assets carry a generic value. */
   value?: string;
   beneficiary?: string;
 };
@@ -30,11 +27,9 @@ export type TradeChecksWire = {
   externalChecks?: { contractAddress: string; selector: string; value: string; required: boolean }[];
 };
 
-/** `GET /v1/trades/{id}`: a signed listing, exactly what the marketplace verifies. */
 export type SignedTrade = {
   id: string;
   chainId: number;
-  /** The marketplace version the trade was signed for. */
   contract: string;
   signer: string;
   signature: string;
@@ -46,5 +41,4 @@ export type SignedTrade = {
   received: TradeAssetWire[];
 };
 
-/** A creator's rate coupon with the Merkle proof for this listing's collection (the catalogue row). */
 export type ListingCoupon = ShopCoupon;

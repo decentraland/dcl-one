@@ -19,14 +19,12 @@ vi.mock('#store', async () => {
   return { useDispatch, useSelector };
 });
 
-/** The navbar drags in the whole modal tree; none of it is what these tests exercise. */
 vi.mock('../Navbar', () => ({ Navbar: () => null, NavbarItem: { ANALYTICS: 'analytics' } }));
 
 vi.mock('/@/lib/placeAnalytics', () => ({ fetchAnalytics: vi.fn() }));
 vi.mock('/@/lib/auth', () => ({ AuthServerProvider: { getAccount: vi.fn() } }));
 vi.mock('/@/hooks/useAuth', () => ({ useAuth: vi.fn() }));
 
-/** The scene lists the thunk reads before asking for metrics; empty is enough here. */
 vi.mock('/@/modules/store/management/utils', async importOriginal => ({
   ...(await importOriginal<object>()),
   fetchAllDeployedWorlds: vi.fn(() => Promise.resolve([])),
@@ -39,7 +37,6 @@ vi.mock('/@/modules/store/land', async importOriginal => ({
   }),
 }));
 
-/** With a wallet the page also refreshes its names; that request is not what these tests check. */
 vi.mock('/@/modules/store/ens', async importOriginal => ({
   ...(await importOriginal<object>()),
   fetchENSList: vi.fn(() => () => Promise.resolve()),
@@ -73,10 +70,6 @@ describe('AnalyticsPage', () => {
       setAuth(false);
     });
 
-    /*
-     * `idle` used to count as loading while the fetch waited on a sign-in that
-     * never came, which left a spinner spinning forever.
-     */
     it('should offer to sign in rather than spin forever', () => {
       render(<AnalyticsPage />, { wrapper });
 

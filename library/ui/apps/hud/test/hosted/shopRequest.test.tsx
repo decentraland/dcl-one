@@ -1,6 +1,3 @@
-// A scene's request to open the Shop on a section (openExplorerUi with EU_SHOP or EU_SHOP_NAMES):
-// the session opens the Shop and reports it as the open menu page, which is the engine's answer to
-// the scene, or refuses.
 import { describe, it, expect, afterEach, vi } from 'vitest'
 import { act, render, screen, waitFor } from '@testing-library/react'
 import { renderSession, enterAsGuest, type FakeDriver, type Harness } from '../harness'
@@ -59,7 +56,7 @@ describe('shop request domain', () => {
     expect(h.session().shop).toMatchObject({ open: true, request: null })
     expect(openings().map((entry) => entry.properties.source)).toEqual(['start_menu'])
 
-    act(() => h.session().shop.toggle('lobby')) // closing the panel
+    act(() => h.session().shop.toggle('lobby'))
     expect(openings()).toHaveLength(1)
     act(() => h.session().shop.toggle('lobby'))
     expect(openings().map((entry) => entry.properties.source)).toEqual(['start_menu', 'lobby'])
@@ -114,7 +111,6 @@ describe('shop request domain', () => {
 
   it('refuses as busy when a panel key in the same tick opened that panel first, and leaves it open', async () => {
     const h = await world()
-    // both messages are handled before the session renders again
     act(() => {
       h.driver.emit({ kind: 'systemAction', action: 'Places', pressed: true })
       h.driver.emit(NAMES)

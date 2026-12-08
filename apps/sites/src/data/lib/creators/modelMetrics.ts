@@ -16,7 +16,6 @@ const TRIANGLES = 4
 const TRIANGLE_STRIP = 5
 const TRIANGLE_FAN = 6
 
-/** Points and lines draw no triangles; a strip or a fan shares vertices between them. */
 function countTriangles(mode: number, vertices: number): number {
   if (mode === TRIANGLES) return Math.floor(vertices / 3)
   if (mode === TRIANGLE_STRIP || mode === TRIANGLE_FAN) return Math.max(vertices - 2, 0)
@@ -34,11 +33,6 @@ async function readGltf(file: Blob): Promise<Gltf> {
 
 const list = <T>(value: T[] | undefined): T[] => (Array.isArray(value) ? value : [])
 
-/**
- * Counts a model's render metrics from its glTF JSON, without rendering it; colliders are left out, as the preview
- * does, and materials and textures are the ones the file declares, used or not. Null when the file can't be read or
- * has no geometry.
- */
 export async function countModelMetrics(file: Blob): Promise<ItemMetrics | null> {
   let gltf: Gltf
   try {

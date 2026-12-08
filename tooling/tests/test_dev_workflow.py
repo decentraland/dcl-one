@@ -14,16 +14,13 @@ from unittest.mock import patch
 
 from tooling.tests.cache_cleanup_fixture import cache_cleanup_api
 
-
 WORKFLOW = Path(__file__).parents[2] / '.github/workflows/development.yml'
 CLEANUP = WORKFLOW.with_name('closed-pr-cache.yml')
 CREATOR_HUB = WORKFLOW.with_name('creator-hub-ci.yml')
 
-
 def jobs():
     source = WORKFLOW.read_text().split('jobs:\n', 1)[1]
     return dict(re.findall(r'(?ms)^  ([\w-]+):\n(.*?)(?=^  [\w-]+:|\Z)', source))
-
 
 def disk_steps():
     """The script of each disk step in the three workflows' Rust jobs, by job."""
@@ -35,7 +32,6 @@ def disk_steps():
                          r"        if: runner\.os == 'Linux' && runner\.environment == 'github-hosted'\n        run: \|\n(.*?)(?=^      - )", body)
         found[name] = (textwrap.dedent(step.group(1)), body.index(step.group(0)) < body.index('uses: actions/checkout@'))
     return found
-
 
 def runner_jobs(path):
     """Each job of a workflow: its text, the variables its runner reads, whether it is privileged."""
@@ -55,14 +51,12 @@ def runner_jobs(path):
         found[job.split(':', 1)[0].strip()] = (job, names, bool(privileged))
     return found
 
-
 class DevelopmentWorkflowTest(unittest.TestCase):
     def test_the_disk_step_deletes_the_unused_sdks_only_at_25_gb_free_or_less(self):
         steps = disk_steps()
         self.assertEqual(set(steps), {'rust', 'smoke', 'social-voice-release'})
         with tempfile.TemporaryDirectory() as temp:
             stubs = Path(temp)
-            # df prints the header and the free space as the real one does; sudo records its arguments.
             (stubs / 'df').write_text('#!/bin/sh\n[ "$1" = --output=avail ] && printf \' Avail\\n%5sG\\n\' "$FREE_GB"\nexit 0\n')
             (stubs / 'sudo').write_text('#!/bin/sh\necho "$@" >> "$SUDO_LOG"\n')
             for stub in stubs.iterdir():
@@ -93,18 +87,13 @@ class DevelopmentWorkflowTest(unittest.TestCase):
     def test_rust_caches_dependencies_only_and_smoke_keeps_a_snapshot_on_both_platforms(self):
         rust, smoke = jobs()['rust'], jobs()['smoke']
         for job in (rust, smoke):
-            # Both platforms on main; PRs add macOS with the ci:macos label.
             self.assertRegex(job, r'os: (\[ubuntu-26\.04, macos-15\]|.*"ubuntu-26\.04", "macos-15")')
-        # The shards cover every test executable: the matrix lists 1 to n and the script gets i/n.
         self.assertIn('        shard: [1, 2, 3]\n', rust)
         self.assertIn('      CATALYST_TEST_SHARD: ${{ matrix.shard }}/3\n', rust)
-        # One of those shards runs the provisioned Archipelago tests; tooling/dev-regressions.py reads the setting.
         self.assertIn("      CATALYST_TEST_PROVISIONED_SHARD: '1'\n", rust)
         self.assertEqual(rust.count('CATALYST_TEST_PROVISIONED_SHARD:'), 1)
-        # One shard runs the doc-tests; tooling/catalyst-test.sh rejects a shard outside 1 to n.
         self.assertIn("      CATALYST_TEST_DOC_SHARD: '2'\n", rust)
         self.assertEqual(rust.count('CATALYST_TEST_DOC_SHARD:'), 1)
-        # The dependency cache: the action prunes workspace output before saving, main writes, PRs read.
         self.assertNotIn('actions/cache', rust)
         cache = re.search(r'(?ms)^      - name: Restore the Rust dependency cache\n(.*?)(?=^      - |\Z)', rust).group(1)
         self.assertIn('uses: Swatinem/rust-cache@', cache)
@@ -113,10 +102,7 @@ class DevelopmentWorkflowTest(unittest.TestCase):
         self.assertIn('cache-on-failure: true', cache)
         self.assertLess(rust.index('Put the Nix Rust toolchain on PATH'), rust.index('Swatinem/rust-cache@'))
         self.assertLess(rust.index('Swatinem/rust-cache@'), rust.index('bash tooling/dev-test.sh rust'))
-        # The compiler cache: optional, pinned, and on only when the dependency cache restored an entry
-        # (exact or partial key) and the server started, so it holds what that entry does not and a
-        # failure of the cache does not fail the tests. The wrapper is set in the test script only,
-        # because the dependency cache key hashes the job environment.
+        # The compiler cache is optional and pinned; it is on only when the dependency cache restored an entry and the server started, so its failure never fails the tests. The wrapper is set in the test script only, since the dependency cache key hashes the job environment.
         self.assertIn('        id: deps\n        uses: Swatinem/rust-cache@', rust)
         tool = re.search(r'(?ms)^      - name: Install the optional compiler cache\n(.*?)(?=^      - |\Z)', rust).group(1)
         self.assertIn('continue-on-error: true', tool)
@@ -180,20 +166,13 @@ class DevelopmentWorkflowTest(unittest.TestCase):
                 })), expected)
 
     def test_no_privileged_job_takes_its_runner_from_a_variable(self):
-        # The RUNNER_* variables can name a fork's own runners. A job with a write permission, an
-        # environment or a secret names its hosted label instead, so its token and its secrets
-        # stay off those runners. A job with no permissions block counts as privileged: its
-        # token is the repository default or its caller's. The GPU scenarios job is the one
-        # exception, on its own switch. The jobs on the variables still supply what privileged
-        # jobs publish: docs/development.md, "CI runners", states what their runners must be.
+        # RUNNER_* variables can name a fork's own runners. A job with a write permission, an environment or a secret names its hosted label instead. A job with no permissions block counts as privileged. The GPU scenarios job is the exception, on its own switch; docs/development.md, "CI runners", states what the runners must be.
         found, unset = set(), set()
         for path in sorted(WORKFLOW.parent.glob('*.y*ml')):
-            # A called workflow names each secret it reads, so the secret check finds it.
             self.assertNotIn('secrets: inherit', path.read_text())
             for name, (job, names, privileged) in runner_jobs(path).items():
                 if names and privileged:
                     found.add(f'{path.name}:{name}')
-                # A job on a variable names the hosted label as the fallback of each variable.
                 for runner in re.findall(r'(?ms)^    runs-on:(.*?)(?=^    \S|\Z)', job):
                     if len(re.findall(r'\bvars\.RUNNER_\w+', runner)) != len(re.findall(r"\bvars\.RUNNER_\w+ \|\| '[\w.-]+'", runner)):
                         unset.add(f'{path.name}:{name}')
@@ -201,7 +180,6 @@ class DevelopmentWorkflowTest(unittest.TestCase):
         self.assertEqual(unset, set())
 
     def test_the_tooling_tests_run_beside_smoke_on_the_same_platforms(self):
-        # They need only the dev shell, so smoke does not wait for them and they skip its caches.
         found = jobs()
         smoke, tooling = found['smoke'], found['tooling']
         suite = 'nix develop --command python3 -m unittest discover -s tooling/tests -v\n'
@@ -256,7 +234,6 @@ class DevelopmentWorkflowTest(unittest.TestCase):
                 stale.write_bytes(b'old')
             library_receipts = json.dumps({'reason': 'compiler-artifact', 'filenames': libraries})
             os.link(app, current)
-            # The smoke profile disables debug info, so this receipt lists only the executable.
             bin_receipt = json.dumps({'reason': 'compiler-artifact', 'target': {'kind': ['bin']},
                                       'filenames': [str(app)], 'executable': str(app)})
             receipts = library_receipts + '\n' + bin_receipt
@@ -287,7 +264,6 @@ class DevelopmentWorkflowTest(unittest.TestCase):
                 else:
                     os.link(app, candidate)
                 receipt = json.dumps({'reason': 'compiler-artifact', 'filenames': filenames})
-                # Keeping the binaries does not stop the superseded library from being pruned.
                 with patch('builtins.print') as diagnostic:
                     self.assertEqual(prune(deps, receipt), 3)
                     diagnostic.assert_called_once()
@@ -358,7 +334,6 @@ class DevelopmentWorkflowTest(unittest.TestCase):
         self.assertLess(smoke.index(restore), smoke.index('bash tooling/dev-smoke.sh'))
         self.assertLess(smoke.index('bash tooling/dev-test.sh e2e'), smoke.index(record))
         self.assertLess(smoke.index(record), smoke.index('- name: Save successful smoke build snapshot\n'))
-        # The manifest is written only into a snapshot that the next step saves.
         steps = {step.split('\n', 1)[0]: step for step in re.split(r'(?m)^      - name: ', smoke)}
         condition = lambda name: re.search(r'(?m)^        if: (.+)$', steps[name]).group(1)
         self.assertEqual(condition('Record the source file times in the snapshot'),
@@ -386,7 +361,6 @@ class DevelopmentWorkflowTest(unittest.TestCase):
                     self.assertTrue(snapshot.startswith('uses: nix-community/cache-nix-action@'), name)
                     self.assertIn('primary-key: ' + key + "${{ hashFiles('flake.nix', 'flake.lock', ", snapshot)
                     self.assertIn('restore-prefixes-first-match: ' + key + '\n', snapshot)
-                    # One Rust test shard and the web job's Sites leg save; the other jobs save from every main run.
                     self.assertIn("save: ${{ github.ref == 'refs/heads/main' && github.run_attempt == '1'"
                                   + (' && matrix.shard == 1 }}' if 'shard: [' in job else
                                      " && matrix.app == 'sites' }}" if 'app: [sites, play]' in job else ' }}'), snapshot)
@@ -502,7 +476,6 @@ class DevelopmentWorkflowTest(unittest.TestCase):
             {'id': 22, 'ref': 'refs/pull/11/merge', 'key': 'bevy-web-unopt-v1-pr-' + 'a' * 64},
             {'id': 23, 'ref': 'refs/pull/11/merge', 'key': 'bevy-web-unopt-v1-pr-' + 'c' * 64},
             {'id': 24, 'ref': 'refs/pull/10/merge', 'key': 'bevy-web-unopt-v1-pr-' + 'a' * 64},
-            # A hyphenated lane is one family per ref, apart from the other lanes of the same platform.
             {'id': 25, 'ref': 'refs/heads/main', 'key': native('relay-wake', '1')},
             {'id': 26, 'ref': 'refs/heads/main', 'key': native('relay-wake', '2')},
             {'id': 27, 'ref': 'refs/heads/main', 'key': native('relay-wake', '3')},
@@ -520,7 +493,6 @@ class DevelopmentWorkflowTest(unittest.TestCase):
             {'id': 34, 'ref': 'refs/heads/main', 'key': 'bevy-explorer-patch-bases-' + 'a' * 64},
             {'id': 35, 'ref': 'refs/heads/main', 'key': 'bevy-explorer-web-image-linux-arm64-' + 'c' * 40,
              'created_at': '2026-01-03T00:00:00Z'},
-            # The v2 key is a family of its own: its newest generation stays beside v1's newest.
             {'id': 36, 'ref': 'refs/heads/main', 'key': 'bevy-explorer-web-v2-' + 'd' * 64,
              'created_at': '2026-01-04T00:00:00Z'},
             {'id': 37, 'ref': 'refs/heads/main', 'key': 'bevy-explorer-web-v2-' + 'e' * 64,
@@ -647,18 +619,14 @@ class DevelopmentWorkflowTest(unittest.TestCase):
         found = dict(re.findall(r'(?ms)^  ([\w-]+):\n(.*?)(?=^  [\w-]+:|\Z)', source))
         label = "contains(github.event.pull_request.labels.*.name, 'ci:desktop')"
         linux = "contains(github.event.pull_request.labels.*.name, 'ci:linux')"
-        # main always builds, in its own job; a skipped build is not a failure for the required check.
         self.assertIn("    if: github.event_name != 'pull_request'\n", found['creator-hub'])
         self.assertIn(f"    if: ${{{{ !cancelled() && needs.inspector-pr.result == 'success' "
                       f"&& github.event_name == 'pull_request' && ({label} || {linux}) }}}}\n",
                       found['creator-hub-pr'])
-        # ci:desktop builds macOS, Windows and Linux, ci:linux builds Linux alone; main builds all three.
         self.assertIn('      macos-windows: true\n', found['creator-hub'])
         self.assertIn("      linux: ${{ github.ref == 'refs/heads/main' }}\n", found['creator-hub'])
         self.assertIn(f'      macos-windows: ${{{{ {label} }}}}\n', found['creator-hub-pr'])
         self.assertIn('      linux: true\n', found['creator-hub-pr'])
-        # Each event has its own package jobs: main and manual runs publish after the checks and the
-        # drop; a pull request builds after `changes` and the pending comment, without the checks.
         self.assertIn("    if: github.event_name != 'pull_request'\n", found['drop_pre_release'])
         self.assertIn("    if: github.event_name != 'pull_request'\n", found['asset-packs'])
         self.assertIn('    needs: [ drop_pre_release ]\n', found['asset-packs'])
@@ -675,7 +643,6 @@ class DevelopmentWorkflowTest(unittest.TestCase):
         self.assertIn('    needs: [ changes, creator-hub ]\n', found['prune_pre_releases'])
         self.assertIn('creator-hub, asset-packs-pr, inspector-pr, creator-hub-pr, prune_pre_releases ]', found['result'])
         self.assertIn('any(.value.result == "failure" or .value.result == "cancelled")', found['result'])
-        # No other job reads the label: the checks every pull request needs stay unconditional.
         conditions = {name: re.findall(r'(?m)^    if: (.*)$', job) for name, job in found.items()}
         self.assertEqual([name for name, lines in conditions.items() if any('ci:desktop' in line for line in lines)],
                          ['creator-hub-pr'])
@@ -685,11 +652,9 @@ class DevelopmentWorkflowTest(unittest.TestCase):
     def test_creator_hub_installers_release_only_when_asked(self):
         source = CREATOR_HUB.read_text().split('jobs:\n', 1)[1]
         found = dict(re.findall(r'(?ms)^  ([\w-]+):\n(.*?)(?=^  [\w-]+:|\Z)', source))
-        # One decision, on main only: the merged pull request's label, or the manual run's input.
         self.assertIn('if [ "$GITHUB_REF" = refs/heads/main ]; then', found['changes'])
         self.assertIn('any(.labels[]; .name == "release:creator-hub")', found['changes'])
         self.assertIn('          MANUAL: ${{ inputs.release }}\n', found['changes'])
-        # Every job that publishes, or deletes a published pre-release, follows that decision.
         dry_run = "      dry-run: ${{ needs.changes.outputs.release != 'true' }}\n"
         self.assertEqual([name for name, job in found.items() if 'dry-run:' in job],
                          ['drop_pre_release', 'creator-hub', 'creator-hub-pr', 'prune_pre_releases'])
@@ -697,7 +662,6 @@ class DevelopmentWorkflowTest(unittest.TestCase):
             with self.subTest(name=name):
                 self.assertIn(dry_run, found[name])
                 self.assertRegex(found[name], r'(?m)^    needs: \[ changes, ')
-        # The pull request's desktop build never publishes.
         self.assertIn('      dry-run: true\n', found['creator-hub-pr'])
 
     def test_every_pull_request_runs_the_workflow_tests(self):
@@ -728,7 +692,6 @@ class DevelopmentWorkflowTest(unittest.TestCase):
                              ('sites', 'sites test:browser')]:
             step = next(step for step in selected if f'pnpm --dir apps/{command}\n' in step)
             self.assertIn(f"if: matrix.app == '{app}' && needs.changes.outputs.web-units != 'false'", step)
-        # The /play web host's types (and library/shop's and library/web-core's) are checked in the play leg.
         for package, app in (('bevy-explorer/src/play', 'play'), ('sites', 'sites')):
             contracts = next(step for step in steps if f'pnpm --dir apps/{package} typecheck\n' in step)
             self.assertIn(f"if: matrix.app == '{app}'\n", contracts)
@@ -740,7 +703,6 @@ class DevelopmentWorkflowTest(unittest.TestCase):
                     if 'pnpm --dir apps/sites install' in step]
         self.assertEqual(len(installs), 1)
         self.assertLess(installs[0], steps.index(save))
-
 
 class WindowsMetricsWorkflowTest(unittest.TestCase):
     FLOW = WORKFLOW.with_name('metrics-windows.yml')
@@ -767,7 +729,6 @@ class WindowsMetricsWorkflowTest(unittest.TestCase):
         self.assertNotRegex(text, r':\s*write\b|secrets\.')
         for action in re.findall(r'uses: (\S+)', text):
             self.assertRegex(action, r'@[0-9a-f]{40}$')
-
 
 class RustDependencyWorkflowTest(unittest.TestCase):
     DEPS = WORKFLOW.with_name('rust-deps.yml')
@@ -815,7 +776,6 @@ class RustDependencyWorkflowTest(unittest.TestCase):
         self.assertEqual(policy['bans']['multiple-versions'], 'warn')
         self.assertEqual((policy['sources']['unknown-registry'], policy['sources']['unknown-git']), ('deny', 'deny'))
         self.assertEqual(policy['sources']['allow-git'], ['https://github.com/decentraland/dcl-one'])
-
 
 if __name__ == '__main__':
     unittest.main()

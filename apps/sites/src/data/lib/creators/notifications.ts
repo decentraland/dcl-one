@@ -1,10 +1,7 @@
-// The single notifications module (see CONVENTIONS.md): components enqueue toasts here and the
-// global <Toasts /> renders them — never ad-hoc toast systems.
 import { createStore } from './store'
 
 export const TOAST_DURATION_MS = 5000
 
-/** `null` renders a plain toast with no status icon. */
 export type ToastType = 'success' | 'error' | 'warn' | 'info' | null
 
 export type Toast = {

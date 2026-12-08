@@ -18,9 +18,7 @@ import { generateUniqueName } from './add-child';
 
 export type QuickItemKind = 'image' | 'audio' | 'video';
 
-// A media file dropped on the viewport spawns one of these catalog items and then
-// `setQuickItemSource` points it at the dropped file (#231). Reusing the catalog
-// item gives the entity the components and basic-view Config a hand-placed one has.
+// A dropped media file spawns one of these catalog items, then setQuickItemSource points it at the file (#231).
 export const QUICK_ITEM_TEMPLATES: Record<QuickItemKind, { assetId: string; name: string }> = {
   image: { assetId: '37460a1e-affc-4f87-b725-118cc11d86fc', name: 'Image' },
   audio: { assetId: '5c8b4646-6ec0-41a0-8e9b-415a58728a9e', name: 'Ambient Sound - Forest Birds' },
@@ -37,7 +35,6 @@ export function isQuickItemKind(type: IAsset['type']): type is QuickItemKind {
   return type === 'image' || type === 'audio' || type === 'video';
 }
 
-// The template's own media file is dead weight once the dropped file replaces it.
 export function isTemplateMedia(kind: QuickItemKind, path: string): boolean {
   const lower = path.toLowerCase();
   return MEDIA_EXTENSIONS[kind].some(ext => lower.endsWith(ext));
@@ -52,8 +49,7 @@ export function setQuickItemSource(engine: IEngine) {
   ) {
     switch (kind) {
       case 'image': {
-        // `Material` from @dcl/ecs is the extended helper object, which carries no
-        // componentName, so it is looked up by its core name.
+        // Material from @dcl/ecs has no componentName, so it is looked up by its core name.
         const Material = engine.getComponent(
           CoreComponents.MATERIAL,
         ) as LastWriteWinElementSetComponentDefinition<PBMaterial>;
@@ -76,8 +72,7 @@ export function setQuickItemSource(engine: IEngine) {
         ) as typeof VideoPlayerEngine;
         const video = VideoPlayer.getMutableOrNull(entity);
         if (video) video.src = src;
-        // The admin message bus re-seeds VideoPlayer.src from VideoScreen.defaultURL at
-        // runtime, so the template's stream URL would win back unless it changes too.
+        // The admin bus re-seeds VideoPlayer.src from VideoScreen.defaultURL, so that must change too.
         const VideoScreen = engine.getComponentOrNull(ComponentName.VIDEO_SCREEN) as
           | EditorComponents['VideoScreen']
           | null;

@@ -215,8 +215,7 @@ async fn serve(
     headers: HeaderMap,
     mount: Mount,
 ) -> AppResult<Response> {
-    // `key` names the blob on disk; `hash_id` stays the client's ETag.
-    // Reject invalid identifiers before occupying the shared database pool.
+    // `key` names the blob on disk; `hash_id` stays the ETag. Invalid identifiers are rejected before the shared DB pool is used.
     let legacy_cid = mount
         .legacy_sha256
         .then(|| crate::auth::raw_cid_v1_from_sha256_hex(&hash_id))
@@ -287,8 +286,7 @@ async fn serve(
         }
         Some(ParsedRange::Range { start, end }) => {
             if sniff {
-                // The worlds mount sniffs the file's first `SAMPLE` bytes, as WCS does; the root
-                // the range, as the catalyst sniffs its ranged stream.
+                // Worlds mount sniffs the first `SAMPLE` bytes, as WCS does; the root sniffs the range, as the catalyst does.
                 let mime = if mount.always_sniff {
                     worlds_content_type(&state, &key, &mut opened, SAMPLE, true)
                         .await?
@@ -329,8 +327,7 @@ async fn serve(
     let accel = x_accel_redirect_path(state.settings.storage_x_accel_base.as_deref(), &key)
         .filter(|_| method != Method::HEAD);
 
-    // Upstream sniffs for HEAD as for GET: the headers are the same. The
-    // worlds mount sniffs every HEAD, as WCS does.
+    // Upstream sniffs HEAD as GET: the headers match. The worlds mount sniffs every HEAD, as WCS does.
     let head = if sniff || (method == Method::HEAD && mount.always_sniff) {
         let (mime, head) = if mount.always_sniff {
             worlds_content_type(&state, &key, &mut opened, total, false).await?
@@ -370,7 +367,6 @@ async fn serve(
         return Ok(response);
     }
 
-    // After a failed sniff the reader may be anywhere: replay the body from its start.
     let head = match head {
         Some(head) => head,
         None => opened.read_range(0, SAMPLE - 1).await?,
@@ -586,7 +582,6 @@ mod tests {
 
     #[tokio::test]
     async fn include_mime_type_sniffs_and_replays_the_head() {
-        // A PNG signature, an IHDR chunk and an IDAT chunk that runs to the end of the file.
         let mut blob = vec![0u8; 200 * 1024];
         let idat_len = (blob.len() - 45) as u32;
         blob[..16].copy_from_slice(b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR");
@@ -622,7 +617,6 @@ mod tests {
             .unwrap();
         assert_eq!(body, blob);
 
-        // Upstream sniffs for HEAD too (`get-content-handler.ts:54`).
         let resp = get(&node, Method::HEAD, Some(""), None).await.unwrap();
         assert_eq!(resp.status(), StatusCode::OK);
         assert_eq!(header(&resp, "content-type").unwrap(), "image/png");
@@ -631,8 +625,7 @@ mod tests {
             .unwrap();
         assert!(body.is_empty());
 
-        // A range is sniffed as the stream it is: one that ends before the IDAT chunk header
-        // has no type (upstream's sniff throws there).
+        // A range is sniffed as the stream it is: a stream ending before the IDAT chunk header has no type.
         let resp = get(&node, Method::HEAD, Some(""), Some("bytes=0-40"))
             .await
             .unwrap();
@@ -814,7 +807,6 @@ mod tests {
     #[tokio::test]
     async fn the_worlds_mount_always_sniffs_and_the_root_does_not() {
         let gif = Bytes::from_static(b"GIF89a\x01\x00\x01\x00rest-of-the-image");
-        // A signature, an IHDR chunk and a one-byte IDAT chunk: `file-type` reads to the IDAT.
         let png = Bytes::from(
             [
                 &b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR"[..],
@@ -849,7 +841,6 @@ mod tests {
         }
         let resp = world_get(&node, TEST_CID, Method::GET, None).await.unwrap();
         assert_eq!(body_of(resp).await, png);
-        // A range sniffs the file's head, not the window's.
         let resp = world_get(&node, TEST_CID, Method::GET, Some("bytes=8-10"))
             .await
             .unwrap();
@@ -857,9 +848,7 @@ mod tests {
         assert_eq!(header(&resp, "content-type").unwrap(), "image/png");
         assert_eq!(body_of(resp).await, png.slice(8..11));
 
-        // The worlds mount answers JSON as application/json (an intended
-        // difference: `file-type`, and so WCS, has no text detector); the root
-        // answers as upstream's catalyst.
+        // Worlds mount answers JSON as application/json (intended: WCS has no text detector); the root answers as upstream's catalyst.
         let json = Bytes::from_static(b"\xEF\xBB\xBF{\"version\":\"v3\"}");
         let json_cid = crate::auth::hash_bytes_v1(&json);
         node.store(&json_cid, json.clone()).await;
@@ -887,8 +876,7 @@ mod tests {
             header(&resp, "content-type").unwrap(),
             "application/octet-stream"
         );
-        // The root sniffs only on `includeMimeType`, for HEAD as for GET
-        // (upstream's `get-content-handler.ts:54`).
+        // The root sniffs only on `includeMimeType`, for HEAD and GET alike.
         let resp = get(&node, Method::HEAD, None, None).await.unwrap();
         assert_eq!(
             header(&resp, "content-type").unwrap(),
@@ -913,7 +901,7 @@ mod tests {
         let mut illustrator = b"%PDF-1.5\n".to_vec();
         illustrator.resize(70_000, b' ');
         illustrator.extend_from_slice(b"AIPrivateData1");
-        let mut id3 = b"ID3\x04\x00\x00\x00\x00\x27\x08".to_vec(); // a 5000-byte tag
+        let mut id3 = b"ID3\x04\x00\x00\x00\x00\x27\x08".to_vec();
         id3.resize(10 + 5000, 0);
         id3.extend_from_slice(&[0xFF, 0xFB, 0x90, 0x64]);
         id3.resize(9000, 0);
@@ -974,7 +962,6 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(header(&resp, "content-type").unwrap(), "image/gif");
-        // Other bytes under the same key (a test can store them; a real key cannot change).
         node.store(TEST_CID, Bytes::from_static(b"BM\x36\x00\x00\x00"))
             .await;
         let resp = world_get(&node, TEST_CID, Method::GET, None).await.unwrap();
@@ -1023,7 +1010,6 @@ mod tests {
         let resp = world_get(&node, &hex, Method::HEAD, None).await.unwrap();
         assert_eq!(resp.status(), StatusCode::OK);
 
-        // worlds-content-server answers a miss with a bare 404.
         for bad in [hex.to_uppercase(), hex[..63].to_string()] {
             let resp = world_get(&node, &bad, Method::GET, None).await.unwrap();
             assert_eq!(resp.status(), StatusCode::NOT_FOUND, "{bad}");
@@ -1042,7 +1028,6 @@ mod tests {
         .unwrap_err();
         assert_eq!(err.into_response().status(), StatusCode::NOT_FOUND);
 
-        // The denylist withholds the blob under either name.
         node.state.denylist.add(&hex);
         let resp = world_get(&node, &hex, Method::GET, None).await.unwrap();
         assert_eq!(resp.status(), StatusCode::NOT_FOUND);
@@ -1120,7 +1105,6 @@ mod tests {
     #[tokio::test]
     async fn include_mime_type_keeps_the_sniffed_type_per_window() {
         let node = TestNode::without_db("content-mime-kept").await;
-        // Past `SAMPLE`, so a kept GET serves the head and the rest of the file in one body.
         let file = |head: &[u8]| {
             let mut bytes: Vec<u8> = (0..5000).map(|i| (i % 251) as u8).collect();
             bytes[..head.len()].copy_from_slice(head);
@@ -1140,7 +1124,6 @@ mod tests {
             "a range is not the whole file"
         );
 
-        // The store keeps a present blob of the same length; a real key cannot change its bytes.
         node.state.storage.delete_strict(TEST_CID).await.unwrap();
         node.store(TEST_CID, bmp.clone()).await;
         let whole = get(&node, Method::GET, Some(""), None).await.unwrap();
@@ -1319,7 +1302,6 @@ mod tests {
             blob.extend_from_slice(b"PK\x07\x08");
             blob.extend_from_slice(&[0; 12]);
         }
-        // Room for a full scan window after every entry.
         blob.resize(blob.len() + 512 * 1024, 0);
         let blob = Bytes::from(blob);
         let node = TestNode::without_db("content-zip-descriptors").await;
@@ -1340,7 +1322,6 @@ mod tests {
     /// within one data-descriptor scan, or across skipped entries before one that decides.
     #[tokio::test]
     async fn a_zip_walk_fetches_at_most_16_mib() {
-        // `skipped` stored entries of 64 KiB, then a `mimetype` entry that decides.
         let file = |skipped: usize| {
             let entry = |name: &[u8], data: &[u8]| {
                 let mut entry = b"PK\x03\x04\x14\0\0\0\0\0".to_vec();

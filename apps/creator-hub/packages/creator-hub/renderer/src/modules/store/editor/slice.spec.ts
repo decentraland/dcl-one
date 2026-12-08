@@ -775,7 +775,6 @@ describe('editor slice publish with a placement picked in the publish dialog', (
       });
     });
 
-    // #1512: the editor's pending edits may not be on disk, so this must not deploy.
     describe('and the editor never answers the flush nor reloads', () => {
       beforeEach(() => {
         saveScene.mockImplementation(unanswered);
@@ -811,7 +810,6 @@ describe('editor slice publish with a placement picked in the publish dialog', (
       });
     });
 
-    // Handing the placement over is best effort: the last disk write carries the pick.
     describe('and the editor never answers the placement', () => {
       beforeEach(() => {
         setSceneSettings.mockImplementation(unanswered);

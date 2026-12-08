@@ -65,7 +65,6 @@ describe("approvalSignerFor", () => {
       kind: "magic",
       account: ACCOUNT,
     });
-    // A request that names no sender is the session's own.
     expect(approvalSignerFor(null, facts({ inAppSessionFor: () => true }))).toEqual({ kind: "in-app", account: ACCOUNT });
   });
 
@@ -257,16 +256,12 @@ describe("checkTypedDataDomain", () => {
       withDomain({ name: "Token", chainId: 137 }, [{ name: "name", type: "string" }, { name: "chainId", type: "uint8" }]),
       withDomain({ name: "Token" }, [{ name: "name", type: "string" }, { name: "chainId", type: "uint256" }]),
       { ...withDomain({ chainId: 137 }), types: { ...base.types, EIP712Domain: "chainId" } },
-      // A verifying contract the card shows but the declaration leaves out isn't signed.
       withDomain(
         { name: "Token", chainId: 137, verifyingContract: OTHER },
         [{ name: "name", type: "string" }, { name: "chainId", type: "uint256" }],
       ),
-      // A field declared twice, or one EIP-712 doesn't define.
       withDomain({ name: "Token" }, [{ name: "name", type: "string" }, { name: "name", type: "string" }]),
       withDomain({ name: "Token", color: "red" }),
-      // Values that wouldn't be signed as shown: an object or a number for the name, an empty or numeric version, a
-      // chain, contract or salt that isn't one, and a domain that isn't an object.
       withDomain({ name: { text: "Token", note: "official" } }),
       withDomain({ name: 7 }),
       withDomain({ name: "Token", version: "" }),
@@ -305,7 +300,6 @@ describe("checkTypedDataMessage", () => {
     expect(() => checkTypedDataMessage(withDomain)).not.toThrow();
     expect(() => checkTypedDataMessage(order({ buyer: OTHER }))).not.toThrow();
     expect(() => checkTypedDataMessage(order({ ...signed, extras: [] }))).not.toThrow();
-    // Names built from letters, digits and underscores, referenced with any array dimensions, an empty array included.
     const renamed = {
       Order_v2: [
         { name: "buyer_1", type: "address" },
@@ -342,25 +336,19 @@ describe("checkTypedDataMessage", () => {
       order({ ...signed, refundable: "never" }),
       order({ ...signed, item: { ...signed.item, discount: "90%" } }),
       order({ ...signed, extras: [{ id: "2", price: "5", note: "free" }] }),
-      // A struct that isn't one, an array that isn't one, and no primary type to read the message by.
       order({ ...signed, item: "1" }),
       order({ ...signed, extras: { id: "2" } }),
       { ...order(signed), primaryType: "Missing" },
       { ...order(signed), primaryType: undefined },
-      // A top-level member the card shows that no signer is handed.
       { ...order(signed), conditions: "refundable for 30 days" },
-      // An object or array where a plain value is declared: its members have nothing to bind them.
       order({ ...signed, buyer: { address: OTHER, note: "and a free item" } }),
       order({ ...signed, item: { id: ["1", "2"], price: "10" } }),
       order({ ...signed, extras: [{ id: "2", price: { amount: "5", currency: "USD" } }] }),
-      // A value of another kind than its type's, and types EIP-712 doesn't define.
       order({ ...signed, item: { id: "1", price: true } }),
       { ...order(signed), types: { ...types, Order: [{ name: "buyer", type: "Account" }] } },
       { ...order({ buyer: "1" }), types: { Order: [{ name: "buyer", type: "uint7" }] } },
       { ...order({ buyer: "0x00" }), types: { Order: [{ name: "buyer", type: "bytes33" }] } },
       { ...order({ buyer: "true" }), types: { Order: [{ name: "buyer", type: "bool" }] } },
-      // Schema the card shows but the signature doesn't cover: more than a field's name and type, a declaration the
-      // primary type doesn't reach, a field declared twice or without a string name, and types that aren't declarations.
       { ...order(signed), types: { ...types, Item: [{ name: "id", type: "uint256", note: "refundable" }, types.Item[1]] } },
       { ...order(signed), types: { ...types, Terms: [{ name: "refundable", type: "bool" }] } },
       { ...order(signed), types: { ...types, EIP712Domain: [{ name: "name", type: "string", label: "Official store" }] } },
@@ -368,7 +356,6 @@ describe("checkTypedDataMessage", () => {
       { ...order(signed), types: { ...types, Item: [{ name: 1, type: "uint256" }, types.Item[1]] } },
       { ...order(signed), types: { ...types, Item: "id uint256" } },
       { ...order(signed), types: [types.Order] },
-      // The domain as the primary type: the signature covers the domain alone, the card still shows the message.
       {
         domain: { name: "Shop" },
         types: { ...types, EIP712Domain: [{ name: "name", type: "string" }] },
@@ -382,7 +369,6 @@ describe("checkTypedDataMessage", () => {
         types: { Order: [types.Order[0], { name: "extras", type: `${name}[]` }], [name]: types.Item },
       })),
       { ...order({ buyer: OTHER }), types: { "2Order": [types.Order[0]] }, primaryType: "2Order" },
-      // A field name that would read as more fields in the encoded type.
       { ...order({ "buyer,address seller": OTHER }), types: { Order: [{ name: "buyer,address seller", type: "address" }] } },
     ];
     for (const typedData of cases) {
@@ -430,7 +416,6 @@ describe("typed data that shows a field its signature wouldn't cover is never si
     ...[extraRoot, extraNested, outerMember, objectInScalar, domainOnly, extraSchema, unreachable, objectName],
     misreadArray,
   ];
-  // The same array, declared under a name every encoder reads alike, is signed even when empty.
   const emptyArray = {
     ...misreadArray,
     types: { Permit: [types.Permit[0], { name: "terms", type: "Terms[]" }], Terms: types.Terms },
@@ -522,7 +507,6 @@ describe("what a page-signed approval refuses before any signing call", () => {
 });
 
 describe("walletConnectRequestProvider", () => {
-  // Throwaway test keys: the account the phone wallet pairs as, and another one.
   const phone = privateKeyToAccount(`0x${"ab".repeat(32)}`);
   const stranger = privateKeyToAccount(`0x${"cd".repeat(32)}`);
   const ACCOUNT = phone.address.toLowerCase();
@@ -542,7 +526,6 @@ describe("walletConnectRequestProvider", () => {
     message: { contents: "hi", amount: "100" },
   };
 
-  /** A phone wallet that signs with `key` whatever account it claims. */
   const wallet = (key = phone) =>
     vi.fn(async (method: string, params: unknown[]) => {
       if (method === "personal_sign") return key.signMessage({ message: { raw: params[0] as Hex } });
@@ -590,7 +573,6 @@ describe("walletConnectRequestProvider", () => {
   });
 
   it("uses no answer signed by another account than the one the wallet paired as, nor one that isn't a signature", async () => {
-    // Whoever scans the pairing code can pair a wallet that claims the request's account.
     const { provider } = setup(wallet(stranger));
     await expect(provider.request({ method: "personal_sign", params: ["0x6869", ACCOUNT] })).rejects.toBeInstanceOf(
       SignedByAnotherAccount,
@@ -632,16 +614,12 @@ describe("a phone wallet's typed-data signature, checked against digests compute
   const typeHash = (type: string) => keccak256(stringToHex(type));
   const words = (types: string[], values: unknown[]) =>
     keccak256(encodeAbiParameters(types.map((type) => ({ type })), values));
-  // Mail(contents, amount) for { contents: "hi", amount: 100 }, per EIP-712's hashStruct.
   const mailHash = words(["bytes32", "bytes32", "uint256"], [typeHash("Mail(string contents,uint256 amount)"), keccak256(stringToHex("hi")), 100n]);
   const digest = (domainSeparator: Hex) => keccak256(concat(["0x1901", domainSeparator, mailHash]));
-  // The domain the wallet signs: its name and chain 137, which a wallet hashes the same whether it was given 137, "137"
-  // or "0x89"; and the same domain without the chain.
   const onPolygon = digest(
     words(["bytes32", "bytes32", "uint256"], [typeHash("EIP712Domain(string name,uint256 chainId)"), keccak256(stringToHex("Mail")), 137n]),
   );
   const chainless = digest(words(["bytes32", "bytes32"], [typeHash("EIP712Domain(string name)"), keccak256(stringToHex("Mail"))]));
-  // No EIP712Domain declared: the domain's fields are inferred from what it holds.
   const mailOn = (chainId: unknown) =>
     JSON.stringify({
       types: { Mail: [{ name: "contents", type: "string" }, { name: "amount", type: "uint256" }] },
@@ -675,7 +653,6 @@ describe("a phone wallet's typed-data signature, checked against digests compute
 
   it("refuses the right account's signature written with a byte missing or a digit too many", async () => {
     const signature = await phone.sign({ hash: onPolygon });
-    // The first is 129 digits that viem still recovers to this account: v written as one digit.
     const oddLength = signature.endsWith("1c") ? signature.slice(0, -1) : `${signature.slice(0, -2)}0`;
     for (const malformed of [oddLength, `${signature}0`, signature.slice(0, -2)]) {
       await expect(providerAnswering(malformed).request({ method: "eth_signTypedData_v4", params: [ACCOUNT, mailOn(137)] })).rejects.toBeInstanceOf(
@@ -698,7 +675,6 @@ describe("a phone wallet's typed-data signature, checked against digests compute
   it("is asked of a phone only for a message, or typed data whose signature can be checked", () => {
     expect(walletConnectVerifiable("personal_sign", ["0x6869", ACCOUNT])).toBe(true);
     expect(walletConnectVerifiable("eth_signTypedData_v4", [ACCOUNT, mailOn("137")])).toBe(true);
-    // A message field its types don't declare: the signature wouldn't cover what the card shows.
     const unbound = JSON.parse(mailOn(137)) as { message: Record<string, unknown> };
     unbound.message.note = "not signed";
     expect(walletConnectVerifiable("eth_signTypedData_v4", [ACCOUNT, JSON.stringify(unbound)])).toBe(false);
@@ -728,9 +704,7 @@ describe("pairsPhoneWallet", () => {
   it("keeps a plain transaction with this browser's wallet, even when the app asked for WalletConnect", () => {
     const transaction = { ...base, loginMethod: "walletconnect", method: "eth_sendTransaction" };
     expect(pairsPhoneWallet({ ...transaction, browserWallet: true })).toBe(false);
-    // A relayed call is a MetaTransaction signature, which a phone can give.
     expect(pairsPhoneWallet({ ...transaction, browserWallet: true, relayed: true })).toBe(true);
-    // With no wallet here, the phone path is the one that says why it can't approve it.
     expect(pairsPhoneWallet({ ...transaction, browserWallet: false })).toBe(true);
   });
 

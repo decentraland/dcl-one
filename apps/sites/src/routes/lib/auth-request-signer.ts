@@ -1,8 +1,3 @@
-// Who signs an approval on /auth/requests. A browser wallet answers for an account it holds, as before. An account that
-// signed in to this site with email (thirdweb's in-app wallet) or a social provider (Magic) has no wallet window: the
-// page signs for it, with the session it already holds, as decentraland/auth@e081cc6 does through its web2 providers.
-// Such an account holds no gas, so it signs messages and typed data and sends nothing here: Decentraland's own
-// transactions reach it as relayed (meta-transaction) signatures.
 
 import { isHex, recoverMessageAddress, recoverTypedDataAddress, toHex, type Hex } from "viem";
 
@@ -22,7 +17,6 @@ import {
   isOpaqueSignatureMessage,
 } from "./auth-request-params";
 
-/** EIP-1193's "unsupported method" code, answered for what an account without a wallet window cannot do here. */
 export const UNSUPPORTED_METHOD = 4200;
 
 export type ApprovalSigner =
@@ -38,11 +32,6 @@ export type SessionFacts = {
   now?: number;
 };
 
-/**
- * The signer for a request from `sender`: this site's live session when it is that account's and was signed in with
- * email or a social provider, otherwise a browser wallet (which may hold the account even when the site's session is
- * another one). A request that names no sender is the session's own.
- */
 export function approvalSignerFor(sender: string | null, facts: SessionFacts): ApprovalSigner {
   const { identity } = facts;
   if (!identity || isIdentityExpired(identity, facts.now)) return { kind: "browser" };
@@ -64,7 +53,6 @@ function ownAccount(from: unknown, account: string): void {
   }
 }
 
-/** A chain id as a number: an integer, a decimal string or a 0x string. Null for anything else. */
 function chainIdNumber(raw: unknown): number | null {
   let id: number | null = null;
   if (typeof raw === "number") id = raw;
@@ -73,11 +61,6 @@ function chainIdNumber(raw: unknown): number | null {
   return id !== null && Number.isSafeInteger(id) && id > 0 ? id : null;
 }
 
-/**
- * The typed data as the in-app signer is handed it, with the chain it signs on. The domain's chain id is passed on as
- * a number, so the signed domain and the wallet's chain can't read the same id two ways. Typed data whose domain names
- * no chain is signed in mainnet's context, as the sign-in itself is.
- */
 function parseTypedData(data: unknown): Eip712TypedData {
   const parsed = typeof data === "string" ? (JSON.parse(data) as unknown) : data;
   if (!parsed || typeof parsed !== "object") unsupported("The typed data to sign is not an object.");
@@ -122,7 +105,6 @@ export function checkTypedDataDomain(typedData: Eip712TypedData): void {
   }
 }
 
-// A struct type's name in a field type: `Item`, `Item[]`, `Item[3]`, `Item[][2]`.
 const ARRAY_SUFFIX_RE = /(\[\d*\])+$/;
 
 /**
@@ -133,14 +115,8 @@ const ARRAY_SUFFIX_RE = /(\[\d*\])+$/;
 const IDENTIFIER_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
 const FIELD_TYPE_RE = /^[A-Za-z_][A-Za-z0-9_]*(\[\d*\])*$/;
 
-// The members of typed data a signer is handed (the in-app signer forwards only these) and an encoder reads.
 const TYPED_DATA_MEMBERS: ReadonlySet<string> = new Set(["types", "domain", "primaryType", "message"]);
 
-/**
- * What a field of one of EIP-712's atomic or dynamic types must hold for the encoder to bind what the card shows: a
- * plain value of its kind (a boolean for `bool`, as viem requires; a number or a numeric string for an integer; a string
- * for the rest). Null for a type EIP-712 doesn't define.
- */
 function scalarAccepts(type: string): ((value: unknown) => boolean) | null {
   const text = (value: unknown) => typeof value === "string";
   if (type === "bool") return (value) => typeof value === "boolean";
@@ -176,8 +152,6 @@ export function checkTypedDataMessage(typedData: Eip712TypedData): void {
   const types = rawTypes as Record<string, unknown>;
   const structFields = (typeName: string): unknown =>
     Object.prototype.hasOwnProperty.call(types, typeName) ? types[typeName] : undefined;
-  // Every declaration is a list of fields, each exactly `{ name, type }`, each name once; every name an identifier and
-  // every type one, with any array dimensions.
   for (const [typeName, fields] of Object.entries(types)) {
     if (!IDENTIFIER_RE.test(typeName) || !Array.isArray(fields)) undeclared();
     const names = new Set<string>();
@@ -220,7 +194,6 @@ export function checkTypedDataMessage(typedData: Eip712TypedData): void {
   if (typeof primaryType !== "string" || primaryType === "EIP712Domain" || !Array.isArray(structFields(primaryType))) {
     undeclared();
   }
-  // Only the declarations the primary type reaches are signed (and the domain's own, checked by checkTypedDataDomain).
   const reached = new Set<string>(["EIP712Domain"]);
   const reach = (typeName: string): void => {
     const base = typeName.replace(ARRAY_SUFFIX_RE, "");
@@ -255,14 +228,12 @@ export function readableMessageText(param: unknown): string {
   if (text === null || /^0x/i.test(text) || isOpaqueSignatureMessage(text)) {
     unsupported("This account can only sign a message that is readable text.");
   }
-  // Decoding may drop bytes (a byte-order mark, say): the text must be exactly the bytes asked for.
   if (typeof param === "string" && /^0x/i.test(param) && toHex(new TextEncoder().encode(text)) !== param.toLowerCase()) {
     unsupported("This account can only sign a message that is readable text.");
   }
   return text;
 }
 
-/** The in-app signer's failures as one message: its proxy's own text says nothing the visitor or the app can act on. */
 async function signing(sign: () => Promise<string>): Promise<string> {
   try {
     return await sign();
@@ -271,14 +242,8 @@ async function signing(sign: () => Promise<string>): Promise<string> {
   }
 }
 
-/**
- * Checked at the last moment before a page-signed signature: it throws when what authorized it no longer holds (the
- * reviewed request, its lifetime, the site's session for that account). Every await before it is time for those to
- * change.
- */
 export type SignGuard = () => void;
 
-/** The in-app (email) account as the approval's wallet, signing through the site's in-app signer. */
 export function inAppRequestProvider(
   account: string,
   signer: Pick<InAppSigner, "personalSign" | "signTypedData">,
@@ -307,7 +272,6 @@ export function inAppRequestProvider(
           return signing(() => signer.signTypedData(typedData, chainId));
         }
         case "eth_signTypedData_v3":
-          // As upstream: the in-app wallet signs version 4 typed data only.
           return unsupported("This account can't sign this kind of typed data. Update the app that asked for it.");
         case "eth_sendTransaction":
           return unsupported("This account can't send this transaction from here.");
@@ -340,8 +304,6 @@ export function magicRequestProvider(
         case "eth_signTypedData_v4": {
           const args = (params ?? []) as unknown[];
           ownAccount(method === "personal_sign" ? args[1] : args[0], self);
-          // The card is the only review an account without a wallet window gets: what it can't show faithfully (raw
-          // bytes, text that decodes lossily) is not signed. An accepted message goes to Magic as the bytes it came as.
           if (method === "personal_sign") readableMessageText(args[0]);
           else {
             const typedData = parseTypedData(args[1]);
@@ -361,11 +323,8 @@ export function magicRequestProvider(
   };
 }
 
-/** The methods a phone wallet paired through WalletConnect answers for an approval: signatures, as the email and social
- * accounts do. A transaction would run on a chain the card doesn't name, so it isn't sent from here. */
 export const WALLETCONNECT_METHODS: ReadonlySet<string> = new Set(["personal_sign", "eth_signTypedData_v3", "eth_signTypedData_v4"]);
 
-/** The chains a phone wallet is paired on for an approval: the networks Decentraland signs for, mainnets and testnets. */
 const WALLETCONNECT_CHAINS: ReadonlySet<number> = new Set([1, 137, 11155111, 80002]);
 
 /**
@@ -401,9 +360,7 @@ export function walletConnectChainFor(method: string, params: unknown[]): number
 export function walletConnectApprovalChain(approval: {
   method: string;
   params: unknown[];
-  /** The relay's chain, for a relayed call. */
   relayedChainId: number | null;
-  /** The chain a credits purchase was validated for. */
   purchaseChainId: number | null;
 }): number | null {
   if (approval.relayedChainId !== null) return approval.relayedChainId;
@@ -411,18 +368,10 @@ export function walletConnectApprovalChain(approval: {
   return WALLETCONNECT_METHODS.has(approval.method) ? walletConnectChainFor(approval.method, approval.params) : null;
 }
 
-/** Whether the app asked for WalletConnect (`?loginMethod=`), in any of the spellings upstream accepts. */
 export function isWalletConnectMethod(loginMethod: string): boolean {
   return ["walletconnect", "wallet-connect", "wallet_connect"].includes(loginMethod.toLowerCase());
 }
 
-/**
- * Whether a wallet account's approval pairs a phone wallet through WalletConnect: the site offers it, and the app asked
- * for it or this browser has no wallet of its own; and what is asked can go over it (a signature, or a relayed call's
- * MetaTransaction), or there is no browser wallet to ask instead, in which case the page says why it can't approve it.
- * `method` is null while the request is still being read. The approval button's label and the approval itself both
- * follow this rule.
- */
 export function pairsPhoneWallet(facts: {
   offered: boolean;
   loginMethod: string;
@@ -462,15 +411,8 @@ export class PhoneWalletDidNotSign extends Error {
   }
 }
 
-/** A signature as `personal_sign` and EIP-712 give one: exactly 65 bytes (r, s, v), hex-encoded. */
 const SIGNATURE_RE = /^0x[0-9a-fA-F]{130}$/;
 
-/**
- * The typed data a phone wallet's signature is checked against, or null for data this page can't bind to what the
- * wallet shows: the same checks a page-signed account's typed data passes (its domain and message cover exactly what
- * is shown), with the domain's chain id read as a number. A wallet hashes a chain id given as a string as the number it
- * names, and so does this check; left a string, it would drop out of the domain viem infers.
- */
 function verifiableTypedData(data: unknown): Eip712TypedData | null {
   try {
     return inAppTypedData(data).typedData;
@@ -479,16 +421,11 @@ function verifiableTypedData(data: unknown): Eip712TypedData | null {
   }
 }
 
-/**
- * Whether a phone wallet's answer to this request can be checked against the request's account: a message, or typed
- * data that passes verifiableTypedData. Anything else isn't asked of a phone at all.
- */
 export function walletConnectVerifiable(method: string, params: unknown[]): boolean {
   if (method === "personal_sign") return typeof params[0] === "string";
   return verifiableTypedData(params[1]) !== null;
 }
 
-/** The account that signed `signature` for the request `method` and `args` asked for, or null when none can be read. */
 async function recoveredSigner(method: string, args: unknown[], signature: unknown): Promise<string | null> {
   if (typeof signature !== "string" || !SIGNATURE_RE.test(signature)) return null;
   try {
@@ -512,13 +449,6 @@ async function recoveredSigner(method: string, args: unknown[], signature: unkno
   }
 }
 
-/**
- * A phone wallet paired through WalletConnect as the approval's wallet. It answers for the paired account only, and
- * forwards exactly the reviewed request to the wallet, which shows it in its own prompt; `beforeSign` runs right before
- * (the review still holds, the request hasn't expired). Its answer is used only when it is a signature by that account
- * (SignedByAnotherAccount); a refusal or an error from the wallet is PhoneWalletDidNotSign. A transaction is refused,
- * as for the email and social accounts.
- */
 export function walletConnectRequestProvider(
   account: string,
   send: (method: string, params: unknown[]) => Promise<unknown>,
@@ -555,7 +485,6 @@ export function walletConnectRequestProvider(
   };
 }
 
-/** The code an approval failure is reported with: the wallet's own when it gave one, otherwise a generic one. */
 export function failureCode(err: unknown): number {
   const code = (err as { code?: unknown } | null)?.code;
   return typeof code === "number" && Number.isSafeInteger(code) ? code : 999;

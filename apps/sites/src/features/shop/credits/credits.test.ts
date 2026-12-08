@@ -27,7 +27,6 @@ import { bindBuyNowTopUp, bindTopUpReturn, clearTopUpHandoffs, dropBuyNowTopUp, 
 
 afterEach(() => vi.unstubAllGlobals());
 
-/** The node's answer for an order it has no record of for this signer (credits/errors.rs envelope). */
 const NODE_NOT_FOUND = { status: 404, body: { ok: false, error: ORDER_NOT_FOUND, message: ORDER_NOT_FOUND } };
 
 describe("the credits account", () => {
@@ -78,7 +77,6 @@ describe("the credits account", () => {
     const page = await fetchUserPurchases("0xabc", { all: true, first: 3, skip: 6 }, shop.client);
     expect(page.items.map((p) => p.id)).toEqual(["a", "c"]);
     expect(page.returned).toBe(3);
-    // A full page with no total: there may be another.
     expect(page.total).toBe(6 + 3 + 1);
   });
 
@@ -169,9 +167,7 @@ describe("packs", () => {
   });
 
   it("the client reads the node's own 'order not found' string", () => {
-    // This file's fixtures are built from the constant, so only this test pins its value. The node's side is pinned by
-    // orders.rs's `order_not_found_wire_body`: each test catches an accidental change on its side; a deliberate change
-    // to one must update the other by hand.
+    // The fixtures use the constant, so only this test pins its value; `orders.rs`'s `order_not_found_wire_body` pins the node's side, and both change together.
     expect(ORDER_NOT_FOUND).toBe("order not found");
   });
 
@@ -200,13 +196,11 @@ describe("packs", () => {
     const shop = createFakeShop({ packOrder: () => NODE_NOT_FOUND });
     let t = 0;
     const now = () => (t += 1000);
-    // The server does not know it: past the grace it is no order at all.
     expect(await pollCreditGrant("mock_cs_pack_10_1", { intervalMs: 1, now }, shop.client)).toEqual({ status: "missing" });
     expect(shop.log.some((r) => r.name === "packOrder")).toBe(true);
     vi.stubGlobal("__SHOP_PAYMENTS__", "mock");
     const asked = shop.log.length;
     expect(await pollCreditGrant("mock_cs_pack_10_1", { intervalMs: 1 }, shop.client)).toMatchObject({ status: "credited" });
-    // Granted without asking the server.
     expect(shop.log.length).toBe(asked);
   });
 
@@ -225,7 +219,6 @@ describe("packs", () => {
     const unknown = createFakeShop({ packOrder: () => NODE_NOT_FOUND });
     expect(await pollCreditGrantReal("o", { intervalMs: 1, missingGraceMs: 5000, now }, unknown.client)).toEqual({ status: "missing" });
     expect(unknown.log.filter((r) => r.name === "packOrder").length).toBeLessThan(8);
-    // A deadline shorter than the grace still never says "on the way" for an order never found.
     t = 0;
     expect(await pollCreditGrantReal("o", { intervalMs: 1, timeoutMs: 2000, missingGraceMs: 5000, now }, unknown.client)).toEqual({ status: "missing" });
     // A 404 that is not the node's own (a gateway's route during a deploy) says nothing about the order: it waits on.
@@ -235,23 +228,19 @@ describe("packs", () => {
     t = 0;
     const empty = createFakeShop({ packOrder: () => null });
     expect(await pollCreditGrantReal("o", { intervalMs: 1, timeoutMs: 2500, now }, empty.client)).toEqual({ status: "poll_timeout" });
-    // A gateway's 404 in between is not the node's word: it neither shows the order exists nor turns "missing" off.
     t = 0;
     let hops = 0;
     const mixed = createFakeShop({ packOrder: () => (++hops === 1 ? { status: 404, body: "Not Found" } : NODE_NOT_FOUND) });
     expect(await pollCreditGrantReal("o", { intervalMs: 1, timeoutMs: 20_000, missingGraceMs: 5000, now }, mixed.client)).toEqual({ status: "missing" });
-    // Nor is an empty answer after the node's "not found": still missing.
     t = 0;
     let empties = 0;
     const blank = createFakeShop({ packOrder: () => (++empties === 2 ? null : NODE_NOT_FOUND) });
     expect(await pollCreditGrantReal("o", { intervalMs: 1, timeoutMs: 20_000, missingGraceMs: 5000, now }, blank.client)).toEqual({ status: "missing" });
-    // A status from the node, then 404s: once the node has given a status, the order exists and a payment may still land,
-    // so nothing after it makes the order missing.
+    // Once the node has given a status the order exists and a payment may still land, so later 404s do not make it missing.
     t = 0;
     let after = 0;
     const known = createFakeShop({ packOrder: () => (++after === 1 ? { status: "processing" } : { status: 404, body: "Not Found" }) });
     expect(await pollCreditGrantReal("o", { intervalMs: 1, timeoutMs: 20_000, missingGraceMs: 5000, now }, known.client)).toEqual({ status: "poll_timeout" });
-    // Seen once (money in), then a 404 at the deadline: not "missing", the payment may still land.
     t = 0;
     let calls = 0;
     const flaky = createFakeShop({ packOrder: () => (++calls === 1 ? { status: "crediting" } : NODE_NOT_FOUND) });
@@ -275,7 +264,6 @@ describe("hand-offs and the stream", () => {
     const PATH = "/shop/item/0xC0/7";
     const BUYER = "0xAbC0000000000000000000000000000000000001";
     const T0 = 1_700_000_000_000;
-    /** Buy now leaving for the pack checkout, which created `order` (none when it never answered). */
     const leave = (at = T0, order: string | null = "order-1") => {
       const attempt = stashBuyNowTopUp({ path: PATH, account: BUYER, lineId: "line-7", credits: 12 }, at);
       if (order) bindBuyNowTopUp(attempt, order);
@@ -334,7 +322,6 @@ describe("hand-offs and the stream", () => {
       stashTopUpReturn("/shop/cart", T0);
       bindTopUpReturn("order-c");
       expect(takeTopUpReturn(T0, "order-c")).toEqual({ path: "/shop/cart", at: T0, orderId: "order-c" });
-      // Continued later, the basket may have changed: it comes back, waiting for the buyer's press, and nothing auto-pays it.
       stashTopUpReturn("/shop/cart", T0);
       sessionStorage.setItem(RESUME_CART_KEY, "1");
       bindTopUpReturn("order-c");

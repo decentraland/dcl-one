@@ -113,9 +113,7 @@ async fn drive_a_live_tunnel_origin() {
         let (mut reload_ws, _) = tokio_tungstenite::connect_async(format!("{}/", ws_base(&public)))
             .await
             .unwrap();
-        // The handshake is the subscription: the tunnel answers the visitor
-        // only after the preview answered the agent, and the preview
-        // subscribes before it answers.
+        // The handshake is the subscription: the tunnel answers the visitor only after the preview answers the agent, and the preview subscribes first.
         let previous = std::fs::read_to_string(&touch).unwrap();
         std::fs::write(&touch, format!("{previous}\n")).unwrap();
         let mut got_text = false;

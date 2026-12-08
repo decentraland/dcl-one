@@ -6,9 +6,7 @@ import { FriendsPanel } from '../../features/friends/FriendsPanel'
 import { useEngineSession, type EngineSession } from '../../features/session/useEngineSession'
 import { enterAsGuest, FakeDriver, renderSettled, type Harness } from '../harness'
 
-// the bar's Shop opens the in-world Shop page where the host runs it, not a panel beside the bar
 vi.mock('@hud-host', async (original) => ({ ...(await original<object>()), IN_WORLD_SHOP: true }))
-// the Map button shows the minimap, which reads the map's layers and the place under the player
 vi.mock('@explorer-core/features/map/mapApi', async (original) => ({
   ...await original<typeof import('@explorer-core/features/map/mapApi')>(),
   fetchLiveEvents: vi.fn(async () => []),
@@ -17,7 +15,6 @@ vi.mock('@explorer-core/features/map/mapApi', async (original) => ({
   fetchPlaceAt: vi.fn(async () => null)
 }))
 
-/** The bar and the Friends panel on the real session, in the world, as App draws them beside each other. */
 async function barWithFriends(): Promise<Pick<Harness, 'driver' | 'session'>> {
   const driver = new FakeDriver()
   let current: EngineSession | undefined
@@ -42,7 +39,6 @@ const press = (name: string): Promise<void> => userEvent.click(barButton(name))
 const dialog = (name: string): HTMLElement | null => screen.queryByRole('dialog', { name })
 const friendsPanel = (): HTMLElement | null => screen.queryByRole('tablist', { name: 'Friends sections' })
 
-/** The panels the bar opens beside itself, by button, with the name of the dialog each opens. */
 const RAIL_PANELS: [string, string][] = [
   ['Me', 'Me'],
   ['Discover', 'Discover'],

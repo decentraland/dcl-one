@@ -1,5 +1,3 @@
-// What the engine's cutout reports: its rect and the display's pixel ratio, the focus box only
-// when there is one, and null once it is gone.
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { useRef } from 'react'
 import { render } from '@testing-library/react'
@@ -8,7 +6,6 @@ import { EngineViewport } from '../features/engine/EngineViewport'
 const VIEWPORT = new DOMRect(10, 20, 300, 400)
 const FOCUS = new DOMRect(60, 20, 200, 400)
 
-/** The cutout with a focus box beside it, in the order the Backpack renders them. */
 function WithFocus({ report }: { report: React.ComponentProps<typeof EngineViewport>['report'] }): React.JSX.Element {
   const focus = useRef<HTMLDivElement>(null)
   return (
@@ -58,7 +55,6 @@ describe('EngineViewport', () => {
     const resize = observed()
     const report = vi.fn()
     render(<WithFocus report={report} />)
-    // The box after the cutout is not attached at the cutout's first report: the observer's call brings it.
     resize()
     expect(report.mock.lastCall).toEqual(['avatarPreview', { x: 10, y: 20, width: 300, height: 400 }, window.devicePixelRatio, { x: 60, y: 20, width: 200, height: 400 }])
   })

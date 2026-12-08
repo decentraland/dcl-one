@@ -1,4 +1,3 @@
-// A guest recipient is offered Gift, as in unity-explorer: only the sender's session decides.
 import { describe, it, expect, vi, afterEach, beforeEach } from 'vitest'
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import type { HostGifting } from '@explorer-core/hostContract'
@@ -47,7 +46,6 @@ describe('Gift for a guest recipient', () => {
         <Passport userId={GUEST} onClose={vi.fn()} />
       </SessionProvider>
     )
-    // the host's answer lands after the first render: reopen the menu until it offers Gift
     const options = await screen.findByRole('button', { name: /options|more/i })
     await waitFor(() => {
       if (screen.queryByRole('menuitem', { name: 'Gift' }) == null) fireEvent.click(options)
@@ -63,7 +61,6 @@ describe('Gift for a guest recipient', () => {
       </SessionProvider>
     )
     await screen.findByRole('dialog')
-    // let the host's answer land before checking
     await act(async () => {
       await Promise.resolve()
     })

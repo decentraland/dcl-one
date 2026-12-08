@@ -10,20 +10,16 @@ import type { PaymentMethod, Quote, Reason, WalletGuidance } from "./payment";
 export type { MissingFact, PaymentMethod, Quote, Reason, WalletGuidance } from "./payment";
 import type { ManaWei, UsdCents } from "./money";
 
-/** In the order `PaymentMethod` sorts in Rust: credits before MANA. */
 export const PAYMENT_METHODS: readonly PaymentMethod[] = ["credits", "mana"];
 
-/** Upstream `MAX_LINES_PER_GROUP` (credits-server `authorize-usd-credit-batch.ts`). */
 export const MAX_CREDIT_LINES_PER_GROUP = 30;
 
-/** The call a settlement group makes on its contract. serde: `{"kind":"accept"}`, `{"kind":"one","asset":…}`. */
 export type SettlementCall =
   | { kind: "accept" }
   | { kind: "acceptWithCoupon" }
   | { kind: "storeBuy" }
   | { kind: "one"; asset: AssetId };
 
-/** One confirmation group: exactly what one transaction settles. */
 export type SettlementGroupKey = {
   method: PaymentMethod;
   chainId: ChainId;
@@ -31,7 +27,6 @@ export type SettlementGroupKey = {
   call: SettlementCall;
 };
 
-/** Who is buying, from the authenticated session; never inferred from an address or a balance. */
 export type Session =
   | { kind: "signedOut" }
   | { kind: "web2"; account: EvmAddress }
@@ -49,10 +44,8 @@ export function sessionAccount(session: Session): EvmAddress | null {
   return null;
 }
 
-/** The reasons that present credits; a MANA-only line never carries one. */
 export const CREDIT_REASONS: readonly Reason[] = ["creditsFirst", "manaSecond", "signInForCredits"];
 
-/** `policy::Eligibility`: which methods a line offers, in presentation order. */
 export type Eligibility = {
   allowed: PaymentMethod[];
   default: PaymentMethod | null;
@@ -60,20 +53,16 @@ export type Eligibility = {
   guidance: WalletGuidance | null;
 };
 
-/** `policy::GroupTotal`: `charged` sums each line's whole-credit charge. */
 export type GroupTotal = { method: "credits"; quoted: UsdCents; charged: UsdCents } | { method: "mana"; amount: ManaWei };
 
-/** `policy::SettlementGroup`, as the server partitions a cart. */
 export type SettlementGroup = {
   key: SettlementGroupKey;
-  /** Indexes into the cart, in cart order. */
   lines: number[];
   quotes: Quote[];
   total: GroupTotal;
   manaRemainderAllowed: boolean;
 };
 
-/** A stable string for a settlement key (maps, React keys, persisted progress). */
 export function settlementKeyId(key: SettlementGroupKey): string {
   const call = key.call.kind === "one" ? `one:${assetKey(key.call.asset)}` : key.call.kind;
   return `${key.method}|${key.chainId}|${key.contract}|${call}`;
@@ -83,7 +72,6 @@ export function sameSettlementKey(a: SettlementGroupKey, b: SettlementGroupKey):
   return settlementKeyId(a) === settlementKeyId(b);
 }
 
-/** A creator discount applied at purchase through `acceptWithCoupon` (`types::TradeCoupon`). */
 export type TradeCoupon = { contract: EvmAddress; discountPpm: number };
 
 export type TradeAssetType = "erc20" | "usdPeggedMana" | "erc721" | "collectionItem" | { unsupported: number };
@@ -92,11 +80,7 @@ export type TradeAsset = { assetType: TradeAssetType; contract: EvmAddress; valu
 
 export type SignedTrade = { venue: ContractRef; signer: EvmAddress; sent: TradeAsset[]; received: TradeAsset[] };
 
-/**
- * `types::Offer`: what a line offers to sell, from an authoritative source. Rust does not serialize it
- * yet; this mirrors its variants with the module's serde conventions for when a route does. The UI
- * never builds one to decide eligibility: it renders the server's `PurchaseOffer` (model/purchase.ts).
- */
+// Mirrors Rust's `types::Offer` variants; the UI renders the server's PurchaseOffer instead of building one.
 export type Offer =
   | { kind: "storeMint"; venue: ContractRef; collection: EvmAddress; itemId: string; price: ManaWei }
   | { kind: "trade"; trade: SignedTrade; coupon: TradeCoupon | null }
@@ -111,7 +95,6 @@ export type Offer =
     }
   | { kind: "rental"; venue: ContractRef; contract: EvmAddress; tokenId: string; price: ManaWei };
 
-/** The asset kinds no credit ever pays for. */
 export function isLandKind(kind: AssetKind): boolean {
   return kind === "parcel" || kind === "estate" || kind === "rental";
 }

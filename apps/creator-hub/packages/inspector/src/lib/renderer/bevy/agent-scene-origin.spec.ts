@@ -6,7 +6,6 @@ import {
   shiftSelectionToOffset,
 } from '../../../../agents/bevy/src/scene-origin';
 
-// The Stage scene from the bug report: base -21,-6 inside parcels x -26..-9, y -6..9.
 const stageParcels = [
   { x: -26, y: -6 },
   { x: -21, y: -6 },

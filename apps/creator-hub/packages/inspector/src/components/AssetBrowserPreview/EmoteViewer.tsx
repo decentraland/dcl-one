@@ -7,11 +7,8 @@ import { WearablePreview, isPreviewMessage } from '../WearablePreview';
 import type { PreviewController } from '../WearablePreview';
 
 type Props = {
-  /** An emote file to play on the avatar... */
   file?: File;
-  /** ...or one of the avatar preview's own named emotes. */
   previewEmote?: PreviewEmote;
-  /** Reports the clip length once the preview knows it. */
   onDuration?: (seconds: number) => void;
 };
 
@@ -31,22 +28,15 @@ const LOAD_TIMEOUT_MS = 30_000;
 
 const formatSeconds = (seconds: number) => `${seconds.toFixed(1)}s`;
 
-/**
- * Plays an emote animation on the default Decentraland avatar, fully dressed so the pose reads
- * clearly (the import dialog's black, faceless silhouette is only meant for thumbnails), with a
- * small timeline and a loop toggle.
- */
 export function EmoteViewer({ file, previewEmote, onDuration }: Props) {
   const id = `emote-${file?.name ?? previewEmote}`;
-  // The avatar comes from an external service and can take a while to appear.
   const [loaded, setLoaded] = useState(false);
   const [failed, setFailed] = useState(false);
   const [length, setLength] = useState(0);
   const [time, setTime] = useState(0);
   const [playing, setPlaying] = useState(false);
   const [loop, setLoop] = useState(readLoop);
-  // Looping is part of the emote itself, so the preview wraps from the last frame to the first
-  // without any gap. Changing the flag updates the live preview.
+  // Looping is part of the emote: the preview wraps from the last frame to the first.
   const blob = useMemo(() => {
     if (!file) return undefined;
     const emote = toEmoteWithBlobs(file);
@@ -57,7 +47,6 @@ export function EmoteViewer({ file, previewEmote, onDuration }: Props) {
   const loopRef = useRef(loop);
   loopRef.current = loop;
   const lengthRef = useRef(0);
-  // The preview reports its exact playhead while playing; it is read once per frame, not per event.
   const timeRef = useRef(0);
   const onDurationRef = useRef(onDuration);
   onDurationRef.current = onDuration;
@@ -75,7 +64,6 @@ export function EmoteViewer({ file, previewEmote, onDuration }: Props) {
       updateLength(await controller.current.emote.getLength());
       setPlaying(await controller.current.emote.isPlaying());
     } catch (error) {
-      // No timeline if the preview can't be controlled; the avatar still plays.
       console.warn('Could not control the emote preview:', error);
     }
   }, [id, updateLength]);
@@ -94,7 +82,6 @@ export function EmoteViewer({ file, previewEmote, onDuration }: Props) {
     return () => clearTimeout(giveUp);
   }, [loaded, handleError]);
 
-  // Listen to the preview's own events: they carry the playhead and tell us when a clip ends.
   useEffect(() => {
     if (!loaded) return;
     const iframe = document.getElementById(id) as HTMLIFrameElement | null;
@@ -102,9 +89,7 @@ export function EmoteViewer({ file, previewEmote, onDuration }: Props) {
     let cancelled = false;
     let restartTimer: ReturnType<typeof setTimeout> | undefined;
 
-    // Fallback for clips that stop at the end despite looping (built-ins have no emote file to flag
-    // as looping): the preview is still winding down when it reports the end, so give it a moment,
-    // restart, and check it took; seeking back first is the fallback if a bare play() didn't.
+    // Fallback for clips that stop at the end despite looping: restart, seeking back first if a bare play() does not take.
     const restart = () => {
       clearTimeout(restartTimer);
       restartTimer = setTimeout(async () => {

@@ -79,7 +79,6 @@ describe('SellItemModal', () => {
     await userEvent.type(price(), '50')
     await userEvent.click(screen.getByTestId('sell-price-currency'))
     await userEvent.click(screen.getByTestId('sell-price-currency-option-mana'))
-    // The typed credits mean nothing in MANA: the amount starts over.
     expect(price()).toHaveValue('')
     expect(price()).toHaveAttribute('data-currency', 'mana')
     expect(screen.getByTestId('sell-note')).toHaveTextContent(/for MANA/)
@@ -196,7 +195,6 @@ describe('SellItemModal', () => {
     const date = screen.getByTestId('sell-expiration-date')
     expect(submit()).toBeDisabled()
 
-    // A past day is not selectable: the picker leaves the field empty.
     fireEvent.change(date, { target: { value: '01/01/2020' } })
     expect(submit()).toBeDisabled()
 
@@ -207,12 +205,10 @@ describe('SellItemModal', () => {
     await userEvent.click(submit())
     expect(onSubmit.mock.calls[0][1]).toMatchObject({ expiresAt: parseExpirationDate(formatDateValue(tomorrow)) })
 
-    // Turning the toggle off drops the date again.
     await userEvent.click(screen.getByTestId('sell-expiration-toggle'))
     await userEvent.click(submit())
     expect(onSubmit.mock.calls[1][1]).toMatchObject({ expiresAt: NO_EXPIRATION })
   })
-
 
   it('restores a previous attempt and locks the form while a submit is in flight', () => {
     renderModal({

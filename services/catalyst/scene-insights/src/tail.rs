@@ -330,7 +330,6 @@ pub async fn tail(
             (TailPosition::after_inserted(start_ms), replay)
         }
     };
-    // The stream does not count as a running request once it follows.
     drop(in_flight);
 
     let (tx, mut rx) = mpsc::channel::<Event>(64);
@@ -415,7 +414,6 @@ async fn follow(
     if !send(Event::default().retry(settings.retry)).await {
         return;
     }
-    // Consumed, so the replay is not held for the life of the stream.
     for row in replay.into_iter().rev() {
         if !send(log_event(&row, &start)).await {
             return;
@@ -559,13 +557,11 @@ mod tests {
         for _ in 0..100 {
             assert_eq!(polls.failed(&StoreError::Busy, poll), Some(MAX_BUSY_WAIT));
         }
-        // An answered poll starts the back-off over.
         polls.answered();
         assert_eq!(
             polls.failed(&StoreError::Busy, poll),
             Some(Duration::from_secs(2))
         );
-        // A poll interval over the cap is never shortened.
         let slow = Duration::from_secs(45);
         assert_eq!(Polls::default().failed(&StoreError::Busy, slow), Some(slow));
     }
@@ -581,7 +577,6 @@ mod tests {
             next_recheck: now + Duration::from_secs(300),
             expires_ms: now_ms + 3_600_000,
         };
-        // Nothing is due within the longest back-off: the wait stands.
         assert!(due.left(now, now_ms) >= MAX_BUSY_WAIT);
         assert_eq!(due.left(now, now_ms), Duration::from_secs(300));
         let lifetime = Due {
@@ -603,7 +598,6 @@ mod tests {
             MAX_BUSY_WAIT.min(recheck.left(now, now_ms)),
             Duration::from_secs(3)
         );
-        // Anything already due leaves no wait.
         for past in [
             Due {
                 max_duration: Duration::from_secs(100),
@@ -628,7 +622,6 @@ mod tests {
         let mut polls = Polls::default();
         for _ in 1..MAX_POLL_FAILURES {
             assert_eq!(polls.failed(&StoreError::Timeout, poll), Some(poll));
-            // Busy polls in between neither count nor reset the count.
             assert!(polls.failed(&StoreError::Busy, poll).is_some());
         }
         assert_eq!(

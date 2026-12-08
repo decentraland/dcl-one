@@ -16,7 +16,6 @@ import {
 import { accountChanged, isSignedInAccount } from '/@/modules/store/account';
 import { settleRequest, settleRequestAndOlder } from '/@/modules/store/requests';
 
-// actions
 export const fetchTiles = createAsyncThunk('land/fetchTiles', async () => {
   const tilesFetch = await fetch(`${config.get('ATLAS_SERVER_API_URL')}/tiles`);
   const tilesJson: {
@@ -57,7 +56,6 @@ export const fetchLandList = createAsyncThunk(
   { condition: isSignedInAccount },
 );
 
-// selectors
 const getLands = (state: LandState) => state.data;
 const getTiles = (state: LandState) => state.tiles;
 
@@ -129,7 +127,6 @@ export type AtlasTileProps = {
   tokenId?: string;
 };
 
-/** What a map layer draws at a parcel. */
 export type Tile = {
   color: string;
   top?: boolean;
@@ -145,7 +142,6 @@ export type LandState = {
   rentals: Rental[];
   tiles: Record<string, AtlasTileProps>;
   error: string | null;
-  /** Land list requests still in flight for the current account, oldest first. */
   requestIds: string[];
 };
 
@@ -159,7 +155,6 @@ export const initialState: Async<LandState> = {
   requestIds: [],
 };
 
-// slice
 export const slice = createSlice({
   name: 'land',
   initialState,
@@ -201,7 +196,6 @@ export const slice = createSlice({
   },
 });
 
-// exports
 export const actions = { ...slice.actions, fetchLandList };
 export const reducer = slice.reducer;
 export const selectors = {

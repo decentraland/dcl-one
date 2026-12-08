@@ -221,7 +221,6 @@ impl PulseBot {
             shared.clone(),
             receiver,
         )?;
-        // No local address to report: the unspecified one, as for a socket not yet bound.
         let local = SocketAddr::from(([0, 0, 0, 0], 0));
         let bot = PulseBot::assemble(ctx, shared, commands, local, thread);
         bot.connected(ctx, &format!("{name} connects to Pulse at {url}"), &options)

@@ -5,9 +5,7 @@ from pathlib import Path
 import subprocess
 import sys
 
-
 def candidates(arguments):
-    # Delegate custom package and target selections to the ordinary Cargo build.
     if len(arguments) % 2 != 1 or arguments[0] != "--workspace":
         return None
     if any(arg.startswith("-") for arg in arguments[2::2]):
@@ -50,7 +48,6 @@ def candidates(arguments):
         return None
     return rows
 
-
 def resolve(plan, inventory, artifacts):
     def entries(filename):
         return [line.split("\t") for line in Path(filename).read_text().splitlines()]
@@ -60,7 +57,6 @@ def resolve(plan, inventory, artifacts):
         raise ValueError(f"unexpected compiled targets: {sorted(extra)}")
     for name in Path(plan).read_text().splitlines():
         print(paths[keys[name]])
-
 
 if __name__ == "__main__":
     if sys.argv[1] == "plan":

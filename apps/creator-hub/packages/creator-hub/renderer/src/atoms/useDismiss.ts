@@ -6,17 +6,12 @@ export type DismissAnchor = Element | { getBoundingClientRect: () => DOMRect } |
 
 type DismissOptions = {
   surface: RefObject<HTMLElement | null>;
-  /** The control that opened the surface: a press on it is not an outside press. */
   anchor?: DismissAnchor;
   onEscape?: () => void;
   onOutside?: (event: Event) => void;
   modal?: boolean;
 };
 
-/**
- * While `open`, the surface is a layer: the top layer gets Escape, and a press outside it calls `onOutside`.
- * Returns a function that tells whether the surface is the top layer now.
- */
 export function useDismiss(
   open: boolean,
   { surface, anchor, onEscape, onOutside, modal = false }: DismissOptions,

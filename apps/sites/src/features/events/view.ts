@@ -22,12 +22,6 @@ import type { Place } from "@/data/lib/catalyst/schema";
 import type { CreatorProfiles } from "@/data/lib/catalyst/social/creator-profiles";
 import { formatDate, formatTime, type Zone } from "../components/event-schedule";
 
-/**
- * The /events page's view model: API records mapped to the card and modal props of
- * `@dcl/one-ui/apps/sites/events`. Times format in a given zone: the server renders UTC and the page
- * switches to the viewer's zone once it hydrates (`timeZone: undefined`).
- */
-
 export const EVENTS_PATH = "/events";
 export const EVENT_ID_PARAM = "id";
 export const PLACE_POSITION_PARAM = "position";
@@ -38,7 +32,6 @@ export const DAY_PARAM = "day";
 const MINUTE = 60_000;
 const DAY_MS = 86_400_000;
 
-/** A travel target: a Genesis City parcel, or a World (with its scene parcel). */
 export type Target = { coordinates: [number, number]; realm?: string };
 
 export function eventTarget(event: Event): Target {
@@ -63,7 +56,6 @@ function profileHref(address: string): string {
   return `/profile/${encodeURIComponent(address.toLowerCase())}`;
 }
 
-/** The URL that opens an event's detail on this page, keeping the page's other parameters. */
 export function eventHref(id: string, current = ""): string {
   const params = new URLSearchParams(current);
   params.delete(PLACE_POSITION_PARAM);
@@ -72,7 +64,6 @@ export function eventHref(id: string, current = ""): string {
   return `${EVENTS_PATH}?${params}`;
 }
 
-/** The URL that opens a place's detail: a World by name, else its parcel. */
 export function placeHref(target: Target, current = ""): string {
   const params = new URLSearchParams(current);
   params.delete(EVENT_ID_PARAM);
@@ -83,7 +74,6 @@ export function placeHref(target: Target, current = ""): string {
   return `${EVENTS_PATH}?${params}`;
 }
 
-/** The page URL without any open detail. */
 export function closedHref(current: string): string {
   const params = new URLSearchParams(current);
   params.delete(EVENT_ID_PARAM);
@@ -93,7 +83,6 @@ export function closedHref(current: string): string {
   return query ? `${EVENTS_PATH}?${query}` : EVENTS_PATH;
 }
 
-/** What links share: a live event opens its jump page, a later one this page's detail, as source. */
 export function eventPageShareUrl(origin: string, event: Pick<Event, "id" | "live">): string {
   const url = new URL(event.live ? "/jump/events" : EVENTS_PATH, origin);
   url.searchParams.set(EVENT_ID_PARAM, event.id);
@@ -101,10 +90,7 @@ export function eventPageShareUrl(origin: string, event: Pick<Event, "id" | "liv
 }
 
 /**
- * An event cover as the page renders it. The API names an uploaded poster under its public base, which is
- * http on a local or preview node, and the library's images take only root-relative paths and https: an
- * http cover on the page's own origin (`pageOrigin`, the origin the browser loaded the page from) becomes
- * its path. Anything else, https covers included, is unchanged and left to the library's check.
+ * An event cover as the page renders it. An http cover on the page's own origin (`pageOrigin`) becomes its path; the rest is unchanged.
  */
 export function eventImage(image: string | null | undefined, pageOrigin: string): string | null {
   if (!image || !pageOrigin) return image ?? null;
@@ -122,7 +108,6 @@ export function placeShareUrl(origin: string, target: Target): string {
   return new URL(placeHref(target), origin).toString();
 }
 
-/** The face a batched profile read found for this wallet, when it found one. */
 function faceOf(address: string | undefined, profiles: CreatorProfiles): { avatarUrl?: string } {
   const avatarUrl = address ? profiles[address.toLowerCase()]?.avatarUrl : undefined;
   return avatarUrl ? { avatarUrl } : {};
@@ -148,19 +133,16 @@ export function placeCreator(
 ): EventCardCreator {
   const owner = place.owner && ETH_ADDRESS_RE.test(place.owner) ? place.owner : undefined;
   const name = place.contact_name || (owner ? shortAddress(owner) : place.owner) || eventText(locale, "Unknown");
-  // The Foundation keeps its logo, as source does for Genesis Plaza.
   if (name === FOUNDATION_CONTACT_NAME) return { name, href: owner ? profileHref(owner) : undefined, foundation: true };
   return { name, href: owner ? profileHref(owner) : undefined, ...faceOf(owner, profiles) };
 }
 
-/** The wallets behind a list of events' and places' by-lines, for one batched profile read. */
 export function creatorWallets(items: readonly ({ user?: string | null } | { owner: string | null })[]): string[] {
   return items
     .map((item) => ("owner" in item ? item.owner : item.user) ?? "")
     .filter((value) => ETH_ADDRESS_RE.test(value));
 }
 
-/** Distinct wallets in the event's scene now; undefined when the record does not say. */
 export function eventUsers(event: Pick<Event, "connected_addresses">): number | undefined {
   return event.connected_addresses
     ? new Set(event.connected_addresses.map((address) => address.toLowerCase())).size
@@ -171,10 +153,7 @@ export function usersLabel(count: number, locale: EventsLocale = "en"): string {
   return eventText(locale, "{count} online", { count });
 }
 
-/**
- * Genesis Plaza, Live Now's place when no event qualifies: the Foundation's, on parcel 0,0. Its player
- * count is not read, so the card shows none.
- */
+/** Genesis Plaza, the Live Now fallback when no event qualifies. Its player count is not read, so the card shows none. */
 export const GENESIS_PLAZA: Place = {
   id: "genesis-plaza",
   title: "Genesis Plaza",
@@ -219,7 +198,6 @@ export function dayKey(instant: Date | number, timeZone: Zone): string {
   return format.format(instant);
 }
 
-/** The `count` calendar days from `offset` days after today, in the zone. */
 export function visibleDays(now: number, timeZone: Zone, offset: number, count: number): { key: string; date: Date }[] {
   const [year, month, day] = dayKey(now, timeZone).split("-").map(Number);
   return Array.from({ length: count }, (_, i) => {
@@ -228,7 +206,6 @@ export function visibleDays(now: number, timeZone: Zone, offset: number, count: 
   });
 }
 
-/** "Today", "Tomorrow", else "Fri, Nov 13", as source's date bar. */
 export function dayLabel(date: Date, offset: number, locale: EventsLocale = "en"): string {
   if (offset === 0) return eventText(locale, "Today");
   if (offset === 1) return eventText(locale, "Tomorrow");
@@ -245,7 +222,6 @@ export function dayFullLabel(date: Date, locale: EventsLocale = "en"): string {
   });
 }
 
-/** Source's Upcoming label: "Starts in 8 mins", "Today 5:00 PM", "Tomorrow 1:00 AM", else the time. */
 export function relativeStart(iso: string, now: number, timeZone: Zone, locale: EventsLocale = "en"): string {
   const start = Date.parse(iso);
   const diff = start - now;
@@ -285,7 +261,6 @@ export function occurrences(event: Event, now: number, within?: { from: number; 
   return out;
 }
 
-/** Occurrences grouped by the given day keys, each day in start order. */
 export function bucketByDay(
   events: readonly Event[],
   days: readonly string[],
@@ -338,10 +313,6 @@ export function locationLabel(target: Target, sceneName?: string | null): string
   return sceneName ? `${sceneName} ${coords}` : coords;
 }
 
-/**
- * Where an old What's On or events-site link lands: this page with the link's query, and a
- * `/whats-on/<id>` detail path as the event the page opens (`?id=`).
- */
 export function legacyEventsHref(url: URL, eventId?: string): string {
   const params = new URLSearchParams(url.search);
   if (eventId) params.set(EVENT_ID_PARAM, eventId);
@@ -350,9 +321,8 @@ export function legacyEventsHref(url: URL, eventId?: string): string {
 }
 
 /**
- * A deeper What's On path. The moderation and edit links the events service still sends (Slack
- * notices) keep their target: `/whats-on/admin/*` is `/events/admin/*` and `/whats-on/edit-hangout/:id`
- * is `/events/edit-event/:id`; anything else lands on this page. The query is kept either way.
+ * A deeper What's On path. Old admin and edit links from the events service (`/whats-on/admin/*`, `/whats-on/edit-hangout/:id`)
+ * map to their `/events` targets; anything else lands on this page. The query is kept.
  */
 export function legacyWhatsOnHref(url: URL, splat: string): string {
   const segments = splat.split("/").filter(Boolean);
@@ -365,19 +335,13 @@ export function legacyWhatsOnHref(url: URL, splat: string): string {
   return legacyEventsHref(url);
 }
 
-/** All Events pages up to a year ahead. */
 export const MAX_DAY_OFFSET = 365;
 
-/** The All Events day offset in the URL: whole days from today, never negative, at most a year. */
 export function readDayOffset(params: URLSearchParams): number {
   const value = Number(params.get(DAY_PARAM) ?? 0);
   return Number.isSafeInteger(value) && value > 0 ? Math.min(value, MAX_DAY_OFFSET) : 0;
 }
 
-/**
- * An event as an Upcoming card: title, cover, host, relative start and the calendar link (left out
- * while the origin is unknown, as on a server render). The caller adds how it opens and Remind me.
- */
 export function upcomingCardProps(
   event: Event,
   ctx: { href: string; now: number; zone: Zone; origin: string; pageOrigin: string; profiles: CreatorProfiles; locale?: EventsLocale },

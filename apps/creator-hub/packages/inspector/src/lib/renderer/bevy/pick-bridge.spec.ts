@@ -4,11 +4,6 @@ import type { Emitter } from '../../utils/emitter';
 import type { RendererEvents } from '../types';
 import { createPickBridge } from './pick-bridge';
 
-/**
- * The pick bridge turns agent-scene BroadcastChannel messages into `pick` events
- * on the renderer's emitter. Driven with a fake channel (no real
- * BroadcastChannel / engine), asserting the envelope filtering + event shape.
- */
 describe('createPickBridge', () => {
   let events: Emitter<RendererEvents>;
   let picks: RendererEvents['pick'][];
@@ -64,9 +59,6 @@ describe('createPickBridge', () => {
 
   describe('when an isMultiSelect predicate is supplied (the host modifier state)', () => {
     it('should use the predicate over the agent flags', () => {
-      // The agent can't read DOM modifiers, so its flags are always false; the
-      // host's live modifier state decides. Predicate true → multi even though
-      // the agent reported single.
       disconnect();
       let held = true;
       disconnect = createPickBridge({ events, channel: fakeChannel, isMultiSelect: () => held });
@@ -90,7 +82,6 @@ describe('createPickBridge', () => {
   describe('when a worldToLocalPosition converter is supplied (nested children)', () => {
     it('should convert commit + preview positions to the local frame', () => {
       disconnect();
-      // Fake converter: parent world offset of (10,0,10) for any entity.
       disconnect = createPickBridge({
         events,
         channel: fakeChannel,
@@ -161,7 +152,7 @@ describe('createPickBridge', () => {
 
     it('should ignore unknown and malformed messages', () => {
       emit({ to: 'page', msg: { kind: 'other' } });
-      emit({ to: 'page', msg: { kind: 'gizmoCommit' } }); // no transforms array
+      emit({ to: 'page', msg: { kind: 'gizmoCommit' } });
       emit({ to: 'page', msg: null });
       emit('garbage');
       emit(undefined);

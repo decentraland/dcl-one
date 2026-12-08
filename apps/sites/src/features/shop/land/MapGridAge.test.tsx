@@ -8,7 +8,6 @@ import MapGridAge from "./MapGridAge";
 
 const MINUTE = 60_000;
 
-/** Answers the map API's tiles info with `answer`, and records the reads. */
 function serveTilesInfo(answer: (signal?: AbortSignal) => Promise<Response>) {
   const reads: string[] = [];
   vi.stubGlobal(
@@ -21,11 +20,9 @@ function serveTilesInfo(answer: (signal?: AbortSignal) => Promise<Response>) {
   return reads;
 }
 
-/** A read that never answers, rejecting when aborted as `fetch` does. */
 const hanging = (signal?: AbortSignal) =>
   new Promise<Response>((_, reject) => signal?.addEventListener("abort", () => reject(new DOMException("aborted", "AbortError"))));
 
-/** The map API's own answer while it serves no grid. */
 const unavailable = () =>
   Response.json({ error: "Service Unavailable", message: "the tile grid has not been built yet", source: "map-grid" }, { status: 503 });
 
@@ -37,9 +34,7 @@ function renderAge() {
   );
 }
 
-/** The server's clock now. */
 const serverNow = () => Date.now();
-/** The map API's answer as a cross-origin read sees it: its clock in the body (`serverNow`), no readable `Date`. */
 const fromServer = (body: object, at: number) => Response.json({ ...body, serverNow: at });
 
 afterEach(() => {
@@ -73,7 +68,6 @@ describe("MapGridAge", () => {
 
   it("measures the age on the server's clock, whether this device runs ahead or behind", async () => {
     const server = serverNow();
-    // Six minutes ahead, on a grid the server checked a minute ago: no label.
     vi.useFakeTimers({ now: server + 6 * MINUTE, shouldAdvanceTime: true });
     serveTilesInfo(async () => fromServer({ checkedAt: server - MINUTE }, server));
     const ahead = renderAge();
@@ -82,7 +76,6 @@ describe("MapGridAge", () => {
     expect(ahead.container).toBeEmptyDOMElement();
     ahead.unmount();
 
-    // Ten minutes behind, on a grid the server checked twelve minutes ago.
     vi.setSystemTime(server - 10 * MINUTE);
     serveTilesInfo(async () => fromServer({ checkedAt: server - 12 * MINUTE }, server));
     renderAge();
@@ -119,8 +112,6 @@ describe("MapGridAge", () => {
     serveTilesInfo((signal) => answers[Math.min(read++, answers.length - 1)]!(signal));
     renderAge();
     expect(await screen.findByText("Updated 30 min ago")).toBeInTheDocument();
-    // The second read hangs and gives up within the minute; the poll after it (a minute after that
-    // failure, as TanStack counts) reads again and finds the grid current.
     await act(async () => {
       await vi.advanceTimersByTimeAsync(3 * MINUTE);
     });

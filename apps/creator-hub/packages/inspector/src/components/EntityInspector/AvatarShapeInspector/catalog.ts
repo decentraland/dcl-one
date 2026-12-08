@@ -135,7 +135,6 @@ export function fetchBaseWearables(): Promise<WearableItem[]> {
   return baseWearables;
 }
 
-/** Published wearables of one category whose name matches `search`. */
 export async function searchCatalogWearables(
   category: WearableCategory,
   search: string,
@@ -216,7 +215,6 @@ export function toCatalogEmote(item: CatalogItem): AnimationItem | undefined {
   };
 }
 
-/** Published emotes whose name matches `search`. */
 export async function searchCatalogEmotes(
   search: string,
   signal?: AbortSignal,
@@ -233,7 +231,6 @@ export async function searchCatalogEmotes(
 
 const resolvedEmotes = new Map<string, Promise<AnimationItem | undefined>>();
 
-/** The name and thumbnail of a published emote, for the animation field. */
 export function resolveCatalogEmote(urn: string): Promise<AnimationItem | undefined> {
   let result = resolvedEmotes.get(urn);
   if (!result) {

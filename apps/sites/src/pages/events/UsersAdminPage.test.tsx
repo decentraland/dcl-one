@@ -48,7 +48,6 @@ describe("when opening the Users page", () => {
       failNext: {},
     };
     fakeEventsApi(api);
-    // The accounts' names come from one Catalyst profiles read.
     vi.stubGlobal("fetch", vi.fn(async () => Response.json([{ avatars: [{ ethAddress: address(1), name: "Selene" }] }])));
     user = userEvent.setup();
   });
@@ -177,7 +176,6 @@ describe("when opening the Users page", () => {
   });
 
   describe("and the typed wallet is already listed", () => {
-    // Typed in another case than the list holds it, as a pasted checksummed address would be.
     const listed = address(1).toUpperCase().replace("0X", "0x");
 
     it("should turn the dialog into Edit User with the wallet's grants, and keep them all on save", async () => {
@@ -331,7 +329,6 @@ describe("when opening the Users page", () => {
       await user.click(within(dialog).getByRole("switch", { name: "Edit Users" }));
       await user.click(within(dialog).getByRole("button", { name: "Save Changes" }));
       await screen.findByText("Permissions updated");
-      // Edit Events, removed by the other moderator and left untouched here, stays removed.
       expect(postJSON).toHaveBeenCalledWith(...saving(address(1), ["approve_own_event", "edit_any_schedule", "edit_any_profile"]));
     });
   });
@@ -382,8 +379,6 @@ describe("when opening the Users page", () => {
     expect(postJSON).not.toHaveBeenCalled();
   });
 
-  // The Sites client renders in StrictMode, which runs each effect's cleanup and setup once more after
-  // mounting; a save's result must still close the dialog, report and clear the busy state.
   describe("in StrictMode, as the Sites client renders", () => {
     async function addApprover() {
       renderAdminPage(<UsersAdminPage />, PATH, { strict: true });

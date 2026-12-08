@@ -1,5 +1,4 @@
-// The signing code as a script of its own: host.ts adds it the first time the editor signs, so
-// neither the HUD nor the Create page's chunk carries it or its curve library.
+// Loaded by host.ts on the first signature, so the HUD and Create chunks skip this code and its curve library.
 
 import { localSigner, signDeployment, signFetch } from './sign'
 

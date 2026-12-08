@@ -45,7 +45,6 @@ afterAll(() => {
   fs.rmSync(dir, { recursive: true, force: true });
 });
 
-/** The root and docs loader data of a signed-in visitor's docs document, through the real middleware. */
 async function documentData() {
   const request = new Request(`https://dcl.test${PATH}`, { headers: { cookie: `dcl_wallet=${WALLET}` } });
   const context = new RouterContextProvider();

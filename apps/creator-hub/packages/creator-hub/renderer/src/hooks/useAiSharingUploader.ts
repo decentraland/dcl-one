@@ -14,11 +14,6 @@ import { useAuth } from './useAuth';
 
 const UPLOAD_INTERVAL_MS = 60_000;
 
-/**
- * Uploads the turns main queued while the creator shares conversations: once at start, then
- * every minute (the slice backs off on failures). Mounted once, app-wide, inside AuthProvider,
- * since the signing identity lives there.
- */
 export function useAiSharingUploader() {
   const dispatch = useDispatch();
   const { wallet } = useAuth();
@@ -34,7 +29,6 @@ export function useAiSharingUploader() {
   const erasing = useSelector(state => (selectPending(state, address).erasures ?? []).length > 0);
   const keepRunning = consented || consent?.delivered !== true || erasing;
 
-  // Main records turns only for the wallet signed in here; tell it on every change.
   useEffect(() => {
     void aiSharing.setWallet(address);
   }, [address]);

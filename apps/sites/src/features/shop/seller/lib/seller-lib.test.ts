@@ -79,7 +79,6 @@ describe("the collections Merkle root (OpenZeppelin StandardMerkleTree)", () => 
     const leaves = [A, B, C].map((c) => standardLeafHash(["address"], [c])).sort();
     const root = standardMerkleRoot([[A], [B], [C]], ["address"]);
     const pair = (x: Hex, y: Hex) => keccak256(concat([x, y].sort()));
-    // OZ makeMerkleTree: sorted leaves fill the heap from its end, so the two smallest pair first.
     expect(root).toBe(pair(pair(leaves[0] as Hex, leaves[1] as Hex), leaves[2] as Hex));
     const proofOf = (leaf: Hex) => (leaf === leaves[2] ? [pair(leaves[0] as Hex, leaves[1] as Hex)] : [leaves[leaf === leaves[0] ? 1 : 0] as Hex, leaves[2] as Hex]);
     for (const leaf of leaves as Hex[]) expect(proofOf(leaf).reduce((acc, sib) => pair(acc, sib), leaf)).toBe(root);
@@ -311,27 +310,23 @@ describe("listing import is restricted to eligible primary inventory", () => {
     release();
     await expect(posted).rejects.toBeInstanceOf(ReviewEndedError);
     expect(client.requests).toHaveLength(0);
-    // Live: published.
     const live = stubClient(routes);
     expect(await postCoupon({} as never, reviewAttempt(), live)).toEqual({ id: "c1" });
     expect(live.requests).toHaveLength(1);
   });
 
   it("postListingWithRetry reads the review before every POST: one that ends during the wait publishes nothing more", async () => {
-    // Refused with a 409, then the review ends during the backoff: the retry never posts.
     const during = reviewAttempt();
     const post = vi.fn().mockRejectedValueOnce(new Error("already an open order")).mockResolvedValue({ id: "late" });
     const waits = vi.fn(async () => during.revoke());
     await expect(postListingWithRetry({} as never, { review: during, post, sleep: waits })).rejects.toBeInstanceOf(ReviewEndedError);
     expect(waits).toHaveBeenCalledTimes(1);
     expect(post).toHaveBeenCalledTimes(1);
-    // Ended before the first POST: nothing is posted.
     const before = reviewAttempt();
     before.revoke();
     const never = vi.fn();
     await expect(postListingWithRetry({} as never, { review: before, post: never })).rejects.toBeInstanceOf(ReviewEndedError);
     expect(never).not.toHaveBeenCalled();
-    // Accepted, then the review ends: the listing exists, and is returned to be tracked.
     const after = reviewAttempt();
     const accepted = vi.fn(async () => {
       after.revoke();

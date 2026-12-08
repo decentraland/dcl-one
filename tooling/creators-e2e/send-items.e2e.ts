@@ -15,7 +15,6 @@ const bandana = publishedItem(live, 0, { name: 'Neon Bandana', total_supply: 3 }
 const ALICE = '0x' + 'a1'.repeat(20)
 const BOB = '0x' + 'b0'.repeat(20)
 
-/** Pastes text into an input the way the browser does, so the app's paste handler sees the clipboard data. */
 async function paste(page: Page, testId: string, text: string) {
   await page.$eval(
     byTestId(testId),
@@ -36,7 +35,6 @@ describe('send items', () => {
     await clickTestId(page, 'send-items')
     await waitForTestId(page, 'send-items-modal')
 
-    // A pasted list keeps the valid, new addresses and reports the malformed and repeated ones.
     await paste(page, 'transfer-1-recipient-input', [ALICE, BOB, '0x1234', ALICE].join('\n'))
     await app.waitForEvent('bd_recipients_pasted', { collection_id: live.id, added: 2, invalid: 1, repeated: 1 })
 

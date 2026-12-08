@@ -35,7 +35,6 @@ import { shopReads } from "@/data/lib/shop/reads";
 
 export { fetchOutfit, type Outfit } from "./outfits";
 
-
 const COPY = {
   notFoundTitle: "This outfit isn't available",
   notFoundBody: "It may no longer exist. Browse the shop to find your next look.",
@@ -43,7 +42,6 @@ const COPY = {
   generic: "Something went wrong. Please try again.",
   retry: "Try again",
   unavailable: "No longer available",
-  // A reference saved without its network, to an address with an item on both: neither is shown or sold in its place.
   ambiguous: "Listed on more than one network",
   yourListing: "Your listing",
   inCart: "In your cart",
@@ -51,13 +49,9 @@ const COPY = {
   noneLeft: "These items just sold out — nothing was added to your cart",
 };
 
-// The emote's definition is optional: past this the outfit draws with the emote's urn alone rather than wait on it.
 const EMOTE_DEFINITION_TIMEOUT_MS = 5_000;
 
-/**
- * The emote's definition; the query's own signal still cancels it. A read past the deadline fails rather than answer
- * null, so that answer is not kept for the next visit: the read is tried again then.
- */
+/** The query's signal still cancels it. A failed or late read is not kept as null: the next visit tries again. */
 export async function readEmoteDefinition(urn: string, signal: AbortSignal) {
   const deadline = new AbortController();
   const follow = () => deadline.abort();
@@ -69,9 +63,7 @@ export async function readEmoteDefinition(urn: string, signal: AbortSignal) {
     deadline.abort();
   }, EMOTE_DEFINITION_TIMEOUT_MS);
   try {
-    // A read cut short, by the deadline or the query, comes back null (fetchEmoteBase64).
     const playback = await fetchEmoteBase64(urn, undefined, deadline.signal);
-    // Not an AbortError: the query keeps waiting on those (query.ts), and this one should end the wait.
     if (late) throw new Error("The emote's definition did not arrive in time.");
     return playback;
   } finally {
@@ -237,11 +229,9 @@ function OutfitRow({ row, loading }: { row: ItemRow; loading: boolean }) {
 
 function OutfitContent({ outfit }: { outfit: Outfit }) {
   const { session, account } = useShopWallet();
-  // A resale is the Marketplace's (market/access.tsx): without it the outfit adds creators' primary sales only.
   const marketplace = useMarketplace();
   const lines = useCart((s) => s.lines);
   const keys = useMemo(() => [...new Set(outfit.items.map(outfitItemKey))].sort(), [outfit]);
-  // Every network's row: a reference names its own, or, saved without a network, the only one (lib resolveOutfitItem).
   const itemsQ = useShopQuery(keys.length ? ["outfit-item-rows", ...keys] : null, (signal) => fetchCatalogRowsByIds(keys, shopReads(signal)), { staleMs: 60_000 });
   const catalogRows = itemsQ.data;
   const loading = keys.length > 0 && itemsQ.isLoading && !itemsQ.data;
@@ -252,7 +242,6 @@ function OutfitContent({ outfit }: { outfit: Outfit }) {
   const rows: ItemRow[] = useMemo(
     () =>
       outfit.items.map((ref) => {
-        // The reference's identity: an outfit can name both networks' items at a shared address.
         const key = outfitRefKey(ref);
         const resolved = resolveOutfitItem(ref, catalogRows ?? []);
         if (resolved === "ambiguous") return { key, item: null, state: "ambiguous" as const };
@@ -265,8 +254,6 @@ function OutfitContent({ outfit }: { outfit: Outfit }) {
     [outfit, catalogRows, account, cartAssets],
   );
 
-  // Each item once, however many of the outfit's references name it (one saved without a network, and one with it): the
-  // two networks' items at a shared address are two items, and both count.
   const resolved = useMemo(() => {
     const seen = new Set<string>();
     return rows.flatMap((r) => {
@@ -279,7 +266,6 @@ function OutfitContent({ outfit }: { outfit: Outfit }) {
       return [r.item];
     });
   }, [rows]);
-  // An item once, however many of the outfit's references name it (one saved without a network, and one with it).
   const purchasable = useMemo(() => {
     const seen = new Set<string>();
     return rows.flatMap((r) => {
@@ -304,12 +290,10 @@ function OutfitContent({ outfit }: { outfit: Outfit }) {
   const body = forced ?? (outfit.bodyShape === "female" ? BASE_FEMALE : BASE_MALE);
   const emoteItem = useMemo(() => playingEmote(resolved), [resolved]);
   const emoteUrn = emoteItem ? (emoteItem.urn ?? itemUrn(emoteItem)) : null;
-  // A published emote cannot be named to the preview: it goes as its own definition. Read before the preview mounts, so
-  // the iframe is built once with it instead of loading the avatar and reloading it. A read that fails or runs out of
-  // time leaves the emote's urn alone, where Babylon can still find it.
+  // Read the emote's own definition before the preview mounts, so the iframe is built once with it.
+  // On a failed or late read its urn is left for Babylon to find.
   const playbackQ = useShopQuery(emoteUrn ? ["emote-base64", emoteUrn] : null, (signal) => readEmoteDefinition(emoteUrn!, signal), { staleMs: 30 * 60_000 });
   const playback = playbackQ.data ?? null;
-  // Failed or late, the outfit draws with the emote's urn alone (isLoading is false once the read has failed).
   const emotePending = !!emoteUrn && playbackQ.isLoading;
   const thumb = thumbnailUrl(outfit.thumbnailHash);
   const [webgl, setWebgl] = useState(false);
@@ -323,8 +307,6 @@ function OutfitContent({ outfit }: { outfit: Outfit }) {
     try {
       const live = await Promise.all(
         purchasable.map(async (item) => {
-          // Read again by the shown item's own asset: at an address Ethereum and Polygon share, the item's rows include the
-          // other network's. A shown item that is gone is declined, never replaced by another row.
           const shown = assetOf(item);
           const page = await fetchShopItems({ contractAddress: item.contractAddress, itemId: item.itemId ?? "", first: 5, listingType: listingTypeFor(marketplace) }, shopReads());
           const fresh = shown ? page.items.find((row) => {
@@ -367,8 +349,7 @@ function OutfitContent({ outfit }: { outfit: Outfit }) {
                 bodyShape: body,
                 type: "avatar",
                 emote: emoteUrn ? undefined : "fashion",
-                // Without a definition of its own the preview falls back to its default emote, idle, which loops: a
-                // play-once emote would never stop.
+                // No own definition: the preview falls back to idle, which loops, and a play-once emote would never stop.
                 disableDefaultEmotes: playback && !playback.loop ? true : undefined,
                 disableBackground: true,
                 disableFadeEffect: true,

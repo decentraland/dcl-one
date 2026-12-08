@@ -5,7 +5,6 @@
   justify-content: space-between;
   gap: 12px;
 
-  /* No wrap once stacked: a wrapping column sizes its line to the widest child, so nothing would shrink. */
   @media (max-width: 991px) {
     flex-flow: column nowrap;
     align-items: stretch;
@@ -57,7 +56,6 @@
 }
 
 .list {
-  /* The header and every row (CurationRow) share these columns, so they stay aligned. */
   --list-columns: minmax(180px, 2fr) minmax(110px, 1.2fr) minmax(100px, 1fr) minmax(80px, 0.8fr) minmax(110px, 1fr)
     minmax(80px, 0.8fr) minmax(130px, 1fr);
   display: flex;
@@ -66,7 +64,6 @@
 
   @media not all and (max-width: 991px) {
     overflow-x: auto;
-    /* Room for the rows' hover glow, which the scroll container would otherwise clip. */
     padding: 8px;
     margin: -8px;
 

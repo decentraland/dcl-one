@@ -17,7 +17,6 @@ function isIdentifierLike(name: string): boolean {
   return name.length <= MAX_VOCABULARY_NAME && IDENTIFIER_LIKE.test(name);
 }
 
-/** One line of third-party text, cut to `max`, with nothing in it that can forge a line. */
 export function cleanText(text: string, max: number): string {
   return (
     text
@@ -29,12 +28,10 @@ export function cleanText(text: string, max: number): string {
   );
 }
 
-/** A title the user named, as one harmless line. */
 export function cleanTitle(title: string): string {
   return cleanText(title, MAX_NAME);
 }
 
-/** An event as the inspector sent it, or null when it is not one the recorder accepts. */
 export function sanitizeEvent(raw: unknown): RecordedEvent | null {
   if (!raw || typeof raw !== 'object') return null;
   const e = raw as Record<string, unknown>;
@@ -58,7 +55,6 @@ export function sanitizeEvent(raw: unknown): RecordedEvent | null {
   return event;
 }
 
-/** The identifier-like entity names the user worked with, as Whisper's initial prompt. */
 export function vocabularyPrompt(events: RecordedEvent[]): string | undefined {
   const counts = new Map<string, number>();
   for (const e of events) {

@@ -3,7 +3,6 @@ import { PreviewMessageType } from '@dcl/schemas/dist/dapps/preview'
 import { createWearablePreviewController } from './controller'
 import type { WearablePreviewController } from './types'
 
-// The iframes that have announced their scene, so a control mounted afterwards knows it can ask.
 const loaded = new WeakSet<object>()
 if (typeof window !== 'undefined') {
   window.addEventListener('message', event => {
@@ -13,7 +12,6 @@ if (typeof window !== 'undefined') {
 
 const frameOf = (previewId: string) => (document.getElementById(previewId) as HTMLIFrameElement | null)?.contentWindow
 
-/** The controller a control talks to (the page's own when it shares one) and whether its preview has loaded. */
 export function usePreviewController(previewId: string, shared?: WearablePreviewController) {
   const [controller, setController] = useState<WearablePreviewController | undefined>(shared)
   const [isReady, setIsReady] = useState(false)

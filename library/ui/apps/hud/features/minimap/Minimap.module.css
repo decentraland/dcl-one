@@ -44,7 +44,6 @@
   contain: layout;
 }
 
-/* The panel's surface, a layer of its own so the Camera style can open a hole in it. */
 .root::before {
   content: '';
   position: absolute;
@@ -88,8 +87,6 @@
   pointer-events: none;
 }
 
-/* ---- header row: collapse, place name, actions ---- */
-
 .header {
   display: flex;
   align-items: center;
@@ -98,7 +95,6 @@
   margin: 0 1px calc(var(--minimap-header-gap) - var(--minimap-gap));
 }
 
-/* A bare glyph button. Its plate and its hit area stand 4px past the glyph box. */
 .iconButton {
   position: relative;
   display: grid;
@@ -139,7 +135,6 @@
   height: 19px;
 }
 
-/* The chevrons point up while the map shows and down while it is collapsed. */
 .collapse[aria-expanded='false'] > svg {
   transform: rotate(180deg);
 }
@@ -162,20 +157,16 @@
   gap: 4px;
 }
 
-/* The tip icon (a hand under a coin), drawn as is: two colours, so not a mask. */
 .tipIcon {
   width: 16px;
   height: 16px;
   object-fit: contain;
 }
 
-/* The menu button and, beside the panel, its menu. */
 .settings {
   position: relative;
   flex: none;
 }
-
-/* ---- stats row: the parcel the player stands on ---- */
 
 .stats {
   display: flex;
@@ -190,8 +181,6 @@
   line-height: 17px;
   font-variant-numeric: tabular-nums;
 }
-
-/* ---- the map: a square as wide as the rows ---- */
 
 .surface {
   --map-scale: 1;
@@ -208,7 +197,6 @@
   height: var(--minimap-map-h);
 }
 
-/* the parcel, then at the row's right the players online: a green dot, the people icon, the count */
 .coords {
   flex: 1;
 }
@@ -234,7 +222,6 @@
   text-align: center;
 }
 
-/* the 2px rule over the Night/Day footer */
 .divider {
   flex: none;
   height: 2px;
@@ -252,19 +239,14 @@
   cursor: pointer;
 }
 
-/* Camera style — the engine renders the map behind the page, so the square has to let it
-   through. */
 .cutout {
   background: transparent;
 }
 
-/* Camera style before the engine has drawn: the colour its camera clears to, so the map does not
-   change when the hole opens. */
 .covered {
   background: var(--black);
 }
 
-/* The rectangle the engine draws in: the square inside its border. */
 .cutoutFill {
   position: absolute;
   inset: 0;
@@ -294,7 +276,6 @@
   position: absolute;
 }
 
-/* A zero-size anchor at the place's parcel centre, inside the map layer so it pans with it. */
 .poi {
   position: absolute;
   width: 0;
@@ -312,7 +293,6 @@
   transform-origin: 0 0;
 }
 
-/* As .poiPin, but centred on the anchor: the quest pin is round. */
 .questPin {
   position: absolute;
   width: 26px;
@@ -321,7 +301,6 @@
   transform-origin: 0 0;
 }
 
-/* Same inverse transform as the pin, offset below the anchor instead of above it. */
 .poiLabel {
   position: absolute;
   overflow: hidden;
@@ -335,8 +314,6 @@
   transform: scale(calc(1 / var(--map-scale))) rotate(calc(var(--map-yaw) * -1deg)) translate(-50%, 3px);
   transform-origin: 0 0;
 }
-
-/* ---- overlays ---- */
 
 /* The compass badges: 22px discs, 2px inside the frame at the middle of each edge while north is
    up. (--compass-x, --compass-y) is North's place, from the centre, in units of --reach; East,
@@ -372,7 +349,6 @@
   transform: translate(calc(var(--compass-y) * var(--reach)), calc(var(--compass-x) * -1 * var(--reach)));
 }
 
-/* The player, always dead centre, pointing where the avatar faces (relative to the map). */
 .arrow {
   position: absolute;
   left: 50%;
@@ -384,11 +360,6 @@
   filter: drop-shadow(0 1px 1px var(--black-50));
 }
 
-/* ---- controls ---- */
-
-/* The zoom buttons stand in the map's bottom right corner, clear of the compass badges. They
-   show while the pointer is on the map or the keyboard's focus is on one of them, and always
-   where there is no pointer to hover with. Hidden, they take no presses. */
 .zoom {
   position: absolute;
   right: 7px;
@@ -434,8 +405,6 @@
   cursor: default;
 }
 
-/* ---- in a world: the way back to Genesis City, the panel's last row ---- */
-
 .jumpBack {
   display: flex;
   flex: none;
@@ -465,7 +434,6 @@
   background: var(--fill-5);
 }
 
-/* Another player: the full map's dot, held at its screen size as the pins are. */
 .person {
   position: absolute;
   width: 8px;
@@ -477,8 +445,6 @@
   transform-origin: 0 0;
 }
 
-/* The route: the full map's dotted line from the destination back to the player. It lies in the
-   scaled layer, so the dots are sized against the scale to keep their screen size. */
 .route {
   --dot: calc(6px / var(--map-scale));
 
@@ -494,8 +460,6 @@
   pointer-events: none;
 }
 
-/* The destination's pin on the map's edge, in its direction, while it is off the map: centred
-   on its point as the compass badges are, so it stays inside the frame on every side. */
 .edgePin {
   --reach: calc(var(--minimap-map) / 2 - 16px);
 

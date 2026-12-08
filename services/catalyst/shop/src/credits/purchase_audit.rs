@@ -77,7 +77,6 @@ impl AuditSort {
             Self::Items => "SUM(c.lines)".into(),
             Self::Charged => "SUM(c.reserved)".into(),
             Self::Consumed => format!("SUM({CONSUMED})"),
-            // As the response shows it: consumed rounded once, the difference never below 0.
             Self::Retained => {
                 format!("GREATEST(round(SUM(c.reserved)) - round(SUM({CONSUMED})), 0)")
             }

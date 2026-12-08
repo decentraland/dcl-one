@@ -5,7 +5,6 @@ import { revealTab } from './reveal-tab'
 
 export type ProfileShellTab = { id: string; label: string; href: string }
 
-/** A modifier or middle click opens a new browser tab; this page's tab does not change. */
 function isPlainClick(event: MouseEvent<HTMLAnchorElement>): boolean {
   return event.button === 0 && !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey
 }
@@ -31,12 +30,10 @@ export function ProfileFrame({
 }: ProfileFrameProps) {
   const ids = useId()
   const tabId = (id: string) => `${ids}-tab-${id}`
-  // On a narrow screen the bar scrolls sideways and opens at its start, where a late tab is out of sight.
   const activeTabId = tabId(active)
   useEffect(() => {
     const reveal = () => revealTab(document.getElementById(activeTabId))
     reveal()
-    // A turned phone or a resized window can put the tab out of sight again.
     window.addEventListener('resize', reveal)
     return () => window.removeEventListener('resize', reveal)
   }, [activeTabId])

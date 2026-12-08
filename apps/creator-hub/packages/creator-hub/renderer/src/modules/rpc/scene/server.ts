@@ -21,9 +21,7 @@ import { forwardRecordedEvents } from '../../recording/session';
 type NotificationRequest = {
   severity: Severity;
   message: string;
-  // 0 = persistent + closeable; omit for the default auto-hide.
   duration?: number;
-  // Secondary detail; a notification with a description renders closeable.
   description?: string;
 };
 
@@ -91,19 +89,14 @@ export type Result = {
 };
 
 export type SceneRpcServerCallbacks = {
-  // The inspector's scene RPC server is up and can take pushes (fires again for every
-  // reloaded iframe).
   onReady?: () => void;
-  // The user changed the scene; the data layer is writing it to disk.
   onSceneEdited?: () => void;
 };
 
-/** Whether an entry of an inspector `record_events` batch is shaped like an event at all. */
 function isRecordedEvent(event: unknown): event is RecordedEvent {
   return typeof event === 'object' && event !== null && !Array.isArray(event);
 }
 
-/** Identifies a layout regardless of the order its parcels are listed in. */
 const layoutKey = (scene: { base: string; parcels: string[] } | undefined) =>
   scene ? `${scene.base}|${[...scene.parcels].sort().join(';')}` : undefined;
 
@@ -238,8 +231,6 @@ export class SceneRpcServer extends RPC<Method, Params, Result> {
       store.dispatch(aiActions.setDraftPrompt({ text, mode: 'replace' }));
     });
 
-    // A double-click on a Local Assets entry. Only lands while the chat is visible (the reducer
-    // gates on it), so it never opens the assistant on its own.
     this.handle('mention_asset', async mention => {
       const isText = (value: unknown) => typeof value === 'string' && value.trim() !== '';
       if ('path' in mention && isText(mention.path)) {
@@ -255,8 +246,6 @@ export class SceneRpcServer extends RPC<Method, Params, Result> {
       await misc.copyToClipboard(text);
     });
 
-    // The console's pop-out / dock-back controls live inside the inspector iframe (#1272).
-    // Opening the detached console window is a host concern, so the inspector asks for it here.
     this.handle('set_console_window_open', async ({ open }) => {
       if (typeof open !== 'boolean') return;
       try {

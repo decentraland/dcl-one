@@ -1,7 +1,4 @@
-/* ShopNameTile — the design's NFTItems in its NAMEs variant at the dialogs' 150px: the NAME purple
-   (radius/slot), the shop card's shine border, the mark, the warm and cool glows, the words and the corner
-   flap, each where the design's Item frame puts it. The mark and the words are placed from the tile's
-   centre, the glows and the badge from its corner, the flap by its percentages of the tile. */
+/* ShopNameTile: the design's NFTItems in its NAMEs variant at the dialogs' 150px: the NAME purple (radius/slot), the shine border, the mark, glows, words and corner flap. The mark and words are placed from the tile's centre, the glows and badge from its corner, the flap by its percentages. */
 .tile {
   composes: palette from './ShopNameArt.module.css';
   position: relative;
@@ -21,8 +18,7 @@
   pointer-events: none;
 }
 
-/* The shop card's 2.5px shine border (the ItemCard's conic stroke), in the NAMEs variant's grey, laid over
-   the base as the design blends it. */
+/* 2.5px shine border in the NAMEs grey, laid over the base. */
 .shine {
   inset: 0;
   padding: 2.5px;
@@ -100,7 +96,6 @@
   height: 21.653px;
 }
 
-/* The design's NewLabel, as the item tile draws it. */
 .new {
   composes: new from './ShopItemTile.module.css';
 }

@@ -12,7 +12,6 @@ import { isColliderName } from '../../lib/utils/gltf';
 // Same rule the scene renderer uses to tell collision proxies from visible geometry.
 export const isColliderMesh = (mesh: AbstractMesh) => isColliderName(mesh.name);
 
-/** A transparent scene with a camera and the two lights every model preview shares. */
 export function createPreviewScene(engine: Engine) {
   // The scene renderer turns offline support on for its own engine; a preview load would otherwise
   // look for a `.manifest` beside every in-memory file and log a failed request each time.
@@ -27,7 +26,6 @@ export function createPreviewScene(engine: Engine) {
   return { scene, camera };
 }
 
-/** Points the camera at whatever visible geometry is in the scene and sets sane zoom limits. */
 export function frameCamera(scene: Scene, camera: ArcRotateCamera) {
   const { min, max } = scene.getWorldExtends(mesh => mesh.isVisible && mesh.isEnabled());
   const center = min.add(max).scale(0.5);

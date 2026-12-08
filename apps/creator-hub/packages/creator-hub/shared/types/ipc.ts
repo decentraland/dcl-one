@@ -63,9 +63,6 @@ export type SceneBuildEvent = { kind: 'rebuild'; file: string } | { kind: 'bundl
 
 export type BevyRealmBuildEvent = SceneBuildEvent & { path: string };
 
-// What main does about the Bevy realm of a project after an unexpected stop (bevy-realm.ts).
-// Main owns the restart and its retry cap; the editor shows the outcome and reloads the
-// inspector on the new realm.
 export const BEVY_REALM_SUPERVISION_EVENT = 'bevyRealm.supervision';
 
 /**
@@ -80,12 +77,9 @@ export type BevyRealmSupervisionEvent =
       path: string;
       cause: BevyRealmStopCause;
       message: string;
-      /** Delay before main restarts the realm, or null when it gave up. */
       restartInMs: number | null;
-      /** The Multiplayer Server cannot run on this machine; the realm goes on without it. */
       unavailable?: boolean;
     }
-  /** The realm is being replaced now; its URLs stop working. */
   | { kind: 'restarting'; path: string }
   | { kind: 'restarted'; path: string; url: string; wsUrl: string };
 
@@ -98,13 +92,9 @@ export const PROJECT_ASSETS_CHANGED_EVENT = 'project.assetsChanged';
 
 export type ProjectAssetsChangedEvent = {
   path: string;
-  /** The changed catalog files since the last event, relative to `path` and `/`-separated. */
   files?: string[];
 };
 
-// The editor's own scene save reached the disk in a watched project: the composite or
-// scene.json was written. The title bar's save status turns to "saved" on it. Events for
-// every watched project arrive; filter by `path`.
 export const PROJECT_SCENE_SAVED_EVENT = 'project.sceneSaved';
 
 export type ProjectSceneSavedEvent = { path: string };
@@ -127,8 +117,6 @@ export const AI_ASK_REQUEST = 'ai.askRequest';
 // question was dismissed). The renderer closes that prompt so it can't take an answer that
 // nothing is waiting for any more.
 export const AI_ASK_EXPIRED = 'ai.askExpired';
-// Main granted or revoked access to the MCP server for agents outside the Hub
-// (mcp-discovery.ts): Settings refetches the connection details.
 export const AI_EXTERNAL_ACCESS_CHANGED = 'ai.externalAccessChanged';
 // An agent outside the Hub asked for access (mcp-discovery.ts). The renderer calls
 // `ai.takeExternalAccessRequest` and, if it's still pending, asks the creator to allow it.
@@ -144,9 +132,9 @@ export type AiAskOption = { label: string; description?: string };
 export type AiAskRequest = {
   id: string;
   question: string;
-  options: AiAskOption[]; // empty ⇒ free-text only
+  options: AiAskOption[];
   multiSelect: boolean;
-  allowOther: boolean; // offer a free-text answer alongside the options
+  allowOther: boolean;
 };
 
 // Detached AI window (#1504). The main window mirrors its `ai` slice to the detached
@@ -185,7 +173,6 @@ export type AiCliLoginEvent =
   | { type: 'progress'; message: string }
   | { type: 'auth'; url: string; acceptsCode: boolean };
 
-// Per-provider setup state for the managed (app-installed) CLIs.
 export type AiCliState = Record<AiProvider, { installed: boolean; signedIn: boolean }>;
 
 export interface MobileDebugSessionInfo {
@@ -244,7 +231,6 @@ export interface Ipc {
   'electron.logDeployment': (entry: DeploymentLogEntry) => Promise<void>;
   'electron.logRendererError': (entry: RendererErrorLogEntry) => Promise<void>;
   'electron.copyToClipboard': (text: string) => Promise<void>;
-  // Bring the calling window to the front (a dialog opened there from another window).
   'electron.focusWindow': () => Promise<void>;
   'oxc.parse': (filename: string, source: string) => Promise<OxcParseResult>;
   'optimizer.scan': (path: string) => Promise<OptimizeScanResult>;
@@ -273,10 +259,7 @@ export interface Ipc {
   'aiSharing.ack': (recordIds: string[]) => Promise<void>;
   'aiSharing.list': (address: string) => Promise<AiSharingQueuedItem[]>;
   'aiSharing.purge': (address: string) => Promise<void>;
-  // The renderer's signed-in wallet (null when signed out): the only account main records for.
   'aiSharing.setWallet': (address: string | null) => Promise<void>;
-  // The chip's per-conversation switch: an excluded conversation's queued and in-flight turns
-  // are dropped.
   'aiSharing.setConversationShared': (conversationId: string, shared: boolean) => Promise<void>;
   'inspector.start': () => Promise<number>;
   'inspector.attachSceneDebugger': (
@@ -286,8 +269,6 @@ export interface Ipc {
   'bevyRealm.start': (path: string) => Promise<{ url: string; wsUrl: string }>;
   'bevyRealm.kill': (path: string) => Promise<void>;
   'bevyRealm.ensure': (path: string) => Promise<{ url: string; wsUrl: string }>;
-  // Watch a project's assets/ tree for out-of-editor file changes, pushing
-  // PROJECT_ASSETS_CHANGED_EVENT when one lands (#512). Idempotent per path.
   'projectWatcher.start': (path: string) => Promise<void>;
   'projectWatcher.stop': (path: string) => Promise<void>;
   'config.getConfig': () => Promise<Config>;
@@ -323,13 +304,9 @@ export interface Ipc {
   'ai.send': (path: string, params: AiSendParams) => Promise<{ turnId: string }>;
   'ai.stop': () => Promise<void>;
   'ai.reset': (path?: string) => Promise<void>;
-  // Drop one saved session's provider resume ids (deleting it from the scene's history).
   'ai.deleteSession': (path: string, sessionId: string) => Promise<void>;
   'ai.isBusy': () => Promise<boolean>;
-  // Revert the scene-graph changes an AI turn made, by undoing `count` steps (the value
-  // the `done` event reported as `mutations`).
   'ai.revertTurn': (count: number) => Promise<AiRevertResult>;
-  // Connection details for agents outside the Hub; null while `exposeMcpServer` is off.
   'ai.getMcpServerInfo': () => Promise<{ url: string; token: string } | null>;
   // The editor window's open scene: points the MCP server at it and, while `exposeMcpServer` is
   // on, writes its connection into the scene (`.mcp.json`) for Claude Code. sceneClosed detaches
@@ -339,16 +316,11 @@ export interface Ipc {
   // True once while an outside agent's access request awaits the creator's answer (see
   // AI_EXTERNAL_ACCESS_REQUESTED).
   'ai.takeExternalAccessRequest': () => Promise<boolean>;
-  // AI sign-in without a CLI (#1531). signInCli installs the official CLI (if needed) and
-  // drives its subscription login, streaming steps over AI_CLI_LOGIN_EVENTS; signOutCli
-  // clears the managed sign-in; getCliState reports install/sign-in status per provider.
   'ai.signInCli': (provider: AiProvider) => Promise<void>;
   'ai.submitSignInCode': (code: string) => Promise<void>;
   'ai.cancelSignInCli': () => Promise<void>;
   'ai.signOutCli': (provider: AiProvider) => Promise<void>;
   'ai.getCliState': () => Promise<AiCliState>;
-  // Renderer's answer to an AI_SCREENSHOT_REQUEST: the captured image as a data URL, or
-  // null if the capture failed (e.g. the Bevy renderer, which has no screenshot RPC).
   'ai.screenshotResult': (id: string, dataUrl: string | null) => void;
   // Compositor capture of a window region as a PNG data URL, used as the editor-screenshot
   // fallback for renderers whose canvas can't be read via toDataURL (Bevy's wgpu). Rect is
@@ -359,23 +331,13 @@ export interface Ipc {
     width: number;
     height: number;
   }) => Promise<string | null>;
-  // Renderer's answer to an AI_SCENE_OP_REQUEST: ok + the op's result value, or the error
-  // message when the mutation failed (or no scene is loaded).
   'ai.sceneOpResult': (id: string, ok: boolean, payload: unknown) => void;
-  // User's answer to an AI_ASK_REQUEST (the `ask_user` tool): the chosen answer as text, or
-  // null when dismissed / the turn ended. Unblocks the pending MCP tool call.
   'ai.askResult': (id: string, answer: string | null) => void;
-  // Detached AI window (#1504). openWindow/closeWindow manage the separate OS window;
-  // `locale` seeds its i18n. mirrorPush (main window → main → detached) and remoteCommand
-  // (detached → main → main window) carry the mirrored state and the user's actions.
   'ai.openWindow': (locale?: string) => Promise<void>;
   'ai.closeWindow': () => Promise<void>;
   'ai.isWindowOpen': () => Promise<boolean>;
   'ai.mirrorPush': (state: AiMirrorState) => void;
   'ai.remoteCommand': (command: AiRemoteCommand) => void;
-  // Detached console window (#1272). openWindow/closeWindow manage the separate OS window
-  // (`path` picks the scene to attach to, `locale` seeds its i18n); mirrorPush relays the
-  // main window's preview-running state to it (main window → main → detached).
   'console.openWindow': (path: string, locale?: string) => Promise<void>;
   'console.closeWindow': () => Promise<void>;
   'console.isWindowOpen': () => Promise<boolean>;
@@ -403,7 +365,6 @@ export interface Ipc {
   }>;
 }
 
-/** A publish outcome, written to the app log. */
 export type DeploymentLogEntry =
   | {
       outcome: 'published';
@@ -416,17 +377,12 @@ export type DeploymentLogEntry =
   | {
       outcome: 'status';
       rootCID: string;
-      /** The asset-bundle registry the status is read from. */
       registry: string;
-      /** `polling` when the status starts being read from `registry`, then the final result. */
       result: string;
     };
 
-/** An error a screen crashed on, written to main.log so a user's log shows it. */
 export type RendererErrorLogEntry = {
-  /** The error boundary that caught it. */
   boundary: string;
-  /** The error's stack, or its message when it has none. */
   error: string;
   componentStack?: string;
 };

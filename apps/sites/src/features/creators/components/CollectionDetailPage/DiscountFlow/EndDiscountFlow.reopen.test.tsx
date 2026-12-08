@@ -295,7 +295,6 @@ describe('when the create dialog goes away mid-signature and opens again', () =>
     expect(screen.queryByTestId('creator-sale-modal')).not.toBeInTheDocument()
   })
 
-  // The coupon was signed and its POST got no answer: only that coupon may be retried, never a new one.
   it('should go to settling the signed coupon, with its terms, and not offer a new signature', async () => {
     const { wrapper, session } = setup()
     vi.mocked(createDiscount).mockImplementation(async (_, deps) => {
@@ -323,7 +322,6 @@ describe('when the create dialog goes away mid-signature and opens again', () =>
 })
 
 describe('when the creator creates a discount while the page watches the discounts list', () => {
-  // The flow's own create must end on the modal's success, never on a fresh form a second signature could follow.
   it("should land on the modal's success view", async () => {
     const { wrapper, session } = setup()
     vi.mocked(createDiscount).mockResolvedValue(discountOf('created', session.address))

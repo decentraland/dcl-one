@@ -301,7 +301,6 @@ executeCommandLine(sys, noop, sys.args);
     #[tokio::test]
     async fn a_compiler_it_cannot_drive_or_a_failed_check_falls_back_to_spawning() {
         let node = crate::build::find_node().expect("node on PATH");
-        // TypeScript 7's tsc.js: a launcher, no bundled compiler.
         let (t, tsc) = scene("native", "require('child_process')\n");
         let checker = Checker::default();
         assert!(checker.check(&node, &tsc, &t.0, args(&[])).await.is_none());
@@ -311,7 +310,6 @@ executeCommandLine(sys, noop, sys.args);
         std::fs::write(&tsc, FAKE_TSC).unwrap();
         assert!(checker.check(&node, &tsc, &t.0, args(&[])).await.is_some());
 
-        // A check that throws ends the process; nothing is reported from it.
         assert!(
             checker
                 .check(&node, &tsc, &t.0, args(&["--throw"]))

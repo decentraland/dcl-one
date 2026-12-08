@@ -24,7 +24,6 @@ export type ShopNamesHeroProps = {
   subtitle?: string
   /** The visitor's full-body render; without it (signed out, or no snapshot) Decentraland's default avatar. */
   avatar?: string
-  /** The typed NAME, already cleaned. */
   value: string
   onChange: (value: string) => void
   /** Cleans what was typed or pasted into what a NAME may hold. */
@@ -237,15 +236,11 @@ function NameField({
 export type ShopNametagPreviewProps = {
   /** The NAME as typed; empty shows the placeholder. */
   name: string
-  /** Draws the cursor after the NAME, while it is being typed. */
   typing?: boolean
   verified?: boolean
 }
 
-/**
- * nametag-preview (size lg): the NAME over the avatar as it will read once claimed, in the nametag's cyan, with the
- * verified badge. Empty, it reads the placeholder in text/secondary.
- */
+/** The NAME over the avatar as it will read once claimed (nametag cyan, verified badge); the placeholder when empty. */
 export function ShopNametagPreview({ name, typing = false, verified = true }: ShopNametagPreviewProps) {
   return (
     <span className={styles.nametag} data-testid="names-nametag" aria-hidden="true">

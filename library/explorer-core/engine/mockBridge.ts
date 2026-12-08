@@ -1,7 +1,3 @@
-// A fake bridge "scene" that answers the protocol on the BroadcastChannel, so the
-// React HUD runs fully standalone (no engine, no wasm) under `?mock=1`. In the real
-// app this is the super-user SDK7 bridge scene forwarding to SystemApi — the
-// page-side BridgeClient does not change at all.
 
 import {
   bridgeChannelName,
@@ -47,8 +43,6 @@ import { fixMapPublicReads } from '../features/map/mapApi'
 import { MOCK_MAP_PINS, MOCK_NEARBY_PLAYERS, MOCK_PEERS, MOCK_POIS, mockMapReply } from './mockMap'
 import { DEFAULT_REALM } from '@hud-host'
 
-// The empty account's events are the reference client's calendar page: five days of seven cards,
-// none live, none highlighted (name, host, hour of the day). Mock-only.
 const REFERENCE_EVENTS: [string, string, number][][] = [
   [['Tower Smash Arena', 'Razzor', 17], ['CELERES PROMO DAY', 'Gorillas', 17], ['RED LIGHT GREEN LIGHT', 'oldguy', 17], ['Voxel Art', 'MiguelAmargo', 18], ['TGIF - Social HangOut', 'DiyaoTheGod', 19], ['Cult Horror Club', 'Decentraland Foundation', 20], ['Hang with AudioHotLab', 'RowsliMobile', 21]],
   [['The Meta Beast Roar', 'aKIDcalledMAKE', 2], ["DJ LosCat's Pink Oasis", 'LosCat', 5], ['Poker Night', 'OtoLam', 7], ['Daily Drop Party', 'Streetwear', 11 + 50 / 60], ['VIP Lounge', 'FabioDeGaetano', 12], ['SkeleFrenz Gamenight', 'Luvlee17', 15], ['Live DJ Music and Dance', 'CarlFravel', 16]],
@@ -60,7 +54,6 @@ function referenceEvents(msg: Parameters<typeof mockEventList>[0]): ReturnType<t
   if (msg.list === 'live' || msg.list === 'highlight') return []
   const midnight = new Date()
   midnight.setHours(0, 0, 0, 0)
-  // a template with every field the protocol has, from the mock's own events
   const template = mockEventList({ ...msg, from: undefined, to: undefined }).find((e) => !e.live && !e.highlighted && e.community_id == null)
   if (template == null) return []
   const from = msg.from != null ? Date.parse(msg.from) : -Infinity
@@ -70,7 +63,6 @@ function referenceEvents(msg: Parameters<typeof mockEventList>[0]): ReturnType<t
       const start = midnight.getTime() + d * 86_400_000 + hour * 3_600_000
       const at = new Date(start).toISOString()
       const until = new Date(start + 2 * 3_600_000).toISOString()
-      // the first is the one the reference opens: two evenings, in its own scene
       const first = d === 0 && i === 0
       const detail = first
         ? { description: 'See if you can get a high score! The scoreboard has fifty slots and is filling up fast, with scores and stars to earn.', duration: 6 * 3_600_000, finish_at: new Date(start + 6 * 3_600_000).toISOString(), next_finish_at: new Date(start + 6 * 3_600_000).toISOString(), recurrent: true, recurrent_dates: [at, new Date(start + 86_400_000).toISOString()], x: -67, y: -116 }
@@ -88,8 +80,6 @@ const tier = (badge: string, name: string, steps: string, unlockedAt?: number): 
   image: badgeImg(`${badge}-${name}`),
   unlockedAt
 })
-// The reference client's badge list, in its order: grouped by category, the unlocked one first.
-// `category` is mock-only: the passport groups by it when a badge carries one.
 type MockBadge = Badge & { category: string }
 const lockedBadge = (category: string, id: string, name: string, description: string): MockBadge => ({ id, name, description, image: badgeImg(id), locked: true, category })
 function mockBadges(): MockBadge[] {
@@ -124,9 +114,7 @@ function mockBadges(): MockBadge[] {
   ]
 }
 
-// A fully-populated passport for the mock, so the React passport shows every section.
 function richProfile(address: string, name: string, isGuest: boolean): Profile {
-  // the empty account's passport is the reference account's: one line about itself, no fields, no links
   const bare = mockAccount() === 'empty'
   return {
     address,
@@ -159,8 +147,6 @@ function richProfile(address: string, name: string, isGuest: boolean): Profile {
   }
 }
 
-// Nearby roster — shared by the `members` stream and getUserProfile (so a fetched
-// passport resolves a real name from the clicked sender's address).
 const MOCK_NEARBY = [
   { address: '0x5854cce95d5e25817b41f4c41f06b695a83bc495', name: 'Mojito', picture: 'https://profile-images.decentraland.org/entities/bafkreid5btlh76opew65hxu6dtkdo6ybqhymdof6vrrmjy2p5a74oy4huq/face.png' },
   { address: '0x6723dcb07f3ca735223cd1c0acfa62dd994a1bb4', name: 'Sharknado', picture: 'https://profile-images.decentraland.org/entities/bafkreie5bpho47gnh3jrfxoezwc4pxffup4cmmhmdxsmpf3oslopxb4enm/face.png' },
@@ -171,15 +157,12 @@ const MOCK_NEARBY = [
   { address: '0xc0ffee254729296a45a3885639ac7e10f9d54979', name: '' }
 ]
 
-// The places the mock user can link to a community, and what each community links.
 const MOCK_OWNED_PLACES = [
   { id: 'place-land-1', isWorld: false, label: 'Mock Plaza (12,-34)', ownerName: 'You' },
   { id: 'place-world-1', isWorld: true, label: 'Mock Mansion (mock.dcl.eth)', ownerName: 'You' }
 ]
 const mockLinkedPlaces = new Map<string, string[]>()
-// The card places unlinked per community.
 const mockRemovedPlaces = new Map<string, Set<string>>()
-// The Announcements tab's posts by community, newest first: 13 to start with, so a second page loads.
 const MOCK_POSTS_PAGE = 10
 const mockPosts = new Map<string, CommunityPost[]>()
 const MOCK_POST_TEXTS = [
@@ -191,7 +174,6 @@ function postsOf(id: string): CommunityPost[] {
   let posts = mockPosts.get(id)
   if (posts == null) {
     const day = 24 * 60 * 60 * 1000
-    // the first author is an official wallet; every third post is liked by the mock user
     posts = Array.from({ length: 13 }, (_, i) => {
       const official = i % 4 === 0
       const author = official ? 'Decentraland' : 'Kimbo'
@@ -212,9 +194,7 @@ function postsOf(id: string): CommunityPost[] {
   }
   return posts
 }
-// The card's member actions by community: a member's new role, or null once kicked or banned.
 const mockMemberChanges = new Map<string, Map<string, string | null>>()
-// The Members tab's other sections, by community: join requests received, invites sent and bans.
 const mockPerson = (n: number, name: string): CommunityRequestMember => ({ address: `0x${(0xa0 + n).toString(16).padStart(40, '0')}`, name, role: 'none', requestId: `rq-${n}` })
 const mockSections: Record<CommunityMemberSection, Map<string, CommunityRequestMember[]>> = {
   requests: new Map([['c8', [mockPerson(1, 'Fenix#a1b2'), mockPerson(2, 'Moonwalker'), mockPerson(3, 'Gaia#77fe')]]]),
@@ -232,7 +212,6 @@ const mockCommunities: Community[] = [
   { id: 'c6', name: 'Last Slice Creators', description: 'A community of pizza-loving 3D creators.', thumbnail: '', membersCount: 164, role: 'none', ownerName: 'Lastraum', privacy: 'private', pendingInviteId: 'inv-c6' },
   { id: 'c7', name: 'SheFi', description: 'Empowering women in web3 and DeFi.', thumbnail: '', membersCount: 310, role: 'none', ownerName: 'msjoedor' },
   { id: 'c8', name: 'Community Building DCL', description: 'Helping communities grow in Decentraland.', thumbnail: '', membersCount: 639, role: 'owner', ownerName: 'TheCryptKeeper', privacy: 'private' },
-  // more than two browse pages (20 a page), every third private, some with friends in them
   ...Array.from({ length: 40 }, (_, i): Community => ({
     id: `b${i + 1}`,
     name: `${['Pixel', 'Neon', 'Genesis', 'Lunar', 'Voxel'][i % 5]} ${['Builders', 'Club', 'Guild', 'Collective', 'Lounge', 'Crew', 'Society', 'Hub'][i % 8]} ${i + 1}`,
@@ -244,7 +223,6 @@ const mockCommunities: Community[] = [
     privacy: i % 3 === 2 ? 'private' : 'public'
   }))
 ]
-// The user's friends in a community (the browse card's faces).
 const mockFriend = (n: number): { address: string; name: string; picture: string; hasClaimedName: boolean } => ({
   address: `0x${(n + 100).toString(16).padStart(40, '0')}`,
   name: ['Mojito', 'KazeNoKai', 'laurenmae', 'Kimbo'][n % 4],
@@ -254,17 +232,13 @@ const mockFriend = (n: number): { address: string; name: string; picture: string
 mockCommunities[0].friends = [mockFriend(0), mockFriend(1), mockFriend(2)]
 mockCommunities[2].friends = [mockFriend(3)]
 mockCommunities[9].friends = [mockFriend(1), mockFriend(2)]
-// My Communities: the ones the user is a member of
 const mockMine = (): Community[] => mockCommunities.filter((c) => c.role === 'owner' || c.role === 'moderator' || c.role === 'member')
 
-// A live stream on one community for the Communities page's chip and the scene banner.
 mockCommunities[0].voiceChatStatus = { isActive: true, participantCount: 12, moderatorCount: 1 }
 const MOCK_ACTIVE_CHATS: ActiveCommunityVoiceChat[] = [
   { communityId: 'c1', communityName: 'Decentraland Foundation', communityImage: 'https://picsum.photos/seed/dcl/540/360', isMember: true, positions: ['0,0', '0,1'], worlds: [], participantCount: 12, moderatorCount: 1 }
 ]
 
-/** Voice chat: a scripted call so every panel state shows in ?mock=1. `?mockcall=incoming` rings
- *  on start; the Call buttons and the community Start / Join flows drive the rest. */
 const MOCK_ME = '0x0000000000000000000000000000000000000001'
 function mockParticipant(address: string, name: string, picture: string | undefined, role: VoiceChatRole, isSpeaker: boolean, extra: Partial<VoiceChatParticipant> = {}): VoiceChatParticipant {
   return { address, name, hasClaimedName: !/\d/.test(name), profilePictureUrl: picture ?? '', role, isSpeaker, isRequestingToSpeak: false, isMuted: false, isSpeaking: false, ...extra }
@@ -279,7 +253,6 @@ const clearVoiceTimers = (): void => {
 
 const RARITIES = ['base', 'common', 'uncommon', 'rare', 'epic', 'legendary', 'mythic', 'unique', 'exotic']
 const thumb = (urn: string): string => `https://peer.decentraland.org/lambdas/collections/contents/${urn}/thumbnail`
-// Real base-avatar wearables so the mock grid shows actual thumbnails (catalyst).
 const BASE: { name: string; category: string; label: string }[] = [
   { name: 'casual_hair_01', category: 'hair', label: 'Casual Hair' },
   { name: 'cornrows', category: 'hair', label: 'Cornrows' },
@@ -306,7 +279,6 @@ const BASE: { name: string; category: string; label: string }[] = [
   { name: 'pink_gem_earring', category: 'earring', label: 'Pink Gem Earring' },
   { name: 'Thunder_earring', category: 'earring', label: 'Thunder Earring' }
 ]
-// The mock avatar's colors (preset values: skin #ddb18f, hair #5b310f, eyes #20b3f6).
 const mockColors: { skin?: Color3; hair?: Color3; eyes?: Color3 } = {
   skin: { r: 221 / 255, g: 177 / 255, b: 143 / 255 },
   hair: { r: 91 / 255, g: 49 / 255, b: 15 / 255 },
@@ -318,12 +290,10 @@ const mockWearables: Wearable[] = BASE.map((b, i) => {
   return {
     urn,
     name: b.label,
-    // Every other item has one, so the detail panel shows both a description and its fallback.
     description: i % 2 === 0 ? `A mock ${b.label.toLowerCase()} for trying the backpack without an engine.` : undefined,
     rarity: RARITIES[i % RARITIES.length],
     category: b.category,
     thumbnail: thumb(urn),
-    // f_* base items are female-only in the catalyst (the mock avatar is BaseMale).
     bodyShapes: b.name.startsWith('f_') ? ['urn:decentraland:off-chain:base-avatars:BaseFemale'] : undefined,
     equipped: i % 6 === 0,
     isSmart: b.name === 'sport_jacket' || b.name === 'Thunder_earring' ? true : undefined,
@@ -331,7 +301,6 @@ const mockWearables: Wearable[] = BASE.map((b, i) => {
   }
 })
 
-// A saved outfit from a set of wearable urns (fixed colors/body shape — no real avatar in the mock).
 const BASE_MALE = 'urn:decentraland:off-chain:base-avatars:BaseMale'
 const mockOutfit = (urns: string[]): Outfit => ({
   bodyShape: BASE_MALE,
@@ -342,27 +311,17 @@ const mockOutfit = (urns: string[]): Outfit => ({
   forceRender: []
 })
 
-// An equipped wearable that is NOT in the catalog grid (simulates an item beyond the fetched page).
-// It must still drive its category slot via the decoupled `equipped` list — the bug this exercises.
 const MOCK_OFF_CATALOG_EQUIPPED: Wearable[] = [
   { urn: 'urn:decentraland:off-chain:base-avatars:thug_life', name: 'Off-catalog Eyewear', rarity: 'epic', category: 'eyewear', thumbnail: thumb('urn:decentraland:off-chain:base-avatars:black_sun_glasses'), equipped: true }
 ]
-// Equipped collectibles, both carrying the shopUrl the scene resolves (→ the passport shows the SHOP
-// hover button): a collections-v2 item, whose urn already ends in the numeric item id, and a legacy
-// collections-v1 item, whose slug urn needs the marketplace lookup to reach item 3. Base/off-chain
-// wearables have no listing and so never get one.
 const MOCK_COLLECTIBLE_EQUIPPED: Wearable[] = [
   { urn: 'urn:decentraland:matic:collections-v2:0xa42e166edac870aa5351b098ae6458d39ca0fca6:0', name: 'Neon Tiara', rarity: 'legendary', category: 'tiara', thumbnail: thumb('urn:decentraland:off-chain:base-avatars:hat'), equipped: true, shopUrl: 'https://decentraland.org/shop/item/0xa42e166edac870aa5351b098ae6458d39ca0fca6/0' },
   { urn: 'urn:decentraland:ethereum:collections-v1:mf_sammichgamer:mf_animehair', name: 'Anime warrior hair', rarity: 'legendary', category: 'hair', thumbnail: thumb('urn:decentraland:off-chain:base-avatars:hair_anime_01'), equipped: true, shopUrl: 'https://decentraland.org/shop/item/0x30d3387ff3de2a21bef7032f82d00ff7739e403c/3' }
 ]
 let mockForceRender: string[] = []
-// The empty account's wardrobe is a new account's: 72 base items (five pages of sixteen), none smart,
-// none restricted to a body shape, and the look it starts with (body, hair, eyebrows, eyes, mouth,
-// top, bottom, shoes), whose items lie past the first page. Mock-only.
 const REFERENCE_FIRST_PAGE = ['black_sun_glasses', 'sport_jacket', 'beard', 'f_sweater', 'f_brown_trousers', 'basketball_shorts', 'bun_shoes', 'granpa_beard', 'blue_tshirt', 'piratepatch', 'sport_jacket', 'black_sun_glasses', 'f_jeans', 'pink_gem_earring', 'Thunder_earring', 'blue_tshirt']
 const REFERENCE_LOOK = new Set(['casual_hair_01', 'eyebrows_00', 'mouth_00', 'blue_tshirt', 'basketball_shorts', 'sneakers'])
 const REFERENCE_LOOK_NAMES: Record<string, string> = { casual_hair_01: 'Short Hair', eyebrows_00: 'EyeBrows_00', mouth_00: 'Mouth_00' }
-// the order a look is listed in: the face first, then the clothes, the body last
 const LOOK_ORDER = ['eyebrows', 'eyes', 'mouth', 'hair', 'upper_body', 'lower_body', 'feet', 'body_shape']
 const referenceWardrobe: Wearable[] = [...REFERENCE_FIRST_PAGE, ...Array.from({ length: 56 }, (_, i) => BASE[i % BASE.length].name)].map((name, i) => {
   const base = BASE.find((b) => b.name === name) ?? BASE[0]
@@ -375,23 +334,18 @@ const REFERENCE_BODY: Wearable[] = [
   { urn: 'urn:decentraland:off-chain:base-avatars:BaseMale', name: 'Man', rarity: 'base', category: 'body_shape', thumbnail: thumb('urn:decentraland:off-chain:base-avatars:BaseMale'), equipped: true },
   { urn: 'urn:decentraland:off-chain:base-avatars:eyes_00', name: 'Eyes_00', rarity: 'base', category: 'eyes', thumbnail: thumb('urn:decentraland:off-chain:base-avatars:eyes_00'), equipped: true }
 ]
-/** The catalogue of the account the mock plays. */
 const wardrobe = (): Wearable[] => (mockAccount() === 'empty' ? referenceWardrobe : mockWearables)
 const equippedNow = (): Wearable[] =>
   mockAccount() === 'empty'
     ? [...REFERENCE_BODY.filter((w) => w.equipped), ...referenceWardrobe.filter((w) => w.equipped)].sort((a, b) => LOOK_ORDER.indexOf(a.category) - LOOK_ORDER.indexOf(b.category))
     : [...mockWearables.filter((w) => w.equipped), ...MOCK_OFF_CATALOG_EQUIPPED, ...MOCK_COLLECTIBLE_EQUIPPED]
 
-// The 10 wheel-slot base emotes — shared by getEmotes (the wheel) and the passport's Equipped
-// Emotes section, so both mocks agree.
 const MOCK_EMOTE_NAMES = ['Hands Air', 'Wave', 'Fist Pump', 'Dance', 'Raise Hand', 'Clap', 'Money', 'Kiss', 'Head Explode', 'Shrug']
-// The empty account's emotes are a new account's: the ten on the wheel (by slot) and ten more it
-// owns and has not placed, so the grid has a second page. Mock-only.
 const REFERENCE_EMOTES: [string, string][] = [['clap', 'Clap'], ['cry', 'Cry'], ['dab', 'Dab'], ['dance', 'Dance'], ['disco', 'Disco'], ['dontsee', "Don't see"], ['fistpump', 'Fist pump'], ['hammer', 'Hammer'], ['handsair', 'Hands air'], ['wave', 'Wave'], ['raiseHand', 'Raise hand'], ['shrug', 'Shrug'], ['headexplode', 'Head explode'], ['kiss', 'Kiss'], ['money', 'Money'], ['robot', 'Robot'], ['tik', 'Tik'], ['tektonik', 'Tektonik'], ['snowfall', 'Snowfall'], ['hohoho', 'Hohoho']]
 const mockEquippedEmotes = (): Emote[] =>
   mockAccount() === 'empty'
     ? REFERENCE_EMOTES.map(([id, name], i) => ({ ...(i < 10 ? { slot: i } : {}), urn: `urn:decentraland:off-chain:base-emotes:${id}`, name, rarity: 'base' }))
-    : // No `thumbnail` field — mirrors the scene relay so we validate URN-derived thumbnails too.
+    :
       MOCK_EMOTE_NAMES.map((name, slot) => ({
         slot,
         urn: `urn:decentraland:off-chain:base-emotes:${name.toLowerCase().replace(/ /g, '')}`,
@@ -410,7 +364,6 @@ const ON_OFF = ['Off', 'On']
 // popover and the nearby-voice panel read.
 const HEAR_NEARBY_VOICE_SETTING = 'Hear Nearby Voice'
 const hearsNearbyVoice = (): boolean => mockSettings.find((s) => s.name === HEAR_NEARBY_VOICE_SETTING)?.value !== 0
-/** Whether the mock passes reactions to the page: its "Chat Reactions" setting. */
 const reactionsShown = (): boolean => (mockSettings.find((s) => s.name === CHAT_REACTIONS_SETTING)?.value ?? 0) >= 1
 const mockSettings: Setting[] = [
   choice('Experimental Lobby (requires restart)', 'graphics', ON_OFF, 1),
@@ -452,12 +405,9 @@ const mockSettings: Setting[] = [
   choice(CHAT_REACTIONS_SETTING, 'chat', ON_OFF, 0)
 ]
 
-// The keys a focused control takes from the engine page's forwarding, and what counts as a control (boot.js).
 const ACTIVATION_KEYS = new Set(['Space', 'Enter', 'NumpadEnter'])
 const CONTROLS = 'button, a[href], select, summary, [role="button"], input[type="checkbox"], input[type="radio"]'
 
-// The engine's default binding table (mirrors InputMap::default() in crates/common/src/inputs.rs)
-// — drives the mock keydown→systemAction relay and the Key Bindings tab under ?mock=1.
 const defaultBindings = (): BindingEntry[] => [
   [{ Scene: 'IaPointer' }, ['Mouse Left', 'Gamepad LeftTrigger2']],
   [{ Scene: 'IaPrimary' }, ['KeyE', 'Gamepad South']],
@@ -518,11 +468,7 @@ const defaultBindings = (): BindingEntry[] => [
   [{ System: 'ChatPanel' }, []]
 ]
 
-// Saved profile edits, in order. Applied over the mock's stock passport so an edit made in ?mock=1
-// sticks for the rest of the session — the real bridge gets the same effect by folding the save
-// into its catalyst cache.
 const ownEdits: SaveProfileRequest[] = []
-/** The returning mock user holds two NAMEs; a guest holds none. */
 const ownedNamesOf = (o: MockOptions): string[] => (o.hasPreviousLogin ? ['Mojito', 'MojitoDCL'] : [])
 const ownProfile = (o: MockOptions): Profile =>
   ownEdits.reduce<Profile>(
@@ -531,13 +477,9 @@ const ownProfile = (o: MockOptions): Profile =>
   )
 
 interface MockOptions {
-  /** Simulate a returning user (reuse-login flow) vs a fresh user. */
   hasPreviousLogin: boolean
-  /** Simulated user id for the returning-user case. */
   userId: string
-  /** Latency for simulated calls, ms. */
   latency: number
-  /** Show the welcome page after sign-in, as for a new account on an install without the terms. */
   welcome: boolean
 }
 
@@ -551,20 +493,12 @@ const DEFAULTS: MockOptions = {
 
 export { MOCK_SWITCHES } from './mockSwitches'
 
-/** A screen the mock holds for a look at it (`?mock=1&mockhold=…`), where the real flow passes it by:
- *  `returning` (with `previousLogin=1`) waits on the returning-account screen instead of entering,
- *  `loading` keeps the scene loading screen up, at a fixed share, once a destination is picked, and
- *  `welcome` (with `welcome=1`) shows the welcome page to the guest sign-in too, and `verifying`
- *  keeps a new guest's sign-in ahead, so the wait for its account stays up. */
 export type MockHold = 'returning' | 'loading' | 'welcome' | 'verifying'
 export function mockHold(): MockHold | null {
   const q = new URLSearchParams(location.search)
   const hold = q.get('mockhold')
   return q.get('mock') === '1' && (hold === 'returning' || hold === 'loading' || hold === 'welcome' || hold === 'verifying') ? hold : null
 }
-/** What the mock paints behind the HUD in place of the world (`?mock=1&mockworld=black|white`): one
- *  flat colour over the page's own background, so the same state taken over black and over white
- *  gives the HUD layer alone (its colour and its alpha), whatever a panel lets through. */
 export type MockWorld = 'black' | 'white'
 export function mockWorld(): MockWorld | null {
   const q = new URLSearchParams(location.search)
@@ -579,15 +513,10 @@ function paintMockWorld(world: MockWorld): void {
   style.textContent = `html, body { background: ${world === 'black' ? '#000' : '#fff'} !important; }`
   document.head.append(style)
 }
-/** The account the mock plays (`?mock=1&mockaccount=empty`): `empty` has no friends, no friend
- *  requests, no private or community conversations, no camera reel and no passport photos, for the
- *  empty states. Without it the account is the populated one. */
 export function mockAccount(): 'empty' | null {
   const q = new URLSearchParams(location.search)
   return q.get('mock') === '1' && q.get('mockaccount') === 'empty' ? 'empty' : null
 }
-/** `?mock=1&mockplayers=none`: a place with nobody else in it, as a private world is: an empty
- *  nearby roster, nobody talking, and no chat lines but the system's. */
 export function mockAlone(): boolean {
   const q = new URLSearchParams(location.search)
   return q.get('mock') === '1' && q.get('mockplayers') === 'none'
@@ -621,7 +550,6 @@ export async function mockPublicReelPage(
   return { ok: true, photos: all.slice(offset, offset + limit), total: all.length, max: 500 }
 }
 
-// Idempotent: StrictMode runs the HUD's useMemo twice, and a second bridge would answer every message again.
 export function startMockBridge(opts: Partial<MockOptions> = {}): () => void {
   if (running) return running
   const o = { ...DEFAULTS, ...opts }
@@ -630,32 +558,22 @@ export function startMockBridge(opts: Partial<MockOptions> = {}): () => void {
   const emptyAccount = mockAccount() === 'empty'
   const alone = mockAlone()
   fixMapPublicReads({ pois: MOCK_POIS, peers: MOCK_PEERS })
-  // Stateful so a home set from the map is the home the lobby and the map then show.
   const NO_MOCK_HOME = { realm: DEFAULT_REALM, parcel: { x: 0, y: 0 }, pinned: false, pinnable: true }
   let mockHome = NO_MOCK_HOME
-  // `?mockWearables=once` has failed its one wearables page.
   let mockWearablesFailedOnce = false
   const mockNearbyMuted = new Set<string>([MOCK_NEARBY[1].address.toLowerCase()])
-  // Stateful so markNotificationsRead persists across reopens (like the real service).
   const mockNow = 1_700_000_000_000
-  // Shapes mirror the real notifications service: friendship notifications carry the other user
-  // under metadata.sender (name + avatar), with no metadata.title.
   let mockPolled = false
-  // The empty account's list is the reference account's: two badge notifications, read weeks ago,
-  // and nothing new arriving (no toasts, no reward popup, no unread count on the bell).
   const badgeNote = (id: string, badge: string, seed: string): AppNotification => ({ id, type: 'badge_granted', read: true, timestamp: new Date(Date.now() - 40 * 86_400_000).toISOString(), metadata: { title: 'New Badge Unlocked!', description: badge, image: badgeImg(seed) } })
   const mockNotifications: AppNotification[] = emptyAccount ? [badgeNote('nb1', 'Decentraland Citizen', 'citizen'), badgeNote('nb2', 'Profile Pro', 'profile_pro')] : [
     { id: 'n1', type: 'social_service_friendship_accepted', read: false, timestamp: new Date(mockNow).toISOString(), metadata: { sender: { address: '0x5854cce95d5e25817b41f4c41f06b695a83bc495', name: 'Mojito', profileImageUrl: 'https://profile-images.decentraland.org/entities/bafkreid5btlh76opew65hxu6dtkdo6ybqhymdof6vrrmjy2p5a74oy4huq/face.png' } } },
     { id: 'n2', type: 'social_service_friendship_request', read: false, timestamp: new Date(mockNow - 1800_000).toISOString(), metadata: { sender: { address: '0x6723dcb07f3ca735223cd1c0acfa62dd994a1bb4', name: 'Sharknado', profileImageUrl: 'https://profile-images.decentraland.org/entities/bafkreie5bpho47gnh3jrfxoezwc4pxffup4cmmhmdxsmpf3oslopxb4enm/face.png' } } },
     { id: 'n3', type: 'item_sold', read: false, timestamp: new Date(mockNow - 3600_000).toISOString(), metadata: { title: 'Item sold', description: 'Your “Sunset Hoodie” sold for 120 MANA.', image: 'https://profile-images.decentraland.org/entities/bafkreie5bpho47gnh3jrfxoezwc4pxffup4cmmhmdxsmpf3oslopxb4enm/face.png' } },
     { id: 'n4', type: 'event_started', read: true, timestamp: new Date(mockNow - 86_400_000).toISOString(), metadata: { title: 'Event live', description: 'Music Festival is happening now in Genesis Plaza.' } },
-    // Title-less types (server sends only structured fields) — formatted client-side in the panel.
     { id: 'n5', type: 'community_post_added', read: false, timestamp: new Date(mockNow - 2400_000).toISOString(), metadata: { communityName: 'Toxic Events', communityId: 'c5', thumbnailUrl: 'https://picsum.photos/seed/dcl/80/80' } },
     { id: 'n10', type: 'community_voice_chat_started', read: false, timestamp: new Date(mockNow - 600_000).toISOString(), metadata: { communityId: 'c1', communityName: 'Decentraland Foundation', thumbnailUrl: 'https://picsum.photos/seed/dcl/80/80' } },
     { id: 'n6', type: 'credits_reminder_claim_credits', read: false, timestamp: new Date(mockNow - 5400_000).toISOString(), metadata: {} }
   ]
-  // 230 photos a day apart, so the grid pages across several month headers. dateTime is a
-  // unix-seconds string, like the real compact endpoint.
   const DAY = 86_400_000
   // The reel's limit the service reports: 500, or 1000 for a reel too big for that.
   const mockReelMax = mockPhotoCount() > 500 ? 1000 : 500
@@ -689,16 +607,13 @@ export function startMockBridge(opts: Partial<MockOptions> = {}): () => void {
     previewJpegBase64: '',
     message: ''
   }
-  // Stateful saved outfits so save/delete persist across reopens (mirrors the real store).
   const mockOutfits: OutfitsMetadata = {
-    // the empty account has saved none
     outfits: emptyAccount ? [] : [
       { slot: 0, outfit: mockOutfit(wardrobe().slice(0, 5).map((w) => w.urn)) },
       { slot: 2, outfit: mockOutfit(wardrobe().slice(5, 10).map((w) => w.urn)) }
     ],
     namesForExtraSlots: []
   }
-  // The randomize bar's looks, as equipped catalog urns.
   const mockUndo: string[][] = []
   const mockRedo: string[][] = []
   const mockLook = (): string[] => wardrobe().filter((w) => w.equipped).map((w) => w.urn)
@@ -706,11 +621,8 @@ export function startMockBridge(opts: Partial<MockOptions> = {}): () => void {
     const set = new Set(urns)
     for (const w of wardrobe()) w.equipped = set.has(w.urn)
   }
-  // Message ids as the engine makes them: the sender and a timestamp.
   let mockClock = 46000
   const messageId = (sender: string): string => `${sender.toLowerCase()}:${(mockClock += 0.001).toFixed(3)}`
-  // DM history per partner, as the engine's local store would hold it; one conversation is seeded,
-  // and one community chat (stored the same way, under `community:<id>`).
   const mojito = '0x5854cce95d5e25817b41f4c41f06b695a83bc495'
   const dmStores = new Map<string, DmHistoryEntry[]>([
     [
@@ -735,14 +647,12 @@ export function startMockBridge(opts: Partial<MockOptions> = {}): () => void {
     ]
   ])
   if (emptyAccount) dmStores.clear()
-  // The communities the mock user is in, as chat channels; who is online in one.
   const memberNames = ['DCLOfficial', 'KazeNoKai', 'METAWOLF', 'laurenmae', 'Eax', 'Thund', 'aixa', 'Kimbo', 'BayBackner', 'Rochyou', 'Soultasium', 'franfranfran', 'olavra', 'Meshroom']
   const memberAddr = (i: number): string => `0x${(i + 1).toString(16).padStart(40, '0')}`
   const communityChannels = (): CommunityChannel[] =>
     emptyAccount ? [] :
     mockCommunities.filter((c) => c.role === 'owner' || c.role === 'moderator' || c.role === 'member').map((c) => ({ id: c.id, name: c.name, thumbnail: c.thumbnail ?? '', role: c.role }))
   const onlineMembers = (): CommunityMember[] => [
-    // the mock user is in the server's list too: the HUD must not count them
     { address: o.userId, name: 'You', role: 'member' },
     { address: mojito, name: 'Mojito', role: 'moderator', picture: 'https://picsum.photos/seed/mojito/64/64' },
     ...memberNames.slice(0, 5).map((name, i) => ({ address: memberAddr(i), name, role: i === 0 ? 'owner' : 'member', picture: `https://picsum.photos/seed/${name}/64/64` }))
@@ -767,7 +677,6 @@ export function startMockBridge(opts: Partial<MockOptions> = {}): () => void {
   const tellLobbyStagePresets = (): void => reply({ kind: 'lobbyStagePresets', ids: LOBBY_STAGE_PRESETS.map((p) => p.id) })
 
   let mockBeforePreview: Set<string> | null = null
-  // A saved outfit's work takes a moment, as the scene's does, so the slot's busy state shows.
   const outfitWork = (slot: number, action: 'save' | 'delete' | 'preview' | 'equip', work: () => void): void => {
     reply({ kind: 'outfitBusy', slot, action, busy: true })
     setTimeout(() => {
@@ -776,15 +685,12 @@ export function startMockBridge(opts: Partial<MockOptions> = {}): () => void {
     }, 800)
   }
 
-  // ?mockportables=1: the portables the mock engine lists. The jetpack runs until the player stops it
-  // (then it can be restarted); the pet is paused by the scene; the scene's portable failed to load.
   const portables: PortableInfo[] = [
     { hash: 'bafkmockjetpack-sw-male', pid: 'urn:decentraland:matic:collections-v2:0xmock:0', name: 'Jetpack', kind: 'smartWearable', state: 'running', reason: null, source: 'equipped' },
     { hash: 'bafkmockpet-sw-male', pid: 'urn:decentraland:matic:collections-v2:0xmock:1', name: 'Pocket Pet', kind: 'smartWearable', state: 'blocked', reason: null, source: 'equipped' },
     { hash: 'bafkmockminigame', pid: 'minigame.dcl.eth', name: 'Minigame', kind: 'scene', state: 'failed', reason: 'scene.json could not be loaded', source: null }
   ]
   const sendPortables = (): void => reply({ kind: 'portables', portables: portables.map((p) => ({ ...p })) })
-  // A stopped smart wearable is not loaded, so it has no scene hash until it runs again.
   const loadedHash = new Map(portables.map((p) => [p.pid, p.hash]))
   const setPortableState = (find: (p: PortableInfo) => boolean, state: PortableState): boolean => {
     const p = portables.find(find)
@@ -795,32 +701,17 @@ export function startMockBridge(opts: Partial<MockOptions> = {}): () => void {
     return true
   }
 
-  // An in-flight loginNew approval (so loginCancel/logout can abort it).
   let pendingAuth: { id: string; timer: ReturnType<typeof setTimeout> } | null = null
-  // Drives the mock pose stream (see spawnPlayer) so the minimap is developable without an engine.
   let poseTimer: ReturnType<typeof setInterval> | null = null
-  // The nearby players' reactions under ?mockreactions=1 (see spawnPlayer).
   let reactionTimer: ReturnType<typeof setInterval> | null = null
 
-  // No engine in mock mode, so stand in for the engine's input stream: relay DOM key edges as
-  // the systemAction messages the real bridge sends from getSystemActionStream, looked up from
-  // the (rebindable) mock binding table by PHYSICAL code — e.code, matching engine KeyCodes.
-  // The page applies its own guards (focused input, popups, phase), same as with the engine.
   let mockBindings = defaultBindings()
-  // The pending press-a-key capture (null = none). Captured before the systemAction relay,
-  // mirroring the engine's BindInput priority which suppresses the action stream.
   let captureId: string | null = null
-  // Declared HUD text focus (the 'uiFocus' message): while a HUD text field is focused the
-  // real engine resolves no actions from keys (InputPriority::UiText), so the mock relay
-  // goes silent too. `ui` needs no emulation — the stream keeps flowing at that level.
   let textFocus = false
   const systemActionFor = (code: string): string | null => {
     const hit = mockBindings.find(([action, inputs]) => 'System' in action && inputs.includes(code))
     return hit != null && 'System' in hit[0] ? hit[0].System : null
   }
-  // As the engine page forwards keys to the engine (deploy/web/engine/boot.js), where the HUD's focus is never the
-  // canvas (the mock has none): Tab is focus navigation, and Space or Enter pressed on a control press it, keyup
-  // included, not Jump or Chat.
   const pressedControl = new Set<string>()
   const onKeyEdge = (e: KeyboardEvent, pressed: boolean): void => {
     if (e.repeat) return
@@ -830,7 +721,6 @@ export function startMockBridge(opts: Partial<MockOptions> = {}): () => void {
       captureId = null
       return
     }
-    // Before the text focus check: a press that moved the focus into a field still owns its keyup.
     if (!pressed && pressedControl.delete(e.code)) return
     if (textFocus) return
     if (e.code === 'Tab') return
@@ -841,14 +731,10 @@ export function startMockBridge(opts: Partial<MockOptions> = {}): () => void {
     const action = systemActionFor(e.code)
     if (action == null) return
     reply({ kind: 'systemAction', action, pressed })
-    // Mirror the bridge's chat domain: the Chat action becomes a dedicated focusChat message.
     if (action === 'Chat' && pressed) reply({ kind: 'focusChat' })
   }
   const onKeyDown = (e: KeyboardEvent): void => onKeyEdge(e, true)
   const onKeyUp = (e: KeyboardEvent): void => onKeyEdge(e, false)
-  // Pointerdown + capture-phase: registered before the capture modal's suppression handler
-  // (which cancels pointerdown, so derived mouse events never fire) and therefore runs first
-  // (mirrors the engine capturing raw mouse input).
   const MOUSE_WIRE = ['Mouse Left', 'Mouse Middle', 'Mouse Right', 'Mouse Back', 'Mouse Forward']
   const onPointerDown = (e: PointerEvent): void => {
     if (captureId == null) return
@@ -859,18 +745,12 @@ export function startMockBridge(opts: Partial<MockOptions> = {}): () => void {
   window.addEventListener('keyup', onKeyUp)
   window.addEventListener('pointerdown', onPointerDown, true)
 
-  // Simulate the engine spawning the player + loading the spawn scene after a
-  // successful login: player-ready, then a scene-asset countdown, then "done".
-  // Mirrors the real session domain's latch, so a page that says hello after the player spawned
-  // (a reload) is re-told, as the bridge scene does.
   let playerSpawned = false
   const spawnPlayer = (): void => {
     setTimeout(() => {
       playerSpawned = true
       reply({ kind: 'event', name: 'playerReady' })
       reply({ kind: 'chatVisibility', open: true })
-      // Two-step countdown then done — kept short so a throttled/backgrounded tab
-      // (which clamps setTimeout) still reaches the world in ~2s instead of crawling.
       const steps = [564, 60, 0]
       const tick = (i: number): void => {
         const pending = steps[i]
@@ -888,12 +768,7 @@ export function startMockBridge(opts: Partial<MockOptions> = {}): () => void {
       tick(0)
     }, 500)
 
-    // No engine in mock mode, so no real pose stream: walk a slow circle near Genesis
-    // Plaza at the same ~20/s cadence the real bridge uses, so the minimap has something
-    // to follow, centre on, and rotate with. Genesis City, so the DOM tile styles apply.
     reply({ kind: 'realmInfo', realm: 'https://realm-provider.decentraland.org/main', satelliteView: GENESIS_SATELLITE_VIEW })
-    // The real bridge resolves this per parcel from the live scene list; the mock circles
-    // inside one scene, so a single push is the whole story.
     reply({ kind: 'sceneInfo', title: 'Genesis Plaza', scene: 'bafkreigenesisplazahash', parcel: { x: 0, y: 0 }, realm: 'main' })
     let t = 0
     poseTimer = setInterval(() => {
@@ -901,13 +776,10 @@ export function startMockBridge(opts: Partial<MockOptions> = {}): () => void {
       const a = t * 0.08
       const x = Math.cos(a) * 40
       const z = Math.sin(a) * 40
-      // Heading = the tangent of the circle. SDK yaw is degrees about Y with 0 facing +Z.
       const yaw = (Math.atan2(-Math.sin(a), Math.cos(a)) * 180) / Math.PI
       reply({ kind: 'playerPose', x, z, yaw, camYaw: yaw })
     }, 50)
 
-    // Fake nearby roster → drives the "Nearby · N" count + members list, and lets
-    // chat bubbles resolve sender addresses to names.
     setTimeout(
       () =>
         reply({
@@ -916,12 +788,9 @@ export function startMockBridge(opts: Partial<MockOptions> = {}): () => void {
         }),
       1400
     )
-    // One nearby player is talking in voice chat, so the speaking indicator is visible in ?mock=1.
     if (!alone) setTimeout(() => reply({ kind: 'voiceActivity', address: MOCK_NEARBY[0].address, active: true }), 1500)
-    // One nearby player is already hushed, so both Hush and Hear show in ?mock=1.
     setTimeout(() => reply({ kind: 'nearbyMutes', addresses: alone ? [] : [...mockNearbyMuted] }), 1500)
 
-    // Voice chat: the engine's first snapshot and the live streams (one is at Genesis Plaza's parcel).
     const pushVoice = (next: Partial<VoiceChatState>): void => {
       voice = { ...voice, ...next }
       reply({ kind: 'voiceChatState', state: voice })
@@ -941,7 +810,6 @@ export function startMockBridge(opts: Partial<MockOptions> = {}): () => void {
       if (!live && at >= 0) MOCK_ACTIVE_CHATS.splice(at, 1)
       reply({ kind: 'activeCommunityVoiceChats', chats: [...MOCK_ACTIVE_CHATS] })
     }
-    // ?mockstream=start: Toxic Events goes live a few seconds in, with its broadcast and notification.
     if (new URLSearchParams(location.search).get('mockstream') === 'start') {
       setTimeout(() => {
         reply({ kind: 'communityVoiceUpdate', communityId: 'c5', status: 'started', createdAt: Date.now(), endedAt: null, positions: [], worlds: [], isMember: true, communityName: 'Toxic Events', communityImage: null })
@@ -1009,7 +877,6 @@ export function startMockBridge(opts: Partial<MockOptions> = {}): () => void {
           pushVoice({ ...idleVoice, status: 'startingCall', kind: 'community', communityId: id })
           voiceLater(600, () => {
             pushVoice({ status: 'inCall', connection: 'connecting', localSpeaker: owner, localRole: owner ? 'owner' : 'user' })
-            // the bridge re-reads the live list on entering the stream
             if (action.op === 'startCommunityCall') setLive(id, true)
           })
           voiceLater(1400, () => pushVoice({ connection: 'connected', micEnabled: owner, participants: community(id) }))
@@ -1050,10 +917,6 @@ export function startMockBridge(opts: Partial<MockOptions> = {}): () => void {
       }
     }
 
-    // ?simhover=N seeds N world-hover prompts so the radial cursor tooltips are visible/verifiable in
-    // ?mock=1 (the real engine hover stream isn't mocked). React positions them at the live DOM cursor,
-    // so we only send the action list — no coordinates. One is disabled (camera-distance gated →
-    // shows the camera glyph; see pointer.test.tsx for the player-distance / walking-glyph variant).
     const simHover = Number(new URLSearchParams(location.search).get('simhover') ?? 0)
     if (simHover > 0) {
       const sample = [
@@ -1068,7 +931,6 @@ export function startMockBridge(opts: Partial<MockOptions> = {}): () => void {
       setTimeout(() => reply({ kind: 'hover', actions: sample }), 1500)
     }
 
-    // Fake friends + requests for the React friends panel.
     setTimeout(
       () =>
         reply({
@@ -1085,16 +947,13 @@ export function startMockBridge(opts: Partial<MockOptions> = {}): () => void {
           ],
           sent: emptyAccount ? [] : [{ id: 's1', address: '0x9f8c2a1b4d6e7f0a3b5c8d9e1f2a4b6c8d0e1f23', name: 'Johnny' }],
           blocked: [],
-          // The unnamed nearby player has blocked you: their passport offers no CHAT or friend button.
           blockedBy: ['0xc0ffee254729296a45a3885639ac7e10f9d54979']
         }),
       1600
     )
 
-    // Settings snapshot for the React settings panel.
     setTimeout(() => reply({ kind: 'settings', settings: mockSettings }), 1700)
 
-    // Drip a couple of fake nearby messages so the chat isn't empty.
     const samples = [
       ['0x5854cce95d5e25817b41f4c41f06b695a83bc495', 'gm everyone 👋'],
       ['0x6723dcb07f3ca735223cd1c0acfa62dd994a1bb4', 'anyone going to the event?'],
@@ -1104,21 +963,17 @@ export function startMockBridge(opts: Partial<MockOptions> = {}): () => void {
     if (!alone) samples.forEach(([sender, message], i) => {
       const id = messageId(sender)
       setTimeout(() => reply({ kind: 'chat', chat: { sender, message, channel: 'Nearby', messageId: id } }), 2500 + i * 2200)
-      // someone reacts to the first one
       if (i === 0) {
         const reaction = { channel: 'Nearby', messageId: id, emoji: '\u{1f44b}', from: samples[1][0], remove: false }
         setTimeout(() => reply({ kind: 'chatReaction', reaction }), 3500)
       }
     })
 
-    // ?mockreactions=1 → the "Chat Reactions" setting starts on and the players nearby react every
-    // so often, so the on-screen lane has something to show without a second player.
     if (new URLSearchParams(location.search).get('mockreactions') === '1') {
       const setting = mockSettings.find((s) => s.name === CHAT_REACTIONS_SETTING)
       if (setting != null) setting.value = 1
       const emoji = ['\u{2665}\u{fe0f}', '\u{1f44f}', '\u{1f525}', '\u{1f923}']
       let played = 0
-      // one stream however many times the player has logged in
       if (reactionTimer != null) clearInterval(reactionTimer)
       reactionTimer = alone ? null : setInterval(() => {
         if (!reactionsShown()) return
@@ -1127,18 +982,13 @@ export function startMockBridge(opts: Partial<MockOptions> = {}): () => void {
       }, 700)
     }
 
-    // ?worldpw=1 → fire a sample world password prompt so the dialog is exercisable in the mock; a
-    // wrong answer (anything but "open-sesame") re-asks with the reason, as the engine does.
     if (new URLSearchParams(location.search).get('worldpw') === '1') {
       setTimeout(() => reply({ kind: 'worldPasswordRequest', world: 'secret-garden.dcl.eth' }), 3000)
     }
-    // ?mockshop=names (or =overview) → a scene asks to open the Shop on that section, as openExplorerUi
-    // with EU_SHOP_NAMES or EU_SHOP does: the Shop opens on it where the host has the in-world Shop.
     const shopAsk = new URLSearchParams(location.search).get('mockshop')
     if (shopAsk === 'names' || shopAsk === 'overview') {
       setTimeout(() => reply({ kind: 'shopRequest', id: 1, section: shopAsk }), 3000)
     }
-    // ?textures=1 → a scene preview's texture import: progress, then the Reload offer (the toast).
     if (new URLSearchParams(location.search).get('textures') === '1') {
       const total = 6
       const at = (done: number, state: 'running' | 'ready'): TextureOptimizationMessage => ({
@@ -1156,19 +1006,14 @@ export function startMockBridge(opts: Partial<MockOptions> = {}): () => void {
       for (let done = 0; done <= total; done++) setTimeout(() => reply(at(done, 'running')), 3000 + done * 500)
       setTimeout(() => reply(at(total, 'ready')), 3000 + (total + 1) * 500)
     }
-    // ?mockpins=1 → two quest pins on both maps.
     if (new URLSearchParams(location.search).get('mockpins') === '1') reply({ kind: 'mapPins', pins: MOCK_MAP_PINS })
-    // ?mockportables=1 → the portables list, so the rail button and its popover are exercisable.
     if (new URLSearchParams(location.search).get('mockportables') === '1') sendPortables()
-    // ?perm=1 → fire a sample scene permission prompt so the dialog is exercisable in the mock, and
-    // a few used permissions so the rail's permissions list has something to review.
     if (new URLSearchParams(location.search).get('perm') === '1') {
       const scene = 'bafkreigenesisplazahash'
       const realm = 'https://realm-provider.decentraland.org/main'
       for (const [ty, allowed] of [['Fetch', true], ['OpenUrl', false], ['MovePlayer', true]] as const) {
         reply({ kind: 'permissionUsed', ty, sceneName: 'Genesis Plaza', scene, realm, allowed })
       }
-      // and the scene holding the camera, for the list's "In force now"
       reply({ kind: 'permissionUsed', ty: 'ForceCamera', sceneName: 'Genesis Plaza', scene, realm, allowed: true, inForce: true })
       setTimeout(
         () =>
@@ -1191,7 +1036,6 @@ export function startMockBridge(opts: Partial<MockOptions> = {}): () => void {
     if (env?.to !== 'scene') return
     const msg: PageToScene = env.msg
 
-    // Answered before the simulated latency: the page holds everything else until this lands.
     if (msg.kind === 'hello') {
       reply({ kind: 'bridgeReady' })
       if (playerSpawned) reply({ kind: 'event', name: 'playerReady' })
@@ -1203,8 +1047,6 @@ export function startMockBridge(opts: Partial<MockOptions> = {}): () => void {
     await wait(o.latency)
 
     if (msg.kind === 'getConnectivity' || msg.kind === 'retryConnectivity') {
-      // ?mockconnectivity=session-ended: Session Ended. =not-connected: avatars (Pulse) and the realm
-      // room still not connected after their grace, in the Multiplayer status
       const mock = new URLSearchParams(location.search).get('mockconnectivity')
       reply({ kind: 'connectivity', state: {
         connectionLost: false, probing: false, everConnected: playerSpawned, suppressed: !playerSpawned,
@@ -1256,9 +1098,7 @@ export function startMockBridge(opts: Partial<MockOptions> = {}): () => void {
       reply({ kind: 'welcomeAccepted', ok: true })
       return
     }
-    // no catalyst looks or browser to open in the mock
     if (msg.kind === 'showLook' || msg.kind === 'openLegal') return
-    // the mock has no engine to decode detail tiles: the map keeps its base imagery
     if (msg.kind === 'getSatelliteTile') {
       reply({ kind: 'satelliteTile', requestId: msg.requestId, ok: false, error: 'unsupported' })
       return
@@ -1273,7 +1113,6 @@ export function startMockBridge(opts: Partial<MockOptions> = {}): () => void {
     }
 
     if (msg.kind === 'sendChat') {
-      // Echo the local player's message back (the engine would broadcast it); a DM is stored first.
       const id = messageId(o.userId)
       if (msg.channel !== 'Nearby') dmStore(msg.channel).push({ from: o.userId, message: msg.message, receivedAt: Date.now(), messageId: id, reactions: [] })
       reply({ kind: 'chat', chat: { sender: o.userId, message: msg.message, channel: msg.channel, messageId: id } })
@@ -1281,7 +1120,6 @@ export function startMockBridge(opts: Partial<MockOptions> = {}): () => void {
     }
 
     if (msg.kind === 'sendChatReaction') {
-      // Echo the local player's reaction back; a DM's is stored with it first.
       const from = o.userId.toLowerCase()
       const dm = msg.channel !== 'Nearby' ? dmStore(msg.channel).find((e) => e.messageId === msg.messageId) : undefined
       if (dm != null) {
@@ -1296,18 +1134,16 @@ export function startMockBridge(opts: Partial<MockOptions> = {}): () => void {
       return
     }
 
-    if (msg.kind === 'chatBubbleText') return // no avatars' bubbles in the mock
-    if (msg.kind === 'navAction') return // no scene menus in the mock
+    if (msg.kind === 'chatBubbleText') return
+    if (msg.kind === 'navAction') return
     if (msg.kind === 'voiceChatAction') {
       mockVoiceAction?.(msg.action)
       return
     }
     if (msg.kind === 'friendAction') {
-      // No social service in the mock: acknowledge so the page's flows (toasts, popups) run.
       reply({ kind: 'friendActionDone', op: msg.op, address: msg.address })
       return
     }
-    // DMs: every partner is reachable, and one has a stored conversation.
     if (msg.kind === 'dmWatch') {
       if (msg.on) reply({ kind: 'dmUserState', address: msg.address, state: 'connected', online: true })
       return
@@ -1332,7 +1168,6 @@ export function startMockBridge(opts: Partial<MockOptions> = {}): () => void {
       return
     }
     if (msg.kind === 'sendReaction') {
-      // Play the local player's reaction back, as the engine does while the setting is on.
       if (reactionsShown()) reply({ kind: 'reaction', reaction: { from: o.userId.toLowerCase(), emoji: msg.emoji } })
       return
     }
@@ -1362,20 +1197,20 @@ export function startMockBridge(opts: Partial<MockOptions> = {}): () => void {
       return
     }
     if (msg.kind === 'captureInput') {
-      captureId = msg.id // resolved by the next keydown (see onKeyEdge)
+      captureId = msg.id
       return
     }
     if (msg.kind === 'uiFocus') {
-      textFocus = msg.text // see the relay above; `ui` has no observable mock effect
+      textFocus = msg.text
       return
     }
     if (msg.kind === 'getEmotes') {
       reply({ kind: 'emotes', emotes: mockEquippedEmotes() })
       return
     }
-    if (msg.kind === 'triggerEmote') return // no-op in the mock
-    if (msg.kind === 'equipEmote') return // no-op in the mock
-    if (msg.kind === 'commitAvatar' || msg.kind === 'revertAvatar') return // no-op in the mock
+    if (msg.kind === 'triggerEmote') return
+    if (msg.kind === 'equipEmote') return
+    if (msg.kind === 'commitAvatar' || msg.kind === 'revertAvatar') return
     if (msg.kind === 'getWearables') {
       reply({ kind: 'wearables', equipped: equippedNow(), bodyShape: BASE_MALE, colors: mockColors, forceRender: mockForceRender })
       return
@@ -1390,7 +1225,6 @@ export function startMockBridge(opts: Partial<MockOptions> = {}): () => void {
         reply({ kind: 'catalogPage', catalog: msg.catalog, items: [], total: 0, failed: false, requestId: msg.requestId })
         return
       }
-      // `?mockWearables=error` fails every page and `once` only the first, so its Retry loads the grid
       const failMode = new URLSearchParams(location.search).get('mockWearables')
       if (failMode === 'error' || (failMode === 'once' && !mockWearablesFailedOnce)) {
         mockWearablesFailedOnce = true
@@ -1412,8 +1246,6 @@ export function startMockBridge(opts: Partial<MockOptions> = {}): () => void {
       return
     }
     if (msg.kind === 'giftingQuery') {
-      // The collectibles as owned matic tokens: every third one owns three copies, and the first equipped one
-      // only one, so the picker's count, equipped cover and spare-copy rules all show in ?mock=1.
       const collectibles = mockWearables.filter((w) => (w.rarity ?? 'base') !== 'base')
       const owned: GiftableItem[] = (msg.catalog === 'wearables' ? collectibles : collectibles.slice(0, 5)).map((w, i) => {
         const item = `urn:decentraland:matic:collections-v2:0x${(i + 1).toString(16).padStart(40, '0')}:0`
@@ -1449,7 +1281,6 @@ export function startMockBridge(opts: Partial<MockOptions> = {}): () => void {
       reply({ kind: 'outfits', metadata: mockOutfits })
       return
     }
-    // One random catalog item per category; no conflicts or odds in mock mode.
     if (msg.kind === 'randomizeOutfit' || msg.kind === 'undoOutfit' || msg.kind === 'redoOutfit') {
       const [from, to] = msg.kind === 'redoOutfit' ? [mockRedo, mockUndo] : [mockUndo, mockRedo]
       if (msg.kind === 'randomizeOutfit') {
@@ -1476,8 +1307,6 @@ export function startMockBridge(opts: Partial<MockOptions> = {}): () => void {
     }
     if (msg.kind === 'saveOutfit') {
       outfitWork(msg.slot, 'save', () => {
-        // Capture the full current look (equippedNow includes the off-catalog item), so a saved slot
-        // equals the equipped set and shows the "matches current look" marker.
         mockOutfits.outfits = mockOutfits.outfits.filter((o) => o.slot !== msg.slot)
         mockOutfits.outfits.push({ slot: msg.slot, outfit: mockOutfit(equippedNow().map((w) => w.urn)) })
         mockOutfits.outfits.sort((a, b) => a.slot - b.slot)
@@ -1505,7 +1334,6 @@ export function startMockBridge(opts: Partial<MockOptions> = {}): () => void {
       if (msg.kind === 'equipOutfit') mockBeforePreview = null
       else mockBeforePreview ??= new Set(equippedNow().map((w) => w.urn))
       outfitWork(msg.slot, msg.kind === 'equipOutfit' ? 'equip' : 'preview', () => {
-        // Reflect the outfit's wearables as equipped so the Wearables tab updates too.
         const found = mockOutfits.outfits.find((o) => o.slot === msg.slot)
         if (found) {
           const set = new Set(found.outfit.wearables)
@@ -1530,33 +1358,25 @@ export function startMockBridge(opts: Partial<MockOptions> = {}): () => void {
       return
     }
     if (msg.kind === 'engineViewport') {
-      // No engine in mock mode — nothing to render into the cutout.
       if (msg.region === 'avatarPreview' && msg.rect != null) reply({ kind: 'avatarPreviewReady' })
       if (msg.region === 'lobby' && msg.rect != null) tellLobbyStagePresets()
       return
     }
     if (msg.kind === 'passportPreview') {
-      // No engine in mock mode: the passport keeps its picture of the avatar.
       if (msg.open != null) reply({ kind: 'passportPreviewState', id: msg.open.id, state: 'failed' })
       return
     }
     if (msg.kind === 'passportPreviewDrag' || msg.kind === 'passportPreviewEmote') return
     if (msg.kind === 'interactableArea') return
     if (msg.kind === 'minimapConfig') {
-      // No engine in mock mode — the Camera style has nothing to render. The DOM styles
-      // are unaffected: React draws those from map tiles without the scene's help.
       if (msg.style === 'imposters') reply({ kind: 'minimapReady' })
       return
     }
     if (msg.kind === 'previewFocus') return
-    // No engine in mock mode — the Shop's stage, emote try-on, turning and zoom have no avatar to show on.
     if (msg.kind === 'previewStage' || msg.kind === 'previewEmote' || msg.kind === 'previewRotate' || msg.kind === 'previewZoom' || msg.kind === 'previewScroll' || msg.kind === 'previewPan') return
     if (msg.kind === 'previewAvatar') {
-      // No engine in mock mode — avatar preview has nothing to render.
       return
     }
-    // No realm switching in the mock: a realm change just reports its outcome, failing for a
-    // `noexiste…` destination so the travel notice can be tried.
     const travelResult = (realm: string, travelId: number | undefined): void => {
       if (travelId == null) return
       if (realm.startsWith('noexiste')) reply({ kind: 'travelResult', travelId, realm, ok: false, message: 'status: 404 Not Found' })
@@ -1564,7 +1384,6 @@ export function startMockBridge(opts: Partial<MockOptions> = {}): () => void {
     }
     if (msg.kind === 'teleport') {
       reply({ kind: 'mapState', x: msg.x, y: msg.y })
-      // a teleport inside the realm answers too when it carries an id (chat's /goto)
       travelResult(msg.realm ?? '', msg.travelId)
       return
     }
@@ -1578,7 +1397,6 @@ export function startMockBridge(opts: Partial<MockOptions> = {}): () => void {
       }
       return
     }
-    // no engine to apply the decision in, and no editor in mock mode
     if (msg.kind === 'itemPurchaseState' || msg.kind === 'shopRequestRefused' || msg.kind === 'permissionResolve' || msg.kind === 'permissionRule' || msg.kind === 'resetPermissions' || msg.kind === 'editorScene') return
     if (msg.kind === 'getPermissionRules') {
       reply({
@@ -1590,7 +1408,6 @@ export function startMockBridge(opts: Partial<MockOptions> = {}): () => void {
       return
     }
     if (msg.kind === 'getEvents') {
-      // `?mockEvents=error` fails every read, to show the error state and its Retry
       const failed = new URLSearchParams(location.search).get('mockEvents') === 'error'
       setTimeout(() => {
         if (failed) reply({ kind: 'events', request: msg.request, events: [], failed: true })
@@ -1608,7 +1425,6 @@ export function startMockBridge(opts: Partial<MockOptions> = {}): () => void {
       return
     }
     if (msg.kind === 'getFeatureFlags') {
-      // as with every flag off
       const flags = msg.names.map((name) => ({ name, on: false, variant: null }))
       setTimeout(() => reply({ kind: 'featureFlags', requestId: msg.requestId, flags }), 300)
       return
@@ -1626,7 +1442,6 @@ export function startMockBridge(opts: Partial<MockOptions> = {}): () => void {
       return
     }
     if (msg.kind === 'browseCommunities') {
-      // a name search on the "server", 20 a page; a search for "error" fails, to show the toast
       const term = msg.search.trim().toLowerCase()
       const found = mockCommunities.filter((c) => c.visibility !== 'unlisted' && c.name.toLowerCase().includes(term))
       const from = (msg.page - 1) * 20
@@ -1643,9 +1458,7 @@ export function startMockBridge(opts: Partial<MockOptions> = {}): () => void {
     }
     if (msg.kind === 'getCommunityChannels') {
       reply({ kind: 'communityChannels', communities: communityChannels() })
-      // a line that mentions the mock user, and a member arriving, a while after they are in
       setTimeout(() => {
-        // stored before it is relayed, as the engine does: the shown tab re-reads the store
         const line = { sender: mojito, message: `@${mentionName(o.hasPreviousLogin ? 'Mojito' : 'Guest', o.userId, o.hasPreviousLogin)} the Foundation town hall starts in 10 minutes`, channel: 'community:c1', messageId: messageId(mojito) }
         dmStore('community:c1').push({ from: line.sender, message: line.message, receivedAt: Date.now(), messageId: line.messageId, reactions: [] })
         reply({ kind: 'chat', chat: line })
@@ -1659,7 +1472,6 @@ export function startMockBridge(opts: Partial<MockOptions> = {}): () => void {
       return
     }
     if (msg.kind === 'removeCommunityPlace') {
-      // unlinked from this community; the card reads its places again
       const removed = mockRemovedPlaces.get(msg.id) ?? new Set<string>()
       removed.add(msg.placeId)
       mockRemovedPlaces.set(msg.id, removed)
@@ -1668,11 +1480,9 @@ export function startMockBridge(opts: Partial<MockOptions> = {}): () => void {
       return
     }
     if (msg.kind === 'communityMemberAction') {
-      // the member's new role (null: removed); a transfer also makes the user a moderator
       const changes = mockMemberChanges.get(msg.id) ?? new Map<string, string | null>()
       const role = { promote: 'moderator', demote: 'member', transfer: 'owner', kick: null, ban: null }[msg.action]
       changes.set(msg.address, role)
-      // as the bridge, a ban adds the member to the Banned section and sends it again
       if (msg.action === 'ban') {
         mockSections.banned.set(msg.id, [...mockSection('banned', msg.id), { address: msg.address, name: msg.address.slice(0, 10), role: 'none', requestId: '' }])
         reply({ kind: 'communityMemberSection', id: msg.id, section: 'banned', members: mockSection('banned', msg.id), total: mockSection('banned', msg.id).length })
@@ -1688,10 +1498,7 @@ export function startMockBridge(opts: Partial<MockOptions> = {}): () => void {
       setTimeout(() => void ch.onmessage?.(new MessageEvent('message', { data: reread })), 300)
       return
     }
-    // The Invites & Requests section: the invites, the requests the user's owned or moderated
-    // communities received, and the user's own requests.
     const sendInvites = (): void => {
-      // as the bridge: only private communities take join requests
       const managed = mockCommunities.filter((c) => (c.role === 'owner' || c.role === 'moderator') && c.privacy === 'private' && mockSection('requests', c.id).length > 0)
       reply({
         kind: 'communityInvites',
@@ -1724,7 +1531,6 @@ export function startMockBridge(opts: Partial<MockOptions> = {}): () => void {
     if (msg.kind === 'manageCommunityRequest') {
       const c = mockCommunities.find((x) => x.id === msg.id)
       if (msg.address == null) {
-        // the user's own invite: accepting it joins
         if (c != null) {
           delete c.pendingInviteId
           if (msg.intention === 'accepted') {
@@ -1740,7 +1546,6 @@ export function startMockBridge(opts: Partial<MockOptions> = {}): () => void {
           mockSections[section].set(msg.id, mockSection(section, msg.id).filter((m) => m.requestId !== msg.requestId))
           reply({ kind: 'communityMemberSection', id: msg.id, section, members: mockSection(section, msg.id), total: mockSection(section, msg.id).length })
         }
-        // as the bridge, an accepted request reads the card's members and the community again
         if (msg.intention === 'accepted' && c != null) {
           c.membersCount += 1
           reply({ kind: 'community', community: { ...c } })
@@ -1763,15 +1568,12 @@ export function startMockBridge(opts: Partial<MockOptions> = {}): () => void {
       return
     }
     if (msg.kind === 'getCommunityPlaceOptions') {
-      // one LAND and one World the user owns, and what each community links
       const linked = msg.communityId != null ? (mockLinkedPlaces.get(msg.communityId) ?? []) : []
       const options = { kind: 'communityPlaceOptions' as const, communityId: msg.communityId, owned: MOCK_OWNED_PLACES, linked: MOCK_OWNED_PLACES.filter((p) => linked.includes(p.id)), hiddenLinkedIds: [], linkedFailed: false, errors: [] }
       setTimeout(() => reply(options), 300)
       return
     }
     if (msg.kind === 'createCommunity') {
-      // A name with "flagged" or "unavailable" in it gets the content check's two refusals, so the
-      // form's moderation views can be seen without a backend.
       const lower = msg.name.toLowerCase()
       if (lower.includes('flagged') || lower.includes('unavailable')) {
         const unavailable = lower.includes('unavailable')
@@ -1807,7 +1609,6 @@ export function startMockBridge(opts: Partial<MockOptions> = {}): () => void {
       return
     }
     if (msg.kind === 'updateCommunity') {
-      // as createCommunity: a name with "flagged" or "unavailable" gets the content check's refusals
       const lower = (msg.name ?? '').toLowerCase()
       if (lower.includes('flagged') || lower.includes('unavailable')) {
         const unavailable = lower.includes('unavailable')
@@ -1856,7 +1657,6 @@ export function startMockBridge(opts: Partial<MockOptions> = {}): () => void {
       reply({ kind: 'communityJoinRequest', id: msg.id })
       if (c) reply({ kind: 'community', community: { ...c } })
       reply({ kind: 'communities', communities: mockMine() })
-      // as the bridge, the Invites & Requests section loses the cancelled request
       sendInvites()
       return
     }
@@ -1911,14 +1711,11 @@ export function startMockBridge(opts: Partial<MockOptions> = {}): () => void {
           .map((name, i) => {
             const changed = mockMemberChanges.get(msg.id)
             const base = i === 0 ? 'owner' : i < 3 ? 'moderator' : 'member'
-            // a transfer hands the owner's role over: the old owner (the first row) becomes a moderator
             const handedOver = i === 0 && [...(changed?.values() ?? [])].includes('owner')
             const role = changed?.has(addr(i)) === true ? changed.get(addr(i)) : handedOver ? 'moderator' : base
-            // every third name unclaimed, so the rows show the #tag
             return role == null ? null : { address: addr(i), name, role, picture: `https://i.pravatar.cc/80?u=${name}`, hasClaimedName: i % 3 !== 2 }
           })
           .filter((m) => m != null),
-        // the mock user owns the first, so an owner or moderator can delete it from the card
         places: [
           {
             id: 'pl1',
@@ -1954,19 +1751,14 @@ export function startMockBridge(opts: Partial<MockOptions> = {}): () => void {
     }
     if (msg.kind === 'getNotifications') {
       reply({ kind: 'notifications', notifications: mockNotifications })
-      // Once per session, a poll result a few seconds later, so ?mock=1 shows the new-notification
-      // toasts (one at a time) and the list growing.
       if (!mockPolled && !emptyAccount) {
         mockPolled = true
         setTimeout(() => {
           const fresh: AppNotification[] = [
             { id: 'n7', type: 'community_invite_received', read: false, timestamp: new Date().toISOString(), metadata: { communityName: 'Toxic Events', communityId: 'c5', thumbnailUrl: 'https://picsum.photos/seed/dcl/80/80' } },
             { id: 'n8', type: 'social_service_friendship_request', read: false, timestamp: new Date(Date.now() - 1000).toISOString(), metadata: { sender: { address: '0x6723dcb07f3ca735223cd1c0acfa62dd994a1bb4', name: 'Sharknado' } } },
-            // Opens the reward popup as well as its toast.
             { id: 'n9', type: 'reward_in_progress', read: false, timestamp: new Date(Date.now() - 2000).toISOString(), metadata: { title: 'New item unlocked', description: 'Your reward is being processed', tokenName: 'Mock Reward Hat', tokenImage: 'https://picsum.photos/seed/reward/256/256', tokenRarity: 'epic', tokenCategory: 'hat' } },
-            // Shows the gift toast, which opens the gift-received popup; with no token uri its item reads Unknown Item.
             { id: 'n11', type: 'transfer_received', read: false, timestamp: new Date(Date.now() - 2500).toISOString(), metadata: { senderAddress: '0x6723dcb07f3ca735223cd1c0acfa62dd994a1bb4' } },
-            // Its row and its toast open the Backpack.
             { id: 'n10', type: 'reward_assignment', read: false, timestamp: new Date(Date.now() - 3000).toISOString(), metadata: { title: 'New item received', description: 'Mock Reward Hat is in your Backpack', tokenName: 'Mock Reward Hat', tokenImage: 'https://picsum.photos/seed/reward/256/256', tokenRarity: 'epic' } }
           ]
           mockNotifications.unshift(...fresh)
@@ -1976,7 +1768,6 @@ export function startMockBridge(opts: Partial<MockOptions> = {}): () => void {
       return
     }
     if (msg.kind === 'markNotificationsRead') {
-      // Persist read state in the mock so reopening reflects it (mirrors the real service).
       for (const n of mockNotifications) if (msg.ids.includes(n.id)) n.read = true
       return
     }
@@ -2010,7 +1801,6 @@ export function startMockBridge(opts: Partial<MockOptions> = {}): () => void {
     }
     if (msg.kind === 'getGalleryPhoto') {
       const photo = mockGallery.find((p) => p.id === msg.id)
-      // Covers a person with collectibles, one with none, and an official wallet.
       const wearablesOf = [MOCK_COLLECTIBLE_EQUIPPED.map((w) => w.urn), [], MOCK_OFF_CATALOG_EQUIPPED.map((w) => w.urn)]
       setTimeout(
         () =>
@@ -2072,8 +1862,6 @@ export function startMockBridge(opts: Partial<MockOptions> = {}): () => void {
         reply({ kind: 'profileSaved', requestId, ok: false, accountChanged: true, error: 'The active account changed.' })
         return
       }
-      // `robtfmfail` is the mock's failure switch: renaming to it exercises the error path (the
-      // engine rejects a deploy the same way) without needing a broken catalyst.
       if (msg.name === 'robtfmfail') {
         reply({ kind: 'profileSaved', requestId, ok: false, error: 'failed to deploy to server.', profile: ownProfile(o) })
         return
@@ -2087,11 +1875,9 @@ export function startMockBridge(opts: Partial<MockOptions> = {}): () => void {
         reply({ kind: 'userProfile', address: msg.address, requestId: msg.requestId, profile: ownProfile(o) })
         return
       }
-      // Resolve a real name from the nearby roster (real engine gets it from the catalyst).
       const member = MOCK_NEARBY.find((m) => m.address.toLowerCase() === msg.address.toLowerCase())
       const name = member?.name || `${msg.address.slice(0, 6)}…${msg.address.slice(-4)}`
       if (msg.extras !== true) {
-        // Like the engine, hold nothing for someone never seen: a friend's seeded name stays.
         const profile = member == null ? null : { address: msg.address, name, picture: member.picture, hasClaimedName: !name.includes('#'), isGuest: false }
         reply({ kind: 'userProfile', address: msg.address, requestId: msg.requestId, profile })
         return
@@ -2099,14 +1885,12 @@ export function startMockBridge(opts: Partial<MockOptions> = {}): () => void {
       reply({ kind: 'userProfile', address: msg.address, requestId: msg.requestId, profile: richProfile(msg.address, name, false) })
       return
     }
-    // Slash-command effects (no engine in mock): echo a system chat line so the flow is testable in ?mock=1.
     if (msg.kind === 'reloadScene') {
       reply({ kind: 'chat', chat: { sender: '', message: 'Reloading the current scene…', channel: 'Nearby', messageId: '' } })
       return
     }
     if (msg.kind === 'consoleCommand') {
       const args = msg.args ?? []
-      // A stopped smart wearable stays listed (still equipped); any other portable leaves the list.
       if (msg.command === 'stop_portable' && args[0] != null) {
         const hash = args[0]
         const p = portables.find((e) => e.hash === hash)
@@ -2136,7 +1920,6 @@ export function startMockBridge(opts: Partial<MockOptions> = {}): () => void {
       return
     }
 
-    // only the login rpc is left
     if (msg.kind !== 'rpc:req') return
     switch (msg.method) {
       case 'getPreviousLogin':
@@ -2160,8 +1943,6 @@ export function startMockBridge(opts: Partial<MockOptions> = {}): () => void {
         reply({ kind: 'rpc:res', id: msg.id, ok: true })
         spawnPlayer()
         return
-      // Email sign-in: any address gets a code; the code 000000 is a wrong one, any other opens a
-      // mock wallet, which signs anything.
       case 'emailStart':
         setTimeout(() => reply({ kind: 'rpc:res', id: msg.id, ok: true }), 600)
         return
@@ -2182,13 +1963,10 @@ export function startMockBridge(opts: Partial<MockOptions> = {}): () => void {
         reply({ kind: 'rpc:res', id: msg.id, ok: true, value: `0x${'00'.repeat(65)}` })
         return
       case 'loginIdentity':
-        // Same-domain SSO hand-off: the engine would finalize the wallet from the identity.
         reply({ kind: 'rpc:res', id: msg.id, ok: true })
         spawnPlayer()
         return
       case 'loginNew':
-        // Remote-wallet flow: code first, then approval after a beat (long enough to see the
-        // verification panel; the real flow waits on the user's external browser).
         reply({ kind: 'loginCode', code: '42' })
         pendingAuth = {
           id: msg.id,
@@ -2201,8 +1979,6 @@ export function startMockBridge(opts: Partial<MockOptions> = {}): () => void {
         return
       case 'loginCancel':
       case 'logout':
-        // Mid-loginNew this stops the pending approval, mirroring the real flow (the engine
-        // drops its login task and the relay resolves the rpc as cancelled).
         if (pendingAuth != null) {
           clearTimeout(pendingAuth.timer)
           reply({

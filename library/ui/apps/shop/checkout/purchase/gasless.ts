@@ -23,7 +23,6 @@ import { reportSubmittedTx } from "./report";
 
 export { GaslessUnavailableError };
 
-/** Broadcast by the relay but not confirmed in the window: it may still mine. */
 export class SettlementPendingError extends Error {
   override name = "SettlementPendingError";
   constructor(
@@ -77,7 +76,6 @@ export async function waitForNonceAdvance(opts: {
   }
 }
 
-/** A relayed hash: resolves on success; throws TxRevertedError (final) or SettlementPendingError. */
 export async function waitForSettlement(
   reader: ChainReader,
   chainId: ChainId,
@@ -89,7 +87,6 @@ export async function waitForSettlement(
   if (receipt.status === "reverted") throw new TxRevertedError(receipt, "The purchase");
 }
 
-/** Relay an already-built useCredits (a NAME registration's server-signed external call too). */
 export async function sendUseCreditsGasless(
   ctx: RailContext,
   opts: { chainId: ChainId; manager: ContractInfo; args: UseCreditsArgs; onSigned?: () => void; onSignedCall?: (call: SignedCall) => void },
@@ -127,22 +124,18 @@ export async function buyOneGasless(
   return txHash;
 }
 
-/** Upstream `buyGasless`: a single listed trade. */
 export async function buyGasless(ctx: RailContext, opts: Omit<Extract<AnyPurchase, { kind: "trade" }>, "kind">): Promise<Hex> {
   return buyOneGasless(ctx, { purchase: { kind: "trade", ...opts } });
 }
 
-/** Group by group, relayed; the next group waits for the nonce. Returns the hashes in group order. */
 export async function buyManyGasless(
   ctx: RailContext,
   opts: {
     purchases: AnyPurchase[];
     onSigned?: () => void;
-    /** Each group's execution as signed, right before it goes to the relay: a throw sends nothing (see relayMetaTransaction). */
     onSignedCall?: (call: SignedCall) => void;
     onBroadcast?: (info: { txHash: Hex; salts: string[] }) => void;
     onGroupSettling?: (progress: { settled: number; total: number }) => void;
-    /** Each group's useCredits as built, before it is signed (see OnBuilt). */
     onBuilt?: OnBuilt;
   },
 ): Promise<Hex[]> {

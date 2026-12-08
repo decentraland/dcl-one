@@ -49,12 +49,10 @@ export type SplitTransaction = { to: string | null; input: Hex; from?: string | 
  */
 export type SplitOutcome = 'bought' | 'reverted' | 'other' | 'foreign' | 'unreadable' | 'unknown'
 
-/** A Credits part's sale as kept before it was signed (no MANA gap): the same terms a split's are read by. */
 export type CreditSale = SplitSale
 
 const lower = (v: unknown): string => (typeof v === 'string' ? v.toLowerCase() : '')
 
-/** The identity of dispatched bytes (`SplitSale.envelope`): their keccak256, the same on every surface. */
 export function splitEnvelope(dispatched: Hex): Hex {
   return keccak256(dispatched)
 }
@@ -107,12 +105,10 @@ export function readSale(tx: SplitTransaction, sale: SplitSale): 'match' | 'othe
   return same ? 'match' : 'other'
 }
 
-/** Whether `tx` is the buyer's relayed useCredits at the sale's manager, carrying exactly the sale's terms. */
 export function carriesSale(tx: SplitTransaction, sale: SplitSale): boolean {
   return readSale(tx, sale) === 'match'
 }
 
-/** How long the one second look at a transaction waits, when its receipt is read and the transaction itself isn't yet. */
 export const SPLIT_TX_RETRY_MS = 1_000
 
 /**

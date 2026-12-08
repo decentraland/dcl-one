@@ -10,15 +10,10 @@ const require = createRequire(import.meta.url);
 const CATALOG_PATH = require.resolve('@dcl/asset-packs/catalog.json');
 const PACKS_DIR = join(dirname(CATALOG_PATH), 'packs');
 
-/**
- * Builds a map from content hash to local file path by cross-referencing
- * the catalog.json (which has hash values) with the local pack directories
- * (which have the actual files).
- */
+/** Content hash to local file path, from the catalog.json hashes and the local pack files. */
 function buildContentHashMap(catalog: Catalog): Map<string, string> {
   const hashToFile = new Map<string, string>();
 
-  // Build asset ID → catalog contents lookup
   const catalogById = new Map<string, Record<string, string>>();
   for (const pack of catalog.assetPacks) {
     for (const asset of pack.assets) {
@@ -26,7 +21,6 @@ function buildContentHashMap(catalog: Catalog): Map<string, string> {
     }
   }
 
-  // Scan each pack's assets directory to match local files with catalog hashes
   for (const packDir of readdirSync(PACKS_DIR)) {
     const assetsDir = join(PACKS_DIR, packDir, 'assets');
     if (!existsSync(assetsDir)) continue;
@@ -62,10 +56,7 @@ function getContentType(filePath: string): string {
   return 'application/octet-stream';
 }
 
-/**
- * Intercepts all requests to the content URL domain using Playwright's route API,
- * serving the catalog and asset files from local disk instead of making real network requests.
- */
+/** Serves the content URL domain from local disk through Playwright's route API. */
 export async function mockContentRequests(page: Page, contentUrl: string): Promise<void> {
   const catalogContent = readFileSync(CATALOG_PATH);
   const catalog: Catalog = JSON.parse(catalogContent.toString('utf8'));
@@ -78,7 +69,6 @@ export async function mockContentRequests(page: Page, contentUrl: string): Promi
   await page.route(`${contentUrl}/**`, async (route: Route) => {
     const url = route.request().url();
 
-    // Serve catalog
     if (url.includes('/asset-packs/latest/catalog.json')) {
       await route.fulfill({
         status: 200,
@@ -88,7 +78,6 @@ export async function mockContentRequests(page: Page, contentUrl: string): Promi
       return;
     }
 
-    // Serve content by hash
     const hashMatch = url.match(/\/contents\/([^?]+)/);
     if (hashMatch) {
       const hash = hashMatch[1];
@@ -103,7 +92,6 @@ export async function mockContentRequests(page: Page, contentUrl: string): Promi
       }
     }
 
-    // Unmapped requests get a 404
     await route.fulfill({ status: 404 });
   });
 }

@@ -41,13 +41,8 @@ const gift = encodeFunctionData({ abi: COLLECTION_ABI, functionName: "transferFr
 
 type Call = { url: string; method: string; body: unknown; headers: Headers };
 type Chain = { factories: () => string | null; onRead?: (method: string) => void; tokenUri?: string };
-/**
- * The node's side of a relayed request: `relay` gives the request's `relay` on its n-th read (absent when undefined), and
- * `answer` the relayer's answer to a post (a hash when absent).
- */
 type Node = {
   relay?: (read: number) => unknown;
-  /** Whether the n-th read finds the request already read by the app (410, with `relay` when there is one). */
   gone?: (read: number) => boolean;
   answer?: () => { status: number; body: unknown } | Promise<{ status: number; body: unknown }>;
 };
@@ -104,7 +99,6 @@ function serve(
         const rpc = body as { id: number; method: string; params: [{ to: string; data: string }] };
         chain.onRead?.(rpc.method);
         if (rpc.method === "eth_getCode") return json({ jsonrpc: "2.0", id: rpc.id, result: "0x" });
-        // getNonce(address) on the reviewed contract; tokenURI(uint256) on a collection; isCollectionFromFactory on a factory.
         if (rpc.params[0].data.startsWith("0x2d0335ab")) {
           return json({ jsonrpc: "2.0", id: rpc.id, result: `0x${"0".repeat(63)}5` });
         }
@@ -162,7 +156,6 @@ function signInWithEmail() {
   localStorage.setItem(THIRDWEB_SESSION_KEY, JSON.stringify({ token: "tw-session-token", address: ACCOUNT }));
 }
 
-/** The decoded call's rows on the card, label and value. */
 function facts(): string[][] {
   return [...screen.getByTestId("relayed-facts").querySelectorAll("div")].map((row) => [
     row.querySelector("dt")?.textContent ?? "",
@@ -170,7 +163,6 @@ function facts(): string[][] {
   ]);
 }
 
-/** A browser wallet holding `account()`, which signs whatever it is asked to. */
 function browserWallet(account: () => string = () => ACCOUNT) {
   const request = vi.fn(async ({ method }: { method: string; params?: unknown[] }) => {
     if (method === "eth_accounts" || method === "eth_requestAccounts") return [account()];
@@ -182,7 +174,6 @@ function browserWallet(account: () => string = () => ACCOUNT) {
   return request;
 }
 
-/** Approves the generic card: its acknowledgment first. */
 async function approve(name: string | RegExp = "Approve") {
   const effects = await screen.findByRole("checkbox", { name: /I take full responsibility/ });
   fireEvent.click(effects);
@@ -191,19 +182,16 @@ async function approve(name: string | RegExp = "Approve") {
   fireEvent.click(button);
 }
 
-/** Confirms a tip or gift screen, which asks for no acknowledgment. */
 async function confirmTransfer() {
   const button = await screen.findByRole("button", { name: "Confirm & send" });
   await waitFor(() => expect((button as HTMLButtonElement).disabled).toBe(false));
   fireEvent.click(button);
 }
 
-// The relay claims each submission under a Web Lock, which jsdom lacks.
 let locks: FakeLocks;
 
 beforeEach(() => {
   locks = installFakeLocks();
-  // Each case stands for a new document: no owner of a request is left from another one.
   forgetSubmissionOwners();
   localStorage.clear();
   setIdentity(null);
@@ -225,11 +213,9 @@ describe("a tip from the Explorer: a MANA transfer on Polygon", () => {
     expect(await screen.findByText("Confirm 10 MANA Tip for")).toBeTruthy();
     expect(screen.getByTestId("transfer-recipient").textContent).toBe(RECIPIENT);
     expect(screen.getByText("Unknown place")).toBeTruthy();
-    // No place was found, so there is no place to warn about.
     expect(screen.queryByText(/check the location against where you are/)).toBeNull();
     expect(screen.getByText(/Decentraland sends it on Polygon and pays the network fee/)).toBeTruthy();
     expect(screen.getByText("07")).toBeTruthy();
-    // Exactly what is signed, read from the decoded call: the function, the contract, who receives how much, the chain.
     expect(facts()).toEqual([
       ["Function", "transfer"],
       ["Contract", `MANA ${POLYGON_MANA}`],
@@ -260,7 +246,6 @@ describe("a tip from the Explorer: a MANA transfer on Polygon", () => {
     });
     const relayed = calls.find((c) => c.url === "/transactions-api/v1/transactions");
     expect(relayed?.body).toMatchObject({ transactionData: { from: ACCOUNT, params: [POLYGON_MANA, expect.any(String)] } });
-    // Named to the node's relay, which claims the request for this call before sending it.
     expect(relayed?.headers.get("X-Auth-Request-Id")).toBe(REQUEST_ID);
     const outcome = calls.find((c) => c.url.endsWith("/outcome"));
     expect(outcome?.body).toEqual({ sender: ACCOUNT, result: TX_HASH });
@@ -281,7 +266,6 @@ describe("a tip from the Explorer: a MANA transfer on Polygon", () => {
     expect(methods).toContain("eth_signTypedData_v4");
     expect(methods).not.toContain("eth_sendTransaction");
     expect(calls.find((c) => c.url.endsWith("/outcome"))?.body).toEqual({ sender: ACCOUNT, result: TX_HASH });
-    // No session of the tipper's own on this site: nothing can sign the forward, so none is sent.
     expect(calls.some((c) => c.url === "/events-notifier/forward-blockchain")).toBe(false);
   });
 
@@ -353,7 +337,6 @@ describe("anything else sent to MANA or a collection", () => {
     expect(await screen.findByText("This request can't be approved")).toBeTruthy();
     expect(screen.getByText(/only approves tips, gifts and credits purchases with Decentraland's contracts/)).toBeTruthy();
     expect(calls.find((c) => c.url.endsWith("/outcome"))?.body).toMatchObject({ error: { code: -32602 } });
-    // Nothing reached a signer or the relayer.
     expect(wallet.mock.calls.map(([{ method }]) => method)).not.toEqual(
       expect.arrayContaining([expect.stringMatching(/^eth_(sendTransaction|signTypedData_v4)$/)]),
     );
@@ -477,7 +460,6 @@ describe("a gift from the Explorer: a transfer on a collection", () => {
 describe("a tip whose call another device relays: the node's relay holds the request", () => {
   const tipRequest = { method: "eth_sendTransaction", params: [{ from: ACCOUNT, to: POLYGON_MANA, data: tip }] };
   const posts = (calls: Call[], suffix: string) => calls.filter((c) => c.method === "POST" && c.url.endsWith(suffix));
-  // The page asks the node every two seconds while a call is being sent.
   const settled = { timeout: 6_000 };
 
   it("shows a call the node already sent, and asks for no signature", async () => {
@@ -488,7 +470,6 @@ describe("a tip whose call another device relays: the node's relay holds the req
     expect(screen.getByText(/You're all set/)).toBeTruthy();
     expect(wallet.mock.calls.some(([{ method }]) => method === "eth_signTypedData_v4")).toBe(false);
     expect(posts(calls, "/transactions")).toEqual([]);
-    // The node tells the app the hash: the page tells it nothing.
     expect(posts(calls, "/outcome")).toEqual([]);
   });
 
@@ -518,12 +499,10 @@ describe("a tip whose call another device relays: the node's relay holds the req
   it("signs nothing when another device's call reached the relay while the tip was being reviewed", async () => {
     const wallet = browserWallet();
     const calls = serve(tipRequest, undefined, {
-      // The first read is the review's; the one right before the signature already finds the other call.
       relay: (read) => (read === 0 ? undefined : read === 1 ? { state: "in_flight" } : { state: "sent", txHash: TX_HASH }),
     });
     open();
     await confirmTransfer();
-    // The reviewed tip's own screen says what became of it.
     expect(await screen.findByText("Success! 10 MANA tip sent to", undefined, settled)).toBeTruthy();
     expect(wallet.mock.calls.some(([{ method }]) => method === "eth_signTypedData_v4")).toBe(false);
     expect(posts(calls, "/transactions")).toEqual([]);
@@ -538,7 +517,6 @@ describe("a tip whose call another device relays: the node's relay holds the req
   it("answered relay_in_flight, follows the other device's call at the node, and records or tells nothing itself", async () => {
     browserWallet();
     const calls = serve(tipRequest, undefined, {
-      // Unclaimed while reviewed and checked; claimed by the other device by the time this page's call is posted.
       relay: (read) => (read <= 1 ? undefined : read === 2 ? { state: "in_flight" } : { state: "sent", txHash: TX_HASH }),
       answer: inFlight,
     });
@@ -546,7 +524,6 @@ describe("a tip whose call another device relays: the node's relay holds the req
     await confirmTransfer();
     expect(await screen.findByText("Success! 10 MANA tip sent to", undefined, settled)).toBeTruthy();
     expect(posts(calls, "/transactions")).toHaveLength(1);
-    // This page's call wasn't sent: the node tells the app the other call's hash, and this browser keeps no record.
     expect(posts(calls, "/outcome")).toEqual([]);
     expect(readRelayedSubmission(REQUEST_ID)).toBeNull();
   }, 10_000);
@@ -555,7 +532,6 @@ describe("a tip whose call another device relays: the node's relay holds the req
     browserWallet();
     const calls = serve(tipRequest, undefined, {
       relay: (read) => (read <= 1 ? undefined : read === 2 ? { state: "in_flight" } : { state: "sent", txHash: TX_HASH }),
-      // The app read the node's outcome while this page was polling: the 410 still carries the call's hash.
       gone: (read) => read >= 3,
       answer: inFlight,
     });
@@ -650,8 +626,6 @@ describe("a tip whose call another device relays: the node's relay holds the req
     open();
     await confirmTransfer();
     await waitFor(() => expect(posts(calls, "/transactions")).toHaveLength(1));
-    // The page is left and opened again in the same document while the relayer has the call: the new one follows the
-    // first page's owner.
     cleanup();
     open();
     expect(await screen.findByText("This tip is being sent from another tab")).toBeTruthy();
@@ -663,7 +637,6 @@ describe("a tip whose call another device relays: the node's relay holds the req
     expect(posts(calls, "/outcome")).toEqual([]);
   });
 
-  /** A relayer post held until the test answers it. */
   function heldPost() {
     let release: (value: { status: number; body: unknown }) => void = () => {};
     const posted = new Promise<{ status: number; body: unknown }>((resolve) => {

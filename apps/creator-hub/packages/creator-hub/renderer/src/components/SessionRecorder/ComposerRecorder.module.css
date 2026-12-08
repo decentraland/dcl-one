@@ -1,7 +1,4 @@
-/* The recorder's controls inside the chat composer: the Record button beside Send, and the bar
-   that takes the text field's place while a recording runs and while it is transcribed. */
 
-/* Same box as the composer's text field, so the composer keeps its height when they swap. */
 .bar {
   display: flex;
   align-items: center;
@@ -18,7 +15,6 @@
   padding-left: 14px;
 }
 
-/* A 26px round icon button on a light veil: Record, Discard, Stop and the transcribing spinner. */
 .round.round {
   flex-shrink: 0;
   box-sizing: border-box;
@@ -62,7 +58,6 @@
   opacity: 0.4;
 }
 
-/* Holds the spinner where a button sits in the other states; not itself a control. */
 .spinnerSlot {
   display: inline-flex;
   flex-shrink: 0;
@@ -81,8 +76,6 @@
   height: 16px;
 }
 
-/* One 2px bar per microphone level (about every 100 ms), newest on the right; the oldest are
-   clipped on the left as new ones arrive. */
 .wave {
   display: flex;
   flex: 1 1 0;

@@ -18,7 +18,6 @@ const EMPTY_ITEM_METRICS = { triangles: 0, materials: 0, textures: 0, meshes: 0,
 
 export type EntityContent = Record<string, string>
 
-/** A generated `image.png` for an item saved without one (legacy generateCatalystImage). */
 export type MissingImage = { hash: string; blob: Blob }
 
 export type ImageDeps = {
@@ -26,7 +25,6 @@ export type ImageDeps = {
   renderCatalystImage: (thumbnail: Blob, rarity: string) => Promise<Blob>
 }
 
-/** How the approval flow renders the image.png an item saved without one deploys; measuring renders it the same way. */
 export const catalystImageDeps: ImageDeps = {
   fetchContent: hash => fetchContent(hash),
   renderCatalystImage: (thumbnail, rarity) => generateCatalystImage(thumbnail, rarity)
@@ -39,10 +37,6 @@ export async function buildMissingImage(item: Item, deps: ImageDeps): Promise<Mi
   return { hash: await hashV1(new Uint8Array(await blob.arrayBuffer())), blob }
 }
 
-/**
- * The files an item deploys: its stored contents minus the smart-wearable preview video, directory
- * entries and empty files, with `image.png` taken from `imageHash` when the item was saved without one.
- */
 export function getEntityContent(item: Item, imageHash?: string): EntityContent {
   const contents: EntityContent = { ...item.contents }
   if (!contents[IMAGE_PATH] && imageHash) contents[IMAGE_PATH] = imageHash
@@ -116,7 +110,6 @@ export function buildItemEntityMetadata(collection: Collection, item: Item, cont
   }
 }
 
-/** The leaf of the third party's Merkle tree for one item, as `contentHashTree` computes it. */
 export type LinkedMerkleProof = { index: number; proof: string[]; entityHash: string }
 
 /**
@@ -152,13 +145,11 @@ function buildLinkedItemBaseMetadata(collection: Collection, item: Item) {
   }
 }
 
-/** The keccak hash builder-server stores as the item curation's `content_hash`: the tree leaf the proof is for. */
 export function computeLinkedItemContentHash(collection: Collection, item: Item): string {
   const metadata = buildLinkedItemBaseMetadata(collection, item)
   return keccak256Hash(metadata, Object.keys(metadata))
 }
 
-/** The linked item's entity metadata: the hashed fields plus the Merkle proof the Catalyst checks them against. */
 export function buildLinkedItemEntityMetadata(collection: Collection, item: Item, merkleProof: LinkedMerkleProof) {
   const base = buildLinkedItemBaseMetadata(collection, item)
   return {
@@ -176,7 +167,6 @@ function toContentList(content: EntityContent) {
   return Object.entries(content).map(([file, hash]) => ({ file, hash }))
 }
 
-/** ADR-32 hash of the item as the collection contract stores it; `v0` is the older Qm format some items still carry. */
 export async function computeItemContentHash(
   collection: Collection,
   item: Item,
@@ -190,7 +180,6 @@ export async function computeItemContentHash(
 
 export type BuiltEntity = { entityId: string; entityFile: Uint8Array<ArrayBuffer> }
 
-/** The entity file and its id, exactly as dcl-catalyst-client's buildEntity produces them. */
 async function encodeEntity(
   type: EntityType,
   content: EntityContent,
@@ -212,7 +201,6 @@ export function buildItemEntity(
   return encodeEntity(type, content, buildItemEntityMetadata(collection, item, content), timestamp)
 }
 
-/** A linked item's entity: `content` is what it deploys, which must be exactly the content its metadata declares. */
 export function buildLinkedItemEntity(
   collection: Collection,
   item: Item,
@@ -226,7 +214,6 @@ export function buildLinkedItemEntity(
 
 export type AuthLink = { type: string; payload: string; signature?: string }
 
-/** The multipart body of POST /content/entities; `files` holds only what the Catalyst doesn't store yet. */
 export function buildDeploymentForm(entity: BuiltEntity, authChain: AuthLink[], files: Map<string, Blob>): FormData {
   const form = new FormData()
   form.append('entityId', entity.entityId)

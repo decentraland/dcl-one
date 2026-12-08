@@ -79,35 +79,23 @@ export const useDispatch: () => AppDispatch = formerUseDispuseDispatch;
 export const useSelector: TypedUseSelectorHook<AppState> = formerUseSelector;
 export const createSelector = createDraftSafeSelector.withTypes<AppState>();
 
-// dispatch start up actions
 async function start() {
   try {
-    // fetch app version and user id
     await Promise.all([
       store.dispatch(editor.actions.fetchVersion()),
       store.dispatch(analytics.actions.fetchAnonymousId()),
     ]);
 
-    // install editor dependencies
     store.dispatch(editor.actions.install());
-    // await install.unwrap(); // .unwrap() to make it throw if thunk is rejected
 
-    // fetch feature flags
     store.dispatch(featureFlags.actions.fetchFeatureFlags());
 
-    // start app
     await Promise.all([
-      // start inspector
       store.dispatch(editor.actions.startInspector()),
-      // load workspace
       store.dispatch(workspace.actions.getWorkspace()),
-      // subscribe to update events
       store.dispatch(settings.actions.subscribeToDownloadingStatus()),
-      // subscribe to updater events
       store.dispatch(settings.actions.setupUpdaterEvents()),
-      // check for updates
       store.dispatch(settings.actions.checkForUpdates({ autoDownload: true })),
-      //notify new update installed
       store.dispatch(settings.actions.notifyUpdate()),
     ]);
   } catch (error: any) {
@@ -119,7 +107,6 @@ async function start() {
   }
 }
 
-// kick it off
 void start();
 
 export { store };

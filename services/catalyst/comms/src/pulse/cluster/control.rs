@@ -380,7 +380,6 @@ mod tests {
                             invalidate_control();
                         }
                         identity.remove(0);
-                        // No pass or lookup occurs between native arrival and departure.
                         let retained = current
                             .lookup_checked(&input.wallet, &input.session, Some(&controls))
                             .unwrap();

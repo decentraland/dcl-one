@@ -12,8 +12,7 @@ async function decide(): Promise<RendererDecision> {
     return pickRenderer({ override: previewRendererOverride, unityEnabled: false, measuredMbps: null })
   }
   const unityEnabled = await getIsFeatureEnabled(FeatureFlag.UNITY_WEARABLE_PREVIEW)
-  // The probe only runs when the link is what is left to decide: a flag that is off, data saver or a
-  // device below the bar has already settled on Babylon, and that user should not pay for the download.
+  // The probe runs only when the link decides: a flag off, data saver or a low device already picked Babylon.
   let decision = pickRenderer({ override: null, unityEnabled, measuredMbps: null })
   let measuredMbps: number | null = null
   if (decision.renderer === PreviewRenderer.UNITY) {
@@ -33,9 +32,8 @@ async function decide(): Promise<RendererDecision> {
 }
 
 /**
- * The renderer every preview mounts with, decided once per page load: `undefined` while the
- * `unity-wearable-preview` flag and the link probe are pending (callers render nothing for the preview then).
- * Reported once per page load, except under the `?unity=false` override, which is a debugging aid.
+ * The renderer every preview mounts with, decided once per page load: `undefined` while the flag and link probe are pending.
+ * The `?unity=false` override forces Babylon for debugging.
  */
 export function usePreviewRenderer(): PreviewRenderer | undefined {
   return useQuery({

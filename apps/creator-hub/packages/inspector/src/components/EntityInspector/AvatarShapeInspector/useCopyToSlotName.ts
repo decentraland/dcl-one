@@ -8,10 +8,8 @@ import { useAppDispatch, useAppSelector } from '../../../redux/hooks';
 import { getSlotFileName } from './utils';
 
 /**
- * Copies a scene model to the name a slot gives it (`jetpack_suit.glb` → `jetpack_suit_upper_body.glb`,
- * beside it), since explorers read a scene wearable's slot from its file name. The original file,
- * and any scene code that loads it, stay as they were. A copy made before is used again. Returns
- * the copy's path, or undefined when it could not be written (the reason is shown).
+ * Copies a scene model beside itself under the name its slot gives it, since explorers read the slot
+ * from the file name. Returns the copy's path, or undefined when it could not be written.
  */
 export function useCopyToSlotName() {
   const dispatch = useAppDispatch();

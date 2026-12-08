@@ -28,7 +28,6 @@ const MISSING_TEXT: Record<MissingFact, string> = {
   nameRegistry: "the NAME registry is catching up",
 };
 
-/** The explanation for an option the rule offers but cannot price (or, `withheld`, cannot offer) right now. */
 export function outageText(method: "credits" | "mana", missing: MissingFact | null, withheld = false): string {
   if (withheld && !missing) return `Paying with ${method === "credits" ? "Credits" : "MANA"} is unavailable right now. Try again in a moment.`;
   const what = method === "credits" ? "The Credits price" : "The MANA price";
@@ -40,7 +39,6 @@ export function manaNetworkText(chainId: number): string {
   return `Paid in MANA on ${chainLabel(chainId)}.`;
 }
 
-/** Short status wording for an option; the amounts are rendered by the caller. */
 export function optionStateText(method: "credits" | "mana", state: OptionState): string | null {
   switch (state.kind) {
     case "ready":

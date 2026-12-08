@@ -19,11 +19,6 @@ export function useLastUpdated(iso: string | null): string {
   return label;
 }
 
-/**
- * Behaviour the rendered Markdown body needs: copy buttons on code blocks, click-to-load
- * YouTube embeds (no request until Play), <details> anchors that do not toggle, and the
- * outline entry of the heading in view.
- */
 export function useDocsBody(body: RefObject<HTMLElement | null>, toc: RefObject<HTMLElement | null>, key: string): void {
   useEffect(() => {
     const root = body.current;

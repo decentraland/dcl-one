@@ -11,12 +11,10 @@ import { getAwaitedReply } from '@/data/lib/creators/events'
 import { cx } from '@/data/lib/creators/cx'
 import styles from './ReviewReplyBadge.module.css'
 
-/** Collections whose review is still open: the only ones worth a timeline request per list row. */
 const IN_REVIEW: CollectionDisplayStatus[] = [CollectionDisplayStatus.UNDER_REVIEW, CollectionDisplayStatus.REJECTED]
 
 type Props = { collection: Collection; address: string | undefined; className?: string }
 
-/** Marks a collection in the creator's lists when a curator's comment is waiting for an answer. */
 export function ReviewReplyBadge({ collection, address, className }: Props) {
   const { t } = useTranslation()
   const inReview =

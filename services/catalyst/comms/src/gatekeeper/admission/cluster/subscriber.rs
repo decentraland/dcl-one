@@ -1162,7 +1162,6 @@ impl ClusterSubscriber {
                     settled = Some(receipt);
                     break;
                 }
-                // The durable-for-this-process dispatch receipt already exists before polling RPC.
                 let outcome = self
                     .gateway
                     .remove_participant(
@@ -1690,7 +1689,6 @@ impl ClusterSubscriber {
                 if !self.operation_current(expected, operation).await {
                     return false;
                 }
-                // Scope starts before polling begin, including its commit acknowledgment.
                 if guard.is_some_and(RecoveryGuard::cancelled) {
                     return false;
                 }
@@ -1850,7 +1848,6 @@ impl ClusterSubscriber {
             }
             due
         };
-        // Durable takeover recovery and events use the event reservation before maintenance.
         if due && let Some(store) = &self.safety {
             match store.due_takeovers().await {
                 Ok(due) => {

@@ -1,7 +1,3 @@
-// applyCapture: plain inputs replace one chip of one action; analog inputs bind the pushed
-// direction to the captured action and the opposite direction to its opposite-pair partner
-// (push orients the axis — inverted look is capturing stick-up on Camera Down). Same-axis
-// entries on the pair are replaced; other axes and perpendicular siblings are untouched.
 import { describe, it, expect } from 'vitest'
 import type { BindingEntry } from '@explorer-core/engine/protocol'
 import { applyCapture } from '../../features/settings/KeyBindingsTab'
@@ -30,7 +26,6 @@ describe('applyCapture', () => {
       [{ System: 'CameraRight' }, ['ArrowRight']]
     ]
     const next = applyCapture(table, { System: 'CameraUp' }, 1, 'GamepadRight Up')
-    // keys on other axes kept; perpendicular siblings untouched (stick-splitting)
     expect(row(next, 'CameraUp')).toEqual(['ArrowUp', 'GamepadRight Up'])
     expect(row(next, 'CameraDown')).toEqual(['ArrowDown', 'GamepadRight Down'])
     expect(row(next, 'CameraLeft')).toEqual(['ArrowLeft'])

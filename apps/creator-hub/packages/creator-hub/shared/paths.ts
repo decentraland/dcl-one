@@ -6,7 +6,6 @@ export const CUSTOM_ASSETS_DIRECTORY = 'Custom Items';
 export const CONFIG_FILE_NAME = 'config.json';
 export const INSTALLED_VERSION_FILE_NAME = 'installed-version.json';
 
-/** The folder in the user's home that holds the default scenes folder. */
 export const SCENES_HOME_DIRECTORY = 'Decentraland';
 
 /**

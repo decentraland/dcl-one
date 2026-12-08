@@ -5,19 +5,13 @@ import { seedIdentity } from './helpers/auth-identity';
 import { Auth } from './pages/Auth';
 
 type AppFixtures = {
-  /** Extra CLI arguments for the packaged app; set per project via `use`. */
   appArgs: string[];
-  /** When true, the `page` fixture seeds the captured `@live` identity and waits for signed-in. */
   signedIn: boolean;
-  /** A freshly launched packaged app, torn down after the test. */
   electronApp: ElectronApplication;
-  /** The app's first window, ready (and signed in when `signedIn` is set). */
   page: Page;
-  /** The throwaway user-data dir; scenes are created under `<userDataDir>/Scenes`. */
   userDataDir: string;
 };
 
-/** Owns the launch/teardown so `electronApp` and `homeDir` describe the same instance. */
 type InternalFixtures = { launchedApp: LaunchedApp };
 
 export const test = base.extend<AppFixtures & InternalFixtures>({

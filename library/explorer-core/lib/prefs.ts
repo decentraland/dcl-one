@@ -1,10 +1,5 @@
-// The HUD's own small persisted values (UI choices, recents, caches), and the only place the HUD
-// stores anything. Inside the web shell the app must never touch localStorage: reading it loads the
-// origin's whole storage area into the app's process, and that area holds the sign-in key the shell
-// keeps (src/shell/main.ts). There they live in IndexedDB, read once before the HUD renders and
-// written through. The native CEF HUD does the same against the engine (hud-prefs.json beside
-// config.json), as CEF's own storage is gone when the client exits. Elsewhere (the credentialless
-// embed, app.html opened directly in dev) in localStorage.
+// The HUD's only persisted values (UI choices, recents, caches). In the web shell they live in IndexedDB, never localStorage: reading localStorage would load the sign-in key into the app's process (src/shell/main.ts).
+// Native CEF keeps them in hud-prefs.json beside config.json; elsewhere, in localStorage.
 import { cefPrefs } from './cefNativeBridge'
 import { inShell } from './shell'
 
@@ -64,7 +59,6 @@ function store(mode: IDBTransactionMode): Promise<IDBObjectStore> {
   return db.then((d) => d.transaction(STORE, mode).objectStore(STORE))
 }
 
-// Read every stored value; the HUD renders after this. A failure leaves the defaults.
 export async function loadPrefs(): Promise<void> {
   if (engine != null) {
     for (const [key, value] of Object.entries(await engine.load())) {
@@ -99,7 +93,6 @@ export function getPref(key: string): string | null {
   }
 }
 
-// Failures (quota, privacy mode, no IndexedDB) are ignored: the value just lasts this session.
 export function setPref(key: string, value: string): void {
   if (engine != null) {
     values.set(key, value)

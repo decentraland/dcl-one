@@ -2,23 +2,19 @@ import { collapseWhitespace, humanizeIdentifier, quote, truncate } from './text'
 import type { EntityRef } from './types';
 
 export type ElementDescription = {
-  /** What the user would call the element ('' when nothing usable was found). */
   label: string;
   area?: string;
-  /** The component section of the Entity inspector the element sits in, e.g. 'Transform'. */
   section?: string;
   entity?: EntityRef;
 };
 
 export type DescribeContext = {
-  /** The entity the Entity inspector is showing, i.e. the first selected one. */
   getInspectedEntity?: () => EntityRef | undefined;
 };
 
 const MAX_LABEL_LENGTH = 60;
 
-// Nearest match wins, so nested regions (the Toolbar inside the viewport column, the
-// catalog inside the Assets panel) resolve to the inner, more specific name.
+// Nearest match wins, so nested regions resolve to the innermost name.
 export const AREAS: ReadonlyArray<readonly [selector: string, name: string]> = [
   ['.Hierarchy', 'Entity tree'],
   ['.ui-designer-left-rail', 'UI layers'],
@@ -104,7 +100,6 @@ export function findArea(el: Element | null): string | undefined {
   return undefined;
 }
 
-/** The element the user meant: the nearest interactive or labelled ancestor, or `el` itself. */
 export function findInteractiveTarget(el: Element): Element {
   let node: Element | null = el;
   for (let depth = 0; node && depth < MAX_INTERACTIVE_DEPTH; depth++) {
@@ -120,7 +115,7 @@ export function isInteractive(el: Element): boolean {
 
 export function visibleText(el: Element, max = MAX_LABEL_LENGTH): string {
   const doc = el.ownerDocument;
-  const walker = doc.createTreeWalker(el, 4 /* NodeFilter.SHOW_TEXT */);
+  const walker = doc.createTreeWalker(el, 4);
   let text = '';
   while (text.length <= max * 2 && walker.nextNode()) {
     const parent = walker.currentNode.parentElement;
@@ -143,7 +138,6 @@ function isFormControl(el: Element): boolean {
   return ['INPUT', 'SELECT', 'TEXTAREA'].includes(el.tagName) || el.matches('[role="combobox"]');
 }
 
-/** The label of a form control: native `<label>`s, then the inspector's Block/Field/InputLabel. */
 export function fieldLabel(el: Element): string {
   const parts: string[] = [];
   const add = (text: string) => {
@@ -255,7 +249,6 @@ export function describeElement(el: Element, ctx: DescribeContext = {}): Element
   };
 }
 
-/** ' in the Entity inspector › Transform (Barrel_3 #520)' — the "where" half of an event line. */
 export function describePlace(desc: Omit<ElementDescription, 'label'>): string {
   let place = '';
   if (desc.area) place += desc.area === 'Dialog' ? ' in a dialog' : ` in the ${desc.area}`;

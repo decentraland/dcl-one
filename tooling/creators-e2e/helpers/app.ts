@@ -31,23 +31,14 @@ export type App = {
   page: Page
   builder: BuilderServer
   market: Market
-  /** Builder storage by content hash: fixture files plus everything the app uploaded. */
   storage: Record<string, Buffer>
-  /** Every write the app sent to a mocked service (`METHOD /path`), in order; chain reads and analytics excluded. */
   writes: string[]
-  /** Every transaction the wallet sent, decoded where the function is known. */
   transactions: SentTransaction[]
-  /** URLs the page tried to open in a new tab or window. */
   openedUrls: string[]
-  /** What the fake preview reported, in order: its answers to controller questions (`emote.hasSound`) and held `load`s. */
   previewAnswers: Array<{ method: string; result: string }>
-  /** Messages of the browser dialogs (confirm, beforeunload) the page raised; each one is accepted. */
   dialogs: string[]
-  /** The page's console errors and uncaught exceptions, across reloads, for failure reports. */
   consoleErrors: string[]
-  /** The telemetry events the page sent so far, across reloads. */
   events: () => Promise<TrackedEvent[]>
-  /** Resolves with the first tracked `event` whose props match, polling until `timeout`. */
   waitForEvent: (event: string, match?: Record<string, unknown>, timeout?: number) => Promise<TrackedEvent>
   close: () => Promise<void>
 }
@@ -59,14 +50,10 @@ export type LaunchOptions = {
   market?: MarketSeed
   chain?: ChainOptions
   credits?: Partial<Credits>
-  /** A fake Blender bridge on a localhost port, for `/live-preview?bridge=<port>`. */
   bridge?: Bridge
-  /** Flag values served by the flag service, keyed `${application}-${flag}`. Everything else is off. */
   flags?: Flags
   errors?: ForcedErrors
-  /** How the fake wearable-preview iframe behaves. */
   preview?: PreviewOptions
-  /** Builder storage files by content hash, on top of the fixture files. */
   storage?: Record<string, Buffer>
   data?: Partial<ExternalData>
   chainId?: number
@@ -108,7 +95,6 @@ const USER_AGENT =
 
 const NO_BEACON_SCRIPT = `navigator.sendBeacon = () => false;`
 
-/** A headless page on the e2e dev server with the wallet and every off-origin request mocked. */
 export async function launchApp(opts: LaunchOptions = {}): Promise<App> {
   const browser = await chromium.launch({
     executablePath: chromiumPath(),
@@ -146,7 +132,6 @@ async function openPage(browser: Browser, opts: LaunchOptions): Promise<App> {
     permissions: ['clipboard-read', 'clipboard-write']
   })
   const page = await context.newPage()
-  // Leaving a page with unsaved work asks first; specs that reload mean to, and can assert what was asked.
   const dialogs: string[] = []
   page.on('dialog', dialog => {
     dialogs.push(dialog.type() === 'beforeunload' ? 'beforeunload' : dialog.message())
@@ -158,7 +143,6 @@ async function openPage(browser: Browser, opts: LaunchOptions): Promise<App> {
   const openedUrls: string[] = []
   await page.exposeFunction('__e2eWallet', (method: string, params: unknown[]) => chain.walletRequest(method, params))
   await page.exposeFunction('__e2eUpload', (itemId: string, name: string, base64: string) => {
-    // Files go under their content hash; the video goes under `video.mp4`, whose hash the item already names.
     const hash = builder.items.get(itemId)?.contents[name] ?? name
     storage[hash] = Buffer.from(base64, 'base64')
   })

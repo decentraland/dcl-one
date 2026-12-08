@@ -139,7 +139,6 @@ describe('getCurationState', () => {
       CurationState.TO_REVIEW
     ],
     [
-      // An approved request is the proof, whatever reviewedAt says.
       'an approved request on a collection no longer approved, reviewedAt untouched',
       collection(),
       curation({ status: 'approved' }),
@@ -184,7 +183,6 @@ describe('getReviewActions', () => {
 describe('canEditAssignee', () => {
   it('locks the assignee once the collection is published', () => {
     expect(canEditAssignee(collection({ isApproved: true }), curation({ status: 'approved' }))).toBe(false)
-    // Approved before review requests existed: assigning would put it back under review.
     expect(canEditAssignee(collection({ isApproved: true }), null)).toBe(false)
     expect(canEditAssignee(collection({ isApproved: true }), curation())).toBe(true)
     expect(canEditAssignee(collection(), curation({ status: 'approved' }))).toBe(true)

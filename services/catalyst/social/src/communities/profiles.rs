@@ -91,7 +91,7 @@ fn js_numbers(value: &serde_json::Value) -> serde_json::Value {
 /// safe-integer range as an integer (`1.0` and `1.00` read `1`); any other
 /// keeps its `f64`, whose shortest form is JavaScript's in that range.
 fn js_number(n: &serde_json::Number) -> serde_json::Number {
-    const SAFE: f64 = 9_007_199_254_740_992.0; // 2^53
+    const SAFE: f64 = 9_007_199_254_740_992.0;
     match n.as_f64() {
         Some(f) if n.is_f64() && f.fract() == 0.0 && f.abs() < SAFE => {
             serde_json::Number::from(crate::casts::f64_to_i64(f))
@@ -277,8 +277,6 @@ impl RegistryReader {
         if profiles.is_empty() {
             return;
         }
-        // One write per source key; later returned entries win, while the
-        // caller's returned list retains every cached/fetched duplicate.
         let mut last = HashMap::new();
         for (key, profile) in profiles {
             last.insert(key.clone(), profile);
@@ -300,8 +298,6 @@ impl RegistryReader {
             if keys.len() == 1 {
                 tracing::warn!(%error,"minimal profile cache write failed");
             } else {
-                // A failed key must not prevent other source cache writes.
-                // The normal path remains one bounded set operation.
                 for (key, profile) in keys.iter().zip(&values) {
                     if let Err(error) = sqlx::query(CACHE_WRITE_SQL)
                         .bind(std::slice::from_ref(key))
@@ -547,8 +543,6 @@ pub async fn enrich_with_profiles(
         })
         .collect();
     let map = profiles.try_get_profiles(&addresses).await?;
-    // The V1 member mapper omits unresolved profiles without changing the
-    // database total or pagination. V2 callers do not use this mapper.
     rows.retain(|row| {
         row.get(addr_field)
             .and_then(|value| value.as_str())
@@ -876,7 +870,6 @@ mod tests {
             written(r#"{"r":0.6801472902297974,"g":-0.0,"b":0}"#),
             r#"{"r":0.6801472902297974,"g":0,"b":0}"#
         );
-        // any truthy value passes through as stored; a falsy one is no colour
         assert_eq!(
             written(r#"{"r":1,"g":"1","b":1.0,"x":[2.0]}"#),
             r#"{"r":1,"g":"1","b":1,"x":[2]}"#
@@ -923,7 +916,6 @@ mod tests {
 
     #[test]
     fn a_profile_deployed_without_snapshots_is_kept_with_the_derived_face() {
-        // Clients leave snapshots to the server, so the deployed entity often has none.
         let bare =
             serde_json::json!({"userId":"0xAbC","name":"Dafu","hasClaimedName":true,"avatar":{}});
         let cdn = FaceUrls::new(Some("https://cdn/"), "https://node/profile-images/", false);
@@ -942,7 +934,6 @@ mod tests {
                 .profile_picture_url,
             "https://cdn/entities/bafyprofile/face.png"
         );
-        // a node that derives no face still knows the player, with no picture
         let node = FaceUrls::new(None, "https://node/profile-images/", false);
         assert_eq!(
             reduce_registry_profile(&bare, "bafyprofile", Some(&node))
@@ -1102,10 +1093,6 @@ mod tests {
             .fetch_all(&pool)
             .await
             .unwrap();
-            // The capture sorts its cache-key inventory with JavaScript's
-            // default sort, not the database's locale-dependent collation.
-            // Only this ASCII key inventory is unordered; profiles above
-            // still compare the source's returned order and duplicates.
             keys.sort_unstable();
             let source = step["cache_keys"]
                 .as_array()

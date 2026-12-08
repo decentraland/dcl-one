@@ -287,7 +287,6 @@ describe('SceneServer RPC without a renderer (non-Babylon path)', () => {
       replaceReducer: vi.fn(),
     } as any as Store;
 
-    // No renderer argument — the Bevy path.
     new SceneServer(iframe, store);
     host = new RPC('SceneRpcInbound', parent);
   });
@@ -339,7 +338,6 @@ describe('SceneServer RPC without a renderer (non-Babylon path)', () => {
   });
 
   it('notify_assets_changed: re-fetches the asset catalog (works under the Bevy path)', async () => {
-    // resetAllMocks (afterEach) wipes the factory impl, so set the return here.
     vi.mocked(getAssetCatalog).mockReturnValue({ type: 'data-layer/getAssetCatalog' } as never);
 
     await host.request('notify_assets_changed', {});
@@ -396,7 +394,6 @@ describe('SceneServer RPC scene mutations', () => {
   let host: RPC<string, any, any>;
   let store: Store;
   let ops: Record<string, ReturnType<typeof vi.fn>>;
-  // A fake component registry: Transform exists on the entity, GltfContainer does not.
   const transform = { componentId: 1, componentName: 'core::Transform', has: () => true };
   const gltf = { componentId: 2, componentName: 'core::GltfContainer', has: () => false };
 
@@ -424,7 +421,6 @@ describe('SceneServer RPC scene mutations', () => {
     };
     const engine = {
       RootEntity: 0,
-      // Any non-root entity the tests reference "exists"; entity 999 is used for the invalid case.
       getEntityState: (e: number) => (e === 999 ? EntityState.Unknown : EntityState.UsedEntity),
       getComponent: (nameOrId: string | number) => {
         if (nameOrId === 'core::Transform' || nameOrId === 1) return transform;
@@ -510,7 +506,7 @@ describe('SceneServer RPC scene mutations', () => {
     const i2 = new InMemoryTransport();
     p2.connect(i2);
     i2.connect(p2);
-    new SceneServer(i2, store); // no operations → mutation methods not registered
+    new SceneServer(i2, store);
     const host2 = new RPC<string, any, any>('SceneRpcInbound', p2);
     await expect(host2.request('create_entity', { name: 'X' })).rejects.toThrow('not implemented');
     await expect(host2.request('remove_entity', { entity: 1 })).rejects.toThrow('not implemented');
@@ -738,7 +734,6 @@ describe('SceneServer RPC get_selection', () => {
         if (n === NameEngine.componentName) return nameComp;
         throw new Error(`unexpected getComponent(${n})`);
       },
-      // Two entities selected: 512 (named) and 513 (unnamed → empty string).
       getEntitiesWith: (c: unknown) =>
         (c === selectionComp ? [[512], [513]] : [])[Symbol.iterator](),
     } as any;
@@ -770,7 +765,7 @@ describe('SceneServer RPC get_selection', () => {
 
     const store = { dispatch: vi.fn(), getState: vi.fn(), subscribe: vi.fn() } as any as Store;
     const selectionComp = { __selection: true };
-    const nameComp = { getOrNull: () => null }; // none of the reserved entities are named
+    const nameComp = { getOrNull: () => null };
     const engine = {
       RootEntity: 0,
       PlayerEntity: 1,
@@ -875,7 +870,6 @@ describe('SceneServer RPC scene settings', () => {
       name: 'New name',
       description: 'Hi',
     } as any);
-    // Patched fields replace; untouched fields (layout) are preserved.
     expect(set.settings).toMatchObject({
       name: 'New name',
       description: 'Hi',

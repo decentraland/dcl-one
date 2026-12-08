@@ -212,8 +212,7 @@
   line-height: 1.5;
 }
 
-/* The sale box in the design: Price (label/sm-caps) over the amount (heading/4) and its USD, then the xl buttons:
- * Buy with MANA primary, Make an offer secondary, 56px, radius/lg, button/xl, 12px apart. */
+/* Sale box: price over the amount and its USD, then the xl buttons (Buy with MANA, Make an offer), 56px, 12px apart. */
 .shop-landpdp .shop-landtoken__action-box {
   width: 100%;
   margin: 0;

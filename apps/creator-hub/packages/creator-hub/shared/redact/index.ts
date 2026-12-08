@@ -13,15 +13,12 @@ import { BIP39_ENGLISH } from './bip39-english';
 interface Rule {
   kind: string;
   pattern: RegExp;
-  /** Return null to keep the match as it is. `before` is the character in front of the match. */
   replace?: (match: string, groups: string[], before: string) => string | null;
 }
 
-// File extensions that look like a top-level domain after an `@` (`button@2x.png`).
 const FILE_EXTENSION =
   /^(?:png|jpe?g|gif|webp|svg|ktx2?|basis|glb|gltf|bin|fbx|obj|mp3|ogg|wav|mp4|webm|json|ts|tsx|js|jsx|css|html|md|txt|zip)$/i;
 
-// A credential's value: quoted (spaces allowed, one line, bounded) or a bare run of 6+ characters.
 const CREDENTIAL_VALUE = String.raw`(?:"[^"\r\n]{6,512}"|'[^'\r\n]{6,512}'|[^\s"',}]{6,})`;
 
 const RULES: Rule[] = [
@@ -80,7 +77,6 @@ const RULES: Rule[] = [
       `(["']?)\\b((?:db_|client_)?(?:password|passwd|pwd|secret|api_?key|access_?token|auth_?token|private_?key|client_?secret))\\1(\\s*[:=]\\s*)${CREDENTIAL_VALUE}`,
       'gi',
     ),
-    // The `.env` rule above may have taken this value already.
     replace: (match, [quote, key, separator]) =>
       match.endsWith('<credential>') ? null : `${quote}${key}${quote}${separator}<credential>`,
   },
@@ -99,7 +95,6 @@ const RULES: Rule[] = [
   { kind: 'phone', pattern: /(?<![\w.-])\+\d{1,3}(?:[\s.-]\(?\d{2,4}\)?){2,4}(?![\w.-])/g },
   {
     kind: 'phone',
-    // Dashes only: with dots, decimals such as `10.123.4567` read as phone numbers.
     pattern: /(?<![\w.-])(?:\(\d{2,4}\)\s?|\d{2,4}[\s-])\d{3,4}-\d{3,4}(?![\w.-])/g,
   },
   {
@@ -124,13 +119,8 @@ const RULES: Rule[] = [
 
 const MIN_SEED_WORDS = 12;
 
-// What may sit between two words of a written-down phrase: any short run without letters, so
-// spaces, commas, quotes and brackets (a JSON array), list markers (`1.`, `1)`, `1 `, `- `, `* `)
-// and separators (` | `, `-`) all join a run.
 const SEED_GAP = /^[^A-Za-z]{1,8}$/;
 
-// Words of each length, so a near miss is compared only with words one letter longer, shorter
-// or the same length.
 const SEED_WORDS_BY_LENGTH = new Map<number, string[]>();
 for (const word of BIP39_ENGLISH) {
   const list = SEED_WORDS_BY_LENGTH.get(word.length) ?? [];
@@ -138,7 +128,6 @@ for (const word of BIP39_ENGLISH) {
   SEED_WORDS_BY_LENGTH.set(word.length, list);
 }
 
-/** Whether `a` and `b` differ by one letter changed, added or removed. */
 function oneEditApart(a: string, b: string): boolean {
   if (Math.abs(a.length - b.length) > 1) return false;
   let i = 0;
@@ -161,7 +150,6 @@ function oneEditApart(a: string, b: string): boolean {
   return edits + (a.length - i) + (b.length - j) <= 1;
 }
 
-/** A word one letter away from a BIP-39 word: a phrase written down with a typo. */
 function isMistypedSeedWord(word: string): boolean {
   if (word.length < 3 || word.length > 9) return false;
   for (const length of [word.length - 1, word.length, word.length + 1]) {
@@ -187,7 +175,6 @@ function redactSeedPhrases(text: string, counts: Record<string, number>): string
   let runStart = -1;
   let typoAt = -1;
   const closeRun = (last: number) => {
-    // A typo only bridges list words: one at the end of the run isn't part of it.
     if (typoAt === last) last--;
     const length = last - runStart + 1;
     // A bridged run must also have no word twice: a phrase rarely repeats one, and lists of
@@ -209,7 +196,6 @@ function redactSeedPhrases(text: string, counts: Record<string, number>): string
       if (runStart < 0) runStart = i;
       continue;
     }
-    // A typo between list words stays in the run, once per run.
     if (runStart >= 0 && typoAt < 0 && isMistypedSeedWord(words[i].word)) {
       typoAt = i;
       continue;
@@ -228,7 +214,6 @@ function redactSeedPhrases(text: string, counts: Record<string, number>): string
   return out + text.slice(cursor);
 }
 
-// `+` and `/` included, as in base64 secrets (`wJalr…/K7MDENG/bPxR…`); no `.`, so file names split.
 const HIGH_ENTROPY_CANDIDATE = /[A-Za-z0-9_+/=-]{32,}/g;
 // A path's segments are made of words (`assets/scene/DocksModuleStairs_01`); a secret's split
 // into one- and two-letter fragments (`wJalrXUtnFEMI` → w, Jalr, XUtn…, `K7MDENG` → K, 7, MDENG).
@@ -259,7 +244,6 @@ function shannonEntropy(s: string): number {
   return h;
 }
 
-/** A long run of random-looking characters that no known-safe shape explains. */
 function looksLikeSecret(token: string): boolean {
   if (SAFE_LONG_TOKEN.some(re => re.test(token))) return false;
   if (token.includes('/') && token.split('/').every(isWordySegment)) {
@@ -275,7 +259,6 @@ export function redactText(text: string): { text: string; redactions: Record<str
   let out = text;
   for (const rule of RULES) {
     out = out.replace(rule.pattern, (match: string, ...rest: unknown[]) => {
-      // replace() passes the groups, then the offset, then the whole input.
       const offset = rest.find((value): value is number => typeof value === 'number') ?? 0;
       const groups = rest.slice(0, rest.indexOf(offset)) as string[];
       const before = offset > 0 ? out.charAt(offset - 1) : '';
@@ -333,7 +316,6 @@ export function prepareForSharing(text: string): (max: number) => RedactedText {
   };
 }
 
-/** Redacts, then truncates: truncating first could split a secret and leave half of it. */
 export function redactForSharing(text: string, max: number): RedactedText {
   return prepareForSharing(text)(max);
 }

@@ -22,7 +22,6 @@ let session: CaptureSession;
 let startup: Promise<CaptureSession> | undefined;
 const startupController = new AbortController();
 
-// Teardown also owns a startup that outlives this fixture's budget.
 beforeAll(async () => {
   startup = startCaptureBrowser("Focus cascade", startupController.signal);
   session = await startup;
@@ -36,7 +35,6 @@ afterAll(async () => {
 
 type Ring = { outline: string; boxShadow: string };
 
-/** Tabs from a button placed just before the target, so the target gets keyboard focus. */
 async function tabTo(markup: string, target: string, painter: string) {
   const html = `<!doctype html><style>body{margin:0}${css}</style><div class="st"><button id="start">start</button>${markup}</div>`;
   await session.navigate(`data:text/html,${encodeURIComponent(html)}`);

@@ -4,11 +4,6 @@ import { isEmoteContainer } from './emote';
 
 type Container = Parameters<typeof isEmoteContainer>[0];
 
-/**
- * Minimal stand-in for a loaded `AssetContainer`. Only the node names, their parent and the
- * animation count matter here, so building the real thing would need a WebGL context for
- * nothing.
- */
 function container({ animations = 1, nodes = {} as Record<string, string[]> }): Container {
   const transformNodes = Object.entries(nodes).map(([name, children]) => ({
     name,

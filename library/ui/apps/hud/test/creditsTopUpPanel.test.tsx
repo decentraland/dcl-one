@@ -1,5 +1,3 @@
-// The Buy Credits panel (features/credits/CreditsTopUpPanel): what each step shows, and what the buyer's presses
-// call back. The host that draws it decides every step.
 import { act, render, screen, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ARM_MS } from '../design/ArmedButton'
@@ -26,7 +24,6 @@ describe('the Buy Credits panel', () => {
     const packs = dialog.getAllByRole('listitem')
     expect(packs.map((p) => p.textContent)).toEqual(['40CREDITS$5.99', 'Recommended100CREDITS$10'])
     expect(within(packs[1]!).getByRole('button', { name: 'Buy 100 Credits for $10' }).textContent).toBe('$10')
-    // The catalogue's own picture wins; its pack art is the last image of the card (the first is the Credits mark).
     expect([...packs[1]!.querySelectorAll('img')].at(-1)?.getAttribute('src')).toBe('https://img.test/pack10.webp')
   })
 

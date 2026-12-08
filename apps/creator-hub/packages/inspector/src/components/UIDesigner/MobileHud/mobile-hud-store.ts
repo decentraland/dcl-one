@@ -1,11 +1,3 @@
-/**
- * Persistence for the MobileHUD: reads/writes the scene's `src/mobile-hud.ts`
- * lazily (only when the config leaves defaults) and cleans it up — plus the
- * `src/index.ts` wiring — when it returns to defaults. Code is the source of
- * truth; this store is a thin external store the panel/canvas subscribe to.
- *
- * @module
- */
 import { useSyncExternalStore } from 'react';
 
 import { getStorage } from '../../../lib/data-layer/client/storage';
@@ -54,7 +46,6 @@ async function parseProgram(path: string, source: string): Promise<unknown | nul
   }
 }
 
-/** Read the scene's current MobileHUD config (defaults when the module is absent). */
 export async function loadMobileHudConfig(): Promise<MobileHudConfig> {
   const source = await readFromDisk(MOBILE_HUD_MODULE);
   const program = source ? await parseProgram(MOBILE_HUD_MODULE, source) : null;
@@ -71,7 +62,6 @@ async function editSceneEntry(build: (program: { body?: any[] }, source: string)
   if (next !== source) await writeToDisk(SCENE_ENTRY, next);
 }
 
-/** Persist the config, writing/cleaning `src/mobile-hud.ts` + its wiring lazily. */
 export async function writeMobileHudConfig(config: MobileHudConfig): Promise<void> {
   publish(config);
   if (isDefaultMobileHudConfig(config)) {

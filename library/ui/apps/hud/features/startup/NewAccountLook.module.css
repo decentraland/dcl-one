@@ -2,7 +2,6 @@
   position: absolute;
   inset: 0;
 }
-/* from the canvas top */
 .back {
   position: absolute;
   left: 200px;
@@ -32,7 +31,6 @@
   font-size: var(--type-24);
   white-space: nowrap;
 }
-/* from the canvas middle: the 1080 rows' 365 and 779 */
 .middle {
   position: absolute;
   left: 0;
@@ -51,7 +49,6 @@
   display: flex;
   gap: 24px;
 }
-/* 160x360, radius 24; the picked one ringed */
 .slot {
   position: relative;
   width: 160px;
@@ -59,7 +56,6 @@
   padding: 0;
   border: 0;
   border-radius: 24px;
-  /* a 40% black blended in linear light reads as about 30% here */
   background: var(--black-30);
   cursor: pointer;
 }
@@ -83,7 +79,6 @@
   height: 284.4px;
   pointer-events: none;
 }
-/* body type A's fourth picture is drawn larger, overhanging its slot */
 .pictureLarge {
   left: -7.8px;
   top: 29.9px;
@@ -105,9 +100,6 @@
 .continue:hover:not(:disabled) {
   transform: scale(1.04);
 }
-/* centred under the avatar, whatever the screen's shape: the avatar's column (StartupFlow's .stage)
-   is centred 427px right of the canvas centre, and the 168px button sits 84px either side of that;
-   its bottom 58px up */
 .body {
   position: absolute;
   left: calc(50% + 343px);
@@ -129,7 +121,6 @@
 .chevronUp {
   transform: rotate(180deg);
 }
-/* opens upwards, 8px above the button, its right edge on the button's */
 .menu {
   position: absolute;
   right: 0;

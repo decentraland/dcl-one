@@ -1,6 +1,4 @@
-// The creator's store dashboard (My Store): its sections, drawn from data the host reads and passes in. The host
-// (apps/sites) owns the reads, the period and currency it reads them in, the tab in the URL and the flows (issuing
-// copies, discounts) the sections open.
+// The creator's store dashboard (My Store): sections drawn from data the host reads and passes in. The host (apps/sites) owns the reads, period, currency, tab in the URL and the flows the sections open.
 
 export { default as storeStyles } from './MyStore.module.css'
 export { StoreAudienceTiles, StoreBuyers, StoreOwners, StoreRoyalties } from './StoreAudience'

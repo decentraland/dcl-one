@@ -1,7 +1,4 @@
-/* The NAMEs thumbnail of the web shop-card: #604cb0 under two radial glows (#bc93ff from the top left, #f4b57b from
-   the bottom right, eased to transparent), the NAMEs mark, the NAME (heading/2) and DCL.ETH (body/md) space/4 apart in
-   the middle, the size=large category flap in the corner, and the frame's 2.5px metallic shine in #d3d3d3 (the
-   in-world NAME card's, ShopNameCard.module.css) over all of it. None of these colours has a token. */
+/* The NAMEs thumbnail of the web shop-card: #604cb0 with two radial glows (#bc93ff top left, #f4b57b bottom right), the mark, NAME and DCL.ETH, the size=large flap, and the 2.5px #d3d3d3 shine (as ShopNameCard.module.css). None of these colours has a token. */
 @layer dcl.components {
   .art {
     position: absolute;
@@ -95,9 +92,7 @@
 
   .shine {
     position: absolute;
-    /* Drawn at twice its size and scaled by half: Chrome snaps a box's edges to whole CSS pixels, so a 2.5px
-       ring at a fractional width came out 3px on the top and left and 2px on the right and bottom. At 5px every
-       edge is whole, and the scale gives the design's even 2.5px. */
+    /* Drawn at twice its size and scaled by half, so every edge lands on whole CSS pixels in Chrome. */
     top: 0;
     left: 0;
     box-sizing: border-box;

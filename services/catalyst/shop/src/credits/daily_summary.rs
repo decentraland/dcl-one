@@ -356,7 +356,6 @@ impl DailySummary {
         payload["floatWei"] = float.json();
         payload["manaUsd18"] = rate.json();
         let mut conn = credits.pool.acquire().await?;
-        // A pass that raced another past the check above adds nothing.
         if alerts::queue(&mut conn, DAILY_SUMMARY, &key, payload).await? {
             Ok(PassOutcome::Queued(day))
         } else {
@@ -620,7 +619,6 @@ pub(crate) fn message(payload: &Value) -> String {
     let spent = credits_ceil(&bought["credits"]);
     let spent_cents = spent * USD_CENTS_PER_CREDIT;
     lines.push(if items > 0 {
-        // Order value is per checkout: a cart is one purchase.
         let aov = if checkouts > 0 {
             usd(alerts::round_div(spent_cents, checkouts))
         } else {

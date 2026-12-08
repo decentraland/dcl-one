@@ -195,7 +195,6 @@ impl PrivateSubscription {
         {
             return;
         }
-        // The queue, generator and writer share one reservation per stream.
         let claim = Arc::new(RingClaim {
             id,
             queue: self.queue.clone(),
@@ -469,7 +468,7 @@ mod tests {
             })
             .await
             .unwrap();
-        client.receive().await.unwrap(); // Withhold this ordinary frame's ACK.
+        client.receive().await.unwrap();
         let first = request(uuid::Uuid::new_v4());
         page[0].1.recover(&first);
         let staged = rx.recv().await.unwrap();
@@ -499,7 +498,6 @@ mod tests {
             "the one candidate behind the stalled ACK owns the only slot"
         );
         assert!(weak.upgrade().is_some());
-        // A later call and its other statuses still use the ordinary queue.
         let next = request(uuid::Uuid::new_v4());
         ps.publish_local("callee", SocialEvent::PrivateVoice(next.clone()));
         assert!(matches!(

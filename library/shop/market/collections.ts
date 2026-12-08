@@ -14,7 +14,6 @@ export type PublishableItem = {
   collectionId: string;
   collectionName: string;
   contractAddress: string;
-  /** The on-chain item index: what a primary listing's COLLECTION_ITEM names. */
   blockchainItemId: string;
   name: string;
   category: string;
@@ -32,12 +31,9 @@ export type PublishableItem = {
 
 export type CollectionSaleState = {
   isOnSale: boolean;
-  /** Exact credits for a USD-pegged listing; the server's conversion for a MANA one. */
   priceCredits: number;
-  /** MANA wei when the listing is MANA-denominated (a classic listing). */
   manaWei?: string;
   tradeId?: string;
-  /** A running creator sale: the list price before the discount, and when it ends (ms). */
   compareAtCredits?: number;
   saleEndsAt?: number;
 };
@@ -81,7 +77,6 @@ function toSaleState(row: CatalogRow, peg: Peg | undefined): CollectionSaleState
   return { isOnSale: true, priceCredits: row.priceCredits ?? 0, ...(row.price ? { manaWei: row.price } : {}) };
 }
 
-/** Upstream `fetchCollectionSaleState`: one collection's sale state, keyed by on-chain item id. */
 export async function fetchCollectionSaleState(contractAddress: string, c: ShopClient): Promise<Record<string, CollectionSaleState>> {
   const scope = { contractAddress: contractAddress.toLowerCase() };
   const [pegged, rows] = await Promise.all([peggedPrimaryPrices(scope, (l) => String(l.itemId), c), allCatalogRows(scope, c)]);
@@ -93,7 +88,6 @@ export async function fetchCollectionSaleState(contractAddress: string, c: ShopC
   return map;
 }
 
-/** Upstream `fetchCreatorSaleState`: every collection of a creator in one read, keyed `<contract>-<itemId>`. */
 export async function fetchCreatorSaleState(creator: string, c: ShopClient): Promise<Record<string, CollectionSaleState>> {
   const scope = { creator: creator.toLowerCase() };
   const keyOf = (l: { contractAddress: string; itemId: string | null }) => `${l.contractAddress.toLowerCase()}-${l.itemId}`;

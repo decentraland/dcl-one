@@ -59,7 +59,6 @@ function item(id: string, overrides: Partial<Item> = {}): Item {
     updatedAt: 0,
     ...overrides
   }
-  // As builder-server stores it: the item's own content hash, unless the case says otherwise.
   if (!('currentContentHash' in overrides) && built.urn) {
     built.currentContentHash = computeLinkedItemContentHash(collection, built)
   }
@@ -72,7 +71,6 @@ function approvalData(overrides: Partial<LinkedApprovalData> = {}): LinkedApprov
   return {
     cheque: { signature: SIGNATURE, qty: 2, salt: '0xsalt' },
     root: null,
-    // Items 1 and 2 are pending; 9 was approved in an earlier publish and 8 was rejected.
     contentHashes: {
       '1': item('1').currentContentHash!,
       '2': item('2').currentContentHash!,
@@ -100,12 +98,10 @@ function prepareDeps(items: Item[], data: LinkedApprovalData) {
     fetchApprovalData: vi.fn().mockResolvedValue(data),
     fetchItemCurations: vi.fn().mockResolvedValue(curations),
     fetchRegistryRoot: vi.fn().mockResolvedValue(''),
-    // Item 9 was approved and deployed with the content its curation holds.
     fetchDeployedHashes: vi.fn().mockResolvedValue(new Map([['9', hashOf('9')]]))
   }
 }
 
-// The tree the approval must build: approved and pending content only.
 function expectedRoot(data: LinkedApprovalData, pending: string[]) {
   const leaves = Object.entries(data.contentHashes)
     .filter(([id]) => pending.includes(id) || id === '9')
@@ -147,12 +143,10 @@ describe('prepareLinkedApproval', () => {
   })
 
   it('fails closed before any root when a pending item is not the curated content', async () => {
-    // Edited after publishing without pushing: only the creator submitting it again can unblock it.
     const edited = item('1', { name: 'Edited later' })
     await expect(
       prepareLinkedApproval(collection, prepareDeps([edited, item('2')], approvalData()))
     ).rejects.toMatchObject({ reason: 'unsubmitted' })
-    // The server's hash still matches, but the content on screen does not.
     const drifted = item('1', { name: 'Drifted', currentContentHash: item('1').currentContentHash })
     await expect(
       prepareLinkedApproval(collection, prepareDeps([drifted, item('2')], approvalData()))
@@ -207,7 +201,6 @@ describe('prepareLinkedApproval', () => {
     await expect(
       prepareLinkedApproval(collection, deps, {
         pendingIds: new Set(['1', '2']),
-        // Both were opened; '1' was deployed and approved by the first attempt.
         reviewedHashes: new Map([
           ['1', item('1').currentContentHash],
           ['2', item('2').currentContentHash]
@@ -224,11 +217,9 @@ describe('prepareLinkedApproval', () => {
     await expect(
       prepareLinkedApproval(collection, deps, { pendingIds: new Set(['1', '2']), reviewedHashes: reviewed })
     ).resolves.toBeDefined()
-    // Another item was published after the curator looked.
     await expect(
       prepareLinkedApproval(collection, deps, { pendingIds: new Set(['1']), reviewedHashes: reviewed })
     ).rejects.toMatchObject({ reason: 'changed' })
-    // An opened item was edited since.
     await expect(
       prepareLinkedApproval(collection, deps, {
         pendingIds: new Set(['1', '2']),
@@ -272,7 +263,6 @@ describe('prepareLinkedApproval', () => {
     await expect(prepareLinkedApproval(collection, prepareDeps([item('1'), item('2')], data))).rejects.toMatchObject({
       reason: 'invalid_cheque'
     })
-    // Items the Catalyst already holds take no slot, and a consumed cheque paid for its slots already.
     await expect(
       prepareLinkedApproval(collection, prepareDeps([item('1'), item('2', { isApproved: true })], data))
     ).resolves.toBeDefined()
@@ -302,7 +292,6 @@ describe('prepareLinkedApproval', () => {
   })
 })
 
-// The curated hash of an item is the one builder-server computes from it; items that can't be hashed get a stand-in.
 function curatedHash(target: Item): string {
   try {
     return computeLinkedItemContentHash(collection, target)
@@ -311,7 +300,6 @@ function curatedHash(target: Item): string {
   }
 }
 
-// What the server answers for an item while deploying: the items of the latest plan, as they were planned.
 let served: Item[] = []
 
 function planFor(items: Item[], overrides: Partial<LinkedApprovalPlan> = {}): LinkedApprovalPlan {
@@ -395,7 +383,6 @@ describe('setLinkedMerkleRoot', () => {
     await expect(setLinkedMerkleRoot(THIRD_PARTY_ID, plan, deps)).rejects.toMatchObject({ reason: 'not_indexed' })
     expect(deps.sendTransaction).not.toHaveBeenCalled()
 
-    // One that reverted can never land: a new one goes out.
     deps.settleTransaction.mockResolvedValueOnce('reverted')
     await expect(setLinkedMerkleRoot(THIRD_PARTY_ID, plan, deps)).resolves.toBe('0xnew')
   })
@@ -407,7 +394,6 @@ describe('setLinkedMerkleRoot', () => {
       previousTx: { hash: '0xearlier', merkleRoot: plan.merkleRoot },
       sendTransaction: vi.fn().mockResolvedValue('0xnew'),
       settleTransaction: vi.fn().mockResolvedValue('dropped'),
-      // builder-server hasn't indexed it yet; the registry already holds it.
       fetchThirdParty: vi.fn().mockResolvedValue(thirdParty('')),
       fetchRegistryRoot: vi.fn().mockResolvedValue(plan.merkleRoot),
       sleep: vi.fn().mockResolvedValue(undefined)
@@ -491,7 +477,6 @@ describe('deployLinkedItems', () => {
     const uploaded = Object.fromEntries(
       entity.content.map((entry: { file: string; hash: string }) => [entry.file, entry.hash])
     )
-    // The Catalyst refuses any difference between the two, in either direction.
     expect(uploaded).toEqual(entity.metadata.content)
   })
 

@@ -122,15 +122,7 @@ impl Gate {
     }
 }
 async fn gate(state: &SharedState, conn: &mut PgConnection) -> Result<Gate, ApiError> {
-    // A credits trial (`CREDITS_TRIAL_MODE`) issues credits only through the authorize lane, to
-    // the buyers it names. A goal credit is signed by the same key for the same manager, but for
-    // any wallet that completes a goal, and it is never an authorization: the usage fold does not
-    // settle its spends and the revoker never sees it. So the program is off while a trial is
-    // configured, for its buyers too, whatever the flags say and even when they can't be read. A
-    // photo processed meanwhile gets a terminal receipt (`disabled`, or `no-season` outside a
-    // season) and is never counted later, and claiming a grant is refused (`claim`). Goal credits
-    // claimed before the trial stay spendable until they expire, and the reminder job, which reads
-    // this gate, sends nothing about them.
+    // A credits trial (`CREDITS_TRIAL_MODE`) disables the program, for its buyers too: goal credits are never authorizations, so the usage fold and revoker would miss them. Photos meanwhile get a terminal `disabled` or `no-season` receipt, and claims are refused. Earlier goal credits stay spendable until they expire.
     if state.settings.trial.is_some() {
         return Ok(Gate {
             disabled: true,
@@ -147,9 +139,7 @@ async fn gate(state: &SharedState, conn: &mut PgConnection) -> Result<Gate, ApiE
         {
             continue;
         }
-        // Enabling an unavailable Explorer policy supplies no evidence of its
-        // allowlist. A false override explicitly disables that gate; a genuine
-        // fetched document with an empty payload retains the source's open gate.
+        // Enabling an unavailable Explorer policy supplies no evidence of its allowlist. A false override disables that gate; a fetched empty payload keeps the source's open gate.
         if app == "explorer" && value && explorer.is_none() {
             continue;
         }
@@ -335,9 +325,7 @@ pub async fn process_batch(state: &SharedState, limit: i64) -> Result<u64, ApiEr
         if now_ms.saturating_sub(reconciled_at) < RECONCILE_INTERVAL_MS {
             return Ok(0);
         }
-        // Sequence values may commit out of order. Revisit old unreceipted
-        // events periodically, without rescanning the full retention window
-        // on every five-second worker tick.
+        // Sequence values may commit out of order: revisit old unreceipted events periodically, not on every five-second tick.
         after = 0;
         horizon = current_horizon;
         state
@@ -354,8 +342,7 @@ pub async fn process_batch(state: &SharedState, limit: i64) -> Result<u64, ApiEr
         || ids.last().is_some_and(|id| *id >= horizon);
     let mut processed = 0;
     let mut error = None;
-    // A failed event keeps no receipt and is retried by the next round; the
-    // cursor moves past it so later photos are never starved.
+    // A failed event keeps no receipt and is retried next round; the cursor moves past it so later photos are not starved.
     for id in ids {
         match process_event(state, id, super::store::now()).await {
             Ok(applied) => processed += u64::from(applied),
@@ -418,7 +405,6 @@ async fn process_event(state: &SharedState, id: i64, now: NaiveDateTime) -> Resu
     let season_id = season.as_ref().map(|s| s.id);
     let week = season.as_ref().map(|s| s.week(occurred_at).0);
     if outcome.is_none() {
-        // Roll back rather than write a "counted" receipt without progress.
         let (Some(season), Some(week)) = (season.as_ref(), week) else {
             return Err(ApiError::Internal(
                 "a photo goal passed the policy without a season".into(),
@@ -523,8 +509,7 @@ async fn grant(
         .ok()
         .filter(|v| *v > 0)
         .ok_or_else(|| ApiError::service_unavailable("invalid Credits chain"))?;
-    // Progress snapshots the assignment so edits to its week range or reward
-    // cannot strand an in-flight goal or change its promised payout.
+    // Progress snapshots the assignment, so edits to its week range or reward cannot strand an in-flight goal or change its payout.
     let expires = season.grant_expires_at()?;
     let expires_seconds = u64::try_from(expires.and_utc().timestamp())
         .map_err(|_| ApiError::Internal("invalid goal expiry".into()))?;
@@ -565,8 +550,7 @@ const BACKLOG_SAMPLE_TIMEOUT: Duration = Duration::from_secs(1);
 async fn sample_oldest(pool: &sqlx::PgPool) -> Option<String> {
     let sample = tokio::time::timeout(BACKLOG_SAMPLE_TIMEOUT, async {
         let mut tx = pool.begin().await?;
-        // The server also bounds its work if the async deadline drops the future.
-        // Transaction-local configuration never leaks to another pooled caller.
+        // The server bounds its work if the async deadline drops the future; transaction-local configuration never leaks to a pooled caller.
         sqlx::query("SELECT set_config('statement_timeout','1000',true)")
             .execute(&mut *tx).await?;
         let oldest = sqlx::query_scalar::<_, Option<chrono::DateTime<chrono::Utc>>>(

@@ -308,7 +308,6 @@ pub(crate) async fn readmit_world_rooms_in_inventory(
             false
         };
         for participant in participants {
-            // A Cast watcher's identity is synthetic; its token carries the wallet.
             let Some(address) = Address::parse(&participant.identity).ok().or_else(|| {
                 crate::gatekeeper::streaming::cast::watcher_wallet(
                     &participant.identity,

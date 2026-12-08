@@ -1,5 +1,3 @@
-// LAND, estate, NAME and rental fixtures for tests and stories, shaped as the v2 market routes answer
-// (the generated NftResult / RentalListing types) with mainnet contracts and synthetic owners.
 
 import { landTokenId } from "@shop/land/contracts";
 import type { NftResult } from "@catalyst-api/market/NftResult";
@@ -155,7 +153,6 @@ export function rentalListing(over: Partial<RentalListing> = {}): RentalListing 
   };
 }
 
-/** A small grid around the origin: a road row, a plaza, owned parcels, some on sale or for rent. */
 export function sampleTiles(): Tiles {
   const tiles: Tiles = {};
   const put = (x: number, y: number, t: Partial<LandTile>) => {

@@ -965,15 +965,11 @@ pub async fn update_community(
         .execute(&state.pool)
         .await
     ));
-    // A rename broadcast starts after the first committed UPDATE, before the
-    // separately fallible thumbnail, places and request-acceptance stages.
     let mut stored_signal = None;
     if let (Some(new_name), Some((old_name, _, _, _))) = (name.as_deref(), current)
         && new_name.trim() != old_name.trim()
     {
         let (state, old_name, new_name) = (state.clone(), old_name.clone(), new_name.to_owned());
-        // A thumbnail sent with the rename is named once stored; a failed
-        // store drops the sender and the stored version stands.
         let stored = thumbnail.is_some().then(|| {
             let (tx, rx) = tokio::sync::oneshot::channel::<String>();
             stored_signal = Some(tx);
@@ -1030,7 +1026,6 @@ pub async fn update_community(
     if let Some(ids) = &place_ids {
         let replaced: sqlx::Result<()> = async {
             let mut tx = state.pool.begin().await?;
-            // drops the unlisted places and all but one spelling of a listed one
             sqlx::query(
                 "DELETE FROM social.community_places t USING ( \
                    SELECT place_id, row_number() OVER (PARTITION BY lower(place_id) \
@@ -1043,7 +1038,6 @@ pub async fn update_community(
             .bind(ids)
             .execute(&mut *tx)
             .await?;
-            // a kept row keeps its adder and time
             sqlx::query(
                 "UPDATE social.community_places SET place_id = lower(place_id) \
                  WHERE community_id = $1 AND place_id <> lower(place_id)",
@@ -1237,8 +1231,6 @@ pub async fn delete_community(
         Err(r) => return r,
     };
     let uuid = try_resp!(parse_community_id(&id));
-    // upstream `deleteCommunity`: a missing community is a 404 first; the
-    // owner or a global moderator may delete it
     if !try_resp!(active_community_exists(&state, uuid).await) {
         return CommError::not_found(format!("Community not found: {id}")).into_response();
     }
@@ -1262,8 +1254,6 @@ pub async fn delete_community(
         .await
     ));
     state.community_closed_to_worlds(uuid);
-    // upstream `broadcastCommunityDeleted`: the owner hears of a moderator's
-    // removal, every other member of the deletion
     let metadata = json!({
         "communityId": uuid.as_uuid(),
         "communityName": name,

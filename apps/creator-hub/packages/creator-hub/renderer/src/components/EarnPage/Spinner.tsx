@@ -6,7 +6,6 @@ const CHECKING_RING = 59.33;
 const CHECKING_THICKNESS = 4.45;
 const RING_BOX = 44;
 
-/** A primary spinner announced as one named progressbar; the drawn one is hidden inside it. */
 export function Spinner({ label, size = 40 }: { label: string; size?: number }) {
   return (
     <span
@@ -46,7 +45,6 @@ function Ring({ className }: { className: string }) {
   );
 }
 
-/** The eligibility check's spinner: a round-capped Primary arc over a Snow 30 % track in an 80 box. */
 export function CheckingSpinner({ label }: { label: string }) {
   return (
     <span

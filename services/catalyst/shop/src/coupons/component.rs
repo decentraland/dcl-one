@@ -205,8 +205,7 @@ fn validate_checks(checks: &TradeChecksInput, now_ms: i64) -> Result<(), CouponE
     {
         return invalid(RUNS_TOO_LONG);
     }
-    // The shop applies a coupon for whoever is buying, so one restricted to an allow-list or to
-    // external checks would fail at checkout for everyone it is shown to.
+    // The shop applies a coupon for whoever buys, so one restricted to an allow-list or external checks would fail at checkout for everyone.
     if !is_zero_bytes32(&checks.allowed_root) {
         return invalid(NO_ALLOWED_ROOT);
     }
@@ -242,7 +241,6 @@ pub fn validate_creation(
         return Err(CouponError::UnsupportedChain(coupon.chain_id));
     };
 
-    // One CollectionDiscountCoupon per chain, whichever manager the coupon is for.
     if !coupon
         .coupon_address
         .eq_ignore_ascii_case(first.collection_discount_coupon)
@@ -250,8 +248,7 @@ pub fn validate_creation(
         return Err(CouponError::InvalidAddress);
     }
 
-    // The domain salt binds the signature to `chainId`; `network` is only a label, so a
-    // mismatched one would make every later query that filters coupons by network miss.
+    // The domain salt binds the signature to `chainId`; `network` is only a label, so a mismatch would make later network-filtered queries miss.
     let network =
         network_for_chain(coupon.chain_id).ok_or(CouponError::UnsupportedChain(coupon.chain_id))?;
     if coupon.network != network {
@@ -273,14 +270,11 @@ pub fn validate_creation(
     if coupon.signature.len() != SIGNATURE_HEX_LEN || !has_valid_v(&coupon.signature) {
         return Err(CouponError::InvalidSignature);
     }
-    // ECDSA lets the same signature be re-encoded with a flipped `s` and `v`. Both recover the
-    // same signer but hash differently, so the two spellings would key two rows to one on-chain
-    // coupon; the recovery helper refuses the non-canonical form outright.
+    // ECDSA accepts a re-encoded signature with a flipped `s` and `v`: same signer, different hash. Two spellings would key two rows to one coupon, so the recovery helper refuses the non-canonical form.
     let signature = coupon.signature.to_lowercase();
 
     let root = collections_root(&collections).map_err(merkle_to_collections_error)?;
     let data = encode_coupon_data(coupon.discount_type, coupon.discount, root);
-    // Whichever manager the creator signed against is the one the coupon belongs to.
     let contracts = resolve_coupon_signature(
         coupon.chain_id,
         &candidates,
@@ -410,8 +404,6 @@ impl CouponsComponent {
         } = prepared;
         let signer = signer.as_str();
 
-        // The three manager reads are independent; their results are checked in the original
-        // order so a coupon failing several checks still gets the same error as before.
         let state_fut = async {
             match &digest_key {
                 Some(digest_key) => self
@@ -440,16 +432,13 @@ impl CouponsComponent {
             state_fut,
         );
 
-        // Each manager keeps its own allow-list of coupon contracts, and an older one may never
-        // have learnt the current CollectionDiscountCoupon, so `applyCoupon` would revert on a
-        // coupon that verifies here.
+        // Each manager keeps its own allow-list of coupon contracts; an older one may lack the current CollectionDiscountCoupon, so `applyCoupon` would revert on a coupon that verifies here.
         let allowed = allowed.map_err(|e| CouponError::Internal(e.to_string()))?;
         if !allowed {
             return Err(CouponError::NotAllowed);
         }
 
-        // The contract rejects a coupon whose indexes lag the manager's, so a stale one is
-        // refused now rather than shown to buyers and failing at checkout.
+        // The contract rejects a coupon whose indexes lag the manager's, so a stale one is refused now, not at checkout.
         let indexes = indexes.map_err(|e| CouponError::Internal(e.to_string()))?;
         if indexes.contract_signature_index != coupon.checks.contract_signature_index
             || indexes.signer_signature_index != coupon.checks.signer_signature_index
@@ -472,7 +461,6 @@ impl CouponsComponent {
         if chain_state.uses >= signed_uses {
             return Err(CouponError::AlreadyUnusable(NO_USES_LEFT.to_string()));
         }
-        // The indexes were just checked against the manager, so nothing is revoked yet.
         let state = CouponStoredState {
             uses: chain_state.uses,
             cancelled: chain_state.cancelled,
@@ -538,9 +526,7 @@ impl CouponsComponent {
                 .execute(&mut *tx)
                 .await?;
             }
-            // Last before the commit: a pass whose lease another process took stores nothing.
-            // Only a lease another acquisition claimed is `Fenced`; a check that failed is the
-            // database's error, not proof the pass is stale.
+            // Checked last before the commit: a pass whose lease another process took stores nothing. Only a lease another acquisition claimed is `Fenced`; a failed check is a database error, not proof of staleness.
             if let Some(ctx) = job.ctx {
                 ctx.check_fence(&mut tx).await.map_err(|e| match e {
                     crate::jobs::FenceError::Database(db) => CouponError::Db(db),
@@ -680,10 +666,7 @@ impl CouponsComponent {
                 .fetch_all(&self.pool)
                 .await?;
 
-        // Every coupon of one creator shares a signer, so the indexes cost roughly one read per
-        // creator per tick rather than one per coupon. A failed read is not cached, so the next
-        // chunk tries again instead of every later coupon of that signer inheriting one unlucky
-        // timeout for the rest of the tick.
+        // Every coupon of one creator shares a signer, so the indexes cost about one read per creator per tick. A failed read is not cached, so the next chunk retries instead of inheriting one timeout for the tick.
         let mut indexes = HashMap::new();
         let mut refreshed = 0usize;
 
@@ -745,9 +728,7 @@ impl CouponsComponent {
                         continue;
                     }
                 };
-                // `cancelSignature` takes a coupon's whole calldata, so a creator ending every
-                // sale at once reaches for `increaseSignerSignatureIndex()` instead. That leaves
-                // `cancelled` false while the contract refuses the coupon.
+                // `cancelSignature` takes a coupon's whole calldata, so a creator ending every sale reaches for `increaseSignerSignatureIndex()` instead; that leaves `cancelled` false while the contract refuses the coupon.
                 let Some(stored) = row.stored_checks() else {
                     tracing::warn!(coupon = %row.id, "skipping a coupon whose stored checks are unreadable");
                     continue;
@@ -778,9 +759,7 @@ impl CouponsComponent {
             }
         }
 
-        // A per-tick line, not just the per-coupon warnings: failures are swallowed rather than
-        // thrown, so a batch quietly failing half its reads would otherwise look exactly like a
-        // batch succeeding.
+        // A per-tick line: failures are swallowed rather than thrown, so a batch quietly failing half its reads would otherwise look like success.
         tracing::info!(
             "Refreshed the on-chain state of {refreshed}/{} coupon(s)",
             rows.len()
@@ -965,7 +944,6 @@ mod creator_tests {
             other => panic!("expected the index to refuse: {other:?}"),
         };
 
-        // The mirrors serve Polygon: as before this change.
         check(CREATOR, COLLECTION).await.unwrap();
         assert!(matches!(
             check(OTHER, COLLECTION).await,
@@ -976,7 +954,6 @@ mod creator_tests {
             Err(CouponError::NotCollectionCreator(_))
         ));
 
-        // Owned and published a minute ago: the same answers.
         owning::own(&pool, "matic", 137, 100, 60).await;
         check(CREATOR, COLLECTION).await.unwrap();
         assert!(matches!(

@@ -128,7 +128,6 @@ fn stat(path: &Path) -> Option<Stat> {
     #[cfg(not(unix))]
     let ctime_ns = 0;
     Some(Stat {
-        // A directory's size is the filesystem's business, not its content's.
         size: if meta.is_dir() { 0 } else { meta.len() },
         mtime_ns,
         ctime_ns,
@@ -307,8 +306,7 @@ fn snapshot(project: &Project, inputs: &[PathBuf]) -> Option<(Vec<Seen>, Vec<See
             dir = d.parent();
         }
     }
-    // Every install rewrites its package manager's own record of the tree,
-    // including one that only moves a package no loaded file sits under.
+    // Every install rewrites its package manager's tree record, even one that only moves a package no loaded file sits under.
     for record in INSTALL_RECORDS {
         manifests.insert(node_modules.join(record));
     }
@@ -439,10 +437,7 @@ fn record(
     margin: Duration,
 ) -> Option<()> {
     let (files, dirs) = snapshot(project, inputs)?;
-    // A file written while the bundler ran may have been read before the
-    // write, and one written just before it can be written again without its
-    // timestamps moving: either way the snapshot would not describe the
-    // bytes the chunk was built from.
+    // A file written while the bundler ran may have been read before the write, or written again without its timestamps moving: the snapshot would not match the chunk.
     let racy = files.iter().chain(&dirs).any(|seen| match &seen.is {
         Is::Stat(stat) => !stat.older_than(started, margin),
         _ => false,

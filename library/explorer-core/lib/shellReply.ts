@@ -1,10 +1,6 @@
-// How the shell answers the app's requests, on both sides of the bridge: `bevy-shell:request` in, one
-// `bevy-shell:response` out, with what the request came to or how it failed. A failure crosses as its
-// message, for logs and people, and a code when the shell gave one, for the app to act on: the app matches
-// the code, never the message, which may be reworded. Plain data either way, as postMessage's structured
-// clone needs (an Error crossing as itself would lose its class and anything set on it).
+// How the shell answers the app's requests: `bevy-shell:request` in, one `bevy-shell:response` out. A failure crosses as a message (for people) and a code (for the app, which matches the code, never the message).
+// Plain data only: postMessage's structured clone would lose an Error's class.
 
-/** An error the shell answers with a code the app can act on: thrown on the shell's side, rejected with on the app's. */
 export class ShellError extends Error {
   readonly code: string
 
@@ -15,12 +11,10 @@ export class ShellError extends Error {
   }
 }
 
-/** Whether `e` is the shell's answer with `code`. */
 export function isShellError(e: unknown, code: string): boolean {
   return e instanceof ShellError && e.code === code
 }
 
-/** The `bevy-shell:response` the shell posts back to request `id`: what `run` came to, or how it failed. */
 export async function shellResponse(id: unknown, run: () => Promise<unknown>): Promise<Record<string, unknown>> {
   try {
     return { type: 'bevy-shell:response', id, result: await run() }
@@ -30,7 +24,6 @@ export async function shellResponse(id: unknown, run: () => Promise<unknown>): P
   }
 }
 
-/** What a failed `bevy-shell:response` rejects with on the app's side: its code kept, when it had one. */
 export function responseError(response: { error: string; code?: unknown }): Error {
   return typeof response.code === 'string' ? new ShellError(response.code, response.error) : new Error(response.error)
 }

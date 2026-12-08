@@ -4,7 +4,7 @@ import type { Page } from 'playwright';
 import { mockContentRequests } from './utils/mock-content';
 
 type WorkerFixtures = {
-  /** One booted inspector, shared by every spec file this worker runs. */
+  /** One inspector booted per worker, shared by its spec files. */
   inspector: Page;
 };
 

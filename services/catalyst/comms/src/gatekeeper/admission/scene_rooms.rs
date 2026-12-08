@@ -314,7 +314,6 @@ mod tests {
             for realm in ["main", "boedo.dcl.eth"] {
                 assert_eq!(scene_room(realm, scene, "main"), None, "{realm} {scene:?}");
             }
-            // such a room is not listed either
             assert_eq!(
                 canonical_scene_room(&format!("scene:main:{scene}"), "main"),
                 None,

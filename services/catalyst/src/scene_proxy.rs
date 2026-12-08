@@ -579,7 +579,6 @@ mod tests {
             .acquire_many_owned(u32::try_from(CONCURRENT_FORWARDS).unwrap() - 1)
             .await
             .unwrap();
-        // The last place stays taken while the answer's body is unread.
         let open = app.clone().oneshot(get()).await.unwrap();
         assert_eq!(open.status(), StatusCode::CREATED);
         let response = app.clone().oneshot(get()).await.unwrap();

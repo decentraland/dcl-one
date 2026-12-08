@@ -24,8 +24,7 @@ export type DomTrackerOptions = {
   scrollDebounceMs?: number;
 };
 
-// The inspector's own popups: native-role menus/listboxes, the ui `Dropdown`'s portalled
-// `OptionList`, the `MoreOptionsMenu` popover and react-contexify's context menus.
+// The inspector's own popups (menus, listboxes, Dropdown, MoreOptionsMenu, context menus).
 const MENU_SELECTOR =
   '[role="menu"], [role="listbox"], .OptionList, .MoreOptionsContent, .contexify';
 const MENU_ITEM_SELECTOR = '[role="menuitem"], [role="option"], .OptionContainer';
@@ -39,8 +38,7 @@ const TEXT_EDITING_KEYS = /^(Delete|Backspace|ArrowUp|ArrowDown|ArrowLeft|ArrowR
 const MODIFIER_KEYS = new Set(['Control', 'Shift', 'Alt', 'Meta', 'AltGraph', 'CapsLock']);
 const SECRET_FIELD =
   /pass(word)?|secret|token|api[-_ ]?key|private[-_ ]?key|dispenser[-_ ]?key|mnemonic|seed phrase/i;
-// A field whose value the UI itself hides: `data-sensitive` (the ui TextArea's `masked`) or a
-// masked text area. Its value never reaches the log, shown or not.
+// Masked fields (data-sensitive or a masked TextArea) never reach the log, shown or not.
 const SENSITIVE_SELECTOR = '[data-sensitive], textarea.masked';
 const NON_TEXT_INPUTS = new Set([
   'button',
@@ -54,7 +52,6 @@ const NON_TEXT_INPUTS = new Set([
   'submit',
 ]);
 
-// `title` reads as 'menu "Add Component"' or 'the context menu of "Barrel_3"'.
 type PopupInfo = { title: string; place: string };
 type Opener = { label: string; place: string; contextMenu: boolean; t: number };
 type HoverCandidate = { key: string; text?: string; desc?: ElementDescription; t: number };
@@ -128,7 +125,6 @@ function dialogName(dialog: Element): string {
   );
 }
 
-/** Captures the user's clicks, typing, shortcuts, scrolling, hovering and popups. */
 export function trackDom({
   doc,
   emit,
@@ -148,8 +144,6 @@ export function trackDom({
   function recentOpener(): Opener | null {
     return opener && now() - opener.t <= OPENER_WINDOW_MS ? opener : null;
   }
-
-  // ---- clicks -------------------------------------------------------------------------
 
   function popupInfo(popup: Element): PopupInfo {
     const known = popups.get(popup);
@@ -216,8 +210,6 @@ export function trackDom({
     });
   }
 
-  // ---- typing into fields -------------------------------------------------------------
-
   const pendingInputs = new Map<Element, ReturnType<typeof setTimeout>>();
 
   function emitInput(el: Element) {
@@ -254,8 +246,6 @@ export function trackDom({
     );
   }
 
-  // ---- keyboard shortcuts -------------------------------------------------------------
-
   function onKeyDown(e: KeyboardEvent) {
     if (e.repeat || MODIFIER_KEYS.has(e.key)) return;
     const withModifier = e.ctrlKey || e.metaKey || e.altKey;
@@ -283,8 +273,6 @@ export function trackDom({
       ...(desc.entity && { entity: desc.entity }),
     });
   }
-
-  // ---- scrolling ----------------------------------------------------------------------
 
   type ScrollBurst = { timer: ReturnType<typeof setTimeout>; top: number; left: number; t: number };
   const scrollBursts = new Map<Element, ScrollBurst>();
@@ -354,8 +342,6 @@ export function trackDom({
     };
   }
 
-  // ---- hover --------------------------------------------------------------------------
-
   let pointer: { x: number; y: number } | null = null;
   let sampleTimer: ReturnType<typeof setTimeout> | null = null;
   let dwellTimer: ReturnType<typeof setTimeout> | null = null;
@@ -420,8 +406,6 @@ export function trackDom({
     dwellTimer = null;
   }
 
-  // ---- menus and dialogs --------------------------------------------------------------
-
   function announcePopup(popup: Element) {
     if (popups.has(popup)) return;
     const info = popupInfo(popup);
@@ -462,8 +446,6 @@ export function trackDom({
       emit({ kind: 'dialog', text: `Closed dialog ${quote(name)}` });
     }
   });
-
-  // ---- wiring -------------------------------------------------------------------------
 
   const capture = { capture: true, passive: true } as const;
   const listeners: Array<[string, EventListener]> = [

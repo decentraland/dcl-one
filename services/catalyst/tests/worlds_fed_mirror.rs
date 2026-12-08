@@ -61,8 +61,6 @@ macro_rules! db_or_skip {
     };
 }
 
-// ── the stub peer ──────────────────────────────────────────────────────────
-
 /// What the stub peer answers with. Each variant is a way a real peer has failed or
 /// could lie.
 #[derive(Clone)]
@@ -382,8 +380,6 @@ fn bearer() -> String {
     format!("Bearer {ADMIN_TOKEN}")
 }
 
-// ══ storage-level invariants ════════════════════════════════════════════════
-
 /// A peer's `/worlds` carries `owner` on every entry. The mirror drops it because
 /// there is no column, struct field or bind parameter that could accept it -- not by
 /// remembering to.
@@ -656,8 +652,6 @@ async fn a_poll_that_fails_partway_leaves_the_previous_rows_intact() {
     );
     scratch.teardown().await;
 }
-
-// ══ the poll path ═══════════════════════════════════════════════════════════
 
 /// One name, held locally and claimed by a peer. Local wins *structurally*: the local
 /// row keeps its owner, the mirrored row is separate, and the collision is reported.
@@ -1197,8 +1191,6 @@ async fn the_listing_url_is_built_from_the_registry_and_hits_only_the_registered
     );
 }
 
-// ══ the routes ══════════════════════════════════════════════════════════════
-
 /// An unauthenticated refresh is refused and the peer never sees a request -- proven
 /// by the peer's own counter, not by reading the handler.
 #[tokio::test]
@@ -1586,8 +1578,6 @@ async fn an_unknown_peer_filter_is_a_404_not_an_empty_listing() {
     scratch.teardown().await;
 }
 
-// ══ the closed audit holes ══════════════════════════════════════════════════
-
 /// The poller and an admin refresh can poll one peer at once, from two processes. The
 /// poll that began last holds the newest listing: only it replaces the rows and
 /// writes the status, whichever of the two finishes first.
@@ -1612,7 +1602,6 @@ async fn only_the_latest_attempt_of_a_peer_writes() {
     let second = store.begin_attempt(id).await.expect("second attempt");
     assert!(second > first, "attempts of a peer are strictly ordered");
 
-    // The earlier poll finishes first: it writes neither rows nor a failure.
     assert!(
         !store
             .apply_poll(id, first, &[row(id, "older.dcl.eth")], 0, false)
@@ -1633,7 +1622,6 @@ async fn only_the_latest_attempt_of_a_peer_writes() {
             .await
             .expect("apply the newer listing")
     );
-    // The earlier poll finishes last: the newer rows stay.
     assert!(
         !store
             .apply_poll(id, first, &[row(id, "older.dcl.eth")], 0, false)

@@ -8,7 +8,6 @@ vi.hoisted(() => {
   Object.assign(window, { __vite_plugin_react_preamble_installed__: true });
 });
 
-// With reduced motion a step runs with no transition, as it does before the track is measured.
 let reducedMotion = true;
 
 beforeAll(() => {
@@ -31,7 +30,6 @@ const items = ["one", "two", "three"];
 const carousel = (autoplayDelay = 0) => (
   <Carousel label="Cards" items={items} keyOf={(item) => item} autoplayDelay={autoplayDelay} renderItem={(item) => <a href={`/${item}`}>{item}</a>} />
 );
-/** The link a keyboard and a screen reader can reach. */
 const reachable = () => screen.getAllByRole("link").map((link) => link.textContent);
 
 it("names the region and leaves only the middle slide to focus and to assistive technology", () => {
@@ -103,7 +101,6 @@ it("autoplay holds under the pointer and with focus inside, and ends when the vi
   expect(track.getAttribute("aria-live")).toBe("polite");
 });
 
-/** A carousel that slides: motion is accepted and the track is measured. */
 function slidingCarousel() {
   vi.useFakeTimers();
   reducedMotion = false;
@@ -116,7 +113,6 @@ it("a press on the track while a slide moves does not stop the controls", () => 
   const { track, next } = slidingCarousel();
   fireEvent.click(next);
   expect(reachable()).toEqual(["two"]);
-  // The press takes the transition off the track, so the browser sends no transitionend for that step.
   fireEvent.mouseDown(track, { button: 0, clientX: 100 });
   fireEvent.mouseUp(window);
   fireEvent.click(next);
@@ -134,7 +130,6 @@ it("a step whose transition never ends does not stop the controls, and the track
   for (let i = 0; i < 7; i++) {
     fireEvent.click(next);
     seen.push(reachable());
-    // No transitionend comes, as in a tab the browser does not draw.
     act(() => void vi.advanceTimersByTime(600));
   }
   expect(seen).toEqual([["two"], ["three"], ["one"], ["two"], ["three"], ["one"], ["two"]]);

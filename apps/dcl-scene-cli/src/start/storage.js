@@ -26,9 +26,7 @@
     } catch {}
     return new Error(why);
   };
-  // Every call carries the run's token: writes need it on top of the
-  // origin gate, and a redraw fetched with it comes back with the tokens
-  // the page's forms post.
+  // Every call carries the run's token: writes need it on top of the origin gate, and a redraw returns the tokens the page's forms post.
   const call = async (url, init) => {
     let res;
     try {

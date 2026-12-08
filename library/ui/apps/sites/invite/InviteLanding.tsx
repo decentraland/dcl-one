@@ -5,9 +5,6 @@ import clipPoster from '../assets/invite/referral-poster.webp'
 import clipUrl from '../assets/invite/referral.webm'
 import styles from './InviteLanding.module.css'
 
-// The clip loads once it is in view on a desktop-wide screen (foundations breakpoints.desktop) and motion is
-// welcome; until then, and on phones, the poster stands in for it. Width and motion stay live: when either stops
-// allowing it, the clip stops and the poster returns, and it comes back only while it is in view.
 const CLIP_WIDE = '(min-width: 1024px)'
 const REDUCED_MOTION = '(prefers-reduced-motion: reduce)'
 
@@ -25,8 +22,6 @@ function useClipAllowed(target: { current: Element | null }): boolean {
     const reduced = window.matchMedia(REDUCED_MOTION)
     let inView = false
     const update = () => setAllowed((was) => wide.matches && !reduced.matches && (was || inView))
-    // A box that only touches the viewport edge counts as intersecting with a zero ratio: it is not in view yet,
-    // and the second threshold reports the moment it enters.
     const observer = new IntersectionObserver(
       (entries) => {
         inView = entries.some((entry) => entry.isIntersecting && entry.intersectionRatio > 0)
@@ -48,7 +43,6 @@ function useClipAllowed(target: { current: Element | null }): boolean {
 
 type Faq = { q: string; a: string }
 
-// The FAQ text of decentraland.org's invite page.
 const FAQS: Faq[] = [
   {
     q: 'What is Decentraland?',
@@ -133,17 +127,13 @@ type HeroProps = {
   subtitle: string
   buttonLabel: string
   joinHref: string
-  /** The first hero names the inviter and shows the envelope and the avatar; the second plays the clip. */
   primary?: { referrerName: string | null; avatar: ReactNode }
 }
 
-// The invite hero as decentraland.org draws it. Both envelopes render and CSS shows the one for the width, where
-// the original picks one with useDesktopMediaQuery.
 function InviteHero({ title, subtitle, buttonLabel, joinHref, primary }: HeroProps) {
   const Title = primary ? 'h1' : 'h2'
   const clipRef = useRef<HTMLVideoElement>(null)
   const clipAllowed = useClipAllowed(clipRef)
-  // The src attribute alone neither stops a playing clip nor starts one set after mount: drive the element.
   useEffect(() => {
     const video = clipRef.current
     if (!video) return
@@ -264,17 +254,12 @@ function InviteFaqs({ moreHref }: { moreHref: string }) {
 }
 
 export type InviteLandingProps = {
-  /** The inviter's name; none shows the title alone, as decentraland.org does. */
   referrerName?: string | null
-  /** The sign-in both heroes' calls to action open. */
   joinHref: string
-  /** The inviter's avatar, drawn by the host beside the envelope. */
   avatar?: ReactNode
-  /** Where "see more" under the questions leads. */
   faqsHref: string
 }
 
-/** decentraland.org's invite landing: the invitation, the hang-out hero with its clip, and the questions. */
 export function InviteLanding({
   referrerName = null,
   joinHref,

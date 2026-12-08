@@ -7,10 +7,7 @@ REPO = Path(__file__).resolve().parents[2]
 
 
 class ShaderUniformTests(unittest.TestCase):
-    # The preview embeds every shader of the assets crate and ships a WebGL2 module, where wgpu
-    # refuses a uniform binding smaller than 16 bytes (no BUFFER_BINDINGS_NOT_16_BYTE_ALIGNED) and
-    # the module panics at startup. These shaders are the imposters crate's, which the preview does
-    # not link; the Explorer builds them for WebGPU only.
+    # The WebGL2 preview embeds the assets crate's shaders, and wgpu refuses a uniform binding under 16 bytes there (the module panics at startup). The imposters crate's shaders are not linked by the preview; the Explorer builds them for WebGPU only.
     WEBGPU_ONLY = {'floor_bake.wgsl', 'floor_fragment.wgsl'}
 
     def test_no_shader_binds_a_uniform_smaller_than_16_bytes(self):

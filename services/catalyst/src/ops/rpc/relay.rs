@@ -225,7 +225,6 @@ async fn forward_batch(
     let mut by_slot: HashMap<usize, Value> = HashMap::new();
     if let Some(Value::Array(elements)) = body {
         for element in elements {
-            // An id beyond `usize` names no slot.
             if let Some(slot) = element
                 .get("id")
                 .and_then(Value::as_u64)
@@ -462,7 +461,6 @@ pub(super) mod tests {
                     l.lock().unwrap().push(payload.clone());
                     k.fetch_max(f.fetch_add(1, Ordering::SeqCst) + 1, Ordering::SeqCst);
                     if payload.is_object() {
-                        // Hold single requests briefly so overlapping ones are seen.
                         let hold = match batch_reply {
                             BatchReply::Hang => Duration::from_secs(3600),
                             _ => Duration::from_millis(10),
@@ -636,7 +634,6 @@ pub(super) mod tests {
             assert!(out[0]["result"].is_string(), "{}", out[0]);
         }
         let peak = upstream.peak.load(Ordering::SeqCst);
-        // The batch posts themselves are answered at once and may overlap too.
         assert!(
             peak <= FALLBACK_SLOTS + requests,
             "{peak} requests in flight"

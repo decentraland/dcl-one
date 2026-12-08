@@ -109,7 +109,6 @@ impl Client {
         local: Option<IpAddr>,
     ) -> Result<Client, ClientError> {
         let runtime = tokio::runtime::Builder::new_multi_thread()
-            // Each test client drives just one connection. A swarm creates many clients.
             .worker_threads(1)
             .enable_all()
             .build()
@@ -117,7 +116,6 @@ impl Client {
 
         let url = url::Url::parse(&config.url).map_err(|e| ClientError::Config(e.to_string()))?;
         let cert_hash = config.server_cert_hash;
-        // Match the socket family of pinned IPv4 loopback servers.
         let local = local.or_else(|| match url.host() {
             Some(url::Host::Ipv4(ip)) if ip.is_loopback() && cert_hash.is_some() => {
                 Some(Ipv4Addr::LOCALHOST.into())
@@ -129,7 +127,6 @@ impl Client {
         let connecting = async {
             let session = connect_session(url, local, cert_hash).await?;
             stage.set("opening the reliable stream");
-            // Client opens the reliable bidi stream; the server accepts it (server `accept_bi`).
             let (send, recv) = session
                 .open_bi()
                 .await
@@ -191,7 +188,6 @@ impl Client {
         let Some(runtime) = self.runtime.as_ref() else {
             return;
         };
-        // a session the peer has already closed sends nothing
         let already_closed = self.session.close_reason().is_some();
         // `Session::close` must run inside the tokio runtime context.
         let _guard = runtime.enter();

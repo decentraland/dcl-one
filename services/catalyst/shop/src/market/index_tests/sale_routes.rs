@@ -93,8 +93,6 @@ async fn top_owners_and_item_picks_use_local_rows() {
     .execute(pool)
     .await
     .unwrap();
-    // Distinguish chain copies even though the contract address is shared.
-    // The Ethereum purchase of the burned copy still counts for its buyer.
     sqlx::query("WITH purchases(network,log_index,token_id,item_id,buyer,price,currency,unpublished) AS (
         VALUES ('ethereum',1,102,NULL,$2::text,4::numeric,$4::text,0),
                ('matic',2,201,1,$2,2,$5,0), ('matic',3,203,2,$3,11,$5,0),
@@ -302,7 +300,6 @@ async fn sales_page_reads_one_published_network_and_refuses_a_withdrawn_warm_pag
     .await
     .unwrap();
     let price = (U256::from(1) << 190usize).to_string();
-    // The same transaction buys two parcels at the same price and timestamp.
     sqlx::query(
         "INSERT INTO shop.nft_event
             (network,block_number,log_index,block_time,kind,emitter,contract_address,
@@ -445,9 +442,6 @@ async fn sales_page_reads_one_published_network_and_refuses_a_withdrawn_warm_pag
     .execute(&db.pool)
     .await
     .unwrap();
-    // An indirect fee collector and the store both earn protocol fees.
-    // Venue and NAME burns remain in the burn bucket. The original gross
-    // still includes the venue burn and never includes NAME registration.
     sqlx::query(
         "UPDATE shop.sale_analytics_day SET unknown_splits=0, venue_fees=11,
         store_fees=3,creator_earnings=7,name_fees=150,burn_fees=120 WHERE network='ethereum'",
@@ -465,8 +459,6 @@ async fn sales_page_reads_one_published_network_and_refuses_a_withdrawn_warm_pag
     sqlx::query("INSERT INTO shop.sale_payout(network,block_number,log_index,payment_ordinal,ordinal,role,recipient,amount)
         SELECT network,block_number,log_index,0,0,CASE WHEN log_index=3 THEN 'name_fee' ELSE 'burn' END,$1,gross
         FROM shop.sale_payment WHERE log_index IN (3,4)").bind(CARL).execute(&db.pool).await.unwrap();
-    // The same day already has a published NAME fee. A later execution
-    // and its payout can only contribute after its own block is published.
     sqlx::query("WITH e AS (INSERT INTO shop.sale_execution(network,block_number,log_index,tx_hash,venue,kind,block_time,receipt_read)
         VALUES('ethereum',$1,5,$2,$3,'name_fee',1700000010,true) RETURNING network,block_number,log_index),
         p AS (INSERT INTO shop.sale_payment(network,block_number,log_index,ordinal,currency,gross,consideration,settled)
@@ -494,8 +486,6 @@ async fn sales_page_reads_one_published_network_and_refuses_a_withdrawn_warm_pag
     .fetch_one(&db.pool)
     .await
     .unwrap();
-    // Exercise the real fold, with an ordinary tip advance while the old
-    // publication is cached. A repair of the same height must miss the cache.
     let later = polygon + 1;
     sqlx::query(
         "UPDATE shop.chain_cursor SET last_block=$1,last_block_hash=$2,folded_block=$1,
@@ -559,8 +549,6 @@ async fn sales_page_reads_one_published_network_and_refuses_a_withdrawn_warm_pag
     .await
     .unwrap();
     assert_ne!(restored, updated);
-    // Both item categories share an address and have equal sales. Their public
-    // rankings split by item type and honor the rarity and UTC-day filters.
     seed_item(
         &db.pool,
         "matic",
@@ -622,8 +610,6 @@ async fn sales_page_reads_one_published_network_and_refuses_a_withdrawn_warm_pag
         assert_eq!(code, StatusCode::OK, "{url} {resp}");
         assert_eq!(resp["data"], expected, "{url}");
     }
-    // A native catalogue takes precedence over a previously complete
-    // mirror. Its publication is checked even for a warm rank result.
     let ranked_path = "/v1/rankings/emotes/all";
     assert_eq!(get_json(&app, ranked_path).await.0, StatusCode::OK);
     sqlx::query(
@@ -871,8 +857,6 @@ async fn sales_page_reads_one_published_network_and_refuses_a_withdrawn_warm_pag
             "{path}"
         );
     }
-    // Two explicitly priced store lines share a receipt. Each payout belongs
-    // to the corresponding asset ordinal.
     sqlx::query("INSERT INTO shop.sale_asset(network,block_number,log_index,ordinal,public_id,beneficiary,kind,contract_address,token_id,item_id,seller,buyer,price,currency)
         SELECT network,block_number,log_index,1,'polygon-mint-2',beneficiary,kind,contract_address,13,1,seller,buyer,41,currency
         FROM shop.sale_asset WHERE public_id='polygon-mint'").execute(&db.pool).await.unwrap();
@@ -899,8 +883,6 @@ async fn sales_page_reads_one_published_network_and_refuses_a_withdrawn_warm_pag
         })
         .collect();
     assert_eq!(net_amounts, [("90", "80"), ("41", "40")]);
-    // Only CARL is a candidate for this unresolved store seller. A different
-    // wallet, even on the same network, keeps its valid empty response.
     sqlx::query("WITH e AS (INSERT INTO shop.sale_execution(network,block_number,log_index,tx_hash,venue,kind,block_time,receipt_read)
         VALUES('matic',$1,10,$2,$3,'store',$4,true) RETURNING network,block_number,log_index),
         a AS (INSERT INTO shop.sale_asset(network,block_number,log_index,ordinal,public_id,beneficiary,kind,contract_address,token_id,item_id,seller,buyer,price,currency)
@@ -940,8 +922,6 @@ async fn sales_page_reads_one_published_network_and_refuses_a_withdrawn_warm_pag
             .0,
         StatusCode::OK
     );
-    // Fold a v1 order from its chain events. Its nullable ledger item ID
-    // stays empty, so the creator lookup has to follow Issue's wearable ID.
     let v1_block = block as i64 + 1;
     seed_collection(
         &db.pool,
@@ -995,7 +975,6 @@ async fn sales_page_reads_one_published_network_and_refuses_a_withdrawn_warm_pag
                ('ethereum',$1,1,$2,'order_successful',$5,$3,42,$4,$6,1000,NULL,$7)",
     )
     .bind(v1_block)
-    // A minute ago: inside the trending signal's windows.
     .bind(chrono::Utc::now().timestamp() - 60)
     .bind(CARL)
     .bind(ALICE)
@@ -1022,8 +1001,6 @@ async fn sales_page_reads_one_published_network_and_refuses_a_withdrawn_warm_pag
         "SELECT item_id::text FROM shop.sale_asset WHERE network='ethereum' AND block_number=$1 AND log_index=1"
     ).bind(v1_block).fetch_one(&db.pool).await.unwrap();
     assert_eq!(item_id, None);
-    // The trending signal follows the same Issue to the chain-1 catalogue
-    // item, and ranks the resale for it and for its creator.
     {
         let mut conn = db.pool.acquire().await.unwrap();
         let (_, signal) = crate::market::trending_sales::recent(&state, &mut conn, 7)
@@ -1039,7 +1016,6 @@ async fn sales_page_reads_one_published_network_and_refuses_a_withdrawn_warm_pag
         assert!(signal.contains(&resale), "{signal:?}");
         let trending = crate::market::shop::aggregate_sales(&signal);
         assert_eq!(trending[&resale.item()].sales, 1);
-        // The creator's other sales in this fixture, and the resale on top.
         let others: Vec<_> = signal.iter().filter(|s| **s != resale).cloned().collect();
         let (wei, sales) = crate::market::shop::creator_tally(&others)
             .get(CARL)
@@ -1072,15 +1048,12 @@ async fn sales_page_reads_one_published_network_and_refuses_a_withdrawn_warm_pag
     assert_eq!(code, StatusCode::OK, "{incomplete}");
     assert_eq!(incomplete["data"]["royalties"]["royaltiesWei"], Value::Null);
     assert!(incomplete["data"]["earnedUsd"].is_string());
-    // The pre-0095 writer updates the active pass and the completion
-    // timestamp. The database derives the matching completed start.
     let complete_ethereum_collections =
         "UPDATE shop.mirror_state SET last_complete_pass_at=timezone('UTC',now())
          WHERE network='ethereum' AND mirror='collections'";
     let begin_ethereum_collections =
         "UPDATE shop.mirror_state SET pass_started_at=timezone('UTC',now())
          WHERE network='ethereum' AND mirror='collections'";
-    // An empty completed pass cannot prove a collection arriving later.
     sqlx::query("DELETE FROM shop.collections WHERE network='ethereum' AND contract_address=$1")
         .bind(CARL)
         .execute(&db.pool)
@@ -1122,8 +1095,6 @@ async fn sales_page_reads_one_published_network_and_refuses_a_withdrawn_warm_pag
     let (code, incomplete) = get_json(&app, &format!("/v1/sales/summary?seller={CARL}")).await;
     assert_eq!(code, StatusCode::OK, "{incomplete}");
     assert_eq!(incomplete["data"]["royalties"]["royaltiesWei"], Value::Null);
-    // An older writer starts a replacement before the object pass installs
-    // the attribution tables. Installing them cannot certify the abandoned row.
     sqlx::raw_sql(
         "DROP TRIGGER publish_v1_royalties_on_completion ON shop.mirror_state;
          DROP TABLE shop.v1_royalty_collection, shop.v1_royalty_item;",
@@ -1154,7 +1125,6 @@ async fn sales_page_reads_one_published_network_and_refuses_a_withdrawn_warm_pag
         .execute(&db.pool)
         .await
         .unwrap();
-    // The old writer finishes without reading this collection.
     sqlx::query(complete_ethereum_collections)
         .execute(&db.pool)
         .await
@@ -1162,7 +1132,6 @@ async fn sales_page_reads_one_published_network_and_refuses_a_withdrawn_warm_pag
     let (code, incomplete) = get_json(&app, &format!("/v1/sales/summary?seller={CARL}")).await;
     assert_eq!(code, StatusCode::OK, "{incomplete}");
     assert_eq!(incomplete["data"]["royalties"]["royaltiesWei"], Value::Null);
-    // Refreshing the row during a pass that completes proves the amount.
     sqlx::query(begin_ethereum_collections)
         .execute(&db.pool)
         .await
@@ -1183,9 +1152,6 @@ async fn sales_page_reads_one_published_network_and_refuses_a_withdrawn_warm_pag
     assert_eq!(code, StatusCode::OK, "{complete_copy}");
     assert_eq!(complete_copy["data"]["royalties"]["royaltiesWei"], "5");
 
-    // Later full sweeps rewrite these rows before publishing. Both their
-    // unchanged refresh and an unpublished attribution change leave the
-    // previous royalty amount, resale count and volume available.
     sqlx::query(begin_ethereum_collections)
         .execute(&db.pool)
         .await
@@ -1245,7 +1211,6 @@ async fn sales_page_reads_one_published_network_and_refuses_a_withdrawn_warm_pag
     .await
     .unwrap();
 
-    // Publishing a replacement pass still cannot prove a row on another chain.
     sqlx::query(catalogue_chain)
         .bind(BOB)
         .bind(11155111)
@@ -1276,8 +1241,6 @@ async fn sales_page_reads_one_published_network_and_refuses_a_withdrawn_warm_pag
         .execute(&db.pool)
         .await
         .unwrap();
-    // With the catalogue published, a missing Issue still leaves attribution
-    // unresolved for an item creator who does not own the collection.
     crate::market::category_jobs::refresh(&db.pool, ChainNet::Ethereum)
         .await
         .unwrap();
@@ -1360,7 +1323,6 @@ async fn sales_page_reads_one_published_network_and_refuses_a_withdrawn_warm_pag
         assert_eq!(proof_rows, 0, "{mirror}");
         let (code, withdrawn) = get_json(&app, &format!("/v1/sales/summary?seller={CARL}")).await;
         if mirror == "items" {
-            // Items readiness also gates the existing sales summary.
             assert_eq!(code, StatusCode::SERVICE_UNAVAILABLE, "{withdrawn}");
         } else {
             assert_eq!(code, StatusCode::OK, "{withdrawn}");
@@ -1381,9 +1343,6 @@ async fn sales_page_reads_one_published_network_and_refuses_a_withdrawn_warm_pag
         assert_eq!(code, StatusCode::OK, "{restored}");
         assert_eq!(restored["data"]["royalties"]["royaltiesWei"], "5");
     }
-    // Once the collections index owns Ethereum, the mirror's markers go and
-    // its projection publishes the v1 royalty catalogue with the rows it
-    // writes: the summary resolves the royalty from that copy.
     let published: i64 = sqlx::query_scalar(
         "SELECT block_number FROM shop.sale_publication WHERE network='ethereum'",
     )
@@ -1417,7 +1376,6 @@ async fn sales_page_reads_one_published_network_and_refuses_a_withdrawn_warm_pag
         owned["data"]["royalties"]["royaltiesWei"], "5",
         "the projection's copy"
     );
-    // Back to the mirrors for the rest.
     sqlx::query(
         "UPDATE shop.collection_projection SET owned_at=NULL, projected_through=NULL WHERE network='ethereum'",
     )
@@ -1569,8 +1527,6 @@ async fn sales_page_reads_one_published_network_and_refuses_a_withdrawn_warm_pag
     assert_eq!(code, StatusCode::OK, "{zero}");
     assert_eq!(zero["data"]["royalties"]["royaltiesWei"], "0");
     assert_eq!(zero["data"]["royalties"]["resales"], 1);
-    // A missing payment row cannot turn a sale with unknown proceeds into
-    // an empty page or a smaller seller total.
     sqlx::query("DELETE FROM shop.sale_payment WHERE network='ethereum' AND log_index=1")
         .execute(&db.pool)
         .await
@@ -1663,8 +1619,6 @@ async fn a_projected_mint_keeps_the_published_category_page_available() {
     let before = get_json(&app, path).await;
     assert_eq!(before.0, StatusCode::OK, "{}", before.1);
     assert_eq!(before.1["total"], 1);
-    // A mirror page or an older projector can write a whole collection before
-    // a category worker runs. Nineteen items have no sales; one has a sale.
     let mut churn = pool.begin().await.unwrap();
     sqlx::query("CREATE TEMP TABLE saved_items ON COMMIT DROP AS SELECT * FROM shop.items WHERE network='matic'")
         .execute(&mut *churn).await.unwrap();
@@ -1739,7 +1693,6 @@ async fn a_projected_mint_keeps_the_published_category_page_available() {
         "an unchanged classification must not rewind its item scan"
     );
 
-    // A rebuild must still remove an item withdrawn from the log.
     let mut tx = pool.begin().await.unwrap();
     sqlx::query("DELETE FROM shop.collection_event WHERE kind='add_item' AND item_id=20")
         .execute(&mut *tx)
@@ -1763,8 +1716,6 @@ async fn a_projected_mint_keeps_the_published_category_page_available() {
     .await
     .unwrap();
     assert_eq!(queued, ["20"]);
-    // The catalogue writer cannot see a sale committed after its item write.
-    // The worker can classify that sale against the old type before commit.
     let mut metadata = pool.begin().await.unwrap();
     sqlx::query("UPDATE shop.items SET item_type='emote_v1' WHERE network='matic' AND item_id=19")
         .execute(&mut *metadata)
@@ -2031,8 +1982,6 @@ async fn sales_category_pages_count_only_classified_rows() {
     assert_eq!(code, StatusCode::OK, "{page}");
     assert_eq!(page["total"], 2);
     assert_eq!(page["data"][0]["itemId"], "2");
-    // Metadata corrected between ticks is visible in the same sales snapshot.
-    // Once published, its key replaces the prior category exactly once.
     sqlx::query("UPDATE shop.items SET item_type='emote_v1' WHERE network='matic' AND item_id=1")
         .execute(&db.pool)
         .await
@@ -2058,8 +2007,6 @@ async fn sales_category_pages_count_only_classified_rows() {
         rewound
     );
 
-    // A rolling writer may stage positions above the visible prefix. Only an
-    // unprocessed change at or below this snapshot can affect the category.
     sqlx::query(
         "INSERT INTO shop.sale_category_dirty(network,block_number,log_index)
         SELECT 'matic',101,n FROM generate_series(1,129) n",
@@ -2096,8 +2043,6 @@ async fn sales_category_pages_count_only_classified_rows() {
         get_json(&app, &format!("{base}&category=emote")).await.1,
         rewound
     );
-    // One entry is stored and one needs live classification. Pause validation
-    // while a second connection attempts to truncate either input.
     sqlx::query("INSERT INTO shop.sale_category_dirty(network,block_number,log_index) VALUES('matic',100,2)")
         .execute(&db.pool).await.unwrap();
     let path = "/v1/sales?network=MATIC&category=emote&first=1&skip=1";
@@ -2337,7 +2282,6 @@ async fn standing_category_pages_match_the_ledger_across_networks_and_stop_the_c
     let (status, error) = get_json(&app, path).await;
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{error}");
     assert_eq!(error["source"], "sales-index");
-    // A replacement in a later transaction must preserve the older obligation.
     let mut replace = pool.begin().await.unwrap();
     sqlx::query(
         "CREATE TEMP TABLE saved ON COMMIT DROP AS SELECT * FROM shop.items WHERE network='matic'",
@@ -2355,7 +2299,6 @@ async fn standing_category_pages_match_the_ledger_across_networks_and_stop_the_c
         .unwrap();
     replace.commit().await.unwrap();
     assert_eq!(get_json(&app, path).await, (status, error));
-    // Once the original type returns, the stored keys for all 5,001 sales already agree.
     sqlx::query("UPDATE shop.items SET item_type='emote_v1' WHERE network='matic'")
         .execute(pool)
         .await
@@ -2379,8 +2322,6 @@ async fn v1_category_proof_changes_overlay_only_resales_without_numeric_item_ids
         false,
     ));
     publish_category_emote_orders(pool, ChainNet::Ethereum, 129).await;
-    // The same Ethereum contract has 129 numeric-item orders before a v1 resale.
-    // Only the resale can enter or leave the wearable page through the v1 proof.
     sqlx::query(
         "INSERT INTO shop.mirror_state(mirror,network,chain_id,source_url,last_complete_pass_at)
         VALUES ('collections','ethereum',1,'test',timezone('UTC',now()))",
@@ -2589,8 +2530,6 @@ async fn deep_sales_pages_keep_equal_timestamps_in_id_order_across_networks() {
         get_json(&router, "/v1/sales?tokenId=1e2").await.0,
         StatusCode::BAD_REQUEST
     );
-    // Two dashboards with two windows each can acquire permits together.
-    // Holding all four demonstrates what the endpoints do after the queue timeout.
     let (one, two, three, four) = tokio::try_join!(
         crate::market::sale_reads::seller_slot(&state),
         crate::market::sale_reads::seller_slot(&state),
@@ -2620,8 +2559,6 @@ async fn deep_sales_pages_keep_equal_timestamps_in_id_order_across_networks() {
     assert!(sales.bought.is_empty() && sales.sold.is_empty());
     assert_eq!(sales.partial, Some("busy"));
     drop((one, two, three, four));
-    // Aggregates cover every published sale, including a seller beyond the
-    // list's 25,000-row paging window on a single network.
     sqlx::query(
         "INSERT INTO shop.mirror_state(mirror,network,source_url,last_complete_pass_at)
         SELECT mirror,net,'test',timezone('UTC',now()) FROM unnest(ARRAY['items','collections']) mirror
@@ -2697,7 +2634,6 @@ async fn volume_repairs_unallocated_payments_and_counts_only_priced_store_lines(
     let st = state_over(db.pool.clone(), &polygon_url, settings, false);
     let rpc = Rpc::at(&st.http, &polygon_url);
     let app = market_router(st.clone());
-    // Version 1 counted the consideration and royalties of this unpriced bid.
     sqlx::query("WITH e AS (INSERT INTO shop.sale_execution(network,block_number,log_index,tx_hash,venue,kind,block_time,receipt_read)
         VALUES('matic',$1,1,$2,$3,'bid',86400,true) RETURNING network,block_number,log_index),
         p AS (INSERT INTO shop.sale_payment(network,block_number,log_index,ordinal,currency,gross,consideration,settled)
@@ -2705,8 +2641,6 @@ async fn volume_repairs_unallocated_payments_and_counts_only_priced_store_lines(
         INSERT INTO shop.sale_payout(network,block_number,log_index,payment_ordinal,ordinal,role,recipient,amount)
         SELECT network,block_number,log_index,0,0,'royalty',$3,240 FROM p")
         .bind(block).bind(format!("0x{:064x}",81)).bind(CARL).bind(mana).execute(&db.pool).await.unwrap();
-    // A bundle price has no per-NFT allocation. Even a partial legacy price
-    // on one of its two asset rows cannot establish an independent sale.
     sqlx::query("WITH e AS (INSERT INTO shop.sale_execution(network,block_number,log_index,tx_hash,venue,kind,block_time,receipt_read)
         VALUES('matic',$1,3,$2,$3,'trade',86400,true) RETURNING network,block_number,log_index),
         a AS (INSERT INTO shop.sale_asset(network,block_number,log_index,ordinal,public_id,beneficiary,kind,contract_address,token_id,seller,buyer,price,currency)
@@ -2740,8 +2674,6 @@ async fn volume_repairs_unallocated_payments_and_counts_only_priced_store_lines(
         json!({"sales":0,"volume":"0","creatorsEarnings":"0","daoEarnings":"0"})
     );
 
-    // One receipt includes a priced store line and a second payment whose NFT
-    // has no proven Issue. Neither the second gross nor its fee is allocated.
     sqlx::query("INSERT INTO shop.sale_execution(network,block_number,log_index,tx_hash,venue,kind,block_time,receipt_read)
         VALUES('matic',$1,2,$2,$3,'store',86400,true)")
         .bind(block).bind(format!("0x{:064x}",82)).bind(CARL).execute(&db.pool).await.unwrap();
@@ -2808,7 +2740,6 @@ async fn the_latest_sale_follows_the_published_ledger_across_a_rewind() {
     .execute(&db.pool)
     .await
     .unwrap();
-    // Parcel 1 sells at `block - 10` and again at `block`; parcel 2 only at `block`.
     let market = nft_index::deployments::Deployments::mainnet(net).markets[0].0;
     for (at, log, token, time, tx) in [
         (block as i64 - 10, 1, 1, 1_700_000_000i64, 81),
@@ -2860,7 +2791,6 @@ async fn the_latest_sale_follows_the_published_ledger_across_a_rewind() {
     );
     assert_eq!(admitted().await, vec![ChainNet::Ethereum]);
 
-    // The walk drops the window holding both latest sales and reports it.
     sqlx::query("DELETE FROM shop.nft_event WHERE network = 'ethereum' AND block_number = $1")
         .bind(b)
         .execute(&db.pool)
@@ -2883,7 +2813,6 @@ async fn the_latest_sale_follows_the_published_ledger_across_a_rewind() {
     assert_eq!(rows().await, vec![("1".into(), 1_700_000_000, b - 10)]);
     assert_eq!(admitted().await, vec![ChainNet::Ethereum]);
 
-    // A publication from before the table: the next pass refills it.
     sqlx::query(
         "UPDATE shop.sale_publication SET last_sale_through = NULL WHERE network = 'ethereum'",
     )
@@ -2910,10 +2839,6 @@ async fn the_latest_sale_follows_the_published_ledger_across_a_rewind() {
     assert_eq!(through, Some(b));
     assert_eq!(admitted().await, vec![ChainNet::Ethereum]);
 
-    // A writer from before step 0078 replaces the history: parcel 1's only
-    // sale leaves the ledger and it republishes the new input revision,
-    // keeping the table's columns as they were. The table is not read, and
-    // the next pass of this writer rebuilds it from the ledger.
     sqlx::query("DELETE FROM shop.nft_event WHERE network = 'ethereum' AND block_number = $1")
         .bind(b - 10)
         .execute(&db.pool)
@@ -2955,7 +2880,6 @@ async fn the_latest_sale_follows_the_published_ledger_across_a_rewind() {
     assert_eq!(rows().await, vec![]);
     assert_eq!(admitted().await, vec![ChainNet::Ethereum]);
 
-    // Clearing the coverage alone removes a row the ledger does not hold.
     sqlx::query(
         "INSERT INTO shop.nft_last_sale (network, contract_address, token_id, sold_at, block_number)
          VALUES ('ethereum', $1, 99, 1, 1)",
@@ -2974,10 +2898,6 @@ async fn the_latest_sale_follows_the_published_ledger_across_a_rewind() {
     assert_eq!(rows().await, vec![]);
     assert_eq!(admitted().await, vec![ChainNet::Ethereum]);
 
-    // A writer from before step 0078 corrects a published sale in the
-    // covered prefix (a retried receipt names parcel 7's sale at `b - 5`) and
-    // rotates the generation, at the same height and history. The table is
-    // not read until this writer's next pass takes the sale.
     sqlx::query(
         "INSERT INTO shop.sale_execution (network, block_number, log_index, tx_hash, venue, kind, block_time)
          VALUES ('ethereum', $1, 3, $2, $3, 'order', 1700000200)",
@@ -3057,8 +2977,6 @@ async fn collector_week_ranks_the_window_and_counts_history_only_on_active_netwo
         .unwrap();
     let m = ChainNet::Matic;
     let e = ChainNet::Ethereum;
-    // Alice ranks first by purchases. Her older Polygon relationship counts,
-    // but three Ethereum items bought before the window cannot increase it.
     for (index, (net, at, buyer, seller, id, price)) in [
         (m, cutoff - 1, ALICE, CARL, 1, "10"),
         (m, cutoff, ALICE, BOB, 2, "10"),
@@ -3230,8 +3148,6 @@ async fn creator_rankings_attribute_delegated_mints_at_the_execution_position() 
     .await
     .unwrap();
 
-    // CARL signed the mints for others. Store seller is proved at Issue,
-    // earlier than the BOB-to-CARL transfer at log 40 and the Bought at 45.
     for (net, block, log, at, venue, kind, contract, seller, buyer, amount, settled) in [
         (
             ChainNet::Matic,
@@ -3376,8 +3292,6 @@ async fn creator_rankings_attribute_delegated_mints_at_the_execution_position() 
     let count_path = format!("{week}?sortBy=most_sales");
     let alice = json!({"id":ALICE,"sales":4,"earned":"130","uniqueCollectors":2,"collections":3});
     let bob = json!({"id":BOB,"sales":2,"earned":"250","uniqueCollectors":1,"collections":2});
-    // The Ethereum mint falls outside the day. The daily page credits ALICE
-    // and BOB for the Polygon mints, including those CARL signed for them.
     let (code, daily) = get_json(&app, "/v1/rankings/creators/day?sortBy=most_sales").await;
     assert_eq!(code, StatusCode::OK, "{daily}");
     let alice_daily =
@@ -3392,8 +3306,6 @@ async fn creator_rankings_attribute_delegated_mints_at_the_execution_position() 
         assert_eq!(volume["data"], json!([bob, alice]));
     }
 
-    // Replace the proof without changing the completion time. An Ethereum
-    // mint still requires its item on the served chain.
     for (chain_id, proof, expected) in [(11155111, 'b', false), (1, 'c', true)] {
         sqlx::query("UPDATE shop.items SET chain_id=$1 WHERE network='ethereum'")
             .bind(chain_id)
@@ -3420,8 +3332,6 @@ async fn creator_rankings_attribute_delegated_mints_at_the_execution_position() 
     assert_eq!(code, StatusCode::SERVICE_UNAVAILABLE, "{month}");
     assert_eq!(month["source"], "sales-index");
 
-    // The incomplete payment is outside the week, but its creator is
-    // required for the cumulative relationships.
     sqlx::query(
         "UPDATE shop.sale_asset SET contract_address=$1 WHERE network='matic' AND block_number=$2",
     )
@@ -3580,8 +3490,6 @@ async fn creator_rankings_attribute_delegated_mints_at_the_execution_position() 
     for (retained_through, retains_seed) in [(polygon, true), (polygon - 2, false)] {
         let mut tx = db.pool.begin().await.unwrap();
         index.rewind(&mut tx, retained_through).await.unwrap();
-        // The collections log through the sales prefix has been republished
-        // after the rewind. A seed above the retained block still needs a read.
         sqlx::query(
             "UPDATE shop.chain_cursor SET reorg_rewinds=reorg_rewinds+1,
                 sale_history_revision=sale_history_revision+1, folded_at=timezone('UTC',now())
@@ -3600,8 +3508,6 @@ async fn creator_rankings_attribute_delegated_mints_at_the_execution_position() 
             assert_eq!(page["source"], "collections-index");
         }
     }
-    // A metadata update after both mints remains within the published
-    // prefix. With no creatorship transfers, it can prove both positions.
     sqlx::query(
         "INSERT INTO shop.sale_execution(network,block_number,log_index,tx_hash,venue,kind,block_time,receipt_read)
          VALUES('matic',$1,1,$2,'order','order',$3,true)",
@@ -3773,7 +3679,6 @@ async fn folded_marketplace_trades_reach_the_trending_signal() {
         )
         .await;
     }
-    // The resold and the bid tokens: item 5, minted before the trades.
     let (resold, bid) = (v2_token(5, 1).to_string(), v2_token(5, 2).to_string());
     for token in [&resold, &bid] {
         sqlx::query(
@@ -3789,7 +3694,6 @@ async fn folded_marketplace_trades_reach_the_trending_signal() {
         .unwrap();
     }
     let asset = |typ: &str, contract: &str, value: &str, to: &str| json!({"assetType":typ,"contractAddress":contract,"value":value,"beneficiary":to,"extra":"0x"});
-    // ALICE signs each trade and BOB executes it.
     let trades = [
         (
             b - 4,
@@ -3813,7 +3717,6 @@ async fn folded_marketplace_trades_reach_the_trending_signal() {
                    "received":[asset("1",mana,"900",ALICE)]}),
         ),
     ];
-    // A minute ago: inside the trending signal's windows.
     let time = chrono::Utc::now().timestamp() - 60;
     let mut events = Vec::new();
     for (block, assets) in trades {
@@ -4006,8 +3909,6 @@ async fn mediated_bids_share_the_seller_and_keep_proven_market_totals() {
     )
     .await;
     let mana = crate::market::listings::mana_token(137).unwrap();
-    // Wrong currency and non-consideration cannot prove the seller. The first
-    // matching beneficiary can be known before the payment amount is repaired.
     sqlx::query("INSERT INTO shop.sale_payment(network,block_number,log_index,ordinal,currency,gross,beneficiary,consideration)
         VALUES ('matic',$1,1,0,'other',80,$4,true),('matic',$1,1,1,$2,100,$4,false),
                ('matic',$1,1,2,$2,15,$3,true),('matic',$1,1,3,$2,5,$4,true)")
@@ -4041,7 +3942,6 @@ async fn mediated_bids_share_the_seller_and_keep_proven_market_totals() {
         assert_eq!(code, StatusCode::SERVICE_UNAVAILABLE, "{path}: {body}");
         assert_eq!(body["source"], "collections-mirror", "{path}: {body}");
     }
-    // Only the collection links DAVE to the second bid, whose beneficiary is unknown.
     sqlx::query("INSERT INTO shop.collections(network,contract_address,chain_id,name,creator,owner,urn,
         is_completed,is_approved,is_editable,created_at,updated_at,reviewed_at,mirrored_at)
         VALUES('matic',$1,137,'Collection',$2,$2,'test:collection',true,true,false,1,1,1,timezone('UTC',now()))")
@@ -4093,8 +3993,6 @@ async fn mediated_bids_share_the_seller_and_keep_proven_market_totals() {
     let (code, missing_split) = get_json(&app, &proceeds).await;
     assert_eq!(code, StatusCode::SERVICE_UNAVAILABLE, "{missing_split}");
     assert_eq!(missing_split["source"], "sales-index");
-    // Refold an obsolete first day with no sales. Only the payment beneficiary
-    // links this wallet to its surviving purchase on a different day.
     sqlx::query(
         "UPDATE shop.sale_first_purchase SET first_day=0 WHERE network='matic' AND seller=$1",
     )

@@ -4,15 +4,6 @@ import { describe, expect, it } from "vitest"
 import type { CatalogItem } from "./catalogItem"
 import { mergeSuggestions, SUGGESTIONS_TARGET } from "./suggestions"
 
-/**
- * The PDP rail's fill order.
- *
- * Most collections hold two or three items, so the interesting cases are all about PADDING: what gets
- * appended, in what order, and what must never appear twice. The creator tier is the same feed as the
- * collection tier filtered by creator, so it ALWAYS re-serves the collection's items — deduping across
- * tiers is the whole reason this is a function and not a concat.
- */
-
 const ANCHOR_CONTRACT = "0xANCHOR"
 
 function item(over: Partial<CatalogItem> & { id: string }): CatalogItem {
@@ -35,7 +26,6 @@ function item(over: Partial<CatalogItem> & { id: string }): CatalogItem {
 
 const anchor = { id: "a", contractAddress: ANCHOR_CONTRACT, itemId: "a" }
 
-// n items from one contract, ids prefixed so a tier's contribution is identifiable in the output.
 function items(prefix: string, n: number, over: Partial<CatalogItem> = {}): CatalogItem[] {
   return Array.from({ length: n }, (_, i) => item({ id: `${prefix}${i}`, itemId: `${prefix}${i}`, ...over }))
 }
@@ -56,7 +46,6 @@ describe("mergeSuggestions", () => {
   })
 
   it("should match the anchor by item within its own contract, not by item id alone", () => {
-    // A different collection can reuse item id "a" — that is a different item and belongs on the rail.
     const merged = mergeSuggestions(
       { collection: [item({ id: "other-a", contractAddress: "0xOTHER", itemId: "a" })] },
       anchor
@@ -77,7 +66,6 @@ describe("mergeSuggestions", () => {
   })
 
   it("should not take the other network's item for the anchor by a feed id they share", () => {
-    // A row without a trade is id'd by contract and item alone, so both networks' items can carry the same id.
     const twin = item({ id: "0xanchor-a", itemId: "a", network: "ETHEREUM", chainId: 1 })
     const merged = mergeSuggestions({ collection: [], related: [twin] }, { id: "0xanchor-a", contractAddress: ANCHOR_CONTRACT, itemId: "a", network: "MATIC" })
 

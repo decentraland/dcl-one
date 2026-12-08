@@ -19,7 +19,6 @@ use super::chain_walk::{self, ChainNet};
 use super::{ethereum_sales, listings, nft_index, sale_history, sales_index, trade_events};
 use crate::chain_index::rpc::Rpc;
 
-// The input decoder version is independent of how public sales are derived.
 pub(super) const PUBLICATION_VERSION: i32 = 5;
 
 fn venue_query(
@@ -324,7 +323,6 @@ async fn inputs(
                     .bind(net.db_name())
                     .fetch_one(&mut *c)
                     .await?;
-            // A changed backfill fails `covers`: only the pass reads which.
             if changed {
                 return Ok(None);
             }
@@ -771,7 +769,6 @@ pub(super) async fn pass(pool: &PgPool, rpc: &Rpc<'_>, net: ChainNet) -> anyhow:
         .as_ref()
         .filter(|m| m.block_number == from && Some(from) != verified_marker);
     let limit = start.common.min(from + 250_000);
-    // Limit RPC receipt work even in a dense block range. Never split a block.
     let to: i64 = sqlx::query_scalar(include_str!("window.sql"))
         .bind(net.db_name())
         .bind(from)
@@ -1174,7 +1171,6 @@ mod undiscovered_tests {
         let Some(db) = OwnDb::create("account_watch_reset").await else {
             return;
         };
-        // The index job installs the TRUNCATE guards before any build.
         crate::market::account_listing::install(&db.pool)
             .await
             .unwrap();
@@ -1194,7 +1190,6 @@ mod undiscovered_tests {
             Mode::Exact("pre_cutover")
         ));
 
-        // The reader has its snapshot and has yet to open the missing-watch table.
         let error = sqlx::query("TRUNCATE shop.nft_watch_missing")
             .execute(&db.pool)
             .await

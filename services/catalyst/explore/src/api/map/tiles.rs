@@ -397,7 +397,6 @@ struct SortedRentalListing<'a>(&'a TileRentalListing);
 
 impl Serialize for SortedRentalListing<'_> {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        // Every field is named, as in the writer of a period.
         let TileRentalListing {
             expiration,
             periods,
@@ -971,7 +970,6 @@ async fn serve_tiles(
     let tq = TileQuery::parse(q);
     let prefix = if legacy { "v1" } else { "v2" };
     let key = canonical_key(prefix, &tq, grid.bounds, grid.content_tag);
-    // Every spelling that selects the whole grid, unprojected.
     if key == canonical_key(prefix, &TileQuery::ALL, grid.bounds, grid.content_tag) {
         return vary_encoding(serve_unfiltered(state, grid, headers, tq, &key, legacy).await);
     }
@@ -1013,8 +1011,6 @@ async fn serve_unfiltered(
         return r;
     }
     let Some(stored) = stored else {
-        // Compressing failed when the grid was built (so `coding` is
-        // identity): the per-request path.
         return serve_built(state, grid, tq, key, legacy).await;
     };
     match coding {
@@ -1842,7 +1838,6 @@ mod tests {
     #[test]
     fn streaming_tiles_serializer_is_byte_identical_to_value_ast_for_v1_and_v2() {
         let mut tiles = HashMap::new();
-        // Full owned tile with price, rentalListing, nftId, estateId, negative coords
         let mut full_neg = owned_tile();
         full_neg.id = coords_to_id(-150, -3);
         full_neg.x = -150;
@@ -1850,7 +1845,6 @@ mod tests {
         full_neg.price = Some(10_000.5);
         tiles.insert(full_neg.id.clone(), full_neg);
 
-        // Minimal road tile with all optional fields absent
         let road = Tile {
             id: coords_to_id(10, 2),
             x: 10,
@@ -1871,7 +1865,6 @@ mod tests {
         };
         tiles.insert(road.id.clone(), road);
 
-        // Plaza tile with integer-valued float price and no rental listing
         let mut plaza = owned_tile();
         plaza.id = coords_to_id(2, -10);
         plaza.x = 2;
@@ -1886,7 +1879,6 @@ mod tests {
         plaza.name = Some("Plaza \"Central\"\nLine2".into());
         tiles.insert(plaza.id.clone(), plaza);
 
-        // District tile with rental listing (empty periods -> "0") and no price
         let mut district = owned_tile();
         district.id = coords_to_id(0, 0);
         district.x = 0;
@@ -1902,7 +1894,6 @@ mod tests {
         });
         tiles.insert(district.id.clone(), district);
 
-        // Unowned tile with tiny fractional price (float_roundtrip check)
         let mut unowned = owned_tile();
         unowned.id = coords_to_id(-1, 20);
         unowned.x = -1;
@@ -2051,7 +2042,6 @@ mod tests {
             "an include naming no valid field gives way to the exclude: {k:?}"
         );
 
-        // A repeated key keeps its first value, as URLSearchParams.get does.
         let data = get_data(&app, "/v2/tiles?x1=0&x1=5&x2=10&y1=0&y2=0").await;
         assert_eq!(data.len(), 11, "x 0..=10 on row 0");
     }
@@ -2117,7 +2107,6 @@ mod tests {
     #[tokio::test]
     async fn every_representation_of_the_whole_grid_is_served_without_a_build() {
         let state = swapped_state().await;
-        // Every build slot taken: a request that needed one would wait and 503.
         let _taken = state
             .map
             .tile_builds()
@@ -2167,7 +2156,6 @@ mod tests {
                 etags.push(h[header::ETAG].clone());
             }
             assert!(etags.windows(2).all(|w| w[0] == w[1]), "{uri}: one ETag");
-            // Revalidation in either representation.
             let etag = etags[0].to_str().unwrap();
             for accept in ["gzip", "identity"] {
                 let (status, h, body) = get_with(
@@ -2369,7 +2357,6 @@ mod tests {
             .await
             .unwrap();
         let started = tokio::time::Instant::now();
-        // Three misses on one key: two wait behind the first one's flight.
         let (headers, q) = (HeaderMap::new(), projected());
         let misses =
             futures::future::join_all((0..3).map(|_| serve_tiles(&state, &headers, &q, false)))
@@ -2419,8 +2406,6 @@ mod tests {
     fn the_versions_follow_the_atlas_recipe() {
         let tiles = versioned_tiles();
         let land = land_version(&tiles);
-        // sha1("10,2|owned|100|77;2,3|road|011|")[..16] and
-        // sha1(land + ";10,2|1200|1800000000|;2,3|||5")[..16].
         assert_eq!(land, "262061902f026652");
         assert_eq!(overlay_version(&land, &tiles), "c14791edaf210220");
     }
@@ -2433,7 +2418,6 @@ mod tests {
         }
         let land = land_version(&tiles);
         assert_eq!(land, "262061902f026652", "listings are no land input");
-        // sha1("262061902f026652;")[..16]
         assert_eq!(overlay_version(&land, &tiles), "a01a6bba570ad86e");
     }
 

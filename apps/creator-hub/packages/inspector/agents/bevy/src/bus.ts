@@ -1,14 +1,6 @@
 /**
- * Same-origin BroadcastChannel bus between this super-user agent scene and the
- * inspector host page. `to:'page'` = agent→inspector (pick/gizmo results),
- * `to:'scene'` = inspector→agent (selection). BroadcastChannel is exposed to the
- * super-user sandbox by upstream bevy-explorer and spans the iframe/worker
- * boundary same-origin.
- *
- * The message shapes are the SHARED protocol package
- * (`@dcl/inspector-bevy-protocol`, a file: dep) — the single source of truth
- * both sides depend on, so they can't drift. It's pure types + a const, so it
- * resolves + bundles fine in the sdk-commands build.
+ * Same-origin BroadcastChannel bus between this super-user agent scene and the inspector host page: `to:'page'` is agent to inspector (pick and gizmo results), `to:'scene'` is inspector to agent (selection).
+ * The message shapes come from the shared `@dcl/inspector-bevy-protocol` package, so both sides cannot drift.
  */
 import {
   EDITOR_BUS_CHANNEL,
@@ -19,7 +11,6 @@ import {
 
 export type { AgentToPage, PageToScene };
 
-// BroadcastChannel isn't in the scene's TS lib — declare the minimal surface.
 declare const BroadcastChannel: {
   new (name: string): {
     postMessage(msg: unknown): void;

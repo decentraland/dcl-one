@@ -44,7 +44,6 @@ const isInside = ({ nw, se }: Viewport, { x, y }: Coord) =>
 const isInView = ({ nw, se }: Viewport, { x, y }: Coord) =>
   x >= nw.x && x <= se.x && y >= se.y && y <= nw.y;
 
-/** A parcel atlas with controlled selection; keyboard picking needs `allowed`. */
 export function ParcelPickerMap({
   label,
   scenes,

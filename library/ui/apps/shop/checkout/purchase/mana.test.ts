@@ -24,7 +24,6 @@ const STORE = requireContracts(CHAIN.POLYGON).collectionStore!.address.toLowerCa
 const MANAGER = requireContracts(CHAIN.POLYGON).creditsManager!.address.toLowerCase();
 const BUYER = BOOK.buyer.toLowerCase();
 
-// 2.3 MANA, paid with a 1 MANA credit and a 1.3 MANA gap.
 const mint: MintToBuy = { chainId: CHAIN.POLYGON, item: { collection: BOOK.collection, itemId: "7", priceWei: ((23n * MANA) / 10n).toString() } };
 const credit: SpendableCredit = { id: `0x${"a1".repeat(32)}`, amount: MANA.toString(), availableAmount: MANA.toString(), expiresAt: 4_102_444_800, signature: `0x${"11".repeat(65)}` };
 const GAP = (13n * MANA) / 10n;
@@ -43,7 +42,6 @@ function rail() {
     review: reviewAttempt(),
     relayerUrl: "https://node.test/transactions-api/v1",
     fetchImpl: relay.fetchImpl,
-    // One browser's Web Locks: an exact grant runs under its own.
     locks: createFakeLocks(),
     gasless: true,
     wait: {
@@ -60,7 +58,6 @@ function rail() {
   return { chain, relay, ctx, key, approvals };
 }
 
-/** The useCredits arguments a relayed CreditsManager meta-transaction carries. */
 function relayedUseCredits(body: unknown): { maxCreditedValue: bigint; maxUncreditedValue: bigint } {
   const data = (body as { transactionData: { params: [string, Hex] } }).transactionData.params[1];
   const meta = decodeFunctionData({ abi: OFFCHAIN_META_TX_ABI, data });
@@ -69,11 +66,9 @@ function relayedUseCredits(body: unknown): { maxCreditedValue: bigint; maxUncred
 }
 
 describe("a split's dispatch, and the bytes it leaves as", () => {
-  /** A split of the store's mint, its allowance in place, with what its two hooks hear and when. */
   async function split(over: Partial<RailContext> = {}, hooks: { dispatch?: () => void; envelope?: () => void } = {}) {
     const r = rail();
     r.chain.allowances.set(r.key(MANAGER), 2n * MANA);
-    // A wallet whose sends the chain confirms.
     let n = 0;
     const wallet = createFakeWallet({
       onSend: () => {
@@ -119,7 +114,6 @@ describe("a split's dispatch, and the bytes it leaves as", () => {
     expect(seen.order).toEqual(["dispatch", "envelope", "post"]);
     const posted = (relay.posts[0] as { transactionData: { params: [string, Hex] } }).transactionData.params[1];
     expect(seen.envelope).toBe(posted);
-    // The very call it kept (its external call's salt and all), never a second build of it.
     expect(decodeFunctionData({ abi: OFFCHAIN_META_TX_ABI, data: posted }).args[1]).toBe(seen.dispatched!.useCredits);
   });
 
@@ -179,7 +173,6 @@ describe("a split's dispatch, and the bytes it leaves as", () => {
 });
 
 describe("the terms a split settles on", () => {
-  // The split vector: a listing of 101 MANA wei with a 10% coupon moves 91; quoted 30 cents, a 10-cent part.
   const listing = creatorTrade({ received: [{ assetType: 1, contractAddress: BOOK.mana, amount: "101", extra: "0x", beneficiary: BOOK.creator }] });
   const price = tradeManaPrice(listing, { discount: 100_000 } as Parameters<typeof tradeManaPrice>[1])!;
   const terms = (credit: bigint, confirmedWei = 61n) =>

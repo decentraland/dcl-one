@@ -30,16 +30,13 @@ const USED: PermissionUsedMessage = {
 
 const SCENE_INFO = { kind: 'sceneInfo', title: 'Genesis Plaza', scene: 'bafkscenehash' } as const
 const RULES = { scene: [], realm: [{ ty: 'Fetch', allow: 'Allow' as const }], global: [{ ty: 'OpenUrl', allow: 'Deny' as const }] }
-// a visit answer's review subject
 const SUBJECT: PermissionSubject = { ty: 'OpenUrl', sceneName: 'Genesis Plaza', scene: 'bafkscenehash', realm: USED.realm, scope: 'visit', value: 'Deny' }
 
-// enter the world standing in SCENE_INFO's scene: answers, uses and rules are scoped to it
 const enter = async (h: ReturnType<typeof renderSession>): Promise<void> => {
   await enterAsGuest(h)
   h.driver.emit(SCENE_INFO)
 }
 
-// DOMAIN: permissions — a scene's prompt is queued, and the user's decision is posted back.
 describe('permissions domain', () => {
   it('queues an incoming permission request', async () => {
     const h = renderSession()
@@ -98,7 +95,6 @@ describe('permissions domain', () => {
     expect(h.driver.sentOf('permissionResolve').map((m) => m.id)).toEqual([7, 8])
     expect(h.driver.last('permissionResolve')).toMatchObject({ id: 8, allow: false, level: 'visit' })
     expect(h.session().permissions.pending.map((r) => r.id)).toEqual([9, 11])
-    // the player clicked one refusal; the HUD gave the other
     h.driver.emit({ ...USED, ty: 'ChangeRealm' })
     h.driver.emit({ ...USED, ty: 'ChangeRealm' })
     expect(h.session().permissions.unseenDenied).toBe(1)
@@ -109,7 +105,6 @@ describe('permissions domain', () => {
     await enter(h)
     h.driver.emit({ ...REQ, id: 20, scene: 'bafkneighbourhash', sceneName: 'Next door' })
     act(() => h.session().permissions.resolve(20, true, 'visit'))
-    // the neighbour's answer is not this scene's row
     expect(h.session().permissions.visit).toHaveLength(0)
     h.driver.emit(SCENE_INFO)
     h.driver.emit({ ...SCENE_INFO, scene: 'bafkotherhash', title: 'Across the road' })
@@ -250,7 +245,6 @@ describe('PermissionDialog', () => {
   })
 })
 
-// DOMAIN: permissions review — what the current scene used, and rewriting its stored rules.
 describe('triggered uses + badge', () => {
   it('keeps the latest outcome per type, counts refusals a stored rule decided until the list is opened', async () => {
     const h = renderSession()
@@ -281,15 +275,12 @@ describe('triggered uses + badge', () => {
     h.driver.emit({ ...USED, ty: 'ForceCamera', allowed: true, inForce: true })
     h.driver.emit({ ...USED, ty: 'ForceCamera', allowed: true, inForce: true })
     h.driver.emit({ ...USED, ty: 'SetLocomotion', allowed: true, inForce: true })
-    // a start for a scene the player is not known to stand in yet is kept, not shown
     h.driver.emit({ ...USED, scene: 'bafkotherscene', ty: 'HideAvatarsNametags', allowed: true, inForce: true })
     expect(h.session().permissions.inForce).toEqual(['ForceCamera', 'SetLocomotion'])
-    // neither a use nor a refusal: the used list and the badge are untouched
     expect(h.session().permissions.triggered).toEqual([])
     expect(h.session().permissions.unseenDenied).toBe(0)
     h.driver.emit({ ...USED, ty: 'ForceCamera', allowed: true, inForce: false })
     expect(h.session().permissions.inForce).toEqual(['SetLocomotion'])
-    // the player crosses into the other scene: its start, kept until now, shows
     h.driver.emit({ ...SCENE_INFO, title: 'Next door', scene: 'bafkotherscene' })
     expect(h.session().permissions.inForce).toEqual(['HideAvatarsNametags'])
   })
@@ -367,7 +358,7 @@ describe('badge after the list was opened', () => {
 describe('stored rules', () => {
   it('are fetched for the scene the player stands in on request, and dropped on leaving', async () => {
     const h = renderSession()
-    await enterAsGuest(h) // no scene known yet
+    await enterAsGuest(h)
     act(() => h.session().permissions.loadRules())
     expect(h.driver.last('getPermissionRules')).toBeUndefined()
     h.driver.emit(SCENE_INFO)
@@ -532,7 +523,6 @@ describe('sidebar permissions button', () => {
     const { rerender } = await renderSettled(<Sidebar session={session} />)
     await userEvent.click(screen.getByRole('button', { name: 'Scene permissions' }))
     const hits = (): string[] => screen.getAllByRole('button', { name: /open a url|fetch data/ }).filter((b) => b.hasAttribute('data-hit')).map((b) => b.textContent)
-    // the scene rule shadows the global one; the realm Fetch rule is the one in force for Fetch
     expect(hits()).toEqual(['open a url in your browseralways', 'fetch data from a remote serveralways'])
     session.permissions.visit = [{ ...SUBJECT, allowed: false }]
     rerender(<Sidebar session={{ ...session, permissions: { ...session.permissions } }} />)
@@ -562,7 +552,6 @@ describe('sidebar permissions button', () => {
     await userEvent.click(row)
     expect(session.permissions.clearRule).not.toHaveBeenCalled()
     expect(screen.getByRole('alertdialog', { name: 'Scene permission review' })).toBeInTheDocument()
-    // a stored rule only: "This visit" would forget the rules of every level
     expect(screen.queryByRole('radio', { name: 'This visit' })).toBeNull()
     expect(screen.getByRole('radio', { name: 'Always for Scene' })).toBeChecked()
     await userEvent.click(screen.getByRole('button', { name: 'Deny' }))
@@ -597,7 +586,6 @@ describe('sidebar permissions button', () => {
     const inScene = (scene: string): void => rerender(<Sidebar session={{ ...session, permissions: { ...session.permissions, rules: null, scene } }} />)
     inScene('bafksecond')
     expect(session.permissions.loadRules).toHaveBeenCalledTimes(2)
-    // a second crossing before the first answer: the rules are still missing, and asked for again
     inScene('bafkthird')
     expect(session.permissions.loadRules).toHaveBeenCalledTimes(3)
   })
@@ -615,7 +603,6 @@ describe('sidebar permissions button', () => {
     await renderSettled(<Sidebar session={session} />)
     await userEvent.click(screen.getByRole('button', { name: 'Scene permissions' }))
     expect(screen.getByRole('button', { name: /active$/ })).toBeDisabled()
-    // nothing to click yet, and the hint says why
     expect(screen.getByText(/Loading this scene/)).toBeInTheDocument()
     expect(screen.queryByText(/Click one to choose/)).toBeNull()
   })

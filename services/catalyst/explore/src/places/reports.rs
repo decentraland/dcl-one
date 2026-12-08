@@ -319,7 +319,6 @@ async fn fed_report(
     ))
 }
 
-// S3 Expires is seconds: preserve the existing service's 60 * 1000 limit.
 const UPLOAD_TTL_SECONDS: f64 = 60_000.0;
 
 #[derive(Debug, Deserialize, Default)]
@@ -1005,7 +1004,6 @@ mod tests {
                 .connect_with(admin.connect_options().as_ref().clone().database(&database))
                 .await
                 .unwrap();
-            // Recreate the previous column shape on this disposable test database.
             sqlx::query("ALTER TABLE explore.place_reports DROP COLUMN upload_token_hash")
                 .execute(&pool)
                 .await

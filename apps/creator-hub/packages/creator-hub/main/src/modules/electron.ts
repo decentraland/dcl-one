@@ -36,7 +36,6 @@ export function getHome() {
   return app.getPath('home');
 }
 
-/** Where new scenes go unless the user picks another folder. */
 export function getDefaultScenesPathForUser() {
   return getDefaultScenesPath(getHome());
 }
@@ -85,7 +84,6 @@ const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1']);
 const isOpenable = ({ protocol, hostname }: URL) =>
   EXTERNAL_SCHEMES.has(protocol) || (protocol === 'http:' && LOOPBACK_HOSTS.has(hostname));
 
-/** Opens an https, mailto, `decentraland://` or loopback http link with the OS; rejects any other. */
 export async function openExternal(url: string) {
   if (!URL.canParse(url) || !isOpenable(new URL(url))) {
     throw new Error('Refused to open a link outside the allowed schemes');
@@ -136,7 +134,6 @@ export async function logDeployment(entry: DeploymentLogEntry): Promise<void> {
   }
 }
 
-/** Enough for a stack and a component stack; a renderer can't flood the log through it. */
 const RENDERER_ERROR_MAX_LENGTH = 8000;
 
 const cap = (text: string) =>
@@ -151,7 +148,6 @@ export async function logRendererError(entry: RendererErrorLogEntry): Promise<vo
   log.error(`[ErrorBoundary:${boundary}] ${error}${componentStack ? `\n${componentStack}` : ''}`);
 }
 
-/** Picks up an identity through the desktop process, which has no browser Origin. */
 export async function fetchAuthIdentity(baseUrl: string, id: string, verifier: string) {
   const url = new URL(baseUrl);
   const path = url.pathname.replace(/\/+$/, '');

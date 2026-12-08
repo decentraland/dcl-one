@@ -396,20 +396,16 @@ describe('createInMemoryStorage', () => {
     it('should handle complete file lifecycle', async () => {
       const storage = createInMemoryStorage();
 
-      // Create file
       const content = Buffer.from('test content');
       await storage.writeFile('test.txt', content);
       expect(await storage.exists('test.txt')).toBe(true);
 
-      // Read file
       const readContent = await storage.readFile('test.txt');
       expect(readContent).toEqual(content);
 
-      // Check stats
       const stats = await storage.stat('test.txt');
       expect(stats.size).toBe(content.length);
 
-      // Delete file
       await storage.delete('test.txt');
       expect(await storage.exists('test.txt')).toBe(false);
     });
@@ -423,21 +419,18 @@ describe('createInMemoryStorage', () => {
         'dir2/file4.txt': Buffer.from('file4'),
       });
 
-      // List root
       const rootFiles = await storage.list('');
       expect(rootFiles).toHaveLength(3);
       expect(rootFiles).toContainEqual({ name: 'root.txt', isDirectory: false });
       expect(rootFiles).toContainEqual({ name: 'dir1', isDirectory: true });
       expect(rootFiles).toContainEqual({ name: 'dir2', isDirectory: true });
 
-      // List dir1
       const dir1Files = await storage.list('dir1/');
       expect(dir1Files).toHaveLength(3);
       expect(dir1Files).toContainEqual({ name: 'file1.txt', isDirectory: false });
       expect(dir1Files).toContainEqual({ name: 'file2.txt', isDirectory: false });
       expect(dir1Files).toContainEqual({ name: 'subdir', isDirectory: true });
 
-      // Remove dir1
       await storage.rmdir('dir1');
       expect(await storage.exists('dir1/file1.txt')).toBe(false);
       expect(await storage.exists('dir1/file2.txt')).toBe(false);
@@ -449,25 +442,21 @@ describe('createInMemoryStorage', () => {
     it('should handle multiple write and delete operations', async () => {
       const storage = createInMemoryStorage();
 
-      // Write multiple files
       await storage.writeFile('file1.txt', Buffer.from('content1'));
       await storage.writeFile('file2.txt', Buffer.from('content2'));
       await storage.writeFile('file3.txt', Buffer.from('content3'));
 
       expect(await storage.list('')).toHaveLength(3);
 
-      // Delete one
       await storage.delete('file2.txt');
       expect(await storage.list('')).toHaveLength(2);
       expect(await storage.exists('file1.txt')).toBe(true);
       expect(await storage.exists('file2.txt')).toBe(false);
       expect(await storage.exists('file3.txt')).toBe(true);
 
-      // Overwrite one
       await storage.writeFile('file1.txt', Buffer.from('updated content'));
       expect(await storage.readFile('file1.txt')).toEqual(Buffer.from('updated content'));
 
-      // Delete all
       await storage.delete('file1.txt');
       await storage.delete('file3.txt');
       expect(await storage.list('')).toHaveLength(0);

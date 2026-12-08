@@ -126,18 +126,16 @@ describe('createBuildReloadBridge', () => {
   });
 
   describe('when a rebuild was queued behind the bundle that just landed', () => {
-    // The bundler serialises overlapping rebuilds: the second cycle's trigger line is
-    // printed while the first is still building, so the first bundle-saved takes it,
-    // and the second bundle-saved arrives with no trigger of its own.
+    // The bundler serialises overlapping rebuilds: the first bundle-saved takes the second trigger line, so the second bundle-saved has none.
     it('should reload again for a Script edit whose bundle was the queued one', () => {
-      emit({ kind: 'rebuild', file: COMPOSITE }); // cycle A: a Transform autosave
+      emit({ kind: 'rebuild', file: COMPOSITE });
       bridge.noteScriptEdit();
-      emit({ kind: 'rebuild', file: COMPOSITE }); // cycle B: the Script autosave, queued
-      emit({ kind: 'bundle-saved' }); // A lands — does not embed B
+      emit({ kind: 'rebuild', file: COMPOSITE });
+      emit({ kind: 'bundle-saved' });
       vi.advanceTimersByTime(QUIET_MS);
       expect(reload).toHaveBeenCalledTimes(1);
 
-      emit({ kind: 'bundle-saved' }); // B lands, no trigger left for it
+      emit({ kind: 'bundle-saved' });
       vi.advanceTimersByTime(QUIET_MS);
       expect(reload).toHaveBeenCalledTimes(2);
     });

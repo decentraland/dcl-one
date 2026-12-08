@@ -1,5 +1,4 @@
-// No-op stubs for the SDK host `~system/*` modules that `actions.ts` imports at eval time. The
-// damage-chain test never invokes these code paths; they exist only so the module graph loads.
+// No-op stubs for the `~system/*` modules actions.ts imports at eval time, so the module graph loads.
 
 const noop = async () => ({});
 

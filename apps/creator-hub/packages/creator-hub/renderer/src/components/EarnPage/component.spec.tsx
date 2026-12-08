@@ -51,7 +51,6 @@ vi.mock('../Modals', async importOriginal => ({
     className?: string;
   }) => (open ? <div className={className}>{children}</div> : null),
 }));
-// The dialogs of the join steps render in the page, as the modals above, so the page queries reach them.
 vi.mock('/@/atoms/Dialog', () => ({
   default: ({
     open,
@@ -129,8 +128,7 @@ function page(entry: Entry = '/earn') {
 }
 
 /*
- * Each case renders modals and queries them by role and accessible name, which takes seconds
- * on a loaded CI runner; vitest's default 5 s cut cases off there while they were passing.
+ * Each case queries modals by role and name, which takes seconds on a loaded CI runner: vitest's 5 s default would cut passing cases off.
  */
 vi.setConfig({ testTimeout: 15_000 });
 

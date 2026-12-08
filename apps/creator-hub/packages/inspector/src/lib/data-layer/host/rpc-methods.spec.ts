@@ -62,17 +62,14 @@ describe('Init RPC Methods', () => {
     await mocked.fs.writeFile(compositeDest, Buffer.from(JSON.stringify(jsonComposite), 'utf-8'));
     await initRpcMethods(mocked.fs, mocked.engine, mocked.addEngineListener);
 
-    // After migration, the legacy EntityNode component should be removed
     const EntityNodeComponent = mocked.engine.getComponentOrNull('inspector::EntityNode');
     expect(EntityNodeComponent).toBeNull();
 
-    // And the entity should have Name and Transform components instead
     const NameComponent = mocked.engine.getComponent(Name.componentId) as typeof Name;
     const TransformComponent = mocked.engine.getComponent(
       Transform.componentId,
     ) as typeof Transform;
 
-    // Find the migrated entity by its Name component value
     const entitiesWithName = Array.from(mocked.engine.getEntitiesWith(NameComponent));
     const entityWithBoedo = entitiesWithName.find(([_, nameValue]) => nameValue.value === 'Boedo');
     expect(entityWithBoedo).toBeDefined();
@@ -126,7 +123,6 @@ describe('Init RPC Methods', () => {
   });
 
   describe('removeAssets', () => {
-    // file undo entries are committed after a short window (undo-redo-provider deferred mode)
     const settle = () => new Promise(resolve => setTimeout(resolve, 150));
 
     async function importBatch(methods: Awaited<ReturnType<typeof initRpcMethods>>) {

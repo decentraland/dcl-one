@@ -1,7 +1,4 @@
-/**
- * On-chain reads and writes, kept inside the sealed auth module so the provider never leaks.
- * @remarks CONVENTIONS.md seam 1: consumers describe a call (contract, method, args) and get a tx hash back.
- */
+/** On-chain reads and writes inside the sealed auth module. @remarks CONVENTIONS.md seam 1: a consumer describes a call and gets a tx hash back. */
 import {
   TransactionNotFoundError,
   TransactionReceiptNotFoundError,
@@ -37,7 +34,6 @@ export type TypedDataDomain = {
 
 export type TypedDataTypes = Record<string, { name: string; type: string }[]>
 
-// The networks of Decentraland's RPC service, by chain id.
 const RPC_NETWORKS: Record<number, string> = { 1: 'mainnet', 11155111: 'sepolia', 137: 'polygon', 80002: 'amoy' }
 
 const readClients = new Map<number, PublicClient>()
@@ -72,13 +68,8 @@ export const relayUrl = (host = currentHost()) =>
   isDecentralandHost(host) ? config.get('TRANSACTIONS_API_URL') : `${catalystUrl()}/transactions-api/v1`
 
 /**
- * Sends the call by the path its host offers.
- * @returns the transaction hash, not the receipt.
- * @remarks On a Decentraland host, whose relay answers no refusal it sent nothing for, a web3 wallet already on
- *   the contract's chain sends the call itself and every other call is relayed. On a node host it is relayed, and
- *   only an answer proving the relay signed nothing (`RelayRefusedError`) offers the wallet the contract's chain;
- *   a creator who declines that, and a wallet whose estimate says the call would revert, get the relay's refusal.
- *   An email or social account only signs typed data, so it is offered nothing.
+ * Sends the call by the path its host offers; returns the tx hash, not the receipt.
+ * @remarks On a Decentraland host a web3 wallet already on the contract's chain sends it itself, else it is relayed. On a node host the relay is tried, and only a `RelayRefusedError` (the relay signed nothing) offers the wallet the chain. Email and social accounts only sign typed data, so they are offered nothing.
  */
 export async function sendContractTransaction(session: Session, call: ContractCall): Promise<string> {
   if (isDecentralandHost(currentHost())) {

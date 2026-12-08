@@ -367,11 +367,9 @@ BINARY_SCRIPT = [
     'echo "$line" >> "$logs/failures"',
 ]
 
-
 def require(condition, message):
     if not condition:
         raise ValueError(message)
-
 
 def inventory_entries(output):
     entries = []
@@ -383,12 +381,10 @@ def inventory_entries(output):
         entries.append((match[1], match[2]))
     return entries
 
-
 def inventory(output):
     names = [name for name, kind in inventory_entries(output) if kind == "test"]
     require(len(names) == len(set(names)), "duplicate libtest inventory")
     return Counter(names)
-
 
 def verify(required, normal, ignored, label):
     require(required and len(required) == len(set(required)), f"{label}: empty/duplicate manifest")
@@ -398,17 +394,13 @@ def verify(required, normal, ignored, label):
         require(ignored_names[name] == 0, f"{label}: required test ignored: {name}")
     print(f"{label}: {len(required)} mandatory tests present once, zero ignored", flush=True)
 
-
 def validate_invocation(output, environ):
-    # Deliberately a fixed contract, not a Makefile or shell parser. make -n sees
-    # command-line/environment overrides exactly as the following real make does.
+    # A fixed contract, not a Makefile parser.
     require(output.strip() == BROAD, "catalyst-test must run the unfiltered locked workspace including catalyst; remove target/name/skip/ignored overrides")
     for variable in ("MAKEFLAGS", "MFLAGS", "MAKEOVERRIDES"):
         require(not environ.get(variable, "").strip(), f"unexpected {variable} override")
 
-
 def validate_runtime_script(script):
-    # Shell removes escaped newlines before recognizing assignments/commands.
     logical = re.sub(r"\\\r?\n", "", script)
     make_lines = [line.strip() for line in logical.splitlines() if re.search(r"\bmake\s", line)]
     require(make_lines == [RUNTIME], "dev-test Rust runtime must invoke broad catalyst-test exactly once without filters")
@@ -436,7 +428,6 @@ def validate_runtime_script(script):
     require(logical.count(fixture_sequence) == 1,
             "fixture integrity check and selftests must remain unconditional between regression and ENet selftests")
 
-
 def validate_auth_stress_workflow(workflow):
     jobs = re.findall(r"^  rust:\n(.*?)(?=^  [\w-]+:|\Z)", workflow, re.M | re.S)
     require(len(jobs) == 1, "auth stress requires the Rust job")
@@ -461,11 +452,8 @@ def validate_auth_stress_workflow(workflow):
 
 
 def validate_test_script(script, runner=None):
-    # Pins the lines that keep the run complete: bash under set -e, the selected targets compiled,
-    # every listed binary of the shard (all of them without CATALYST_TEST_SHARD) run
-    # without arguments in both phases under the per-binary deadline, the doc-tests in one shard
-    # (every shard without CATALYST_TEST_DOC_SHARD), and an early return for inventory builds.
-    # Comment lines are inert.
+    # Pins the run's completeness: set -e, the selected targets compiled, each shard binary run in both phases,
+    # doc-tests sharded, and an early return for inventory builds.
     if runner is None:
         runner = (ROOT / "tooling/catalyst-test-binary.sh").read_text()
     runner_lines = [line.strip() for line in runner.splitlines() if line.strip() and not line.lstrip().startswith("#")]
@@ -480,10 +468,8 @@ def validate_test_script(script, runner=None):
             "catalyst-test.sh must build the selected targets, run every assigned binary without arguments and run the designated doc-tests; update the guard's pinned lines with the script")
     require(not any(line.startswith("exit") for line in lines), "catalyst-test.sh must not exit before the doc-tests")
 
-
 def validate_bevy_workflow(workflow):
-    # Fixed indentation/shape contract for this checked-in workflow, not a YAML
-    # evaluator. Fail closed if the job, selection condition or step changes.
+    # Fixed shape contract for this workflow, not a YAML evaluator.
     jobs = re.findall(r"^  test:\n(.*?)(?=^  [\w-]+:|\Z)", workflow, re.M | re.S)
     require(len(jobs) == 1, "native Bevy test job missing/duplicated")
     job = jobs[0]
@@ -498,7 +484,6 @@ def validate_bevy_workflow(workflow):
     require(workflow.count(command) == 1 and step.endswith(command), "native Bevy runtime invocation moved/changed; retain the unfiltered lane")
     require("        working-directory: rendering/bevy-explorer/source\n" in job, "native Bevy workspace default changed")
 
-
 def catalyst_env(cwd):
     """The environment for a command in `cwd`: in catalyst's workspace it links the nix shell's V8 (flake.nix)."""
     archive = os.environ.get("CATALYST_RUSTY_V8_ARCHIVE")
@@ -507,18 +492,15 @@ def catalyst_env(cwd):
         return None
     return {**os.environ, "RUSTY_V8_ARCHIVE": archive}
 
-
 def run(command, cwd=ROOT):
     result = subprocess.run(command, cwd=cwd, env=catalyst_env(cwd), text=True, stdout=subprocess.PIPE, check=True)
     return result.stdout
-
 
 def compiled_targets(arguments, cwd, *, selected=None, kind=None):
     if selected and kind == "lib":
         arguments = [*arguments, "--lib"]
     output = run(["cargo", "test", "--locked", *arguments, "--no-run", "--message-format=json-render-diagnostics"], cwd)
     return artifact_targets(output, selected, kind=kind)
-
 
 def artifact_targets(output, selected=None, *, kind=None):
     targets = {}
@@ -535,7 +517,6 @@ def artifact_targets(output, selected=None, *, kind=None):
             targets[name] = message["executable"]
     return targets
 
-
 def verify_external_result(name, output):
     require(output.splitlines().count(f"test {name} ... ok") == 1,
             f"provisioned test absent, skipped or unsuccessful: {name}")
@@ -544,13 +525,11 @@ def verify_external_result(name, output):
         r"test result: ok\. 1 passed; 0 failed; 0 ignored; (?:0 measured; )?\d+ filtered out; finished in .+", summaries[0]),
         f"provisioned test must execute exactly once with zero ignored/failed: {name}")
 
-
 def external_inventory(executable, name):
     normal = inventory(run([executable, "--list", "--format", "terse"]))
     ignored = inventory(run([executable, "--list", "--ignored", "--format", "terse"]))
     require(normal[name] == 1 and ignored[name] == 1,
             f"provisioned ignored test absent/renamed or annotation changed: {name}")
-
 
 def run_external(executable, name, *, show_output=False):
     external_inventory(executable, name)
@@ -562,8 +541,7 @@ def run_external(executable, name, *, show_output=False):
         result = subprocess.run(command, cwd=ROOT, text=True, stdout=subprocess.PIPE,
                                 stderr=subprocess.STDOUT, timeout=210)
     except subprocess.TimeoutExpired as error:
-        # Timeout output can be bytes even with text=True, including a partial
-        # multibyte character when the process is killed.
+        # Timeout output may be bytes even with text=True.
         output = error.output
         if isinstance(output, bytes):
             output = output.decode(errors="replace")
@@ -573,7 +551,6 @@ def run_external(executable, name, *, show_output=False):
     require(result.returncode == 0, f"provisioned test failed ({result.returncode}): {name}")
     verify_external_result(name, result.stdout)
 
-
 def external_prerequisites(environ):
     binary = environ.get("PULSE_NATS_SERVER_BIN", "")
     require(bool(binary.strip()) and Path(binary).is_file() and os.access(binary, os.X_OK),
@@ -582,27 +559,21 @@ def external_prerequisites(environ):
             "provisioned Archipelago tests require disposable CATALYST_TEST_DATABASE_URL")
     return binary
 
-
 def external_shard(environ):
-    # The provisioned tests take a fixed time and do not depend on the cut of the binaries, so one
-    # shard of a run executes them. An empty value reads as unset, as in tooling/catalyst-test.sh.
+    # The provisioned tests take a fixed time, so one shard runs them. An empty value reads as unset, as in catalyst-test.sh.
     shard = environ.get("CATALYST_TEST_SHARD") or "1/1"
     chosen = environ.get(EXTERNAL_SHARD) or "1"
-    # The same pattern and limit as the CATALYST_TEST_SHARD line of tooling/catalyst-test.sh, which
-    # this guard pins as text: change both together.
+    # Same pattern and limit as the CATALYST_TEST_SHARD line of tooling/catalyst-test.sh: change both together.
     require(re.fullmatch(r"[1-9][0-9]*/[1-9][0-9]*", shard) is not None,
             "CATALYST_TEST_SHARD must be i/n with i from 1 to n")
     index, total = map(int, shard.split("/"))
     require(index <= total, "CATALYST_TEST_SHARD must be i/n with i from 1 to n")
-    # A value outside 1 to n fails every shard, so no setting makes all shards skip the tests.
     require(re.fullmatch(r"[1-9][0-9]*", chosen) is not None and int(chosen) <= total,
             f"{EXTERNAL_SHARD} must name one shard from 1 to {total}")
     return index == int(chosen), f"{int(chosen)}/{total}"
 
-
 def external_targets():
     return set(MANDATORY_ARCHIPELAGO) | {(target, kind) for target, kind, _ in EXTERNAL}
-
 
 def check_external():
     binary = external_prerequisites(os.environ)
@@ -610,7 +581,6 @@ def check_external():
     version = subprocess.run([binary, "--version"], text=True, stdout=subprocess.PIPE,
                              stderr=subprocess.STDOUT, check=True, timeout=10)
     print(version.stdout, flush=True)
-    # Preserve the broad runner's feature graph; choose targets from this exact build.
     selected = external_targets()
     filters = ["--lib"]
     for name, kind in sorted(selected):
@@ -623,17 +593,14 @@ def check_external():
                for kind in {kind for _, kind in selected}}
     for (target, kind), names in MANDATORY_ARCHIPELAGO.items():
         require(target in targets[kind], f"missing provisioned {kind} target: {target}")
-        # The broad runner executes these normally; guard their presence without a second run.
         check_executable(names, targets[kind][target], f"mandatory {target} corpus/transitions")
     for target, kind, name in EXTERNAL:
         require(target in targets[kind], f"missing provisioned {kind} target: {target}")
         if execute:
             run_external(targets[kind][target], name)
         else:
-            # Every shard checks that the test is present and ignored by default.
             external_inventory(targets[kind][target], name)
             print(f"provisioned Archipelago test runs in shard {owner}: {name}", flush=True)
-
 
 def verify_resolution(root=ROOT):
     vendor = (root / "library/vendor/rusty_enet").resolve()
@@ -652,12 +619,10 @@ def verify_resolution(root=ROOT):
         dependencies = manifest["dependencies"] if consumer.startswith("services/") else manifest["target"]['cfg(not(target_arch = "wasm32"))']["dependencies"]
         require(dependencies.get("rusty_enet") == {"workspace": True}, f"{consumer}: ENet must inherit the shared workspace dependency")
 
-
 def verify_targets(required, targets):
     for target, names in required.items():
         require(target in targets, f"missing required target: {target}")
         check_executable(names, targets[target], target)
-
 
 def check_executable(required, executable, label, required_ignored=()):
     normal = run([executable, "--list", "--format", "terse"])
@@ -666,13 +631,11 @@ def check_executable(required, executable, label, required_ignored=()):
     for name in required_ignored:
         require(inventory(normal)[name] == 1 and inventory(ignored)[name] == 1, f"{label}: provisioned external test must remain ignored by default: {name}")
 
-
 def check_auth_stress():
     targets = compiled_targets(SELECTION.split(), ROOT / "services/catalyst",
                                selected={"dcl_auth"}, kind="lib")
     require("dcl_auth" in targets, "auth stress library target missing")
     run_external(targets["dcl_auth"], AUTH_STRESS, show_output=True)
-
 
 def regression_targets(required):
     if os.environ.get("CATALYST_TEST_SHARD", "1/1") == "1/1":
@@ -683,7 +646,6 @@ def regression_targets(required):
         subprocess.run([str(ROOT / "tooling/catalyst-test.sh"), "--write-inventory", str(inventory),
                         *sorted(names), "--", *SELECTION.split()], check=True)
         return artifact_targets(inventory.read_text(), required, kind="test")
-
 
 def main():
     parser = argparse.ArgumentParser()
@@ -716,13 +678,11 @@ def main():
     if os.name != "nt":
         for target, names in manifest["unix"].items():
             required[target] += names
-    # Match the runtime selection so Cargo reuses the same feature graph and binaries.
     targets = regression_targets(required)
     verify_targets(required, targets)
     vendor_targets = compiled_targets(["--manifest-path", "library/vendor/rusty_enet/Cargo.toml", "--lib"], ROOT)
     require("rusty_enet" in vendor_targets, "missing vendor lib target")
     check_executable(manifest["vendor"], vendor_targets["rusty_enet"], "vendored ENet deterministic suite", manifest["vendor_ignored"])
-
 
 if __name__ == "__main__":
     try:

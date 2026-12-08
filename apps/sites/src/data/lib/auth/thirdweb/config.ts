@@ -32,9 +32,7 @@ export function hasThirdwebClientId(): boolean {
   return thirdwebClientId().length > 0;
 }
 
-/** The sign proxy calls thirdweb (a third party) with this secret, so only a mirror node (NODE_POSTURE=mirror)
- *  uses it; an island, the journey stack or a site that names no posture signs nothing, as the binary refuses its
- *  own third-party secrets off mirror. */
+/** Only a mirror node (NODE_POSTURE=mirror) uses this secret: the binary refuses third-party secrets off mirror. */
 export function thirdwebSecretKey(
   env: Record<string, string | undefined> | undefined = typeof process !== "undefined" ? process.env : undefined,
 ): string {

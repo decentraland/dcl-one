@@ -5,8 +5,7 @@ import flap from '../assets/backpack/corner-flap.webp'
 import ring from '../assets/backpack/equipped-outline.webp'
 import hoverPanel from '../assets/backpack/hover-bg.webp'
 
-// The HUD's WearableCard is the shared one (library/ui/components/WearableCard, tested there) drawn with the
-// HUD's art: the rarity's tile texture and the flap, outline and hover panel shapes.
+// The HUD's WearableCard: the shared one (tested in library/ui) drawn with the HUD's rarity tile and panel shapes.
 const RARITIES: Rarity[] = ['base', 'common', 'uncommon', 'rare', 'epic', 'legendary', 'mythic', 'unique', 'exotic']
 
 const tileOf = (card: HTMLElement): string => card.style.getPropertyValue('--wearable-card-tile')

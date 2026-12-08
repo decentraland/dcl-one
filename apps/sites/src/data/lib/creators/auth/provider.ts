@@ -1,5 +1,3 @@
-// Raw EIP-1193 requests the navbar needs on the first load (the wallet's network, and switching it), kept free of
-// viem so that it stays out of the overview's bundle. Everything that encodes, signs or sends lives in ./transactions.
 import { config } from '../config'
 import { WrongAccountError } from '../walletErrors'
 import type { Session } from './auth'
@@ -25,11 +23,6 @@ function isUnknownChain(error: unknown): boolean {
   return code === 4902 || data?.originalError?.code === 4902
 }
 
-/**
- * Asks the wallet to move to `chainId`, adding this environment's Polygon first when the wallet doesn't know it.
- * Call it from a click: wallets refuse `wallet_*` requests they can't attribute to a user action. A refusal
- * (code 4001) propagates: the user answered, nothing moved.
- */
 export async function switchWalletChain(session: Session, chainId: number): Promise<void> {
   try {
     await session.provider.request({
@@ -54,11 +47,6 @@ function toChainId(raw: unknown): number {
   return 0
 }
 
-/**
- * The chain the wallet is on right now, asked over `eth_chainId` so the answer is the wallet's and not one
- * read earlier. Throws on anything that is not a positive chain id (a wallet answering null would otherwise
- * read as chain 0).
- */
 export async function readWalletChainId(session: Session): Promise<number> {
   const raw = await session.provider.request({ method: 'eth_chainId', params: [] })
   const parsed = toChainId(raw)
@@ -66,11 +54,6 @@ export async function readWalletChainId(session: Session): Promise<number> {
   return parsed
 }
 
-/**
- * Runs `onChange` whenever the wallet announces a chain change, and on an account change too, since another
- * account can sit on another chain without the wallet re-announcing it. Returns the unsubscribe; a provider
- * without events (Magic) subscribes to nothing.
- */
 export function subscribeWalletChain(session: Session, onChange: () => void): () => void {
   const wallet = session.provider
   if (!wallet.on || !wallet.removeListener) return () => undefined
@@ -82,7 +65,6 @@ export function subscribeWalletChain(session: Session, onChange: () => void): ()
   }
 }
 
-/** Throws `WrongAccountError` unless the wallet's active account is the session's. */
 export async function requireAccount(session: Session): Promise<void> {
   const accounts = (await session.provider.request({ method: 'eth_accounts', params: [] })) as string[]
   const active = (accounts[0] ?? '').toLowerCase()

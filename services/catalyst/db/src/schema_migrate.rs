@@ -647,7 +647,6 @@ pub fn classify_step(stmt: &str) -> Result<StepStatement, String> {
                 ("RENAME", _) => refuse(
                     "a step never renames: the binary being replaced still runs against the old names",
                 ),
-                // `SET (` or `RESET (`: the first parenthesis follows the keyword.
                 ("SET" | "RESET", _)
                     if stmt
                         .find('(')
@@ -779,7 +778,6 @@ async fn exists(pool: &mut sqlx::PgConnection, object: &Object) -> sqlx::Result<
     match object {
         Object::Schema(s) => sqlx::query_scalar("SELECT to_regnamespace($1) IS NOT NULL").bind(s).fetch_one(pool).await,
         Object::Relation(r) => sqlx::query_scalar("SELECT to_regclass($1) IS NOT NULL").bind(r).fetch_one(pool).await,
-        // An invalid index (a failed or interrupted concurrent build) is missing.
         Object::Index(r) => sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_index WHERE indexrelid = to_regclass($1) AND indisvalid)").bind(r).fetch_one(pool).await,
         Object::Type(t) => sqlx::query_scalar("SELECT to_regtype($1) IS NOT NULL").bind(t).fetch_one(pool).await,
         Object::Function { schema, name } => {
@@ -1266,10 +1264,7 @@ async fn create_missing(
         if let Object::Index(name) = object
             && present(conn, name).await?
         {
-            // An invalid index of that name: a concurrent build by hand that
-            // failed or still runs. Dropping it here would hold ACCESS
-            // EXCLUSIVE on its table until the commit, and wait behind a
-            // running build that waits for this transaction.
+            // An invalid index of that name is a failed or still-running concurrent build by hand; dropping it here would hold ACCESS EXCLUSIVE until commit, behind that build.
             tracing::warn!(index = %name, "schema migrate: an invalid index is left as it is; \
                 drop it (DROP INDEX CONCURRENTLY) once no build of it runs, and the next run creates it");
             done.invalid_kept.push(object.clone());
@@ -1475,10 +1470,7 @@ async fn migrate_in_one(
         }
     }
     let mut tx = pool.begin().await?;
-    // Each statement takes its own snapshot whatever the database's or the
-    // role's default: a seed that follows a `CREATE TRIGGER` must see every
-    // row committed while the trigger waited for its lock, and REPEATABLE
-    // READ would fix the snapshot at the stamp's read, before that lock.
+    // Each statement takes its own snapshot whatever the default isolation: a seed after `CREATE TRIGGER` must see rows committed while the trigger waited for its lock.
     sqlx::query("SET TRANSACTION ISOLATION LEVEL READ COMMITTED")
         .execute(&mut *tx)
         .await?;
@@ -1496,8 +1488,6 @@ async fn migrate_in_one(
                 applications: sessions.join(", "),
             });
         }
-        // The release backfills and builds indexes; the pool's per-statement
-        // limit is for serving, not for this.
         sqlx::query("SET LOCAL statement_timeout = 0")
             .execute(&mut *tx)
             .await?;
@@ -1528,8 +1518,6 @@ async fn migrate_in_one(
     }
     let recorded = recorded_steps(&mut tx).await?;
     for (step, statements) in steps.iter().zip(linted.iter().map(|(_, s)| s)) {
-        // Verify both the embedded immutable bytes and any genuine receipt,
-        // even when this version deliberately carries no effect of the step.
         let retired = step_retired(step, version)?;
         let pending = step_needs_apply(step, recorded.get(&step.name).map(String::as_str))?;
         if retired || !pending {
@@ -1605,19 +1593,13 @@ async fn migrate_in_one(
         done.steps.push(step.name.clone());
     }
 
-    // 2. the layout, after the steps and before any object: a column an
-    //    existing table still lacks is drift no step covers, and the
-    //    transaction is dropped unapplied (an index over such a column would
-    //    otherwise fail the run with a bare SQL error).
+    // 2. the layout, after the steps and before any object: a column an existing table still lacks is drift no step covers, so the transaction is dropped unapplied.
     let left = gaps_on(&mut tx, &plan).await?;
     if !left.columns.is_empty() {
         return Err(MigrateError::Drift(left.columns.join(", ")));
     }
 
-    // 3. the remaining objects, sharing accounting with any prerequisites.
-    //    A listed index of a table that was there before this run is checked,
-    //    and built if missing, invalid or of another definition, after the
-    //    commit, concurrently (`build_concurrently`).
+    // 3. the remaining objects: a listed index of a table that existed before this run is checked, and built concurrently after the commit if missing, invalid or differently defined.
     let mut deferred: Vec<(String, String)> = Vec::new();
     for p in &plan {
         match &p.step {
@@ -1709,8 +1691,6 @@ async fn build_concurrently(
         return Ok(());
     }
     let mut conn = pool.acquire().await?.detach();
-    // The client check is a startup option of the pool's connections too;
-    // set here so this session's never depends on it.
     sqlx::raw_sql(
         "SET statement_timeout = 0; SET lock_timeout = 0; SET client_connection_check_interval = '10s'",
     )
@@ -2383,7 +2363,6 @@ mod tests {
         ] {
             assert_eq!(classify_step(accepted), Ok(buckets.clone()), "{accepted}");
         }
-        // Only a listed table of disposable rows, only unlogged, and alone.
         for refused in [
             "ALTER TABLE shop.x SET UNLOGGED",
             "ALTER TABLE ops.rate_limit_buckets SET LOGGED",
@@ -2883,7 +2862,6 @@ mod tests {
         ] {
             assert_eq!(classify_step(ok), Ok(StepStatement::Plain), "{ok}");
         }
-        // The commas inside the parentheses separate parameters, not actions.
         assert_eq!(
             top_level_comma_parts(
                 "ALTER TABLE a.t SET (autovacuum_vacuum_threshold = 1, autovacuum_analyze_threshold = 2)"
@@ -3092,7 +3070,6 @@ mod tests {
             format!("step 0001_a {}", parse_steps(rendered)[0].sha256)
         );
         assert_eq!(lines.len(), 4);
-        // a new step, a new table or a new version is another layout
         let ahead = format!("{rendered}-- ════ step 0002_b ════\nUPDATE a.t SET c = 2;\n");
         assert_ne!(
             layout("catalyst", 2, "CREATE TABLE a.t ();\n", &ahead),
@@ -3279,8 +3256,6 @@ mod tests {
             .into_iter()
             .find(|migration| migration.name == step)
             .unwrap();
-        // Start the fee column from its pre-0064 state, then apply the real step
-        // outside the ledger so its NOT VALID check exists when migrate runs.
         sqlx::query("ALTER TABLE shop.sale_event DROP COLUMN bid_fee")
             .execute(pool)
             .await
@@ -3361,12 +3336,10 @@ mod tests {
             .await
             .unwrap();
 
-        // without the step the column is drift, and nothing is applied
         match migrate(&pool, &newer, "").await {
             Err(MigrateError::Drift(cols)) => assert_eq!(cols, format!("{schema}.t.n")),
             other => panic!("{other:?}"),
         }
-        // a refused statement stops the run before the transaction
         let bad = step(
             &format!("9002_{tag}"),
             &format!("ALTER TABLE {schema}.t DROP COLUMN id;"),
@@ -3388,7 +3361,6 @@ mod tests {
         let has_n: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = to_regclass($1) AND attname = 'n')").bind(format!("{schema}.t")).fetch_one(&pool).await.unwrap();
         assert!(!has_n, "a refused run applies nothing");
 
-        // a drift the steps do not cover rolls the applied steps back too
         let more_drift = newer.replace(
             "n integer NOT NULL DEFAULT 0,",
             "n integer NOT NULL DEFAULT 0, m integer,",
@@ -3403,7 +3375,6 @@ mod tests {
             "the step's column was rolled back with the drift refusal"
         );
 
-        // the upgrade: step, then the objects, recorded
         let done = migrate(&pool, &newer, &migrations).await.unwrap();
         assert_eq!(done.steps, vec![name.clone()]);
         assert_eq!(done.created.len(), 1, "{:?}", done.created);
@@ -3437,7 +3408,6 @@ mod tests {
         let st = status(&pool, &newer, &migrations).await.unwrap();
         assert_eq!((st.exit_code(), st.pending_steps.len()), (0, 0), "{st:?}");
 
-        // a recorded step whose text changed is refused
         let changed = step(&name, &format!("{body}\nUPDATE {schema}.t SET n = 0;"));
         match migrate(&pool, &newer, &changed).await {
             Err(MigrateError::StepDrift { step, .. }) => assert_eq!(step, name),
@@ -3449,7 +3419,6 @@ mod tests {
             (4, vec![name.clone()])
         );
 
-        // a database that already declares the constraint (created by schema.sql) takes the step without a duplicate
         let fresh_schema = format!("{schema}_f");
         let fresh_sql = newer.replace(&schema, &fresh_schema);
         sqlx::raw_sql(sqlx::AssertSqlSafe(fresh_sql.clone()))

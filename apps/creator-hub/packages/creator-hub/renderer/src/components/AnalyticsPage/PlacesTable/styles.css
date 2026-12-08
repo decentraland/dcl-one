@@ -1,7 +1,5 @@
 /*
- * Fixed layout so column widths come from the header alone. With the default
- * auto layout the browser measures the rendered cells, so filtering the list
- * down to fewer rows silently re-sizes every column.
+ * Fixed layout: column widths come from the header alone, so filtering rows doesn't re-size the columns.
  */
 .PlacesTable {
   width: 100%;
@@ -66,7 +64,6 @@
   gap: 16px;
 }
 
-/* Fixed columns can't grow for a long name, so truncate it instead. */
 .PlacesTable .PlaceCell .PlaceName {
   font-weight: 600;
   overflow: hidden;

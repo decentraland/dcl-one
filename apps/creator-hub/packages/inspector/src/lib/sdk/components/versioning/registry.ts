@@ -143,7 +143,6 @@ const COMPONENT_REGISTRY = {
     },
   ],
   'inspector::SceneMetadata': [
-    // V0 - Original version
     {
       name: Schemas.Optional(Schemas.String),
       description: Schemas.Optional(Schemas.String),
@@ -191,7 +190,6 @@ const COMPONENT_REGISTRY = {
         ),
       ),
     },
-    // V1 - Added skyboxConfig
     {
       skyboxConfig: Schemas.Optional(
         Schemas.Map({
@@ -202,11 +200,9 @@ const COMPONENT_REGISTRY = {
         }),
       ),
     },
-    // V2 - Added creator
     {
       creator: Schemas.Optional(Schemas.String),
     },
-    // V3 - Modified spawnPoints to use floats
     {
       spawnPoints: Schemas.Optional(
         Schemas.Array(
@@ -238,7 +234,6 @@ const COMPONENT_REGISTRY = {
         ),
       ),
     },
-    // V4 - Added disableNearbyVoiceChat
     {
       disableNearbyVoiceChat: Schemas.Optional(Schemas.Boolean),
     },
@@ -247,7 +242,6 @@ const COMPONENT_REGISTRY = {
     {
       hideLandscapeTerrain: Schemas.Optional(Schemas.Boolean),
     },
-    // V6 - Added multiplayerServer + logsPermissions
     {
       multiplayerServer: Schemas.Optional(Schemas.Boolean),
       logsPermissions: Schemas.Optional(Schemas.Array(Schemas.String)),

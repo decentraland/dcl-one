@@ -238,7 +238,6 @@ describe('item mappers', () => {
       expect(remote.total_supply).toBe(0)
       expect(remote.urn).toBeNull()
       expect(remote.video).toBeNull()
-      // The server owns publication state; the client always sends false.
       expect(remote.is_published).toBe(false)
       expect(remote.is_approved).toBe(false)
       expect(remote.contents).toEqual({ 'male/model.glb': 'Qm1' })
@@ -325,7 +324,6 @@ describe('toCurationQueryString', () => {
       ME
     )
     const query = new URLSearchParams(toCurationQueryString(filters))
-    // To review covers a pending request with or without a curator, which builder-server keeps apart.
     expect(query.getAll('status')).toEqual(['approved', 'to_review', 'under_review'])
     expect(query.getAll('assignee')).toEqual(['0xabcdef0123456789abcdef0123456789abcdef01', 'unassigned'])
     expect(Object.fromEntries(query)).toMatchObject({

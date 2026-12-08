@@ -8,8 +8,6 @@ import type { NearbyMember } from '@explorer-core/engine/protocol'
 import { fakeSession } from '../harness'
 import { seedProfiles } from '../../features/session/profileStore'
 
-// Chat opens the shared profile card via openProfileCard (the card itself is covered by the container
-// + presentational tests). Stub it so we can assert the trigger + the resolved address.
 vi.mock('../../features/profileCard/ProfileCard', () => ({ openProfileCard: vi.fn() }))
 afterEach(() => vi.mocked(openProfileCard).mockClear())
 
@@ -41,7 +39,7 @@ function renderChat(
     members: opts.members ?? [],
     ...opts.chatOver
   }
-  seedProfiles(chat.members) // what the session does on every roster message
+  seedProfiles(chat.members)
   const { container } = render(<Chat chat={chat} me={opts.me} onTeleport={opts.onTeleport} onOpenUrl={opts.onOpenUrl} />)
   return { chat, container }
 }
@@ -58,11 +56,11 @@ describe('chat rich messages', () => {
     const onOpenUrl = vi.fn()
     renderChat({ messages: [line('visit https://decentraland.org now')], onOpenUrl })
     const link = screen.getByRole('link', { name: 'https://decentraland.org' })
-    expect(link).toHaveAttribute('target', '_blank') // an embed link guard leaves a targeted anchor alone
-    expect(fireEvent.click(link)).toBe(false) // default navigation prevented
+    expect(link).toHaveAttribute('target', '_blank')
+    expect(fireEvent.click(link)).toBe(false)
     expect(fireEvent.contextMenu(link)).toBe(false)
     expect(fireEvent.dragStart(link)).toBe(false)
-    fireEvent(link, new MouseEvent('auxclick', { bubbles: true, button: 2 })) // right button: not an open
+    fireEvent(link, new MouseEvent('auxclick', { bubbles: true, button: 2 }))
     fireEvent(link, new MouseEvent('auxclick', { bubbles: true, button: 1 }))
     expect(onOpenUrl).toHaveBeenCalledTimes(2)
     expect(onOpenUrl).toHaveBeenCalledWith('https://decentraland.org')
@@ -77,7 +75,7 @@ describe('chat rich messages', () => {
 
   it('clicking a sender opens the shared profile card', async () => {
     renderChat({ messages: [line('gm', '0xbob')], members: [{ address: '0xbob', name: 'Bob' }] })
-    await userEvent.click(screen.getByRole('button', { name: 'View Bob' })) // avatar button
+    await userEvent.click(screen.getByRole('button', { name: 'View Bob' }))
     expect(openProfileCard).toHaveBeenCalledWith('0xbob', expect.any(Number), expect.any(Number), expect.anything())
   })
 
@@ -94,7 +92,6 @@ describe('chat rich messages', () => {
   })
 
   it('a mention queued from another surface (the card) drops @name into the draft', async () => {
-    // session.chat.mention → pendingMention → this effect → insertMention (the receiving end).
     renderChat({ chatOver: { pendingMention: 'Alice', consumeMention: vi.fn() } })
     await waitFor(() => expect((screen.getByRole('textbox') as HTMLInputElement).value).toContain('@Alice'))
   })
@@ -103,15 +100,13 @@ describe('chat rich messages', () => {
     renderChat({ members: [{ address: '0xalice', name: 'Alice' }] })
     const input = screen.getByRole('textbox')
     await userEvent.type(input, 'hey @Al')
-    await userEvent.click(screen.getByText('Alice')) // the suggestion row
+    await userEvent.click(screen.getByText('Alice'))
     expect((input as HTMLInputElement).value).toContain('@Alice ')
   })
 
   it('does not linkify a bare name with no roster match', () => {
     renderChat({ messages: [line('hi @nobody there')] })
-    // No resolvable mention → plain text, not a button.
     expect(screen.queryByRole('button', { name: '@nobody' })).toBeNull()
-    // location/url regexes shouldn't fire either
     expect(screen.queryByRole('link')).toBeNull()
   })
 })

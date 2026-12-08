@@ -1,7 +1,5 @@
-// SkyboxTime — the minimap's Night/Day footer, as unity-explorer's minimap draws it: the
-// time of day beside its button; the button shows or hides the Auto switch and the time slider.
-// Auto lets the engine's day cycle run and locks the slider; where the scene holds the time of day
-// both are off.
+// Night/Day footer: the time of day beside its button, which shows or hides the Auto switch and time slider.
+// Auto runs the engine's day cycle and locks the slider; a scene holding the time of day turns both off.
 
 import { Slider, Switch } from '@dcl/one-ui'
 import { useEffect } from 'react'

@@ -6,8 +6,7 @@ import { countModelMetrics } from '@/data/lib/creators/modelMetrics'
 import { captureError } from '@/data/lib/creators/monitoring'
 
 /**
- * Metrics counted from the model file of a wearable saved without geometry (a preview read of an empty scene),
- * or null when the stored metrics are fine or the file can't be counted.
+ * Metrics counted from the model file of a wearable saved without geometry; null when the stored metrics are fine or it can't be counted.
  */
 export function useRepairedItemMetrics(item: Item | null) {
   const mainFile = item?.data.representations[0]?.mainFile

@@ -8,16 +8,13 @@ import styles from './MyStore.module.css'
 
 export type ChartSeries = {
   label: string
-  /** One value per bucket, in order. */
   values: number[]
-  /** When each bucket starts, for the tooltip and the table. */
   starts: number[]
 }
 
 const HEIGHT = 240
 const PAD = { top: 12, right: 12, bottom: 28, left: 48 }
 
-/** Round tick steps (1, 2, 5 × 10ⁿ) so the axis reads 0 / 50 / 100, never 0 / 37 / 74. */
 export function niceTicks(max: number, whole: boolean, count = 4): number[] {
   if (max <= 0) return [0, 1]
   const raw = max / count
@@ -46,14 +43,10 @@ export function StoreSalesChart({
   comparison?: ChartSeries | null
   formatValue: (value: number) => string
   formatStart: (start: number) => string
-  /** The axis's shorter date, when the tooltip's would crowd it; defaults to `formatStart`. */
   formatTick?: (start: number) => string
-  /** The values are counts, so the axis steps in whole numbers. */
   wholeValues?: boolean
   ariaLabel: string
-  /** What assistive tech calls the plot, which is keyboard-operable rather than a static image. */
   roleDescription: string
-  /** The hidden table's first column header. */
   dateLabel: string
 }) {
   const wrapRef = useRef<HTMLDivElement>(null)

@@ -9,7 +9,6 @@ import { RendererHost } from './host';
 import { RemoteRenderer } from './RemoteRenderer';
 import { createRpcRendererTransport, serveRendererHost } from './rpc-transport';
 
-/** Minimal in-memory renderer-side IRenderer for the proof. */
 function createFakeRenderer() {
   const events: Emitter<RendererEvents> = createEmitter<RendererEvents>();
   const calls: string[] = [];
@@ -66,7 +65,6 @@ function createFakeRenderer() {
   return { renderer, calls, setSpeed: (v: number) => (speed = v) };
 }
 
-/** Let queued microtasks (RPC message delivery) settle. */
 const flush = () => new Promise<void>(resolve => setTimeout(resolve, 0));
 
 describe('renderer RPC transport (cross-context proof)', () => {
@@ -79,22 +77,18 @@ describe('renderer RPC transport (cross-context proof)', () => {
   beforeEach(() => {
     fake = createFakeRenderer();
 
-    // Two endpoints, connected — simulating two postMessage windows.
     inspectorSide = new InMemoryTransport();
     rendererSide = new InMemoryTransport();
     inspectorSide.connect(rendererSide);
     rendererSide.connect(inspectorSide);
 
-    // Renderer side: serve the host.
     server = serveRendererHost(
       rendererSide,
       emitOutbound => new RendererHost(fake.renderer, emitOutbound),
     );
 
-    // Inspector side: the RemoteRenderer drives the RPC transport.
     remote = new RemoteRenderer(createRpcRendererTransport(inspectorSide));
 
-    // Prime the mirror across the wire.
     server.host.pushState();
   });
 
@@ -116,7 +110,7 @@ describe('renderer RPC transport (cross-context proof)', () => {
 
   describe('snapshot push feeds the mirror', () => {
     it('should make synchronous getters reflect pushed state', async () => {
-      await flush(); // let the priming pushState() arrive
+      await flush();
 
       expect(remote.camera.getSpeed()).toBe(4);
       expect(remote.metrics.getSceneMetrics()).toEqual({
@@ -163,7 +157,6 @@ describe('renderer RPC transport (cross-context proof)', () => {
 
   describe('asset loading (renderer -> inspector requests)', () => {
     it('should deliver file bytes from the inspector asset provider to the renderer', async () => {
-      // Fresh pair so we can capture the renderer-side requestInspector.
       const insp = new InMemoryTransport();
       const rend = new InMemoryTransport();
       insp.connect(rend);
@@ -172,10 +165,8 @@ describe('renderer RPC transport (cross-context proof)', () => {
       const bytes = new Uint8Array([1, 2, 3, 4]);
       const getFile = vi.fn(async (src: string) => (src === 'model.glb' ? bytes : null));
 
-      // Inspector side serves the asset provider.
       const remoteWithAssets = new RemoteRenderer(createRpcRendererTransport(insp), { getFile });
 
-      // Renderer side captures requestInspector and serves a host.
       let loadAsset!: (src: string) => Promise<Uint8Array | null>;
       const served = serveRendererHost(rend, (emitOutbound, requestInspector) => {
         loadAsset = src => requestInspector({ kind: 'getFile', src });

@@ -538,8 +538,6 @@ describe('deployment slice', () => {
         await advanceRetryTimers(1);
         await resultPromise.unwrap();
 
-        // checkDeploymentStatus receives fetchStatus as its 3rd arg; invoking it reveals
-        // which entity the poller is asking the asset-bundle-registry about.
         const fetchStatus = vi.mocked(checkDeploymentStatus).mock.calls[0][2];
         await fetchStatus();
 
@@ -597,7 +595,7 @@ describe('deployment slice', () => {
 
     describe('when deployment not found', () => {
       beforeEach(() => {
-        store = createTestStore(); // not initialized
+        store = createTestStore();
       });
 
       it('should reject with appropriate error', async () => {
@@ -693,7 +691,6 @@ describe('deployment slice', () => {
       beforeEach(async () => {
         store = createTestStore();
 
-        // First deployment
         await store
           .dispatch(
             initializeDeployment({
@@ -708,7 +705,6 @@ describe('deployment slice', () => {
           .unwrap();
         firstDeploymentId = store.getState().deployment.deployments[TEST_PATH]!.id;
 
-        // Second deployment
         await store
           .dispatch(
             initializeDeployment({
@@ -756,7 +752,6 @@ describe('deployment slice', () => {
         store = createTestStore();
         deploymentIds = [];
 
-        // Create three deployments with time progression
         for (let i = 0; i < 3; i++) {
           vi.spyOn(Date, 'now').mockReturnValue(mockDate + i * 100);
           await store
@@ -801,7 +796,6 @@ describe('deployment slice', () => {
       beforeEach(async () => {
         store = createTestStore();
 
-        // Deployment for first path
         await store
           .dispatch(
             initializeDeployment({
@@ -816,7 +810,6 @@ describe('deployment slice', () => {
           .unwrap();
         path1DeploymentId = store.getState().deployment.deployments[TEST_PATH]!.id;
 
-        // Deployment for second path
         await store
           .dispatch(
             initializeDeployment({
@@ -841,7 +834,6 @@ describe('deployment slice', () => {
       });
 
       it('should maintain separate history arrays', async () => {
-        // Create second deployment for first path
         await store
           .dispatch(
             initializeDeployment({

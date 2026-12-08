@@ -360,7 +360,6 @@ impl SpaceAllowance for ChainHoldings {
             .await
             .map_err(|_| "holdings: too many lookups in flight".to_string())?
             .map_err(|_| "holdings closed".to_string())?;
-        // A caller queued behind the same wallet's lookup reuses its answer.
         if let Some(answer) = self.cached(wallet) {
             return answer;
         }
@@ -519,7 +518,6 @@ mod tests {
         l1.set(c.registrar, BALANCE, U256::from(2));
         l1.set(c.land, BALANCE, U256::from(3));
         l1.set(c.estate, ESTATE, U256::from(4));
-        // 1500 + 2499.9... MANA is one 2000-MANA unit after the floor.
         l1.set(c.l1_mana, BALANCE, U256::from(1500 * WEI));
         l2.set(c.l2_mana, BALANCE, U256::from(2500 * WEI - 1));
         assert_eq!(
@@ -579,7 +577,6 @@ mod tests {
         let err = holdings.allowance_bytes(&wallet()).await.unwrap_err();
         assert!(err.contains("reverted"), "{err}");
         assert_eq!(l1.requests(), 1, "a revert is not retried");
-        // The failure is answered from memory for a while.
         assert!(holdings.allowance_bytes(&wallet()).await.is_err());
         assert_eq!(l1.requests(), 1);
         assert!(
@@ -662,7 +659,6 @@ mod tests {
         let err = holdings.allowance_bytes_if_idle(&other).await.unwrap_err();
         assert!(err.contains("in flight"), "{err}");
         assert_eq!(l1.requests(), 1);
-        // A cached answer needs no slot; publishes keep theirs.
         assert_eq!(holdings.allowance_bytes_if_idle(&wallet()).await, Ok(0));
         assert_eq!(holdings.allowance_bytes(&other).await, Ok(0));
     }

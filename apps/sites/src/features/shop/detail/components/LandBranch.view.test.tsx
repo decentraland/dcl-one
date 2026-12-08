@@ -54,7 +54,6 @@ beforeEach(() => {
 });
 
 const restore: (() => void)[] = [];
-/** Replaces a property for one test. */
 function stub<T extends object>(target: T, key: string, value: unknown) {
   const had = Object.getOwnPropertyDescriptor(target, key);
   Object.defineProperty(target, key, { value, configurable: true, writable: true });

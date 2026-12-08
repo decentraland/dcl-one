@@ -23,7 +23,6 @@ HERE = Path(__file__).resolve().parent.parent
 WEB = HERE / 'web'
 BACKENDS = ('pkg', 'pkg-gl')
 MODULE = 'dcl_avatar_preview'
-# What the page loads from a module directory; wasm-pack's package files and types stay out.
 MODULE_FILES = (f'{MODULE}.js', f'{MODULE}_bg.wasm', 'content_cache.js')
 STATIC = ('emotes', 'ui')
 STATIC_SUFFIXES = ('.glb', '.png', '.otf')
@@ -32,15 +31,12 @@ ASSETS_FROM_PAGE = '../assets/avatar-preview/'
 FILES_MARKER = 'const FILES = null;'
 PREVIEW_IMPORT = "import('./preview.js')"
 
-
 def digest(data):
     return hashlib.sha256(data).hexdigest()[:16]
-
 
 def hashed(name, data):
     stem, dot, suffix = name.rpartition('.')
     return f'{stem}.{digest(data)}.{suffix}' if dot else f'{name}.{digest(data)}'
-
 
 def module_files(directory):
     files = [directory / name for name in MODULE_FILES]
@@ -52,17 +48,14 @@ def module_files(directory):
             raise SystemExit(f'Missing module file: {path}')
     return files
 
-
 def wasm_gzip_size(path):
     return len(gzip.compress(path.read_bytes(), compresslevel=9, mtime=0))
-
 
 def package(out, modules=WEB, web=WEB, max_wasm_gzip=None):
     if out.exists():
         shutil.rmtree(out)
     assets = out / 'assets'
     assets.mkdir(parents=True)
-    # What preview.js loads (its modules and emotes) and what the page itself does (its images and font).
     names = {}
     page_names = {}
     sizes = {}
@@ -115,7 +108,6 @@ def package(out, modules=WEB, web=WEB, max_wasm_gzip=None):
                          + ', '.join(f'{backend} {size}' for backend, size in over.items()))
     return sizes
 
-
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('out', type=Path)
@@ -123,7 +115,6 @@ def main():
     parser.add_argument('--max-wasm-gzip', type=int, help='the largest gzip -9 size a module may have, in bytes')
     args = parser.parse_args()
     package(args.out.resolve(), args.modules.resolve(), max_wasm_gzip=args.max_wasm_gzip)
-
 
 if __name__ == '__main__':
     main()

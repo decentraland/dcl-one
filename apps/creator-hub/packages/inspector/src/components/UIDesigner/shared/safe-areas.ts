@@ -1,13 +1,10 @@
-/** Editor-only safe-area guides: where the explorer HUD covers the player's screen. */
 export type DeviceKind = 'desktop' | 'mobile';
 
-/** A rect in normalized screen coords, `[start, end]` per axis, 0..1. */
 export interface SafeRect {
   x: [number, number];
   y: [number, number];
 }
 
-/** A reference client HUD control, drawn as a non-interactive guide on the canvas. */
 export type HudKind =
   | 'joystick'
   | 'jump'
@@ -29,20 +26,15 @@ export type HudKind =
 export interface HudGuide {
   id: string;
   kind: HudKind;
-  /** Center position in normalized screen coords. */
   x: number;
   y: number;
-  /** Diameter as a fraction of the smaller screen dimension. */
   size: number;
 }
 
 export interface SafeAreaSpec {
   label: string;
-  /** react-ecs `screenInset: 'device'` — hardware insets (notch, island, system bars). */
   screenInsetArea: SafeRect;
-  /** react-ecs `screenInset: 'interactable'` — the HUD-safe zone inside the device area. */
   interactableArea: SafeRect;
-  /** Reference client HUD controls, shown as guides so authors design around them. */
   hud: HudGuide[];
 }
 
@@ -76,7 +68,6 @@ export const SAFE_AREAS: Record<DeviceKind, SafeAreaSpec> = {
   mobile: MOBILE_SAFE_AREA,
 };
 
-/** A screen the canvas can preview against — the frame the UI is fitted into. */
 export interface ScreenSize {
   width: number;
   height: number;
@@ -87,7 +78,6 @@ export interface ScreenPreset extends ScreenSize {
   label: string;
 }
 
-/** Preview screens per device — the screen, not the design resolution. */
 export const SCREEN_PRESETS: Record<DeviceKind, ScreenPreset[]> = {
   desktop: [
     { id: 'desktop-1080p', label: '1920 × 1080 · 16:9', width: 1920, height: 1080 },
@@ -106,7 +96,6 @@ export const DEFAULT_SCREENS: Record<DeviceKind, ScreenSize> = {
   mobile: { width: 1600, height: 720 },
 };
 
-/** The screen rect a react-ecs `screenInset` value maps to, in normalized coords. */
 export function insetRect(device: DeviceKind, inset: 'device' | 'interactable' | 'none'): SafeRect {
   if (inset === 'none') return { x: [0, 1], y: [0, 1] };
   return inset === 'interactable'

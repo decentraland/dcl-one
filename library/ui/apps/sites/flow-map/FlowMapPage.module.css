@@ -1,5 +1,3 @@
-/* The flow map page. Colours, spacing, radii and type sizes are --dcl-* tokens; the foundations have no
-   monospace family, so the graph's code face is the one local value below. */
 .root {
   --fm-mono: ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace;
   --fm-click: var(--dcl-brand-ruby);
@@ -197,14 +195,11 @@
   background: var(--dcl-bg-navbar-mobile);
   backdrop-filter: blur(14px);
 }
-/* The same column as the hero, the legend and the section cards. */
 .tocColumn {
   max-width: 1180px;
   margin: 0 auto;
   padding: 0 var(--dcl-space-32);
 }
-/* Scrolls sideways inside the column; an edge with more links beyond it fades out, as TabsBar's route list
-   does. The block padding keeps the links' focus ring inside the scroller's clip. */
 .tocScroll {
   --toc-fade: var(--dcl-space-48);
   --toc-fade-start: var(--dcl-space-0);

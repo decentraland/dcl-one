@@ -77,7 +77,6 @@
   min-height: 0;
   padding: 10px 4px;
   color: var(--dcl-silver);
-  /* The font stack of the tabs before: the first family is not in the app. */
   font-family: Roboto, Helvetica, Arial, sans-serif;
   font-size: 1rem;
   font-weight: 600;
@@ -89,7 +88,6 @@
   color: var(--palette-neutral-softWhite);
 }
 
-/* A tab in the disabled block keeps its look; the block stops the click. */
 .tabs.tabs > [role="tab"]:disabled {
   opacity: 1;
 }
@@ -342,7 +340,6 @@
   background: var(--lavender);
 }
 
-/* The picture has the size and the ring of its frame. */
 .who .avatar > span > img {
   box-sizing: border-box;
   flex-shrink: 0;

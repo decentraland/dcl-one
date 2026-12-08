@@ -5,10 +5,6 @@ import { measureDownlinkMbps, PROBE_BYTES, PROBE_URL } from "./connection-speed"
 
 const CHUNK = 65_536;
 
-// A body delivered in `chunks` reads, the clock advancing `msPerChunk` (or, per read, `msPerChunk(n)`) between
-// reads; `failAfter` reads in, the stream errors the way an aborted fetch does. No read-ahead, so the clock moves
-// only on reads. `length: false` streams it with no Content-Length, as a chunked proxy does; a number states that
-// length instead of the bytes sent, as a compressed response states its encoded length.
 const ON_DEMAND = { highWaterMark: 0 };
 function serve(chunks: number, msPerChunk: number | ((n: number) => number), failAfter?: number, { length = true as boolean | number } = {}) {
   let now = 0;
@@ -46,7 +42,6 @@ afterEach(() => {
 
 describe("measureDownlinkMbps", () => {
   it("downloads the probe uncached and times the second half of the body", async () => {
-    // 8 chunks, 50 ms apart: the first 4 cover the midpoint, the other 4 are the timed 200 ms window.
     const fetchMock = serve(8, 50);
     expect(await measureDownlinkMbps()).toBeCloseTo((4 * CHUNK * 8) / 1e6 / 0.2, 2);
     expect(fetchMock).toHaveBeenCalledWith(PROBE_URL, expect.objectContaining({ cache: "no-store" }));
@@ -77,13 +72,11 @@ describe("measureDownlinkMbps", () => {
     expect(8 * CHUNK).toBe(PROBE_BYTES);
     serve(8, 50);
     const even = await measureDownlinkMbps();
-    // A cold connection: a slow first half, then the same link speed. Without the size, the slow start would count.
     serve(8, (n) => (n <= 4 ? 400 : 50), undefined, { length: false });
     expect(await measureDownlinkMbps()).toBeCloseTo(even as number, 5);
   });
 
   it("halves the probe by its fixed size, not by a compressed response's encoded length", async () => {
-    // A few bytes over the size: halved by that, the window would start a read late and leave the slow fifth read out.
     serve(8, (n) => (n <= 4 ? 400 : n === 5 ? 200 : 50), undefined, { length: PROBE_BYTES + 5 });
     expect(await measureDownlinkMbps()).toBeCloseTo((4 * CHUNK * 8) / 1e6 / 0.35, 5);
   });

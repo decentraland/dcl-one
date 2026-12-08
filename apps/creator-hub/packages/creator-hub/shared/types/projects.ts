@@ -19,7 +19,6 @@ export enum SortBy {
 
 export type DependencyState = { [k in PACKAGES]?: Outdated[keyof Outdated] };
 
-/** One successful publish of a scene to a target: the entity it deployed there. */
 export type ProjectDeployment = {
   publishedAt: number;
   deploymentHash: string;
@@ -31,9 +30,7 @@ export type ProjectInfo = {
   id: string;
   skipPublishWarning: boolean;
   uiDesignerOpen?: boolean;
-  /** The latest publish per target, keyed `land:<x,y>` or `world:<worldName>:<x,y>`. */
   deployments?: Record<string, ProjectDeployment>;
-  /** The thumbnail the scene's template came with, until a capture replaces it. */
   templateThumbnail?: { path: string; sha256: string };
 };
 
@@ -65,12 +62,8 @@ export type ErrorName =
 export class ProjectError extends ErrorBase<ErrorName> {}
 
 /**
- * Errors thrown from the preload layer can lose their class identity by the
- * time they reach the renderer (they cross an RPC-style bridge), so callers
- * cannot rely on `instanceof ProjectError`/`error.name` to detect them there.
- * `.message` is the one property guaranteed to survive that trip, so preload
- * prefixes messages for this case with this stable sentinel, and the
- * renderer matches on it before constructing a fresh `ProjectError`.
+ * Preload errors can lose their class across the RPC-style bridge, so `instanceof` fails in the renderer.
+ * Preload prefixes such messages with a stable sentinel that the renderer matches before building a `ProjectError`.
  */
 export const PROJECT_ALREADY_IMPORTED_ERROR_PREFIX = 'PROJECT_ALREADY_IMPORTED';
 

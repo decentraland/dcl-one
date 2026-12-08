@@ -1,28 +1,20 @@
-// Signed requests (ADR-44) carry the device's clock as their timestamp, and the servers reject one more than
-// 60s off their own clock, in either direction. A device clock that is off therefore has every signed request
-// refused: builder-server answers 401 "Unauthenticated", credits-server "Expired signature" (or "too far in the
-// future" when the clock is ahead). This module measures how far the device
-// clock is from the servers' and lets signing correct for it, so a wrong device clock no longer locks the
-// creator out.
+// Signed requests (ADR-44) carry the device clock, and servers reject one more than 60s off their own. This module measures the offset and corrects signing timestamps, so a wrong device clock no longer locks the creator out.
 import { catalystUrl } from '../../catalyst/bases'
 import { config } from '../config'
 import { isDecentralandHost } from '../config/env'
 
 /**
- * Drift below this is left alone: it fits inside the servers' 60s window with room for latency, and a
- * correction measured over a slow network would be noisier than the drift itself.
+ * Drift below this is left alone: it fits inside the servers' 60s window, and a correction measured over a slow network would be noisier than the drift.
  */
 const MAX_UNCORRECTED_DRIFT_MS = 30 * 1000
 
 /**
- * A measured offset beyond this is not trusted: a clock that far off is not a drifting device, so the
- * reading is more likely wrong, and applying it would get every later signed request refused.
+ * Offsets beyond this are not trusted: a clock that far off is more likely a bad reading, and applying it would refuse every later signed request.
  */
 const MAX_CORRECTION_MS = 7 * 24 * 60 * 60 * 1000
 
 /**
- * How long a measurement (or a failed attempt) stands: refusals inside this window reuse the last
- * measurement instead of reading the server time again.
+ * How long a measurement (or a failed attempt) stands; refusals inside this window reuse it instead of reading server time again.
  */
 const MEASUREMENT_TTL_MS = 60 * 1000
 
@@ -30,7 +22,6 @@ let offsetMs = 0
 let measuredAt: number | null = null
 let pending: Promise<void> | null = null
 
-/** The correction currently applied to signing timestamps, in ms. */
 export function serverClockOffset(): number {
   return offsetMs
 }
@@ -41,14 +32,11 @@ export function serverNow(): number {
 }
 
 /**
- * The public time source (`currentTime`, CORS-enabled) of whoever checks the signatures here.
- * @returns the environment peer's on a Decentraland host, where its services sign; elsewhere the node serving
- *   the page, which is the one that refuses a signature off its clock
+ * The public time source (`currentTime`, CORS-enabled) of whoever checks the signatures: the environment peer on a Decentraland host, else the node serving the page.
  */
 export const clockUrl = (host = typeof window === 'undefined' ? '' : window.location.host) =>
   isDecentralandHost(host) ? `${config.get('PEER_URL')}/lambdas/status` : `${catalystUrl()}/lambdas/status`
 
-/** Reads the time source and returns the offset it implies. */
 async function measureOffset(): Promise<number | null> {
   const sentAt = Date.now()
   const response = await fetch(clockUrl())
@@ -59,10 +47,7 @@ async function measureOffset(): Promise<number | null> {
 }
 
 /**
- * Brings the correction up to date after a signed request was refused. Fails closed: when the server time
- * can't be read, or reads implausibly, the correction stays as it was. Concurrent refusals (the page's
- * queries fail together) share one measurement, and a recent measurement is reused.
- * Compare `serverClockOffset()` before and after to know whether re-signing can now succeed.
+ * Brings the correction up to date after a refused signed request. Fails closed: an unreadable or implausible server time keeps the old correction. Concurrent refusals share one measurement. Compare `serverClockOffset()` before and after to see whether re-signing can succeed.
  */
 export function resyncServerClock(): Promise<void> {
   if (measuredAt !== null && Date.now() - measuredAt < MEASUREMENT_TTL_MS) return Promise.resolve()

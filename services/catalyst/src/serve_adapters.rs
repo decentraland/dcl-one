@@ -129,7 +129,6 @@ fn land_market_error(
 fn market_snapshot(m: shop::market::land_map::LandMarket) -> explore::api::map::LandMarketSnapshot {
     use explore::api::map::build;
     use shop::market::land_map;
-    // Every field named on both sides: one added to either fails to build.
     let land_map::LandMarket {
         orders,
         trades,
@@ -1109,8 +1108,6 @@ mod shop_buyable_items_tests {
         let exec = |sql: &'static str| async move {
             sqlx::query(sql).execute(pool).await.unwrap();
         };
-        // The nft index and its legacy book published on both networks, the
-        // catalogue's mirror passes, the trade-events folds.
         exec(
             "INSERT INTO shop.chain_cursor (indexer, network, start_block, last_block, last_block_hash, fold_through, folded_block, folded_at, full_history, chain_id) \
              SELECT 'nft', n, 1, 100, '0x' || repeat('0', 64), 100, 100, timezone('UTC', now()), true, c \
@@ -1139,7 +1136,6 @@ mod shop_buyable_items_tests {
              FROM (VALUES ('ethereum', 1), ('matic', 137)) AS v(n, c)",
         )
         .await;
-        // A store-minted Polygon item with stock.
         exec(
             "INSERT INTO shop.collections (network, contract_address, chain_id, name, creator, owner, urn, is_completed, is_approved, is_editable, created_at, updated_at, reviewed_at, mirrored_at) \
              VALUES ('matic', '0x00000000000000000000000000000000000000c1', 137, 'Hats', '0x00000000000000000000000000000000000000c0', '0x00000000000000000000000000000000000000c0', \
@@ -1153,7 +1149,6 @@ mod shop_buyable_items_tests {
                      '0x00000000000000000000000000000000000000c0', 'common', 0, 10, 10, 0, '', 'Hat', 'hat', true, true, 0, 0, 0, now())",
         )
         .await;
-        // The wearer's first wear, queued, and one active friend.
         exec(
             "INSERT INTO social.worn_history (address, urn, first_seen) \
              VALUES ('0x00000000000000000000000000000000000000a1', 'urn:decentraland:matic:collections-v2:0x00000000000000000000000000000000000000c1:1', timezone('UTC', now()))",
@@ -1164,7 +1159,6 @@ mod shop_buyable_items_tests {
              VALUES ('0x00000000000000000000000000000000000000a1', 'urn:decentraland:matic:collections-v2:0x00000000000000000000000000000000000000c1:1', 'Wearer')",
         )
         .await;
-        // A friend the experiment notifies (not bucketed into its `off` arm).
         let friend = (1..=99)
             .map(|n| format!("0x{n:040x}"))
             .find(|f| FfwExperiment::default().rule_for(f) != FfwRule::Off)
@@ -1177,13 +1171,10 @@ mod shop_buyable_items_tests {
         .execute(pool)
         .await
         .unwrap();
-        // The catalogue is mirrored here: its proof names a configured
-        // source, which the lookup itself never queries.
         let mut settings = shop::market::Settings::for_tests();
         settings.market.indexes.nft_enabled = true;
         settings.eth_collections_subgraph_url = Some("http://127.0.0.1:9/unused".into());
         settings.matic_collections_subgraph_url = Some("http://127.0.0.1:9/unused".into());
-        // Local trades are accepted: `shop.trades` has a source.
         settings.data_writes_enabled = true;
         let items = ShopBuyableItems(Arc::new(shop::market::MarketplaceState::new(
             pool.clone(),
@@ -1209,8 +1200,6 @@ mod shop_buyable_items_tests {
             .unwrap()
         };
 
-        // Only the page read selects the beneficiary: readiness passes, then
-        // the page read fails, as an index read (500), not a refused one.
         exec("ALTER TABLE shop.items RENAME COLUMN beneficiary TO beneficiary_away").await;
         let fault = items.buyable_item(urn).await;
         assert!(

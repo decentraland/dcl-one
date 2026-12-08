@@ -116,7 +116,6 @@ pub const DEFAULT_CAST2_URL: &str = "https://cast2.decentraland.org";
 
 const DAY_MS: i64 = 24 * 60 * 60 * 1000;
 
-// Upstream's error texts (`logic/cast/errors.ts`, the handlers).
 pub const INVALID_STREAMING_KEY_MSG: &str = "Invalid or expired streaming token";
 pub const EXPIRED_STREAMING_KEY_MSG: &str = "Streaming token has expired";
 pub const EXPIRED_STREAM_ACCESS_MSG: &str =
@@ -144,8 +143,6 @@ fn require_livekit(state: &CommsState) -> Result<(), ApiError> {
         Err(service_unavailable(LIVEKIT_UNCONFIGURED_MSG))
     }
 }
-
-// ── the credential row ──
 
 /// A stream credential as the cast routes read it.
 #[derive(sqlx::FromRow)]
@@ -245,7 +242,6 @@ async fn key_ends(
     let Some(minter) = minter else {
         return Ok(None);
     };
-    // A world scene's key is decided on that scene, wherever the row is stored.
     let world_scene = resolved.as_ref().and_then(|resolved| {
         let world = resolved.realm.world()?;
         Some((world, resolved.deployment.as_ref()?))
@@ -290,10 +286,8 @@ async fn still_deployed(
         ..
     }) = resolved
     else {
-        // A world scene room resolves to a deployment or to nothing.
         return Ok(resolved.is_some() || !room.starts_with(crate::rooms::SCENE_ROOM_PREFIX));
     };
-    // A world room resolves with its deployment; a Genesis room names its scene alone.
     let scenes = &state.scenes;
     let base = match deployment {
         Some(placed) => Ok(Some(placed.base)),
@@ -592,7 +586,6 @@ fn classify_publisher(identity: &str, room: &str) -> Publisher {
         return match head.rsplit_once(':') {
             Some((place, access)) if !place.is_empty() => match Uuid::parse_str(access) {
                 Ok(access) => Publisher::Tagged(access),
-                // `stream:<place with colons>:<uuid>`, minted before tagging.
                 Err(_) => Publisher::Untagged,
             },
             _ if head.is_empty() => Publisher::Other,
@@ -662,8 +655,6 @@ fn tagged_access(identity: &str) -> Option<Uuid> {
     Uuid::parse_str(uuid).ok()?;
     Uuid::parse_str(access).ok()
 }
-
-// ── places ──
 
 #[derive(sqlx::FromRow)]
 struct CastPlace {
@@ -789,7 +780,6 @@ async fn watch_place(
                         .resolve(RoomRequest::NamedWorldScene { room: &room })
                         .await
                 } else {
-                    // A world-shaped scene id resolves to the world's active scene.
                     let scene = crate::world_identity::SceneId::parse(world.display())
                         .map_err(|_| not_found())?;
                     state
@@ -815,7 +805,6 @@ async fn watch_place(
         return Ok((deployment.place_key(), Some(resolved.room), place));
     } else {
         let not_found = || ApiError::not_found(format!("No place found with parcel {location}"));
-        // Upstream matches the place's `positions` verbatim.
         match Parcel::parse(location) {
             Ok(parcel) if parcel.canonical() == location => resolve_place_id(pool, location, false)
                 .await?
@@ -873,8 +862,6 @@ async fn scene_ban_key(state: &CommsState, scene: &ResolvedRoom) -> Result<RoomB
         Err(_) => Ok(RoomBans::Unresolved),
     }
 }
-
-// ── tokens ──
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -1154,8 +1141,6 @@ pub async fn forget_departed_streamer(
     Ok(true)
 }
 
-// ── request bodies ──
-
 /// One string property of an upstream cast body schema:
 /// `{type: 'string', pattern: '^\S+.*$', maxLength: 256}`.
 struct Field {
@@ -1253,7 +1238,6 @@ fn body_schema_error(body: &Value, fields: &[Field]) -> Option<Value> {
                 "must be string".into(),
             ));
         };
-        // AJV counts code points.
         if s.chars().count() > BODY_MAX_LENGTH {
             return Some(at(
                 "maxLength",
@@ -1317,8 +1301,6 @@ fn text<'a>(body: &'a Map<String, Value>, field: &str) -> Option<&'a str> {
     body.get(field).and_then(Value::as_str)
 }
 
-// ── signed scene requests ──
-
 /// Upstream's `validate`: the signed metadata must carry a `realm` (401)
 /// and, for every cast route, a `sceneId` (400).
 fn require_scene_metadata(sf: &SignedFetch, missing_scene: &str) -> Result<(), ApiError> {
@@ -1343,8 +1325,6 @@ async fn scene_signed(
     require_scene_metadata(&sf, missing_scene)?;
     Ok(sf)
 }
-
-// ── GET /cast/generate-stream-link ──
 
 #[derive(Debug, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -1398,11 +1378,9 @@ pub async fn generate_stream_link(
     )
     .await?;
     require_livekit(&state)?;
-    // Before the admin lookup, so the refusal is no admin-status oracle.
     let device_id = device_identifier(&sf.metadata);
     let denied = forbidden(NOT_AUTHORIZED_TO_STREAM_MSG);
     refuse_barred(&state, &sf.signer, device_id.as_deref(), denied).await?;
-    // The room, the key and the authority all come from the one bound scene.
     let bound = Context::resolve(&state, &sf.metadata).await?;
     if let Some((world, _)) = &bound.world_scene {
         super::require_world_place(&state.pool, world).await?;
@@ -1422,7 +1400,6 @@ pub async fn generate_stream_link(
         PermissionDecision::Refused(why) => return Err(why.into()),
     }
     let key = (place_id.as_str(), target.world_room.as_deref());
-    // A key whose minter lost the place is never the one answered.
     super::recheck_target(&state, key.0, key.1).await;
     let access = issue_access(
         &state,
@@ -1444,9 +1421,8 @@ pub async fn generate_stream_link(
         ),
         None => (None, "none".to_owned()),
     };
-    // A world with several scenes needs the scene's parcel to watch it
-    // (upstream cast2's `/w/<world>/parcel/<parcel>`); a lookup that fails
-    // keeps the parcel, which every world accepts.
+    // A world with several scenes needs the scene's parcel to watch it (upstream cast2's
+    // `/w/<world>/parcel/<parcel>`); a failed lookup keeps the parcel, which every world accepts.
     let location = match &world_base {
         Some((world, _))
             if state
@@ -1473,8 +1449,6 @@ pub async fn generate_stream_link(
     })
     .into_response())
 }
-
-// ── GET /cast/stream-info/{streamingKey} ──
 
 #[derive(Debug, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -1522,8 +1496,6 @@ pub async fn stream_info(
     }))
 }
 
-// ── POST /cast/streamer-token ──
-
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Credentials {
@@ -1548,7 +1520,6 @@ pub async fn streamer_token(
     let display_name = shown_name(text(&body, "identity").unwrap_or_default(), None);
     let display_name = display_name.as_str();
     let (place_id, room, access_id) = publishing_access(&state, key).await?;
-    // The streamer is registered as a presenter in the room's metadata.
     require_livekit(&state)?;
     // A unique LiveKit identity naming the credential; the display name rides
     // in the metadata.
@@ -1581,15 +1552,12 @@ pub async fn streamer_token(
     .into_response())
 }
 
-// ── POST /cast/watcher-token ──
-
 pub async fn watcher_token(
     State(state): State<SharedState>,
     OriginalUri(uri): OriginalUri,
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<Response, ApiError> {
-    // A viewer's own wallet, so the scene's bans reach it; never a scene.
     let sf = verify_viewer_signed_fetch(
         &headers,
         "post",
@@ -1605,7 +1573,6 @@ pub async fn watcher_token(
     let watcher = &sf.signer;
     let display_name = shown_name(text(&body, "identity").unwrap_or_default(), Some(watcher));
     let display_name = display_name.as_str();
-    // Before the location, so an unresolvable place still refuses.
     let device_id = device_identifier(&sf.metadata);
     let denied = unauthorized(super::super::voice::DENY_LISTED_MSG);
     refuse_barred(&state, watcher, device_id.as_deref(), denied).await?;
@@ -1618,9 +1585,8 @@ pub async fn watcher_token(
         return Err(unauthorized(EXPIRED_STREAM_ACCESS_MSG));
     }
     let room = access.room_id.ok_or_else(|| no_active_stream(location))?;
-    // Watchers join the scene's own room: its scene bans hold for them too,
-    // and so does a world's access policy (allow-list, password, NFT gate,
-    // world bans), which every other join of that room passes.
+    // Watchers join the scene's own room, so its scene bans and the world's access policy (allow-list,
+    // password, NFT gate, world bans) hold for them as for every join.
     let scene_room = room_scene(&state, &room)
         .await?
         .ok_or_else(|| no_active_stream(location))?;
@@ -1632,10 +1598,9 @@ pub async fn watcher_token(
         return Err(forbidden(SCENE_BANNED_WATCHER_MSG));
     }
     let identity = format!("watch:{room}:{}", Uuid::new_v4());
-    // A world watcher carries the authorization proof a scene join carries
-    // (`admission::handlers`), stamped before the access check: the world
-    // access sweep keeps a watcher admitted after the world's last access
-    // edit (a password rotation included) and removes the rest.
+    // A world watcher carries the authorization proof a scene join carries (`admission::handlers`), stamped
+    // before the access check, so the world access sweep keeps a watcher admitted after the last access
+    // edit and removes the rest.
     let mut world_proof = None;
     if let Some(world) = scene_room.realm.world() {
         let started =
@@ -1691,7 +1656,6 @@ pub async fn watcher_token(
             identity: &identity,
             room: &room,
             can_publish: false,
-            // A watcher cannot rewrite its own role.
             can_update_own_metadata: false,
             all_sources: false,
             metadata: ParticipantMetadata {
@@ -1728,8 +1692,6 @@ async fn is_scene_banned(
         .map_err(|e| AuthorityNotEstablished::store_unavailable("social.scene_bans", &e).into())
 }
 
-// ── POST /cast/presentation-bot-token ──
-
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BotCredentials {
@@ -1757,7 +1719,6 @@ pub async fn presentation_bot_token(
             identity: &identity,
             room: &room,
             can_publish: true,
-            // It publishes its layout state in its own metadata.
             can_update_own_metadata: true,
             all_sources: true,
             metadata: ParticipantMetadata {
@@ -1774,8 +1735,6 @@ pub async fn presentation_bot_token(
     })
     .into_response())
 }
-
-// ── watchers ──
 
 /// The attribute of a watcher's token that holds the viewer's wallet.
 pub(crate) const WATCHER_WALLET_ATTRIBUTE: &str = "dcl.castWatcher";
@@ -1794,8 +1753,6 @@ pub(crate) fn watcher_wallet(
         .get(WATCHER_WALLET_ATTRIBUTE)
         .and_then(|wallet| Address::parse(wallet).ok())
 }
-
-// ── revoking a credential ──
 
 /// Remove the exact credential's publishers and untagged legacy publishers.
 /// A later replacement keeps its grants, even if it was minted after cleanup
@@ -1885,7 +1842,6 @@ pub async fn on_publisher_joined(
     if !state.livekit.configured {
         return Ok(());
     }
-    // The guard let it in, so the room has an active credential.
     let Some(access) = access_by_room(&state.pool, room).await? else {
         return Ok(());
     };
@@ -1947,7 +1903,6 @@ pub async fn publisher_credential_current(
     Ok(match (tagged_access(identity), &active) {
         (Some(access), Some(active)) => access == active.id,
         (Some(_), None) => false,
-        // Untagged: kept while the room still streams, as before tagging.
         (None, active) => active.is_some(),
     })
 }
@@ -1978,8 +1933,6 @@ pub async fn refuse_revoked_publisher(
     Ok(true)
 }
 
-// ── scene admins on join ──
-
 /// Upstream's join hook (`comms-scene-handler.ts`, `cast.addPresenter` for
 /// `isSceneOwnerOrAdmin`): a scene owner or admin who joins a scene room is
 /// added to its presenters. Here only a room with an active Cast credential
@@ -2009,7 +1962,6 @@ pub async fn add_admin_presenter_on_join(
             captured
         }
     };
-    // The room's own scene: explicit admins are granted on its place.
     let place = match room_scene(state, room).await? {
         Some(resolved) => super::scene_authority(state, &resolved, &access.place_id).await?,
         None => None,
@@ -2117,8 +2069,6 @@ pub async fn spawn_admin_presenter_on_join(state: SharedState, room: String, ide
     });
 }
 
-// ── /cast/presenters ──
-
 /// Upstream's `isValidPresenterIdentity`: a wallet, or a streamer identity
 /// this module mints (`stream:<place id>:<uuid>`).
 pub fn is_valid_presenter_identity(identity: &str) -> bool {
@@ -2163,9 +2113,8 @@ async fn presenter_room(state: &CommsState, sf: &SignedFetch) -> Result<String, 
     let access = access_by_room(&state.pool, &room)
         .await?
         .ok_or_else(|| no_active_stream(&room))?;
-    // A Genesis key's catalogue place must still exist; a world scene's key
-    // is stored under its scene's place, which is no catalogue row, and needs
-    // its world's.
+    // A Genesis key's catalogue place must still exist; a world scene's key sits under its scene's place,
+    // which has no catalogue row and needs its world's.
     let stored = PlaceLookup::new(state, &access.place_id, scene::NO_ADMINS);
     let stored = match &bound.world_scene {
         Some((world, _)) => match super::world_catalogued(&state.pool, world).await {
@@ -2260,7 +2209,6 @@ pub async fn promote_presenter(
     Path(identity): Path<String>,
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
-    // The signature first (upstream's route middleware), then the identity.
     let sf = verify_signed_fetch(
         &headers,
         "put",

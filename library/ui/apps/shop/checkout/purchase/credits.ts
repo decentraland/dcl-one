@@ -34,7 +34,6 @@ export type PurchaseGroup =
   | { kind: "trade"; chainId: ChainId; marketplace: string; purchases: CreditPurchase[] }
   | { kind: "store"; chainId: ChainId; purchases: StorePurchase[] };
 
-/** Which transaction a purchase settles in: store per chain; trades per chain, marketplace, discounted or not. */
 export function purchaseGroupKey(
   purchase: AnyPurchase | { kind: "store"; chainId: number } | { kind: "trade"; trade: { chainId: number; contract: string }; coupon?: unknown },
 ): string {
@@ -43,7 +42,6 @@ export function purchaseGroupKey(
   return `trade:${purchase.trade.chainId}:${purchase.trade.contract.toLowerCase()}:${discounted}`;
 }
 
-/** The minimum number of transactions: one external call each. */
 export function groupPurchases(purchases: AnyPurchase[]): PurchaseGroup[] {
   const groups = new Map<string, PurchaseGroup>();
   for (const p of purchases) {
@@ -58,7 +56,6 @@ export function groupPurchases(purchases: AnyPurchase[]): PurchaseGroup[] {
   return [...groups.values()];
 }
 
-/** Summed once per credit, not per line: lines of one group share one credit and one signed cap. */
 function groupMaxCreditedValue(purchases: { maxCreditedValue: string; credits: { id: string }[] }[]): string {
   const counted = new Set<string>();
   let total = 0n;
@@ -71,7 +68,6 @@ function groupMaxCreditedValue(purchases: { maxCreditedValue: string; credits: {
   return total.toString();
 }
 
-/** The MANA gap a credits + MANA purchase confirmed, which settles alone; none for a group paid by its credits. */
 function groupMaxUncreditedValue(purchases: { maxUncreditedValue?: string }[]): bigint | undefined {
   const named = purchases.filter((p) => p.maxUncreditedValue !== undefined);
   if (named.length === 0) return undefined;
@@ -93,9 +89,8 @@ function groupCoupons(purchases: CreditPurchase[]): ListingCoupon[] | undefined 
 }
 
 /**
- * The CreditsManager a group spends through: the chain's, from the address book. A credit's hash binds the
- * manager it was signed for, so a credit that names any other manager is refused here, before anything is
- * approved or signed: the server's answer never picks a spender or a transaction target.
+ * The CreditsManager a group spends through, from the address book. A credit naming any other manager is refused before
+ * anything is signed.
  */
 export function creditsManagerFor(chainId: ChainId, credits: SpendableCredit[]): ContractInfo {
   const book = requireContracts(chainId).creditsManager;
@@ -106,8 +101,6 @@ export function creditsManagerFor(chainId: ChainId, credits: SpendableCredit[]):
   return book;
 }
 
-/** The useCredits call of ONE group and the credit ids it spends, shared by both rails. */
-/** A group's useCredits as built: its arguments, its credits' salts, its chain and manager, and its encoded call. */
 export type BuiltUseCredits = { args: UseCreditsArgs; salts: string[]; chainId: ChainId; manager: ContractInfo; data: Hex };
 
 /**
@@ -116,7 +109,6 @@ export type BuiltUseCredits = { args: UseCreditsArgs; salts: string[]; chainId: 
  */
 export type OnBuilt = (built: BuiltUseCredits) => boolean | void;
 
-/** Thrown before anything is signed when the caller couldn't keep a group's call (`onBuilt`): nothing was sent. */
 export class CallNotKeptError extends Error {
   constructor() {
     super("This browser couldn't keep a record of this purchase, so it wasn't sent. Nothing was charged.");
@@ -124,7 +116,6 @@ export class CallNotKeptError extends Error {
   }
 }
 
-/** Calls `onBuilt` for `built`, throwing (nothing sent) when the caller couldn't keep it. */
 export function keepBuilt(built: BuiltUseCredits, onBuilt?: OnBuilt): void {
   if (onBuilt?.(built) === false) throw new CallNotKeptError();
 }
@@ -146,7 +137,6 @@ export function buildGroupUseCreditsArgs(group: PurchaseGroup, buyer: string, en
   return { args, salts: credits.map((c) => c.id), chainId: group.chainId, manager, data: encodeUseCredits(args) };
 }
 
-/** Submit a built useCredits from the buyer's wallet (requires the chain; never switches it). */
 export async function sendUseCredits(
   ctx: RailContext,
   opts: { chainId: ChainId; manager: ContractInfo; data: Hex; onHandoff?: () => void; onBroadcast?: (txHash: Hex) => void },
@@ -166,12 +156,10 @@ export async function sendUseCredits(
   });
 }
 
-/** One purchase (a trade or a mint) in a single useCredits. */
 export async function buyOneWithCredits(
   ctx: RailContext,
   opts: {
     purchase: AnyPurchase;
-    /** The call already built for `purchase` (one the caller kept as what it sends): sent as is, never built again. */
     built?: BuiltUseCredits;
     /**
      * Right before the transaction is handed to the wallet, with the exact call data it is handed: from here it may be
@@ -199,7 +187,6 @@ export async function buyOneWithCredits(
   }
 }
 
-/** A listed trade bought with credits; `maxCreditedValue` is what the server sized for it. */
 export async function buyWithCredits(
   ctx: RailContext,
   opts: { trade: SignedTrade; credits: SpendableCredit[]; maxCreditedValue: string; coupon?: ListingCoupon; onBroadcast?: (info: { txHash: Hex }) => void; onReverted?: (info: { txHash: string | null }) => void },
@@ -213,13 +200,11 @@ export async function buyWithCredits(
 }
 
 export type GroupCallbacks = {
-  /** Right before a group's transaction is handed to the wallet. */
   onHandoff?: (group: number, total: number) => void;
   onSigned?: (signed: number, total: number) => void;
   onBroadcast?: (info: { txHash: Hex; salts: string[] }) => void;
   onSettled?: (info: { txHash: Hex; salts: string[] }) => void;
   onReverted?: (info: { salts: string[] }) => void;
-  /** Each group's useCredits as built, before the wallet is handed it (see OnBuilt). */
   onBuilt?: OnBuilt;
   /**
    * The exact bytes about to go to the wallet as the group's transaction data, right before it is handed them: false when
@@ -228,7 +213,6 @@ export type GroupCallbacks = {
   onDispatch?: (data: Hex) => boolean | void;
 };
 
-/** Several purchases in as few signatures as possible, group by group; returns the hashes in group order. */
 export async function buyManyWithCredits(ctx: RailContext, opts: { purchases: AnyPurchase[] } & GroupCallbacks): Promise<Hex[]> {
   if (opts.purchases.length === 0) throw new Error("No items to buy");
   const groups = groupPurchases(opts.purchases);

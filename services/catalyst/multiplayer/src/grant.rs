@@ -170,7 +170,6 @@ mod tests {
     /// The golden vector Pulse verifies against.
     #[test]
     fn payload_is_pinned() {
-        // An L: the column x=0 from y=0..2, then x=1 at y=0, plus a lone parcel.
         let parcels = [p(0, 0), p(0, 1), p(0, 2), p(1, 0), p(-3, 5), p(0, 1)];
         assert_eq!(
             payload(

@@ -1,5 +1,3 @@
-// Rich chat text: a raw message as URLs, worlds, locations, @mentions and bold/italic tags, as
-// tokens <MessageText> renders (library/ui/apps/hud/features/chat/chatText.tsx). Pure, so it is unit-testable.
 import { MENTION_PATTERN, STYLE_TAG_PATTERN, mentionName, mentionsName } from '../../engine/mention'
 import type { NearbyMember } from '../../engine/protocol'
 
@@ -9,8 +7,6 @@ export type Token =
   | { type: 'world'; value: string }
   | { type: 'location'; value: string; x: number; y: number }
   | { type: 'mention'; value: string; name: string; tag?: string }
-  /** `<b>`, `</b>`, `<i>` or `</i>`: styles the tokens after it and is not shown itself. Only a
-   *  tag that styles text is one; see `styling`. */
   | { type: 'tag'; value: string; style: 'b' | 'i'; close: boolean }
 
 // Tag → URL → world name → location (x,y) → @mention, scanned in one pass to keep original order.
@@ -23,16 +19,7 @@ const TOKEN_RE = new RegExp(
   'g'
 )
 
-/**
- * The tokens with every tag that styles no text turned back into text, so a hidden tag always
- * shows as a change of style: an opening tag is one when its style is off and text follows before
- * that style's next closing tag, and a closing tag when it ends such a one. `<b></b>`, a closing
- * tag with nothing open and a second `<b>` inside bold are shown as written; otherwise they would
- * part a link from the text beside it (`boe<b></b>do.dcl.eth`) with nothing to show for it. The
- * engine's bubbles read the same (`styling` in `nametag/bubble.rs`).
- */
 function styling(tokens: Token[]): Token[] {
-  // from the end: whether text stands between each opening tag and its style's next closing tag
   const styles = new Array<boolean>(tokens.length).fill(false)
   const ahead = { b: false, i: false }
   for (let at = tokens.length - 1; at >= 0; at--) {
@@ -83,14 +70,12 @@ export function parseMessage(text: string): Token[] {
   return styling(tokens)
 }
 
-/** Lowercased mention name (Name, or Name#1a2b when unclaimed) → address, from the nearby roster. */
 export function buildNameIndex(members: NearbyMember[]): Map<string, string> {
   const idx = new Map<string, string>()
   for (const m of members) {
     if (!m.name.trim()) continue
     const mention = mentionName(m.name, m.address, m.claimed).toLowerCase()
     idx.set(mention, m.address)
-    // A bare @Name still resolves to an unclaimed Name#1a2b when it's the only one nearby.
     const base = mention.split('#')[0]
     if (!idx.has(base)) idx.set(base, m.address)
   }
@@ -101,7 +86,6 @@ export function resolveMention(t: Extract<Token, { type: 'mention' }>, index: Ma
   return t.tag ? index.get(`${t.name}#${t.tag}`.toLowerCase()) : index.get(t.name.toLowerCase())
 }
 
-/** Does this message @-mention me? Exactly my mention name, so a different Name#ffff doesn't count. */
 export function mentionsMe(text: string, me: { address?: string; name?: string; hasClaimedName?: boolean } | null): boolean {
   if (!me?.name || !me.address) return false
   return mentionsName(text, mentionName(me.name, me.address, me.hasClaimedName))

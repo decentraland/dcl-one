@@ -6,21 +6,11 @@ import { postAuthCallback, resetSessionChangeForTests, sessionChangeApplied, ses
 
 import { loader, shouldRevalidate } from "./root";
 
-// The page view reads `sid` and `analyticsUserId` from the root route's data (core/lib/telemetry/
-// page-view.test.tsx covers that), so what decides the userId after a sign-in or sign-out is whether
-// the root loader runs again. This drives root.tsx's real loader and real shouldRevalidate through a
-// data router, with the sign-in and sign-out posts made through the app's own `postAuthCallback`.
-// (The loader runs here, in Node: the client build of a route module, which a DOM test environment
-// loads, has its loader stripped.)
-
 const WALLET = "0x4444444444444444444444444444444444444444";
 
-// The browser's cookies as the server sees them on the next request: `/auth/callback` sets or clears
-// `dcl_wallet_verified`, and the visitor then navigates.
 let cookies = "";
 const rootLoader = vi.fn(({ request }: { request: Request }) => {
   const context = new RouterContextProvider();
-  // What routes/docs.$.tsx's middleware does before root's loader runs on a docs request.
   if (isPublicResponsePath(new URL(request.url).pathname)) markPublicResponse(context);
   return loader({ request: new Request(request.url, { headers: { cookie: cookies } }), params: {}, context } as never);
 });
@@ -31,7 +21,6 @@ async function start(initial: string) {
     { initialEntries: [initial] },
   );
   await vi.waitFor(() => expect(router.state.initialized).toBe(true));
-  // What useSessionChangeRevalidation does in the app: root's data reloading applies the change.
   let seen = router.state.loaderData.root;
   router.subscribe((state) => {
     if (state.loaderData.root !== seen) {
@@ -45,7 +34,6 @@ async function start(initial: string) {
 const rootData = (router: Awaited<ReturnType<typeof start>>) =>
   router.state.loaderData.root as { sid: string | null; analyticsUserId: string | null };
 
-/** The server's answer to the post: it sets or clears the verified cookie the next request sends. */
 function answerCallback(nextCookies: string) {
   vi.stubGlobal(
     "fetch",
@@ -60,7 +48,6 @@ describe("the root data the page view reads, across sign-in and sign-out", () =>
   beforeEach(() => {
     rootLoader.mockClear();
     cookies = "sid=visitor-sid";
-    // No change left over from another test.
     resetSessionChangeForTests();
   });
   afterEach(() => vi.unstubAllGlobals());
@@ -93,7 +80,6 @@ describe("the root data the page view reads, across sign-in and sign-out", () =>
     const router = await start("/events");
     answerCallback("sid=visitor-sid");
     await postAuthCallback({ signout: true });
-    // What `revalidate: true` triggers: the same URL, which root's shouldRevalidate would otherwise skip.
     await router.revalidate();
     expect(rootLoader).toHaveBeenCalledTimes(2);
     expect(rootData(router).analyticsUserId).toBeNull();
@@ -114,7 +100,6 @@ describe("the root data the page view reads, across sign-in and sign-out", () =>
     const router = await start("/events");
     answerCallback(`sid=visitor-sid; dcl_wallet_verified=${WALLET}`);
     await postAuthCallback({ token: "t" });
-    // react-router's getNewMatchesForLinks (prefetch="intent") asks without navigating.
     const prefetch = {
       currentUrl: new URL("https://example.test/events"),
       currentParams: {},

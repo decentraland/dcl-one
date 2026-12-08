@@ -107,8 +107,6 @@ fn list_filters(pairs: &[(String, String)]) -> Result<PlaceListFilters, ApiError
             PlaceOrderBy::LikeScore,
         ),
         order_desc: get("order") != Some("asc"),
-        // `places-repository/component.ts:65-67`: `world IS false` unless
-        // `only_highlighted` or `names` ask for world scenes too.
         only_places: !only_highlighted && names.is_empty(),
         places_table: true,
         names,
@@ -370,10 +368,7 @@ pub async fn post_place_list_by_id(
         .finish();
     validate::validate(&validate::PLACE_LIST_QUERY, &body, Flavour::Wkc)?;
     let user = state.viewer(&headers, method.as_str(), uri.path()).await;
-    // getPlaceListById.ts:53-70: the ids under the normal listing (`disabled is
-    // false`, the order, LIMIT <= 100; `ids` lifts `world is false`,
-    // `Place/model.ts:150-156,208-211`), `total` from countByIds (`:579-592`),
-    // which counts the disabled ids the page leaves out.
+    // getPlaceListById.ts:53-70: ids under the normal listing (`disabled is false`, LIMIT <= 100; `ids` lifts `world is false`, `Place/model.ts:150-156`); `total` from countByIds counts the disabled ids the page leaves out.
     let get = |k: &str| pairs.iter().find(|(p, _)| p == k).map(|(_, v)| v.as_str());
     let mut filters = PlaceListFilters {
         limit: paging(get("limit"), 100, 100),
@@ -532,7 +527,6 @@ fn map_filters(pairs: &[(String, String)], all_places: bool) -> (PlaceListFilter
     let only_favorites = get("only_favorites")
         .map(|v| matches!(v.as_str(), "true" | "1"))
         .unwrap_or(false);
-    // places.decentraland.org answers 500 map entries by default and clamps there.
     let limit = get("limit")
         .and_then(|s| s.parse::<i64>().ok())
         .unwrap_or(500)
@@ -566,14 +560,10 @@ fn map_filters(pairs: &[(String, String)], all_places: bool) -> (PlaceListFilter
         ..Default::default()
     };
     if all_places {
-        // Place/model.ts:1331-1354: `positions`, `names` (verbatim
-        // `world_name IN`), either when both, `world is false` when neither.
         let names = get_all("names");
         f.only_places = positions.is_empty() && names.is_empty();
         f.exact_world_names = names;
     } else {
-        // Place/model.ts:1215-1219: `world is false` unless `only_highlighted`;
-        // categorized places only.
         f.only_places = !only_highlighted;
         f.only_categorized = true;
     }
@@ -623,8 +613,6 @@ pub async fn get_map_places(
         .places
         .scope_to_viewer(&mut filters, user.as_deref(), only_favorites)
     {
-        // getMapPlaces.ts:56-58: the anonymous favorites short-circuit answers
-        // an array, not the keyed object (capture `places.get_map.only_favorites_anonymous`).
         return Ok(Json(ApiDataTotal::<MapEntry>::ok(vec![], 0)).into_response());
     }
     let counts = state.live.live_user_counts().await;
@@ -711,9 +699,7 @@ pub async fn get_world(
     Path(world_id): Path<String>,
 ) -> Result<Json<ApiData<WorldRow>>, ApiError> {
     let user = state.viewer(&headers, method.as_str(), uri.path()).await;
-    // World/model.ts:333: `WHERE w.id = $1` on the worlds table, the parameter
-    // verbatim, so an upper-case name or a world scene's id is a miss
-    // (capture `places.get_world.upper_case_name`).
+    // World/model.ts:333: `WHERE w.id = $1` with the parameter verbatim: an upper-case name or a world scene's id is a miss.
     match state
         .places
         .find_world_by_id_for(&world_id, user.as_deref())
@@ -769,8 +755,6 @@ pub async fn get_world_list(
         .max(0);
     let names = get_all("names");
     validate_world_names(&names)?;
-    // World/model.ts:369,115-120: `names` are the world ids, lowercased and
-    // matched exactly (capture `places.get_worlds.names_exact`).
     let mut filters = PlaceListFilters {
         limit,
         offset,
@@ -1111,8 +1095,6 @@ mod tests {
             sqlx::query("INSERT INTO explore.place (id, base_position, title, disabled, raw) VALUES ($1, $2, $3, $4, $5)")
                 .bind(id).bind(pointer).bind(&token).bind(disabled).bind(raw).execute(&pool).await.unwrap();
         }
-        // A world deployed here (world_scenes.rs) has no `owner` in its document;
-        // its deployer is the served owner.
         sqlx::query("INSERT INTO explore.place (id, base_position, title, disabled, creator_address, raw) VALUES ($1, '0,0', $2, false, $3, $4)")
             .bind(&local_world).bind(&token).bind(&owner)
             .bind(json!({"world": true, "world_name": local_world}))
@@ -1122,8 +1104,6 @@ mod tests {
             crate::Settings::for_tests(),
             None,
         ));
-        // Place/model.ts:186-188: the row's own owner matches without any
-        // LAND index; the catalogue world is not a places-table row.
         let body = response(state.clone(), &format!("/api/places?owner={owner}")).await;
         assert_eq!(body["total"], 1, "{body}");
         assert_eq!(body["data"][0]["id"], owned);
@@ -1167,10 +1147,7 @@ mod tests {
         let body = response(state.clone(), &format!("/api/places?owner={owner}")).await;
         assert_eq!(body["data"].as_array().unwrap().len(), 1);
         assert_eq!(body["data"][0]["id"], owned);
-        // `places-repository/component.ts:91-100`: another creator's place on
-        // a parcel the owner operates (5,6), or holds through an estate (7,8),
-        // is the owner's answer too; an owned parcel without a place (9,9)
-        // and the whole holding never reach the list's clause.
+        // `places-repository/component.ts:91-100`: another creator's place on a parcel the owner operates or holds through an estate is the owner's answer too; a parcel without a place never reaches the list's clause.
         let operated = uuid::Uuid::new_v4().to_string();
         let estate_place = uuid::Uuid::new_v4().to_string();
         for (id, pointer) in [(&operated, "5,6"), (&estate_place, "7,8")] {
@@ -1226,7 +1203,6 @@ mod tests {
             5,
             "the local world too"
         );
-        // World/model.ts:115-120: `/api/worlds` names are exact ids ...
         let body = response(state.clone(), &format!("/api/worlds?names={token}")).await;
         assert_eq!(body["total"], 0, "a substring is not a world id");
         let upper = world.to_uppercase();
@@ -1246,7 +1222,6 @@ mod tests {
             ids, expected,
             "the owner filter matches the served owner: {body}"
         );
-        // ... while `/api/destinations` names are a LIKE (`:121-130`), escaped.
         let body = response(state.clone(), &format!("/api/destinations?names={token}")).await;
         assert_eq!(body["data"][0]["id"], world);
         let body = response(state.clone(), "/api/destinations?names=%25").await;
@@ -1310,7 +1285,6 @@ mod tests {
         let world = format!("{tag}.dcl.eth");
         let dark = format!("{tag}dark.dcl.eth");
         let (px, px2, pdis, pfeat) = ("-137,142", "-137,143", "-138,142", "-139,142");
-        // (id, base_position, title, disabled, highlighted, categories, raw)
         type Seed<'a> = (&'a str, &'a str, String, bool, bool, Vec<&'a str>, Value);
         let rows: Vec<Seed<'_>> = vec![
             (
@@ -1368,7 +1342,6 @@ mod tests {
                 json!({"world": true, "world_name": world, "world_id": world, "positions": ["0,0"], "contact_name": "Scenic", "contact_email": "s@example.org", "sdk": "7"}),
             ),
         ];
-        // `world` and `world_name` are generated from `raw` (schemas/10_explore.sql).
         for (id, base, title, disabled, highlighted, categories, raw) in &rows {
             sqlx::query(
                 "INSERT INTO explore.place (id, base_position, title, description, creator_address, categories, disabled, highlighted, deployed_at, raw) \
@@ -1396,8 +1369,6 @@ mod tests {
             async move { response(state, &uri).await }
         };
 
-        // GET /api/places: `p.*` carries textsearch (Place/types.ts:64), no rank
-        // without a search; disabled rows are out (model.ts:144-148).
         let body = get(format!("/api/places?positions={px}&positions={pdis}")).await;
         assert_eq!(body["total"], 1, "{body}");
         assert_eq!(body["data"][0]["id"], plaza);
@@ -1419,14 +1390,12 @@ mod tests {
             listed.contains(&featured) && listed.contains(&scene) && !listed.contains(&world),
             "{listed:?}"
         );
-        // owner: the row's own owner, lowercased (model.ts:186-188, getPlaceList.ts:60).
         let body = get(format!(
             "/api/places?owner={}&positions={px}",
             owner.to_uppercase()
         ))
         .await;
         assert_eq!(ids(&body), vec![plaza.clone()], "{body}");
-        // search: ts_rank_cd on textsearch, `rank > 0`, rank selected (model.ts:171,305,323-328).
         let body = get(format!("/api/places?search={tag}%20plaz")).await;
         assert_eq!(ids(&body), vec![plaza.clone()], "{body}");
         assert!(
@@ -1436,8 +1405,6 @@ mod tests {
         let body = get(format!("/api/places?search={tag}zzz")).await;
         assert_eq!(body["total"], 0);
 
-        // POST /api/places: the listing over the ids, total = countByIds
-        // (getPlaceListById.ts:53-70, model.ts:579-592).
         let body = post(
             state.clone(),
             "/api/places?order_by=created_at&order=asc",
@@ -1454,7 +1421,6 @@ mod tests {
             ),
             (0, Some(1))
         );
-        // POST /api/places/status: findByIds with disabled_reason (model.ts:556-577).
         let body = post(state.clone(), "/api/places/status", json!([plaza, closed])).await;
         assert_eq!(body["total"], 2);
         let status: Vec<(String, bool, Value)> = body["data"]
@@ -1478,7 +1444,6 @@ mod tests {
             "{status:?}"
         );
 
-        // GET /api/places/:id: ids verbatim (model.ts:549), textsearch present.
         let (status, _) = fetch(
             state.clone(),
             &format!("/api/places/{}", plaza.to_uppercase()),
@@ -1490,9 +1455,7 @@ mod tests {
         let body = get(format!("/api/places/{closed}")).await;
         assert_eq!(body["data"]["disabled_reason"], "moderation");
 
-        // GET /api/categories: every active category in table order, zero
-        // counts shown, counts over disabled rows too, no `active`
-        // (Category/routes.ts:13-41, Category/model.ts:34-51).
+        // GET /api/categories: every active category in table order, zero counts shown, counts include disabled rows, no `active` (Category/routes.ts:13-41).
         let body = get("/api/categories".to_string()).await;
         let names: Vec<&str> = body["data"]
             .as_array()
@@ -1530,8 +1493,6 @@ mod tests {
         assert_eq!(text, r#"{"ok":true,"data":[],"total":0}"#);
         let body = get(format!("/api/map?positions={px2}")).await;
         assert_eq!(body["data"][px]["id"], plaza, "{body}");
-        // GET /api/map/places: `world is false` by default, names verbatim,
-        // positions OR names (Place/model.ts:1331-1354).
         let body = get(format!("/api/map/places?names={world}")).await;
         assert_eq!(ids(&body), vec![scene.clone()], "{body}");
         let body = get(format!("/api/map/places?names={}", world.to_uppercase())).await;
@@ -1552,10 +1513,7 @@ mod tests {
             "{body}"
         );
 
-        // GET /api/destinations: the union of genesis places and catalogue
-        // worlds (Destination/model.ts:234-304); a world row carries
-        // upstream's constants and the latest scene's fields (:39-49), and
-        // none of dcl-one's keys.
+        // GET /api/destinations: genesis places and catalogue worlds (Destination/model.ts:234-304); a world row carries upstream's constants and the latest scene's fields, and none of dcl-one's keys.
         let body = get(format!("/api/destinations?names={tag}&only_worlds=true")).await;
         assert_eq!(ids(&body), vec![world.clone()], "{body}");
         let w = &body["data"][0];
@@ -1594,7 +1552,6 @@ mod tests {
             body["total"], 0,
             "a world scene is not a destination: {body}"
         );
-        // POST /api/destinations: the ids under the GET query (getDestinationsListById.ts:54-137).
         let body = post(state.clone(), "/api/destinations", json!([plaza, world])).await;
         let mut both = ids(&body);
         both.sort();
@@ -1621,12 +1578,9 @@ mod tests {
             ),
             (1, Some(2))
         );
-        // /v1/destinations keeps dcl-one's keys.
         let body = get(format!("/v1/destinations?names={tag}&only_worlds=true")).await;
         assert_eq!(body["data"][0]["kind"], "world");
 
-        // GET /api/worlds: exact lowercased names (World/model.ts:115-120,369);
-        // GET /api/worlds/:id verbatim (:333); world_names enabled only (:434-443).
         let body = get(format!("/api/worlds?names={}", world.to_uppercase())).await;
         assert_eq!(ids(&body), vec![world.clone()], "{body}");
         assert_eq!(body["data"][0]["contact_name"], "Scenic");
@@ -1794,8 +1748,6 @@ mod tests {
         .expect("the admin routes' resolver folds the id");
         assert_eq!(resolved.id, name);
 
-        // `World/model.ts:333` reads the worlds table: a world known only
-        // through its scenes takes no write.
         let scene_only = format!("wp11-{}.dcl.eth", uuid::Uuid::new_v4().simple());
         sqlx::query("INSERT INTO explore.place (id, base_position, title, raw) VALUES ($1, '1,1', 'A scene of a world without a catalogue row', $2)")
             .bind(uuid::Uuid::new_v4().to_string())
@@ -1869,7 +1821,6 @@ mod tests {
         assert_eq!(world_order_by(Some("created_at")), PlaceOrderBy::CreatedAt);
         assert_eq!(world_order_by(Some("updated_at")), PlaceOrderBy::LikeScore);
         assert_eq!(world_order_by(Some("user_visits")), PlaceOrderBy::LikeScore);
-        // `get-places-handler.ts:10-16`: `/api/places` knows four orders.
         let list_order = |value: &str| {
             list_filters(&pairs(&[("order_by", value)]))
                 .unwrap()
@@ -1913,7 +1864,6 @@ mod tests {
         );
         assert!(f.positions.is_empty(), "names turn positions off");
         assert_eq!((f.limit, f.offset), (100, 2));
-        // `places-repository/component.ts:65-67`: names and only_highlighted lift `world IS false`.
         assert!(!f.only_places && f.places_table && !f.only_worlds);
 
         let default = list_filters(&pairs(&[
@@ -1929,7 +1879,6 @@ mod tests {
         assert_eq!((default.limit, default.offset), (100, 0));
         assert!(default.search.is_none() && default.sdk.is_none());
         assert!(!default.only_highlighted && default.only_places && default.order_desc);
-        // gatsby `bool()` for the places-only flag: `1` is true, `yes` is not.
         assert!(default.only_excluded_from_ranking);
         assert!(
             !list_filters(&pairs(&[("only_excluded_from_ranking", "yes")]))
@@ -1982,25 +1931,18 @@ mod tests {
         );
         let (page, total) = busiest_first(set(), (1, 1), true, Some(3));
         assert_eq!((page[0].like_score, page.len(), total), (Some(9.0), 1, 4));
-        // `getPlaceMostActiveList.ts:51-56`: three places have players, so
-        // offset 3 still pages the set and offset 4 answers nothing.
         let (page, total) = busiest_first(set(), (3, 1), true, Some(3));
         assert_eq!((page[0].like_score, total), (Some(2.0), 4));
         let (page, total) = busiest_first(set(), (4, 1), true, Some(3));
         assert_eq!((page.len(), total), (0, 0));
-        // `order=asc`: the emptiest first, the stored order still breaking ties.
         let (rows, total) = busiest_first(set(), (0, 10), false, Some(3));
         assert_eq!(
             (likes(&rows), total),
             (vec![Some(2.0), Some(9.0), Some(1.0), Some(5.0)], 4)
         );
-        // A search kept one of the three places with players: page 2 of the
-        // filtered set still pages it, as `offset` is held to `hotScenes.length`.
         let filtered = || vec![row(5.0, 3), row(2.0, 0), row(1.0, 0)];
         let (page, total) = busiest_first(filtered(), (2, 1), true, Some(3));
         assert_eq!((page[0].like_score, page.len(), total), (Some(1.0), 1, 3));
-        // Without a presence snapshot the mirrored headcounts of the set are
-        // the only hot list there is.
         let (page, total) = busiest_first(filtered(), (2, 1), true, None);
         assert_eq!((page.len(), total), (0, 0));
     }
@@ -2099,7 +2041,6 @@ mod tests {
             serde_json::json!([])
         );
     }
-    // The client signFetch + personalSign shape, for the fixture's own wallet.
     async fn hud_client_headers(
         owner: &alloy_signer_local::PrivateKeySigner,
         path: &str,
@@ -2193,7 +2134,6 @@ mod tests {
         let prefixed = Router::new().nest("/places", local.clone());
         let owner = PrivateKeySigner::random();
         let user = format!("{:#x}", owner.address());
-        // a catalogue world is keyed by its lowercased name
         for (id, position, world) in [
             ("favorite-native", "23,24", false),
             ("favorite-other", "25,26", false),
@@ -2302,7 +2242,6 @@ mod tests {
                     .unwrap();
             assert_eq!(body["total"], 0, "{endpoint}: {body}");
             assert_eq!(body["data"], serde_json::json!([]), "{endpoint}: {body}");
-            // Optional viewer authentication remains anonymous for public reads.
             let mut request = Request::builder()
                 .uri(&signed_path)
                 .body(Body::empty())

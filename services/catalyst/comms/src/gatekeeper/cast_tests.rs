@@ -584,8 +584,6 @@ fn claims(token: &Value) -> Value {
     crate::gatekeeper::livekit::decode_jwt_payload(token.as_str().unwrap())
 }
 
-// ── pure behaviours ──
-
 #[test]
 fn stream_links_name_the_cast_app_with_upstreams_default() {
     assert_eq!(
@@ -613,7 +611,6 @@ fn a_watchers_wallet_comes_from_its_signed_attribute() {
         watcher_wallet("watch:scene:main:x:1", &attributes).map(|a| a.as_str().to_owned()),
         Some(wallet)
     );
-    // Only for a watcher's identity, and only a wallet.
     assert_eq!(watcher_wallet("stream:p:1", &attributes), None);
     let junk: std::collections::BTreeMap<String, String> =
         [("dcl.castWatcher".to_owned(), "Moderator".to_owned())].into();
@@ -626,7 +623,6 @@ fn presenter_identities_are_wallets_or_minted_streamer_identities() {
     for ok in [
         "0x1234567890abcdef1234567890ABCDEF12345678".to_owned(),
         format!("stream:place-1:{uuid}"),
-        // A preview place id is the room id, colons included.
         format!("stream:scene:LocalPreview:bafkrei/+=._-:{uuid}"),
     ] {
         assert!(is_valid_presenter_identity(&ok), "{ok}");
@@ -717,11 +713,9 @@ async fn bodies_are_refused_as_upstreams_schema_validator_refuses_them() {
 async fn watcher_tokens_need_a_viewers_own_strict_signature() {
     let h = harness(lazy_pool(), None, PermissionDecision::Allowed, None).await;
     let body = json!({"location": "0,0", "identity": "anon"});
-    // Unsigned: the crypto middleware's refusal, before any credential work.
     let (status, value) = h.post("/cast/watcher-token", body.clone()).await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert_eq!(value["ok"], false);
-    // A scene-signed request is refused: watcher tokens are for viewers.
     let (status, value) = h
         .signed(
             KEY,
@@ -736,7 +730,6 @@ async fn watcher_tokens_need_a_viewers_own_strict_signature() {
         value,
         json!({"ok": false, "message": "Invalid metadata content"})
     );
-    // Signed canonically, delivered re-cased.
     let headers = crate::gatekeeper::auth::test_support::signed_as(
         KEY,
         crate::gatekeeper::auth::test_support::Shape::V6,
@@ -751,7 +744,6 @@ async fn watcher_tokens_need_a_viewers_own_strict_signature() {
         .await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert_eq!(value["message"], "Invalid metadata content");
-    // The re-spelled key signed as such.
     let (status, value) = h
         .signed(
             KEY,
@@ -763,7 +755,6 @@ async fn watcher_tokens_need_a_viewers_own_strict_signature() {
         .await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert_eq!(value["message"], "Invalid metadata content");
-    // No legacy (pre-6.0.0) payload on this route.
     let metadata = json!({"signer": "dcl:explorer", "deviceIdentifier": "Dev-1"}).to_string();
     let headers = crate::gatekeeper::auth::test_support::signed_as(
         KEY,
@@ -824,13 +815,10 @@ async fn stream_links_need_a_realm_and_a_scene_in_the_signed_metadata() {
         body,
         json!({"error": "sceneId is required in authMetadata for Cast2 chat functionality"})
     );
-    // Only a scene signs for a stream link.
     let (status, body) = h.signed(KEY, "GET", path, &viewer_metadata(), None).await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert_eq!(body["message"], "Invalid metadata content");
 }
-
-// ── against the scratch database ──
 
 /// `cast-stream-info-invalid-key` (production capture, 2026-09-25), and the
 /// place behind a live key.
@@ -978,7 +966,6 @@ async fn a_scene_admin_gets_a_stream_link_that_is_reused_until_it_expires() {
     .unwrap();
     assert_eq!(stored, (scene.room.clone(), address_of(KEY)));
 
-    // The same place again: the same key, no new ingress.
     let (status, second) = h
         .signed(KEY, "GET", path, &scene_metadata(&scene), None)
         .await;
@@ -986,7 +973,6 @@ async fn a_scene_admin_gets_a_stream_link_that_is_reused_until_it_expires() {
     assert_eq!(second["streamingKey"], key);
     assert_eq!(h.livekit.ingresses.load(Ordering::SeqCst), 1);
 
-    // An expired, idle key is replaced by a new four-day one.
     sqlx::query("UPDATE social.scene_stream_access SET expiration_time = timezone('UTC', now()) - interval '1 minute' WHERE place_id = $1 AND active")
         .bind(&scene.place_id)
         .execute(&pool)
@@ -1000,7 +986,6 @@ async fn a_scene_admin_gets_a_stream_link_that_is_reused_until_it_expires() {
     assert_eq!(renewed["expiresInDays"], 4);
     assert_eq!(h.livekit.ingresses.load(Ordering::SeqCst), 2);
 
-    // A live broadcast is not interrupted by a renewal.
     let ingress_id: String = sqlx::query_scalar("UPDATE social.scene_stream_access SET streaming = true, expiration_time = timezone('UTC', now()) - interval '1 minute' WHERE place_id = $1 AND active RETURNING ingress_id")
         .bind(&scene.place_id)
         .fetch_one(&pool)
@@ -1032,8 +1017,6 @@ async fn a_stale_streaming_flag_does_not_block_a_new_stream_link() {
         .signed(KEY, "GET", path, &scene_metadata(&scene), None)
         .await;
     assert_eq!(status, StatusCode::OK, "{first}");
-    // The credential is past its expiry and still says it streams: the
-    // ingress_ended webhook was lost.
     let ingress_id: String = sqlx::query_scalar(
         "UPDATE social.scene_stream_access SET streaming = true, streaming_start_time = timezone('UTC', now()), expiration_time = created_at \
          WHERE place_id = $1 AND active RETURNING ingress_id",
@@ -1044,7 +1027,6 @@ async fn a_stale_streaming_flag_does_not_block_a_new_stream_link() {
     .unwrap();
     let conflict = json!({"error": crate::gatekeeper::streaming::RENEWAL_CONFLICT_MSG});
 
-    // LiveKit unreachable: the flag is kept and the renewal refused.
     h.livekit.fail_list_ingress.store(true, Ordering::SeqCst);
     let (status, body) = h
         .signed(KEY, "GET", path, &scene_metadata(&scene), None)
@@ -1052,7 +1034,6 @@ async fn a_stale_streaming_flag_does_not_block_a_new_stream_link() {
     assert_eq!((status, &body), (StatusCode::CONFLICT, &conflict));
     h.livekit.fail_list_ingress.store(false, Ordering::SeqCst);
 
-    // The ingress really publishes: still refused.
     for live in ["ENDPOINT_PUBLISHING", "ENDPOINT_BUFFERING"] {
         h.livekit
             .ingress_status
@@ -1065,7 +1046,6 @@ async fn a_stale_streaming_flag_does_not_block_a_new_stream_link() {
     }
     assert_eq!(h.livekit.ingresses.load(Ordering::SeqCst), 1);
 
-    // LiveKit no longer knows the ingress: the flag is stale, the credential replaced.
     h.livekit.ingress_status.lock().remove(&ingress_id);
     let (status, renewed) = h
         .signed(KEY, "GET", path, &scene_metadata(&scene), None)
@@ -1127,7 +1107,6 @@ async fn a_world_scene_admin_gets_a_link_watchers_open_by_world_name() {
         body["watcherLink"],
         format!("https://cast.example/w/{}", world.display())
     );
-    // The key is the scene's, stored under its place; untitled, the place id names it.
     let scene_place = room.deployment.as_ref().unwrap().place_key();
     assert_eq!(body["placeId"], scene_place.as_str());
     assert_eq!(body["placeName"], scene_place.as_str());
@@ -1150,8 +1129,6 @@ async fn a_world_scene_admin_gets_a_link_watchers_open_by_world_name() {
         .await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["roomId"], room.room);
-    // The world authorization proof a scene join carries, for this watcher and
-    // room: the world access sweep keeps it past any earlier access edit.
     let claims = claims(&body["token"]);
     let proof = claims["attributes"]["dcl.worldAuthorization"]
         .as_str()
@@ -1195,7 +1172,6 @@ async fn stream_links_are_refused_to_non_admins_and_platform_banned_callers() {
     );
     assert_eq!(h.livekit.ingresses.load(Ordering::SeqCst), 0);
 
-    // The ban is checked first, so the refusal says nothing about admin status.
     let banned = harness(
         pool.clone(),
         Some(room),
@@ -1257,7 +1233,6 @@ async fn a_streaming_key_admits_a_streamer_who_becomes_a_presenter() {
         claims["video"].get("canPublishSources").is_none(),
         "a streamer publishes every source"
     );
-    // The room is created and the streamer listed as a presenter.
     assert_eq!(
         h.livekit.metadata(&scene.room)["presenters"],
         json!([identity])
@@ -1384,7 +1359,6 @@ async fn a_viewer_watches_a_parcel_or_world_stream_unless_banned() {
     let key = random_key();
     let viewer = Address::parse(&address_of(&key)).unwrap();
 
-    // No stream yet.
     let (status, body) = h
         .signed(
             &key,
@@ -1424,11 +1398,9 @@ async fn a_viewer_watches_a_parcel_or_world_stream_unless_banned() {
     let claims = claims(&body["token"]);
     assert_eq!(claims["sub"], identity);
     assert_eq!(claims["name"], "Viewer #1");
-    // The viewer's wallet rides in a signed attribute, for the ban sweeps.
     assert_eq!(claims["attributes"]["dcl.castWatcher"], address_of(&key));
     assert_eq!(
         claims["metadata"],
-        // JSON.stringify's insertion order.
         format!(
             r#"{{"role":"watcher","displayName":"Viewer #1","roomId":"{}"}}"#,
             scene.room
@@ -1439,7 +1411,6 @@ async fn a_viewer_watches_a_parcel_or_world_stream_unless_banned() {
     assert_eq!(claims["video"]["canUpdateOwnMetadata"], false);
     assert_eq!(claims["video"]["canPublishSources"], json!(["microphone"]));
 
-    // A world by name; a place without a title answers the world name.
     seed_access(
         &pool,
         &world_place,
@@ -1460,7 +1431,6 @@ async fn a_viewer_watches_a_parcel_or_world_stream_unless_banned() {
     assert_eq!(body["roomId"], world_room.room);
     assert_eq!(body["placeName"], world.display());
 
-    // Banned from the scene the stream runs in, on its place.
     h.state
         .moderation
         .scene_ban(&scene.parcel, &viewer, &wallet(), &[], "Scene", None)
@@ -1478,7 +1448,6 @@ async fn a_viewer_watches_a_parcel_or_world_stream_unless_banned() {
     assert_eq!(status, StatusCode::FORBIDDEN);
     assert_eq!(body, json!({"error": "You are banned from this scene"}));
 
-    // An unknown parcel and an unknown world.
     for location in [unique_parcel(), format!("nobody{}.dcl.eth", tag())] {
         let (status, _) = h
             .signed(
@@ -1622,10 +1591,8 @@ async fn a_multi_scene_world_needs_the_parcel_to_watch_a_scene() {
                 assert_eq!(body["roomId"], room.room);
             }
             _ => {
-                // An old `/w/<world>` link reads the world's only keyed room.
                 assert_eq!(status, StatusCode::OK, "the only keyed room: {body}");
                 assert_eq!(body["roomId"], room.room);
-                // With a second keyed scene room, the parcel decides.
                 let other = crate::rooms::worlds_service_scene_room(
                     &world,
                     &crate::world_identity::SceneId::parse(&format!("bafkreiother{}", tag()))
@@ -1911,13 +1878,11 @@ async fn an_unlisted_world_mints_nothing_and_still_revokes() {
         body["error"],
         format!("No place found with id {}", place_of(&room))
     );
-    // Once listed, the same scene presents.
     seed_world_place(&pool, &format!("castblocked-place-{}", tag()), &world).await;
     let (status, body) = h
         .signed(KEY, "GET", "/cast/presenters", &metadata, None)
         .await;
     assert_eq!(status, StatusCode::OK, "listed: {body}");
-    // Disabled by a moderator: unlisted. By its owner's opt-out: still listed.
     for (reason, expected) in [
         ("moderation", StatusCode::NOT_FOUND),
         ("opt_out", StatusCode::OK),
@@ -2044,7 +2009,6 @@ async fn a_held_key_with_no_room_is_revoked_and_an_unreadable_scene_answers_503(
 #[tokio::test]
 async fn a_revocation_answers_404_when_its_recheck_ended_another_scenes_key() {
     let Some(pool) = scratch().await else { return };
-    // Every wallet is banned, so the recheck revokes each key it reads.
     let bans = Some(StubBanStatus(Ok(Some(Ban::Platform))));
     let (h, a, b, metadata) = two_scene_world(&pool, false, bans).await;
     let held = seed_access(
@@ -2180,7 +2144,6 @@ async fn platform_bans_refuse_watchers_by_wallet_or_recorded_device() {
     let body = json!({"location": scene.parcel, "identity": "viewer"});
     let refused = json!({"error": "Access denied, platform-banned user"});
 
-    // The wallet's own ban, before the location is even resolved.
     let banned = harness(
         pool.clone(),
         None,
@@ -2202,7 +2165,6 @@ async fn platform_bans_refuse_watchers_by_wallet_or_recorded_device() {
         assert_eq!(value, refused);
     }
 
-    // Another wallet's ban on the device this wallet last connected from.
     let room = resolved_room(RealmId::Shared("main".into()), &scene.id, &scene.parcel);
     let h = harness(pool.clone(), Some(room), PermissionDecision::Allowed, None).await;
     let key = random_key();
@@ -2240,7 +2202,6 @@ async fn platform_bans_refuse_watchers_by_wallet_or_recorded_device() {
         .await;
     assert_eq!(status, StatusCode::FORBIDDEN);
     assert_eq!(value, refused);
-    // A clean wallet is served.
     let (status, value) = h
         .signed(
             &random_key(),
@@ -2268,7 +2229,6 @@ async fn scene_admins_list_promote_and_demote_presenters() {
     .await;
     let metadata = scene_metadata(&scene);
 
-    // No stream in the scene's room yet.
     let (status, body) = h
         .signed(KEY, "GET", "/cast/presenters", &metadata, None)
         .await;
@@ -2304,7 +2264,6 @@ async fn scene_admins_list_promote_and_demote_presenters() {
             json!({"message": "Participant promoted to presenter"})
         );
     }
-    // Idempotent, and the other metadata survives.
     let (status, _) = h
         .signed(
             KEY,
@@ -2344,7 +2303,6 @@ async fn scene_admins_list_promote_and_demote_presenters() {
         json!([streamer])
     );
 
-    // Watcher and bot identities, and anything else, are not presenters.
     for identity in [
         format!("watch:{}:{}", scene.room, Uuid::new_v4()),
         format!("presentation-bot:{}:{}", scene.room, Uuid::new_v4()),
@@ -2368,7 +2326,6 @@ async fn scene_admins_list_promote_and_demote_presenters() {
         }
     }
 
-    // A caller who is not an owner or admin of the stored place.
     let outsider = harness(
         pool.clone(),
         Some(room),
@@ -2391,7 +2348,6 @@ async fn scene_admins_list_promote_and_demote_presenters() {
         );
     }
 
-    // The stored place vanished from the catalogue.
     sqlx::query("DELETE FROM explore.place WHERE id = $1")
         .bind(&scene.place_id)
         .execute(&pool)
@@ -2487,7 +2443,6 @@ async fn revoking_a_key_removes_the_cast_publishers_it_admitted() {
     let scene = genesis_scene();
     seed_genesis_place(&pool, &scene, None).await;
     let room = resolved_room(RealmId::Shared("main".into()), &scene.id, &scene.parcel);
-    // The LAND owner, whom the revocation notifies.
     let owner: crate::access::LandOperators =
         serde_json::from_value(json!({"owner": address_of(KEY)})).unwrap();
     let h = harness_with(
@@ -2515,7 +2470,6 @@ async fn revoking_a_key_removes_the_cast_publishers_it_admitted() {
         .await;
     assert_eq!(status, StatusCode::OK, "{streamer}");
     let streamer_id = streamer["identity"].as_str().unwrap().to_owned();
-    // The identity names the credential that minted it.
     let current: Uuid = sqlx::query_scalar(
         "SELECT id FROM social.scene_stream_access WHERE streaming_key = $1 AND active",
     )
@@ -2531,17 +2485,13 @@ async fn revoking_a_key_removes_the_cast_publishers_it_admitted() {
         .post("/cast/presentation-bot-token", json!({"streamingKey": key}))
         .await;
     assert_eq!(status, StatusCode::OK, "{bot_body}");
-    // The bot identity is not returned; mint one as the route does.
     let bot = format!(
         "presentation-bot:{}:{current}:{}",
         scene.room,
         Uuid::new_v4()
     );
-    // Minted before identities carried the credential.
     let untagged = format!("stream:{}:{}", scene.place_id, Uuid::new_v4());
     let visitor = address_of(OUTSIDER_KEY);
-    // A replacement credential: its publishers stay, whenever they joined,
-    // and a token of the old key that connects late still goes.
     let replacement = Uuid::new_v4();
     let fresh = format!("stream:{}:{replacement}:{}", scene.place_id, Uuid::new_v4());
     let pending = format!("stream:{}:{replacement}:{}", scene.place_id, Uuid::new_v4());
@@ -2562,9 +2512,6 @@ async fn revoking_a_key_removes_the_cast_publishers_it_admitted() {
             .unwrap();
     }
 
-    // Existing authority from another credential is deliberately retained here:
-    // exact cleanup must not erase unrelated facts, even if that credential is
-    // not the active one. A new manual grant would correctly refuse this ID.
     sqlx::query("INSERT INTO social.room_presenters(room_name,room_sid,identity,enabled) SELECT room_name,room_sid,$2,true FROM social.room_metadata_projection WHERE room_name=$1")
         .bind(&scene.room).bind(&pending).execute(&pool).await.unwrap();
 
@@ -2581,8 +2528,6 @@ async fn revoking_a_key_removes_the_cast_publishers_it_admitted() {
         json!([visitor, pending])
     );
 
-    // While the key is active, its publisher joins; once revoked, a late
-    // join with its still-valid token is removed by the join guard.
     h.livekit.join(&scene.room, &streamer_id, late);
     assert!(
         !crate::gatekeeper::streaming::cast::refuse_revoked_publisher(
@@ -2600,8 +2545,6 @@ async fn revoking_a_key_removes_the_cast_publishers_it_admitted() {
             .unwrap(),
         "a publisher of a credential that is not the room's active one"
     );
-    // The Cast presenter asks the same question before a new presentation
-    // replaces the room's running one.
     let rooms: &dyn crate::cast_presenter::bot::Rooms = &*h.state;
     assert!(
         rooms
@@ -2611,8 +2554,6 @@ async fn revoking_a_key_removes_the_cast_publishers_it_admitted() {
     );
     assert!(!rooms.holds_credential(&scene.room, &fresh).await.unwrap());
 
-    // Revoked through the route, with no successor: the durable cleanup
-    // removes every publisher it admitted, and the key admits no one.
     let (status, body) = h
         .signed(KEY, "DELETE", "/scene-stream-access", &metadata, None)
         .await;
@@ -2676,7 +2617,6 @@ async fn an_eviction_failure_still_revokes_the_ingress() {
     );
     assert_eq!(h.livekit.connected(&scene.room), vec![streamer_id.clone()]);
 
-    // The room service back: the retry evicts and skips the deleted ingress.
     h.livekit.fail_participants.store(false, Ordering::SeqCst);
     let intent = sqlx::query_scalar("UPDATE social.scene_stream_cleanup SET due_at = timezone('UTC', now()) WHERE place_id = $1 RETURNING access_id")
         .bind(&scene.place_id)
@@ -2831,7 +2771,6 @@ async fn a_reset_that_cannot_store_its_credential_keeps_the_old_key() {
         .unwrap()
     };
     let old_access = active().await;
-    // Refuses this place's next insert only, inside the replacement's transaction.
     let function = format!("cast_refuse_{}", tag());
     sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
         "CREATE FUNCTION social.{function}() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN \
@@ -2862,7 +2801,6 @@ async fn a_reset_that_cannot_store_its_credential_keeps_the_old_key() {
     .await
     .unwrap();
     assert!(!pending);
-    // The new ingress was minted and then deleted; the old key still admits a streamer.
     assert_eq!(h.livekit.ingresses.load(Ordering::SeqCst), 2);
     assert_eq!(h.livekit.deleted_ingresses.load(Ordering::SeqCst), 1);
     let (status, _) = h
@@ -2910,7 +2848,6 @@ async fn a_failed_replacement_keeps_the_old_credential() {
     assert_eq!(kept, first["streamingKey"].as_str().unwrap());
     assert_eq!(h.livekit.deleted_ingresses.load(Ordering::SeqCst), 0);
 
-    // LiveKit back: the replacement goes through and the old key is refused.
     h.livekit.fail_ingress.store(false, Ordering::SeqCst);
     let (status, renewed) = h
         .signed(KEY, "GET", path, &scene_metadata(&scene), None)
@@ -3018,7 +2955,6 @@ async fn a_scene_admin_joining_a_casting_room_becomes_a_presenter() {
     let admin = Address::parse(&address_of(KEY)).unwrap();
     let add = crate::gatekeeper::streaming::cast::add_admin_presenter_on_join;
 
-    // No Cast credential for the room: nothing is read from LiveKit or written.
     assert!(!add(&h.state, &scene.room, &admin, None).await.unwrap());
     assert_eq!(h.livekit.metadata(&scene.room), Value::Null);
 
@@ -3034,7 +2970,6 @@ async fn a_scene_admin_joining_a_casting_room_becomes_a_presenter() {
         json!({"presenters": ["stream:p:x"], "sceneAdmins": []}),
     );
     assert!(add(&h.state, &scene.room, &admin, None).await.unwrap());
-    // Twice is once, and the rest of the metadata survives.
     assert!(add(&h.state, &scene.room, &admin, None).await.unwrap());
     assert_eq!(
         h.livekit.metadata(&scene.room),
@@ -3121,14 +3056,11 @@ fn display_names_drop_invisible_characters_and_never_carry_another_wallet() {
     let other = address_of(OUTSIDER_KEY);
     let guest = format!("Guest#{}", &own.as_str()[38..]);
     assert_eq!(shown_name("  Ada \t Lovelace ", Some(&own)), "Ada Lovelace");
-    // Direction overrides, zero-width marks, the grapheme joiner, variation
-    // selectors and tags render nothing.
     assert_eq!(
         shown_name("Mod\u{202e}rotareD\u{200b}", Some(&own)),
         "ModrotareD"
     );
     assert_eq!(shown_name("A\u{34f}d\u{fe0f}a\u{e0041}", Some(&own)), "Ada");
-    // Names that render blank (fillers, the blank braille cell) fall back.
     for blank in [
         "\u{200b}\u{feff}",
         "\u{3164}\u{3164}",
@@ -3138,8 +3070,6 @@ fn display_names_drop_invisible_characters_and_never_carry_another_wallet() {
     ] {
         assert_eq!(shown_name(blank, Some(&own)), guest, "{blank:?}");
     }
-    // Another wallet's address, bare, inside a name, split by an invisible
-    // character, through lookalike letters or abbreviated, is not shown.
     let (head, tail) = other.split_at(22);
     let lookalike = other
         .replacen("0x", "0\u{445}", 1)
@@ -3158,13 +3088,10 @@ fn display_names_drop_invisible_characters_and_never_carry_another_wallet() {
         assert_eq!(shown_name(&spoof, Some(&own)), guest, "{spoof:?}");
     }
     assert_eq!(shown_name(&other, None), "Streamer");
-    // Another viewer's default name is not shown; the caller's own is.
     assert_eq!(shown_name("Guest#beef", Some(&own)), guest);
     assert_eq!(shown_name(&guest, Some(&own)), guest);
-    // The caller's own address, full or abbreviated, is theirs to show.
     assert_eq!(shown_name(own.as_str(), Some(&own)), own.as_str());
     let own_short = format!("{}…{}", &own.as_str()[..6], &own.as_str()[38..]);
-    // NFKC spells the ellipsis as three dots.
     assert_eq!(
         shown_name(&own_short, Some(&own)),
         own_short.replace('…', "...")
@@ -3210,7 +3137,6 @@ async fn streamer_presenters_stay_bounded_and_follow_the_streamers_session() {
             .fetch_one(&pool)
             .await
             .unwrap();
-    // Ten ids whose token expired unused, 32 recent ones (the first connected), and a wallet.
     let expired: Vec<String> = (0..10)
         .map(|_| streamer_minted_ago(&scene.place_id, access, 10 * 60 * 1000))
         .collect();
@@ -3233,11 +3159,9 @@ async fn streamer_presenters_stay_bounded_and_follow_the_streamers_session() {
         .await;
     assert_eq!(status, StatusCode::OK, "{body}");
     let streamer = body["identity"].as_str().unwrap().to_owned();
-    // An address is not a streamer's name to show.
     assert_eq!(claims(&body["token"])["name"], "Streamer");
     let presenters: Vec<String> =
         serde_json::from_value(h.livekit.metadata(&scene.room)["presenters"].clone()).unwrap();
-    // Expired ids went first; then the oldest recent one not in the room made way.
     assert!(expired.iter().all(|id| !presenters.contains(id)));
     assert_eq!(
         presenters
@@ -3251,9 +3175,6 @@ async fn streamer_presenters_stay_bounded_and_follow_the_streamers_session() {
     assert!(presenters.contains(&streamer));
     assert!(presenters.contains(&admin));
 
-    // Through the LiveKit webhook: the old session of a full reconnect leaves
-    // with DUPLICATE_IDENTITY and keeps the streamer; a real leave removes it,
-    // and a rejoin with the live credential puts it back.
     let event = |id: &str, kind: &str, sid: &str, at: i64, reason: Option<&str>| {
         let mut participant = json!({"sid": sid, "identity": streamer});
         if let Some(reason) = reason {
@@ -3382,7 +3303,6 @@ async fn a_reset_that_loses_to_a_concurrent_change_keeps_the_old_key() {
     .execute(&pool)
     .await
     .unwrap();
-    // The reset route answers its own failure text for anything but success.
     assert!(
         status.is_client_error() || status.is_server_error(),
         "{status} {body}"
@@ -3471,7 +3391,6 @@ async fn an_orphaned_reset_becomes_a_revocation_after_an_hour() {
 /// LiveKit's webhook reports it. Returns the webhook's answer and whether the
 /// publisher is still connected.
 async fn revoked_publisher_joins(h: &Harness, sid: &str) -> (StatusCode, bool) {
-    // A preview room: its joins write no scene metadata.
     let room = format!(
         "scene:preview:bafkreicast{}",
         h.state.livekit.api_url.rsplit(':').next().unwrap()
@@ -3490,7 +3409,6 @@ async fn participant_joins(
     attributes: Value,
     sid: &str,
 ) -> (StatusCode, bool) {
-    // Provider SIDs are unique across participants, not just this helper's sequence.
     let sid = format!("{sid}_{}", identity.rsplit(':').next().unwrap());
     h.livekit.join_session(room, identity, 100, &sid);
     let mut event_hash = std::hash::DefaultHasher::new();
@@ -3553,8 +3471,6 @@ async fn a_failed_join_guard_is_not_acknowledged() {
         (StatusCode::OK, false)
     );
 }
-
-// ── a stream key follows the authority of the wallet that generated it ──
 
 use super::toolkit_moderation::ActorPolicy;
 use crate::gatekeeper::streaming::cast::{Keys, recheck_keys};
@@ -3646,7 +3562,6 @@ async fn stripped_world_realms_reach(path: &str) {
         let (status, body) = h.signed(KEY, "GET", path, &metadata, None).await;
         assert_eq!(status, expected, "{metadata} {body}");
     }
-    // A revocation reads the signed realm with no deployment.
     metadata["realm"]["hostname"] = json!(unity);
     let (status, body) = h
         .signed(KEY, "DELETE", "/scene-stream-access", &metadata, None)
@@ -3763,7 +3678,6 @@ async fn assert_revoked(h: &Harness, key: &str, room: &str, streamer: &str) {
 /// removal tells the owner).
 #[tokio::test]
 async fn removing_a_place_removes_the_publishers_of_its_key() {
-    // A database of its own: the pass takes every pending removal.
     let Some(pool) = own_db().await else { return };
     let (scene, room, metadata) = seeded_scene(&pool).await;
     let h = authority_harness(&pool, &room, actor_policy(&pool, &[])).await;
@@ -3790,7 +3704,6 @@ async fn removing_a_place_removes_the_publishers_of_its_key() {
     assert_revoked(&h, &key, &scene.room, &streamer).await;
     assert_eq!(h.livekit.metadata(&scene.room)["presenters"], json!([]));
     assert!(h.livekit.removed.lock().contains(&bot));
-    // A later scene on this base parcel starts without the place's admins.
     let active: bool = sqlx::query_scalar(
         "SELECT active FROM social.scene_admins WHERE place_id = $1 AND admin_address = $2",
     )
@@ -3876,7 +3789,6 @@ async fn ingress_webhook(h: &Harness, kind: &str, ingress: &str) {
 /// ingress LiveKit reports live, and the four-hour cap then cuts the stream.
 #[tokio::test]
 async fn a_live_ingress_with_the_flag_down_is_flagged_and_capped() {
-    // A database of its own: the pass reads every active credential.
     let Some(pool) = own_db().await else { return };
     let (_, room, metadata) = seeded_scene(&pool).await;
     let h = authority_harness(&pool, &room, actor_policy(&pool, &[])).await;
@@ -3898,7 +3810,6 @@ async fn a_live_ingress_with_the_flag_down_is_flagged_and_capped() {
 /// first pass after the broadcast ends retires it.
 #[tokio::test]
 async fn an_expired_key_is_retired_after_its_broadcast_ends() {
-    // A database of its own: the pass reads every active credential.
     let Some(pool) = own_db().await else { return };
     let (_, room, metadata) = seeded_scene(&pool).await;
     let h = authority_harness(&pool, &room, actor_policy(&pool, &[])).await;
@@ -3945,7 +3856,6 @@ async fn an_expired_key_is_retired_after_its_broadcast_ends() {
 /// it (a reconnect between two passes) loses the expired key.
 #[tokio::test]
 async fn a_broadcast_restarted_after_the_deadline_loses_the_expired_key() {
-    // A database of its own: the pass reads every active credential.
     let Some(pool) = own_db().await else { return };
     let (_, room, metadata) = seeded_scene(&pool).await;
     let h = authority_harness(&pool, &room, actor_policy(&pool, &[])).await;
@@ -3978,7 +3888,6 @@ async fn a_broadcast_restarted_after_the_deadline_loses_the_expired_key() {
 /// The grace for the broadcast live at the deadline ends with the four-hour cap.
 #[tokio::test]
 async fn a_broadcast_live_at_the_deadline_is_still_capped_at_four_hours() {
-    // A database of its own: the passes read every active credential.
     let Some(pool) = own_db().await else { return };
     let (_, room, metadata) = seeded_scene(&pool).await;
     let h = authority_harness(&pool, &room, actor_policy(&pool, &[])).await;
@@ -4110,7 +4019,6 @@ async fn a_redeploy_keeps_the_scene_admins_of_the_place() {
 /// banned wallet, and the removal of the place ends the ban and the grant.
 #[tokio::test]
 async fn a_genesis_redeploy_keeps_the_bans_and_admins_until_the_place_is_removed() {
-    // A database of its own: the pass takes every pending removal.
     let Some(pool) = own_db().await else { return };
     let (scene, old, metadata) = seeded_scene(&pool).await;
     let (admin, banned) = (random_key(), random_key());
@@ -4136,7 +4044,6 @@ async fn a_genesis_redeploy_keeps_the_bans_and_admins_until_the_place_is_removed
         .signed(&banned, "POST", "/get-scene-adapter", &join, None)
         .await;
     assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
-    // A Cast of the new scene refuses the banned watcher, on the place.
     seed_access(
         &pool,
         &scene.place_id,
@@ -4155,7 +4062,6 @@ async fn a_genesis_redeploy_keeps_the_bans_and_admins_until_the_place_is_removed
         )
         .await;
     assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
-    // A redeploy on another base parcel is another place, without the ban.
     let parcel = unique_parcel();
     seed_place(
         &pool,
@@ -4171,7 +4077,6 @@ async fn a_genesis_redeploy_keeps_the_bans_and_admins_until_the_place_is_removed
         .await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert!(!body.to_string().contains(&address_of(&banned)), "{body}");
-    // A resolver fault refuses the watcher with 503, never without the ban.
     let down = harness_tuned(pool.clone(), None, StubPolicy::default(), None, |state| {
         state.scenes = Arc::new(StubScenes {
             room: Err(crate::rooms::ResolveError::Db(sqlx::Error::PoolClosed)),
@@ -4393,7 +4298,6 @@ async fn a_slow_ingress_delete_delays_neither_the_request_nor_the_notice() {
         .unwrap();
     assert!(retry, "the job asks the ingress again");
 
-    // LiveKit answers the retry: the cleanup ends, with no second notice.
     h.livekit.slow_delete.store(false, Ordering::SeqCst);
     let intent = sqlx::query_scalar("UPDATE social.scene_stream_cleanup SET due_at = timezone('UTC', now()) WHERE place_id = $1 RETURNING access_id")
         .bind(&scene.place_id)
@@ -4513,7 +4417,6 @@ async fn the_periodic_pass_revokes_a_key_whose_minter_lost_the_place() {
     recheck_keys(&owned.state, Keys::Place(&scene.place_id)).await;
     assert!(key_is_active(&pool, &key).await);
 
-    // The new owner, whom the revocation tells.
     let owner: crate::access::LandOperators =
         serde_json::from_value(json!({"owner": address_of(OUTSIDER_KEY)})).unwrap();
     let policy = StubPolicy {
@@ -4522,7 +4425,6 @@ async fn the_periodic_pass_revokes_a_key_whose_minter_lost_the_place() {
     };
     let transferred = harness_with(pool.clone(), Some(room), policy, None).await;
     let streamer = connected_streamer(&owned, &transferred, &key, &scene.room).await;
-    // An imported key records no minter: it stays until its expiry.
     let minter = "UPDATE social.scene_stream_access SET generated_by = $2 WHERE streaming_key = $1";
     for (minter_of_key, kept) in [("", true), (&*address_of(KEY), false)] {
         let imported = sqlx::query(minter).bind(&key).bind(minter_of_key);
@@ -4540,7 +4442,6 @@ async fn the_periodic_pass_revokes_a_key_whose_minter_lost_the_place() {
 async fn a_key_pass_that_is_cut_goes_on_with_the_next_key() {
     let Some(pool) = own_db().await else { return };
     let (scene, room, _) = seeded_scene(&pool).await;
-    // The place has a new owner: each key that a pass checks is revoked.
     let owner: crate::access::LandOperators =
         serde_json::from_value(json!({"owner": address_of(OUTSIDER_KEY)})).unwrap();
     let policy = StubPolicy {
@@ -4562,7 +4463,6 @@ async fn a_key_pass_that_is_cut_goes_on_with_the_next_key() {
     let cursor = parking_lot::Mutex::new(String::new());
     let pass = || recheck_keys(&h.state, Keys::After(&cursor));
 
-    // The row of the second key is locked: its revocation waits.
     let mut held = pool.begin().await.unwrap();
     sqlx::query("SELECT FROM social.scene_stream_access WHERE place_id = 'pass-2' FOR UPDATE")
         .execute(&mut *held)
@@ -4572,7 +4472,6 @@ async fn a_key_pass_that_is_cut_goes_on_with_the_next_key() {
     assert!(cut.is_err(), "the pass ended");
     assert_eq!(active().await, [false, true, true]);
     assert_eq!(*cursor.lock(), "pass-2");
-    // The statement that waited can still run when the lock ends.
     held.rollback().await.unwrap();
 
     pass().await;
@@ -4581,8 +4480,6 @@ async fn a_key_pass_that_is_cut_goes_on_with_the_next_key() {
     pass().await;
     assert_eq!(active().await, [false, false, false]);
 }
-
-// ── stale keys by notification ──
 
 use crate::gatekeeper::streaming::cast::{listen, recheck_notified};
 
@@ -4741,11 +4638,9 @@ async fn a_listener_that_lost_its_connection_checks_every_key_once() {
     .await
     .unwrap();
     assert_eq!(ended, [true]);
-    // The pass of the new subscription.
     assert_eq!(stale.checks.next().await, "");
     assert_revoked(&stale.h, &stale.key, &stale.room, &stale.streamer).await;
     notify(&pool, "world:after").await;
-    // It listens again, after that one pass.
     assert_eq!(stale.checks.next().await, "world:after");
 }
 
@@ -4771,8 +4666,6 @@ async fn a_burst_of_notifications_for_one_place_ends_with_its_check() {
     while listening.next().await != "world:end" {}
 }
 
-// ── a watcher banned since its token ──
-
 /// A watcher token lives five minutes and the removal of a banned wallet
 /// reads each room once, so a watcher banned since its token (from the
 /// platform or from the scene) is removed when it joins, also on a join that
@@ -4789,8 +4682,6 @@ async fn a_watcher_banned_since_its_token_is_refused_on_join() {
         state.settings.allow_local_preview = true;
     })
     .await;
-    // A preview room: its joins write no scene metadata, and with
-    // ALLOW_LOCAL_PREVIEW its bans are on the entity id.
     let room = format!("scene:preview:{}", scene.id);
     seed_access(
         &pool,
@@ -4833,7 +4724,6 @@ async fn a_watcher_banned_since_its_token_is_refused_on_join() {
         .await
         .unwrap();
     for ((wallet, identity), stays) in watchers.iter().zip([true, false, false]) {
-        // Each SID is a new physical session, despite the equal emission second.
         for sid in ["PA_b", "PA_a"] {
             let attributes = json!({"dcl.castWatcher": wallet.as_str()});
             assert_eq!(
@@ -4900,8 +4790,6 @@ async fn a_platform_banned_admin_cannot_read_or_change_presenters() {
 async fn extended_holders_manage_stream_access_and_cast_presenters() {
     use crate::gatekeeper::streaming::NOT_AUTHORIZED_TO_STREAM_MSG;
     use crate::gatekeeper::streaming::cast::{NOT_PRESENTER_ADMIN_MSG, NOT_STREAM_LINK_ADMIN_MSG};
-    // A 500 or 503 from the presenter routes names its cause only in the
-    // log, so a failure prints the warnings logged until then.
     let (logs, _capture) = crate::test_logs::LogBuffer::capture(tracing::Level::WARN);
     let _print = logs.print_on_panic();
     // Own database: a revocation whose delivery fails leaves a cleanup row another test's drain would pick up.
@@ -4997,9 +4885,8 @@ async fn extended_holders_manage_stream_access_and_cast_presenters() {
         outsider("PUT", access, NOT_AUTHORIZED_TO_STREAM_MSG).await;
         let (status, body) = h.signed(KEY, "PUT", access, &metadata, None).await;
         assert_eq!(status, StatusCode::OK, "{role} reset: {body}");
-        // The reset leaves the replaced key's cleanup to a task of its own,
-        // and that cleanup edits this room's presenters too: a presenter
-        // edit while it runs can find the room's stored state changed.
+        // The reset leaves the replaced key's cleanup to its own task, which also edits this room's
+        // presenters; a presenter edit while it runs can see the stored state change.
         settled(&pool, &room_name).await;
 
         let link = "/cast/generate-stream-link";
@@ -5030,17 +4917,14 @@ async fn extended_holders_manage_stream_access_and_cast_presenters() {
             "{role}"
         );
 
-        // A revocation skips the ban checks but not the manager gate.
         outsider("DELETE", access, NOT_AUTHORIZED_TO_STREAM_MSG).await;
         let (status, body) = h.signed(KEY, "DELETE", access, &metadata, None).await;
         assert_eq!(status, StatusCode::NO_CONTENT, "{role}: {body}");
     }
 
-    // The lease holder is refused on a place outside its lease document.
     let unleased = genesis_scene();
     seed_genesis_place(&pool, &unleased, None).await;
     let (room, metadata) = genesis(&unleased);
-    // An active stream, so the presenter route reaches its gate.
     seed_access(
         &pool,
         &unleased.place_id,
@@ -5058,7 +4942,6 @@ async fn extended_holders_manage_stream_access_and_cast_presenters() {
         },
     )
     .await;
-    // A readable document fills the harness's lease cache, so the gate refuses from it.
     let leases = crate::gatekeeper::admission::scene::try_get_lease_holders_for_parcels;
     let leased = leases(&h.state, std::slice::from_ref(&lease_scene.parcel))
         .await
@@ -5125,8 +5008,6 @@ async fn presenter_facts_survive_two_replicas_restart_and_late_projection() {
     metadata::observe(&h.state, &room, None, true)
         .await
         .unwrap();
-    // B captures this revision before CreateRoom. A then commits an edit while
-    // B's same-SID response is held, so B must reject its stale observation.
     let gate = Arc::new(tokio::sync::Notify::new());
     *h.livekit.create_gate.lock() = Some(gate.clone());
     let (state, target) = (b.clone(), room.clone());
@@ -5146,13 +5027,10 @@ async fn presenter_facts_survive_two_replicas_restart_and_late_projection() {
     let mut facts = metadata::list(&second, &room, "RM_cast").await.unwrap();
     facts.sort();
     assert_eq!(facts, vec!["first", "seed"]);
-    // The caller explicitly retries after the conflict against the new
-    // revision. No stale observation may grant "second" on its own.
     metadata::edit(&b, &room, "second", true).await.unwrap();
     let mut facts = metadata::list(&second, &room, "RM_cast").await.unwrap();
     facts.sort();
     assert_eq!(facts, vec!["first", "second", "seed"]);
-    // This stands for a previously dispatched provider write completing late.
     h.livekit
         .set_metadata(&room, json!({"unowned":"kept","presenters":["seed"]}));
     metadata::project(&b, &room, None).await.unwrap();
@@ -5175,7 +5053,6 @@ async fn presenter_facts_survive_two_replicas_restart_and_late_projection() {
             .await
             .unwrap()
     );
-    // A new physical incarnation cannot import the stale copied presenter array.
     h.livekit
         .room_sids
         .lock()
@@ -5319,7 +5196,6 @@ async fn manual_demotion_fences_admitted_and_physically_observed_pending_joins()
             .set_metadata(&room, json!({"presenters":[identity]}));
         let (a, a_attempt) =
             presenter_join_receipt(&h.state, &room, &identity, "PA_A", Some("RM_cast"), 100).await;
-        // B connected before the operator's edit, but its webhook has not arrived.
         h.livekit.join(&room, &identity, 101);
         h.livekit.join_session(&room, &identity, 101, "PA_B");
         h.livekit
@@ -5346,7 +5222,6 @@ async fn manual_demotion_fences_admitted_and_physically_observed_pending_joins()
                 .await
                 .unwrap()
         );
-        // The operator saw B before this state transition and its delayed webhook.
         h.livekit
             .participant_states
             .lock()
@@ -5366,8 +5241,6 @@ async fn manual_demotion_fences_admitted_and_physically_observed_pending_joins()
                 .await
                 .unwrap()
         );
-        // A fresh signature and event id for B remain a duplicate session and
-        // cannot undo the committed SQL demotion through the real webhook route.
         let body=json!({"id":Uuid::new_v4().to_string(),"event":"participant_joined","createdAt":101,"room":{"name":room,"sid":"RM_cast"},"participant":{"identity":identity,"sid":"PA_B"}}).to_string();
         let jwt = crate::gatekeeper::webhook::test_support::webhook_jwt(
             body.as_bytes(),
@@ -5383,7 +5256,6 @@ async fn manual_demotion_fences_admitted_and_physically_observed_pending_joins()
                 .await
                 .unwrap()
         );
-        // A genuinely subsequent participant SID can regain the eligible grant.
         h.livekit.join_session(&room, &identity, 101, "PA_C");
         let (c, c_attempt) =
             presenter_join_receipt(&h.state, &room, &identity, "PA_C", Some("RM_cast"), 102).await;
@@ -5511,8 +5383,6 @@ async fn metadata_repair_restores_mixed_edits_after_expired_claim_and_late_old_r
     )
     .await
     .unwrap();
-    // This distinct one-slot process can read and commit while A's provider RPC
-    // is paused, proving the claim does not retain A's SQL transaction.
     let second = sqlx::postgres::PgPoolOptions::new()
         .max_connections(1)
         .connect_with(pool.connect_options().as_ref().clone())
@@ -5546,7 +5416,6 @@ async fn metadata_repair_restores_mixed_edits_after_expired_claim_and_late_old_r
     .execute(&mut *tx)
     .await
     .unwrap();
-    // Simulate lease time elapsing while the first process/provider is paused.
     sqlx::query("UPDATE social.room_metadata_projection SET claim_until=now()-interval '1 second' WHERE room_name=$1")
         .bind(&scene.room).execute(&mut *tx).await.unwrap();
     tx.commit().await.unwrap();
@@ -5691,8 +5560,6 @@ async fn stored_room_absence_or_changed_sid_cannot_erase_presenter_authority() {
             .unwrap()
     );
 
-    // No webhook authority existed when the signed old A event arrived. Its
-    // valid proof alone cannot establish a successor to the existing B facts.
     let identity = wallet().to_string();
     h.livekit.join_session(&room, &identity, 101, "PA_B");
     let (old, _) =
@@ -5716,7 +5583,6 @@ async fn stored_room_absence_or_changed_sid_cannot_erase_presenter_authority() {
             .unwrap()
     );
 
-    // JOINED suffices only for demotion suppression, never successor proof.
     h.livekit.join_session(&room, &identity, 101, "PA_A");
     h.livekit
         .participant_states
@@ -5740,8 +5606,6 @@ async fn stored_room_absence_or_changed_sid_cannot_erase_presenter_authority() {
             .unwrap()
     );
 
-    // An actually active new PA plus its signed RM can establish C. The stored
-    // copied array is never imported over a previously established projection.
     h.livekit.join_session(&room, &identity, 102, "PA_C");
     let (new, _) =
         presenter_join_receipt(&h.state, &room, &identity, "PA_C", Some("RM_C"), 102).await;
@@ -5918,8 +5782,6 @@ async fn credential_revocation_prunes_sql_with_missing_inventory_and_repairs_a_l
         .unwrap();
     h.livekit.join(&room, &old, 100);
     h.livekit.join(&room, &kept, 100);
-    // Capture a real old projection request, then let inventory omit the still
-    // active room while its in-flight UpdateRoomMetadata remains delayed.
     h.livekit.set_metadata(&room, json!({"other":"retained"}));
     let gate = Arc::new(tokio::sync::Notify::new());
     *h.livekit.metadata_gate.lock() = Some(gate.clone());
@@ -6051,8 +5913,6 @@ async fn a_new_credential_grant_survives_an_older_cleanup_observation() {
     assert_eq!(h.livekit.connected(&room), vec![new.clone()]);
     assert_eq!(h.livekit.metadata(&room)["presenters"], json!([new]));
 
-    // A failed physical kick must still close SQL authority and report failure
-    // so the durable credential cleanup retries the remaining safety work.
     h.livekit.fail_participants.store(true, Ordering::SeqCst);
     assert!(
         evict_revoked_publishers(&h.state, &room, new_id)
@@ -6098,8 +5958,6 @@ async fn an_unconfigured_removal_worker_prunes_known_grants_but_retains_physical
     assert_eq!(ended, vec![access]);
     let mut disabled = comms_state(pool.clone(), Settings::for_tests());
     disabled.livekit.configured = false;
-    // Keep the real fixture URL so an accidental provider call would alter its
-    // physical participant or metadata and be visible below.
     disabled.livekit.api_url = h.state.livekit.api_url.clone();
     streaming::settle_cleanup(&Arc::new(disabled), access, &place);
     tokio::time::timeout(std::time::Duration::from_secs(3), async {
@@ -6198,8 +6056,6 @@ async fn a_paused_publisher_join_cannot_restore_authority_after_cleanup_complete
     )
     .await
     .unwrap();
-    // The publisher already passed the early active-key check. Its provider
-    // response remains paused while the real deactivation and cleanup finish.
     let mut tx = pool.begin().await.unwrap();
     assert_eq!(
         streaming::end_removed_place(&mut tx, &place, None, chrono::Utc::now().naive_utc())
@@ -6430,7 +6286,6 @@ async fn explicit_live_create_replaces_empty_room_without_participant_reader_or_
         .room_sids
         .lock()
         .insert(scene.room.clone(), "RM_recreated".into());
-    // Stored metadata alone cannot replace the authority incarnation.
     assert!(
         metadata::observe(&h.state, &scene.room, None, true)
             .await
@@ -6696,7 +6551,6 @@ async fn slow_full_inventory_does_not_block_due_repair_and_full_scans_wait_sixty
     .unwrap();
     tokio::time::pause();
     for tick in 1..=12 {
-        // Include one timer-wheel tick beyond each five-second boundary.
         tokio::time::advance(std::time::Duration::from_millis(5001)).await;
         let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
         loop {
@@ -6715,8 +6569,6 @@ async fn slow_full_inventory_does_not_block_due_repair_and_full_scans_wait_sixty
                 std::time::Instant::now() < until,
                 "I/O did not settle at controlled tick {tick}: {report:?}"
             );
-            // Keep the runtime runnable so paused time cannot auto-advance while
-            // real PostgreSQL and HTTP responses are pending.
             tokio::task::yield_now().await;
         }
         assert_eq!(

@@ -26,10 +26,6 @@ export type UsersTableProps = {
   onEdit: (row: AdminUserRow) => void
 }
 
-/**
- * decentraland.org's Users page body: a wallet or name search and "+ Add User", then a table of the
- * accounts with grants (a check per grant), paged 10, 25 or 50 at a time. A row opens its editor.
- */
 export function UsersTable({ rows, onAdd, onEdit }: UsersTableProps) {
   const rowsPerPageId = useId()
   const [search, setSearch] = useState('')

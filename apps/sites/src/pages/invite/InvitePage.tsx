@@ -14,7 +14,6 @@ type InvitePageProps = {
   referrerAddress: string | null;
 };
 
-/** The invite landing without the site navigation, as decentraland.org shows it. */
 export function InvitePage({ referrerName, referrerAddress }: InvitePageProps) {
   // The renderer runs in the browser only: the server and the first client render leave the slot empty.
   const [client, setClient] = useState(false);

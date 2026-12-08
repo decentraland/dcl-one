@@ -60,17 +60,11 @@ function createFakeRenderer() {
   return { renderer, calls };
 }
 
-// Several macrotask turns: the mini-rpc connection handshake spans multiple
-// rAF/macrotask hops (here rAF is stubbed onto setTimeout), so one turn isn't
-// enough for the queue to flush and a message to complete its round trip.
 const flush = async (turns = 10) => {
   for (let i = 0; i < turns; i++) await new Promise<void>(resolve => setTimeout(resolve, 0));
 };
 
 describe('iframe renderer transport', () => {
-  // mini-rpc flushes its connection queue on requestAnimationFrame. happy-dom's
-  // rAF doesn't sync with our setTimeout-based flush, so drive it off a macrotask
-  // for the test (real browsers have a working rAF).
   beforeEach(() => {
     vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => {
       return setTimeout(() => cb(0), 0) as unknown as number;
@@ -84,33 +78,26 @@ describe('iframe renderer transport', () => {
   it('should drive an out-of-process renderer over the simulated iframe boundary', async () => {
     const fake = createFakeRenderer();
 
-    // Two connected in-memory transports stand in for the parent↔iframe
-    // postMessage channel (the same mechanism MessageTransport rides on).
     const inspectorChannel = new InMemoryTransport();
     const rendererChannel = new InMemoryTransport();
     inspectorChannel.connect(rendererChannel);
     rendererChannel.connect(inspectorChannel);
 
-    // Renderer side: as if running inside the iframe document.
     const iframeSide = startRendererIframe({
       createRenderer: () => fake.renderer,
       transport: rendererChannel,
     });
 
-    // Inspector side: mount injects the inspector channel as the iframe transport.
     const transport = await createIframeRendererTransport({
       url: 'https://renderer.example/index.html',
       mount: async () => ({ transport: inspectorChannel, dispose: () => {} }),
     });
     const remote = new RemoteRenderer(transport);
 
-    // Let the mini-rpc connection handshake settle, then push state so the
-    // inspector mirror is primed once both sides are connected.
     await flush();
     iframeSide.host.pushState();
     await flush();
 
-    // Sync read served from the mirror, fed across the simulated boundary.
     expect(remote.camera.getSpeed()).toBe(7);
     expect(remote.metrics.getSceneMetrics()).toEqual({
       triangles: 5,
@@ -119,12 +106,10 @@ describe('iframe renderer transport', () => {
       textures: 0,
     });
 
-    // Command crosses to the renderer.
     remote.camera.zoom(3);
     await flush();
     expect(fake.calls).toContain('zoom:3');
 
-    // Reverse-channel event crosses back.
     const picks: RendererEvents['pick'][] = [];
     remote.events.on('pick', e => picks.push(e));
     fake.renderer.events.emit('pick', {

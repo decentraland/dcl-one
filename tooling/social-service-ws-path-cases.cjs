@@ -1,6 +1,5 @@
 #!/usr/bin/env node
-// Output fixture: services/catalyst/tests/fixtures/conformance/social/ws-paths-source-cases.json
-// Signs with fresh ephemeral test identities; stores no keys or signatures.
+// Output fixture: services/catalyst/tests/fixtures/conformance/social/ws-paths-source-cases.json. Signs with fresh ephemeral test identities; stores no keys or signatures.
 const { requireNode26, sourceCapture } = require('./social-capture-common.cjs')
 requireNode26()
 if (!process.argv[2] || !process.argv[3]) throw Error('Usage: node tooling/social-service-ws-path-cases.cjs <upstream-checkout> <output.json>')

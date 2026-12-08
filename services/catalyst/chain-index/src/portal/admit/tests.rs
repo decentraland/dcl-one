@@ -502,7 +502,6 @@ async fn the_durable_anchor_not_the_page_upper_binds_the_lake_to_the_rpc() {
 
 #[tokio::test]
 async fn the_anchor_read_falls_inside_the_deadline_including_on_readmission() {
-    // The anchor itself stalls.
     let (_portal, origin) = lake_at(Lake::new(R1, 150, &[(A, 0)])).await;
     let adm = admission(&origin, 1_000.0, COOLDOWN);
     let rpc = FakeRpc {
@@ -521,11 +520,8 @@ async fn the_anchor_read_falls_inside_the_deadline_including_on_readmission() {
         rpc.calls(),
         [Call::Header(150), Call::Window(100, 200, vec![A.into()])]
     );
-    // The anchor the RPC received and held past the deadline is counted.
     assert_eq!(w.requests, rpc.calls().len());
 
-    // The answer moves to a lower block between two pages: the new anchor
-    // is read, inside the same deadline, and stalls.
     let (portal, origin) = lake_at(Lake::new(R1, 150, &[(A, 0)])).await;
     *portal.swap.lock().unwrap() = Some((0, Lake::new(R2, 140, &[(A, 0)])));
     let adm = admission(&origin, 1_000.0, COOLDOWN);
@@ -649,7 +645,6 @@ async fn pages_naming_another_revision_twice_read_the_window_from_the_rpc() {
 
 #[tokio::test]
 async fn a_log_the_filters_do_not_keep_is_drift_and_an_arity_only_log_is_dropped() {
-    // Drift: a log of A with another first topic.
     let (portal, origin) = lake_at(Lake::new(R1, 150, &[(A, 0)])).await;
     portal
         .inject
@@ -666,8 +661,6 @@ async fn a_log_the_filters_do_not_keep_is_drift_and_an_arity_only_log_is_dropped
     assert_eq!((w.reached, positions(&w)), (200, vec![]));
     assert_eq!(rpc.windows().len(), 1, "read from the RPC");
 
-    // `[T0, null]` needs a second topic: the portal, asked T0 alone, also
-    // returns the one-topic log, which eth_getLogs would not.
     let lake = Lake::new(R1, 150, &[(A, 0)])
         .log(115, 0, A, &[T0])
         .log(116, 0, A, &[T0, T1]);
@@ -787,7 +780,6 @@ async fn three_failures_cool_the_portal_and_one_probe_runs_after() {
         let w = read().await;
         (started.elapsed(), w, portal.page_count())
     };
-    // The probe is dropped once the other window has read from the RPC.
     let (probe, (took, w, pages)) = tokio::join!(
         tokio::time::timeout(Duration::from_millis(250), probing),
         concurrent
@@ -843,7 +835,6 @@ async fn a_split_window_charges_what_its_filters_cost_as_rpc_logs() {
     let (_portal, origin) = lake_at(Lake::new(R1, 150, &[(A, 0), (X, 120)])).await;
     let adm = admission(&origin, 1_000.0, COOLDOWN);
     let rpc = FakeRpc::default();
-    // X starts inside the window: the RPC reads it for the whole window.
     let mut chunk = 1;
     let w = verified(&rpc, &adm)
         .await
@@ -856,7 +847,6 @@ async fn a_split_window_charges_what_its_filters_cost_as_rpc_logs() {
         (2, 2),
         "anchor plus X; two chunks charged"
     );
-    // `from == a` is admitted.
     let rpc = FakeRpc::default();
     let w = verified(&rpc, &adm)
         .await
@@ -954,8 +944,6 @@ async fn a_walk_on_another_chain_reads_everything_from_the_rpc() {
         amoy.headers().is_empty() && unread.headers().is_empty(),
         "no anchor"
     );
-    // Four failing windows would have cooled it: the mainnet walk still
-    // reads from the portal.
     portal.fail_pages.store(false, Ordering::SeqCst);
     let rpc = FakeRpc::default();
     let w = verified(&rpc, &adm)
@@ -1038,7 +1026,6 @@ async fn a_success_older_than_the_cooling_does_not_end_it() {
         while portal.page_count() < 1 {
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
-        // An anchor on another hash cools the portal at once.
         let w = verified(&forked, &adm)
             .await
             .window(100, 200, &groups, &mut 1_000)
@@ -1220,8 +1207,6 @@ async fn a_window_older_than_the_latest_cooling_settles_nothing() {
         while portal.page_count() < 1 {
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
-        // The older window waits on its page. The portal cools, and a probe
-        // ends the cooling.
         assert_eq!(read(&forked).await.reached, 200);
         tokio::time::sleep(cooldown + Duration::from_millis(50)).await;
         assert_eq!(read(&rpc).await.reached, 150, "the probe");
@@ -1229,7 +1214,6 @@ async fn a_window_older_than_the_latest_cooling_settles_nothing() {
         for _ in 0..2 {
             assert_eq!(read(&rpc).await.reached, 200);
         }
-        // The older window's page is answered.
         portal.fail_pages.store(false, Ordering::SeqCst);
         gate.add_permits(10);
     };
@@ -1292,7 +1276,6 @@ async fn a_hold_that_passed_unseen_still_ends_with_one_probe() {
     let groups = [group(&[A], json!([T0]))];
     assert_eq!(window_of(&rpc, &adm, &groups).await.reached, 200);
     assert!(adm.reader.cooling(), "the 503 set a hold");
-    // The hold, shortened so the test is quick, passes unseen.
     adm.reader.limiter.state.lock().unwrap().cooldown_until =
         Some(Instant::now() + Duration::from_millis(50));
     tokio::time::sleep(Duration::from_millis(150)).await;
@@ -1366,7 +1349,6 @@ async fn scripted_rpc(script: Vec<Value>) -> (String, Arc<AtomicUsize>) {
                 let request: Value = serde_json::from_slice(&buf[head_end..]).unwrap_or_default();
                 let next = script.lock().unwrap().pop_front();
                 if next.as_ref().is_some_and(|a| a["hold"] == json!(true)) {
-                    // Received, never answered.
                     tokio::time::sleep(Duration::from_secs(60)).await;
                     return;
                 }
@@ -1414,8 +1396,6 @@ async fn an_rpc_window_counts_every_request_it_sent() {
         .window(100, 200, &[group(&[A, X], json!([T0]))], &mut chunk)
         .await
         .unwrap();
-    // The refusal drops the narrowed range: each address is read over the
-    // whole window.
     assert_eq!((w.reached, w.requests, w.charge, chunk), (200, 4, 4, 1));
     assert_eq!(seen.load(Ordering::SeqCst), 4);
 }
@@ -1591,7 +1571,6 @@ async fn a_newer_hold_outlives_an_older_probe() {
         ..Default::default()
     };
     let groups = [group(&[A], json!([T0]))];
-    // An anchor on another hash cools the portal; it passes.
     assert_eq!(window_of(&forked, &adm, &groups).await.reached, 200);
     tokio::time::sleep(cooldown + Duration::from_millis(50)).await;
     let first = Arc::new(tokio::sync::Semaphore::new(0));
@@ -1601,8 +1580,6 @@ async fn a_newer_hold_outlives_an_older_probe() {
         while portal.page_count() < 1 {
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
-        // A newer hold, shortened so the test is quick; a window entering
-        // during it reads from the RPC.
         adm.reader.limiter.cool(None);
         adm.reader.limiter.state.lock().unwrap().cooldown_until =
             Some(Instant::now() + Duration::from_millis(150));
@@ -1649,15 +1626,11 @@ async fn a_hold_a_probe_receives_is_not_its_failure() {
     let groups = [group(&[A], json!([T0]))];
     assert_eq!(window_of(&forked, &adm, &groups).await.reached, 200);
     tokio::time::sleep(cooldown + Duration::from_millis(50)).await;
-    // The probe's page is answered 429.
     *portal.fail_with.lock().unwrap() = Some((429, "retry-after: 1\r\n"));
     portal.fail_pages.store(true, Ordering::SeqCst);
     assert_eq!(window_of(&rpc, &adm, &groups).await.reached, 200);
     assert!(adm.reader.cooling(), "the 429 set a hold");
     portal.fail_pages.store(false, Ordering::SeqCst);
-    // The hold, shortened so the test is quick, passes; a cooling of the
-    // network (had the 429 counted as the probe's failure) would last
-    // another 200 ms.
     adm.reader.limiter.state.lock().unwrap().cooldown_until =
         Some(Instant::now() + Duration::from_millis(20));
     tokio::time::sleep(Duration::from_millis(60)).await;
@@ -1715,7 +1688,6 @@ async fn a_window_above_an_old_answer_reads_it_again() {
         let groups = [group(&[A], json!([T0]))];
         let w = source.window(100, 200, &groups, &mut 1_000).await.unwrap();
         assert_eq!(w.reached, 150);
-        // The lake finalizes further.
         *portal.lake.lock().unwrap() = Some(
             Lake::new(R2, 300, &[(A, 0)])
                 .log(115, 0, A, &[T0])
@@ -1742,7 +1714,6 @@ async fn a_hold_another_reader_set_ends_with_one_probe() {
     let adm = admission(&origin, 1_000.0, COOLDOWN);
     let rpc = FakeRpc::default();
     let groups = [group(&[A], json!([T0]))];
-    // Another reader's 429, its hold shortened so the test is quick.
     let other = PortalReader::new(&origin, "polygon-mainnet", None, 1_000.0).unwrap();
     other.limiter.cool(None);
     other.limiter.state.lock().unwrap().cooldown_until =

@@ -12,7 +12,6 @@ import {
 
 const ETHER = 10n ** 18n
 const CHAIN_ID = 80002
-// $5 per item, 500 MANA at the quoted oracle rate.
 const RARITIES: BlockchainRarity[] = [
   {
     id: 'common',
@@ -33,16 +32,13 @@ describe('verifyPublicationFee', () => {
     expect(read).toHaveBeenCalledWith('common', CHAIN_ID)
     expect(read).toHaveBeenCalledWith('epic', CHAIN_ID)
 
-    // Within tolerance, it answers what the contract charges, not the quote: that is what the approval must cover.
     const drifted = vi.fn().mockResolvedValue(515n * ETHER)
     await expect(verifyPublicationFee(fee, items, CHAIN_ID, drifted)).resolves.toBe(1545n * ETHER)
   })
 
   it('weighs each rarity by its own on-chain price and item count', async () => {
-    // 2 common × 300 + 1 epic × 900 = 1500 MANA: matches the quote although neither price is the quoted 500.
     const perRarity = vi.fn((rarity: string) => Promise.resolve((rarity === 'epic' ? 900n : 300n) * ETHER))
     await expect(verifyPublicationFee(fee, items, CHAIN_ID, perRarity)).resolves.toBe(1500n * ETHER)
-    // 2 common × 300 + 1 epic × 300 = 900 MANA: the same per-rarity read, priced flat, no longer matches.
     const flat = vi.fn().mockResolvedValue(300n * ETHER)
     await expect(verifyPublicationFee(fee, items, CHAIN_ID, flat)).rejects.toMatchObject({ onChainWei: 900n * ETHER })
   })

@@ -65,7 +65,6 @@ const NEW_ADDRESS = '0x0000000000000000000000000000000000000002';
 
 const UNPUBLISHED: Cycle = { ...OLDEST_CLOSED, leaderboard_published_at: null };
 
-/** `GET /places?cycle=` per closed cycle: the newest paid in one transaction, the oldest still processing. */
 const PAYOUT_PLACES = {
   [LATEST_CLOSED.id]: myPlaces(
     [
@@ -81,7 +80,6 @@ const PAYOUT_PLACES = {
   [OLDEST_CLOSED.id]: myPlaces([place('b', { title: 'Example Place B' })], UNPUBLISHED),
 };
 
-/** Answers the places of the closed cycles; `GET /places` without a cycle stays on `api.getPlaces`. */
 const cyclePlaces = vi.fn();
 const activePlaces = vi.fn();
 const serveCycle = (forCycle: Cycle, places: CreatorFundPlace[]) =>
@@ -114,7 +112,6 @@ const GET_A_WALLET_URL = 'https://docs.decentraland.org/blockchain-integration/g
 const walletInfo = async () =>
   (await walletCard()).findByRole('button', { name: 'About payout wallets' });
 const learnMore = () => screen.findByRole('link', { name: /Learn More/ });
-/** The visible line that says why a setup step is locked; its button names it as its description. */
 const lockHint = (card: ReturnType<typeof within>, text: string) => card.getByText(text);
 const PAYOUT_RULES_URL =
   'https://docs.decentraland.org/creator/creator-fund/program-rules#payout-process';
@@ -128,7 +125,6 @@ const WALLET_CARD = '[data-testid="payouts-wallet-card"]';
 const CARDS = '[data-testid="payouts-wallet-card"], [data-testid="payouts-contact-card"]';
 const SPINNER = '[role="progressbar"]';
 
-/** Records whether an element matching `selector` was ever on the page, however briefly. */
 function watchFor(selector: string) {
   let seen = !!document.querySelector(selector);
   const record = (records: MutationRecord[]) => {
@@ -171,8 +167,8 @@ function expectNoPrivateValuesTracked() {
 }
 
 /*
- * Each case renders the tab and its modals and queries them by role and accessible name, which
- * takes seconds on a loaded CI runner; vitest's default 5 s cut cases off there while passing.
+ * Each case renders the tab and its modals and queries them by role and name; vitest's 5 s default would cut passing
+ * cases off on a loaded CI runner.
  */
 vi.setConfig({ testTimeout: 15_000 });
 
@@ -705,7 +701,6 @@ describe('PayoutsTab', () => {
       const link = await learnMore();
       fireEvent.keyDown(info, { key: 'Tab' });
 
-      // Tab goes on from the button: the handler puts focus there and leaves the key to the page.
       const left = fireEvent.keyDown(link, { key: 'Tab' });
       expect(left).toBe(true);
       expect(document.activeElement).toBe(info);

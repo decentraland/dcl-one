@@ -4,11 +4,6 @@ import { captureError } from '@/data/lib/creators/monitoring'
 
 export type OrderOutcomeState = { status: 'confirming' } | CreditsOrderOutcome
 
-/**
- * Follows a credit-pack order after the Stripe return until the webhook settles it. A failed read is
- * shown as `pending`: the payment may well have gone through, and the balance query catches up on its
- * own. Anything but a network or server failure is a bug, so it is reported before being shown that way.
- */
 export function useCreditsOrderOutcome(address: string, orderId: string): OrderOutcomeState {
   const [state, setState] = useState<OrderOutcomeState>({ status: 'confirming' })
 

@@ -1,13 +1,3 @@
-// The Creator Hub MCP server: the single MCP entrypoint the embedded AI assistant
-// talks to. It runs inside the Electron main process (localhost HTTP + a bearer token),
-// so it has direct access to the open project and — in later phases — to the renderer
-// and Explorer preview.
-//
-// Phase 1 exposes read-only tools only: project metadata and the scene graph, read
-// straight from disk (see scene-composite.ts). The server is started once, lazily, and
-// its config is handed to the `claude` CLI via `--mcp-config`. Agents running OUTSIDE the
-// Hub connect with a separate token that exists only while the creator allows it (see
-// setExternalMcpAccess); mcp-discovery.ts publishes it for them.
 import http from 'http';
 import os from 'os';
 import fs from 'fs';
@@ -54,12 +44,8 @@ export interface SceneMcpInfo {
 // outside access never touches the assistant, and so "revert turn" counts only its own edits.
 export type McpCaller = 'assistant' | 'external';
 
-// The project the tools operate on. Set when the editor opens a scene (and again when a turn
-// starts), cleared when it closes; a single editor window means one open project at a time.
 let currentProjectDir: string | null = null;
 export function setSceneMcpProject(projectDir: string | null): void {
-  // A running Explorer preview belongs to one scene; if the open project changed, tear the
-  // gateway down so a later launch_preview starts fresh against the new scene.
   const running = gatewayProject();
   if (running !== null && running !== projectDir) void stopExplorerGateway();
   if (projectDir !== currentProjectDir) log.info(`[MCP] scene tools now target ${projectDir}`);
@@ -82,8 +68,6 @@ const SCREENSHOT_TIMEOUT_MS = 12_000;
 const MAX_BODY_BYTES = 4 * 1024 * 1024;
 const MAX_SESSIONS = 32;
 
-// `editor_screenshot` bridge: the renderer owns the inspector iframe, so main asks it to
-// capture and waits for the answer, correlated by request id.
 const pendingScreenshots = new Map<
   string,
   { resolve: (v: string | null) => void; timer: NodeJS.Timeout }
@@ -98,7 +82,7 @@ function requestEditorScreenshot(width: number, height: number): Promise<string 
   return new Promise<string | null>(resolve => {
     const timer = setTimeout(() => {
       pendingScreenshots.delete(id);
-      resolve(null); // renderer never answered (not ready, or a renderer with no screenshot RPC)
+      resolve(null);
     }, SCREENSHOT_TIMEOUT_MS);
     pendingScreenshots.set(id, { resolve, timer });
     win.webContents.send(AI_SCREENSHOT_REQUEST, { id, width, height });
@@ -130,11 +114,10 @@ export async function captureViewport(rect: {
     if (size.width === 0 || size.height === 0) return null;
     return img.toDataURL();
   } catch {
-    return null; // capture unavailable (window hidden/occluded, etc.) — the tool reports it
+    return null;
   }
 }
 
-// Called from the `ai.screenshotResult` IPC handler when the renderer answers.
 export function resolveEditorScreenshot(id: string, dataUrl: string | null): void {
   const pending = pendingScreenshots.get(id);
   if (pending === undefined) return;
@@ -143,9 +126,6 @@ export function resolveEditorScreenshot(id: string, dataUrl: string | null): voi
   pending.resolve(dataUrl);
 }
 
-// Scene-mutation bridge: main → renderer → inspector-iframe SceneRpc. The renderer runs
-// the real inspector operations on the live engine (so the viewport updates and undo +
-// autosave come free), then answers via `ai.sceneOpResult`.
 const SCENE_OP_TIMEOUT_MS = 15_000;
 type SceneOpOutcome = { ok: boolean; payload: unknown };
 const pendingSceneOps = new Map<
@@ -188,10 +168,6 @@ const MUTATION_UNDO_COST: Record<string, number> = {
   set_scene_settings: 1,
 };
 
-// Count of undo entries the current AI turn has applied to the scene graph. Reset when a
-// turn starts (ai.ts), read into the `done` event, and used to size a revert. Edits made by
-// an outside agent since the turn started are counted apart: they share the one undo stack,
-// so once there are any, undoing the turn's N steps would undo theirs instead.
 let turnMutations = 0;
 let externalMutationsSinceTurn = 0;
 export function resetTurnMutations(): void {
@@ -218,8 +194,6 @@ function requestSceneOp(
     return Promise.resolve({ ok: false, payload: 'No scene is open.' });
   const run = sceneOpChain
     .then(async () => {
-      // One line per hop outcome, so a QA main.log tells "the editor never answered" (main's
-      // timeout) from "the inspector never answered" (the renderer's SceneRpc timeout text).
       const startedAt = Date.now();
       log.info(`[MCP] scene op "${op}" from ${caller} -> editor (scene ${currentProjectDir})`);
       const res = await requestSceneOpRaw(op, params);
@@ -234,7 +208,6 @@ function requestSceneOp(
         const cost = MUTATION_UNDO_COST[op];
         if (caller === 'assistant') turnMutations += cost;
         else externalMutationsSinceTurn += cost;
-        // let the disk autosave catch up so a subsequent scene_state read is fresh
         await new Promise(r => setTimeout(r, AUTOSAVE_SETTLE_MS));
         if (dataLayerDown()) {
           if (caller === 'assistant') turnMutations = Math.max(0, turnMutations - cost);
@@ -244,7 +217,7 @@ function requestSceneOp(
       }
       return res;
     });
-  sceneOpChain = run.catch(() => undefined); // keep the chain alive past a rejection
+  sceneOpChain = run.catch(() => undefined);
   return run;
 }
 
@@ -255,12 +228,11 @@ export async function revertTurn(count: number): Promise<AiRevertResult> {
   if (externalMutationsSinceTurn > 0) return 'blocked';
   for (let i = 0; i < count; i++) {
     const res = await requestSceneOp('undo', {});
-    if (!res.ok) break; // nothing left to undo, or the editor went away
+    if (!res.ok) break;
   }
   return 'reverted';
 }
 
-// Called from the `ai.sceneOpResult` IPC handler when the renderer answers.
 export function resolveSceneOp(id: string, ok: boolean, payload: unknown): void {
   const pending = pendingSceneOps.get(id);
   if (pending === undefined) return;
@@ -269,15 +241,12 @@ export function resolveSceneOp(id: string, ok: boolean, payload: unknown): void 
   pending.resolve({ ok, payload });
 }
 
-// Interactive `ask_user` bridge: the tool asks the chat panel a question and blocks until the
-// user answers (or dismisses / the turn is stopped). Long timeout — a person may take a while.
 const ASK_TIMEOUT_MS = 10 * 60_000;
 const pendingAsks = new Map<
   string,
   { resolve: (v: string | null) => void; timer: NodeJS.Timeout }
 >();
 
-// Exported for the tests (the timeout path).
 export function requestUserPrompt(req: Omit<AiAskRequest, 'id'>): Promise<string | null> {
   const win = getWindow(MAIN_WINDOW_ID);
   if (win === undefined || win.isDestroyed()) return Promise.resolve(null);
@@ -285,9 +254,8 @@ export function requestUserPrompt(req: Omit<AiAskRequest, 'id'>): Promise<string
   return new Promise<string | null>(resolve => {
     const timer = setTimeout(() => {
       pendingAsks.delete(id);
-      resolve(null); // no answer in time — the tool reports a dismissal
+      resolve(null);
       log.info(`[AI] ask_user ${id} got no answer in ${ASK_TIMEOUT_MS / 60_000} min; closing it`);
-      // Close the prompt in the chat too, or it stays answerable with nothing waiting for it.
       const target = getWindow(MAIN_WINDOW_ID);
       if (target !== undefined && !target.isDestroyed()) {
         const expired: AiAskExpired = { id };
@@ -300,7 +268,6 @@ export function requestUserPrompt(req: Omit<AiAskRequest, 'id'>): Promise<string
   });
 }
 
-// Called from the `ai.askResult` IPC handler when the user answers (null = dismissed).
 export function resolveUserPrompt(id: string, answer: string | null): void {
   const pending = pendingAsks.get(id);
   if (pending === undefined) {
@@ -322,22 +289,16 @@ export function clearPendingAsks(): void {
   pendingAsks.clear();
 }
 
-// A tool result is either a JSON payload (rendered as text) or an error the model can
-// read and recover from.
 function ok(payload: unknown) {
   return { content: [{ type: 'text' as const, text: JSON.stringify(payload, null, 2) }] };
 }
 function fail(message: string) {
   return { content: [{ type: 'text' as const, text: message }], isError: true };
 }
-// One consistent way to stringify a thrown value for a tool error.
 function errMsg(e: unknown): string {
   return e instanceof Error ? e.message : String(e);
 }
 
-// Register a tool whose whole job is to run one scene-op over the renderer→inspector bridge and
-// return its result (or the error). The tool name IS the op name and its args ARE the op params,
-// so every such tool is a one-liner instead of the repeated request/check/ok/fail boilerplate.
 function registerSceneOpTool(
   server: McpServer,
   caller: McpCaller,
@@ -350,9 +311,6 @@ function registerSceneOpTool(
   });
 }
 
-// Pass an Explorer tool's own MCP content blocks straight back to the assistant (text +
-// images). They come from a compliant MCP server so they already match the content-block
-// shape; assert to the SDK's content type (not `never`) so a shape change surfaces here.
 function formatExplorerResult(res: { content?: unknown[]; isError?: boolean }) {
   const content = Array.isArray(res.content) ? res.content : [];
   if (content.length === 0) {
@@ -539,7 +497,6 @@ function registerTools(server: McpServer, caller: McpCaller): void {
       description:
         'Every component value for one entity, resolved by its numeric id or its Name (case-insensitive). Use after scene_state when you need the full component data for a specific entity.',
       inputSchema: {
-        // A number too: create_entity returns the id as a number, and agents pass it straight on.
         entity: z
           .union([z.number(), z.string()])
           .describe('The entity id (e.g. 512) or its Name (e.g. "Front Door")'),
@@ -582,12 +539,11 @@ function registerTools(server: McpServer, caller: McpCaller): void {
       }
       const m = /^data:(image\/[\w.+-]+);base64,(.+)$/s.exec(dataUrl);
       const mimeType = m !== null ? m[1] : 'image/png';
-      const data = m !== null ? m[2] : dataUrl; // tolerate a raw base64 string too
+      const data = m !== null ? m[2] : dataUrl;
       return { content: [{ type: 'image' as const, data, mimeType }] };
     },
   );
 
-  // ---- Scene-graph mutations (Phase 2) ----
   registerSceneOpTool(server, caller, 'create_entity', {
     title: 'Create entity',
     description:
@@ -679,7 +635,6 @@ function registerTools(server: McpServer, caller: McpCaller): void {
     },
   });
 
-  // ---- Explorer gateway (Phase 3): drive a running preview ----
   server.registerTool(
     'launch_preview',
     {
@@ -763,13 +718,6 @@ function registerTools(server: McpServer, caller: McpCaller): void {
 // disappear live via tools/list_changed as previews start and stop — which is why this server
 // is stateful (a session to push the notification over).
 
-// Minimal JSON-Schema → Zod raw-shape conversion for the Explorer's tool input schemas, which
-// are flat objects of primitives. Unknown/unsupported shapes degrade to z.unknown() so the
-// tool is still callable; the Explorer does the real validation.
-// Convert one JSON-schema node to a Zod type, recursing into nested objects and array items so
-// the advertised schema matches the Explorer's real shape (an object with `properties` becomes a
-// nested z.object, not an opaque record). The Explorer still re-validates, so unknown shapes
-// safely degrade to z.unknown().
 function jsonSchemaToZod(node: unknown): ZodTypeAny {
   if (typeof node !== 'object' || node === null) return z.unknown();
   const n = node as { type?: string; description?: string; properties?: unknown; items?: unknown };
@@ -831,8 +779,6 @@ function registerOneExplorerTool(server: McpServer, tool: ExplorerTool): Registe
   );
 }
 
-// A live MCP session: its server, transport, and the explorer_* tool handles registered on
-// it (so we can add/remove them and let McpServer push tools/list_changed).
 interface Session {
   server: McpServer;
   transport: StreamableHTTPServerTransport;
@@ -841,15 +787,11 @@ interface Session {
 }
 const sessions = new Map<string, Session>();
 
-// A session answers only to the token that opened it, so the external token can't ride on
-// an assistant session (or outlive its own revocation through one).
 function sessionFor(sessionId: string | undefined, caller: McpCaller): Session | undefined {
   const session = sessionId !== undefined ? sessions.get(sessionId) : undefined;
   return session?.caller === caller ? session : undefined;
 }
 
-// Reconcile one session's explorer_* tools against the gateway's current tool set. Registering
-// or removing a tool on a connected McpServer makes it emit tools/list_changed automatically.
 function syncSessionExplorerTools(session: Session): void {
   const desired = new Map(explorerTools().map(t => [t.name, t]));
   for (const [name, handle] of session.explorerHandles) {
@@ -873,14 +815,9 @@ let starting: Promise<SceneMcpInfo> | null = null;
 let httpServer: http.Server | null = null;
 let info: SceneMcpInfo | null = null;
 let unsubscribeGatewayTools: (() => void) | null = null;
-// The in-app assistant's token: one per app run, handed to the CLI through its own turn config.
 const ASSISTANT_TOKEN = randomBytes(24).toString('hex');
-// The token agents outside the Hub use. It exists only while the creator allows outside access
-// and is replaced each time access is granted again, so turning access off revokes every copy
-// that was handed out (on disk, pasted into an agent's config) without touching the assistant.
 let externalToken: string | null = null;
 
-// Constant-time, so response timing can't be used to guess a token byte by byte.
 function matchesToken(authorization: string, token: string): boolean {
   const given = Buffer.from(authorization);
   const expected = Buffer.from(`Bearer ${token}`);
@@ -893,8 +830,6 @@ function callerFor(authorization: string): McpCaller | null {
   return null;
 }
 
-// Grant or revoke access for agents running outside the Hub. Revoking drops the token and
-// closes their live sessions at once; the assistant's sessions are left alone.
 export function setExternalMcpAccess(enabled: boolean): void {
   if (enabled) {
     externalToken ??= randomBytes(24).toString('hex');
@@ -909,16 +844,12 @@ export function setExternalMcpAccess(enabled: boolean): void {
   }
 }
 
-// Connection details for agents outside the Hub, starting the server if needed; null while
-// outside access is off.
 export async function getExternalMcpInfo(): Promise<SceneMcpInfo | null> {
   if (externalToken === null) return null;
   const { url } = await ensureSceneMcpServer();
   return externalToken === null ? null : { url, token: externalToken };
 }
 
-// Build a fresh MCP server for a new session: the static tools plus whatever explorer_* tools
-// the running preview currently exposes.
 function buildSessionServer(caller: McpCaller): {
   server: McpServer;
   explorerHandles: Map<string, RegisteredTool>;
@@ -932,12 +863,6 @@ function buildSessionServer(caller: McpCaller): {
   return { server, explorerHandles };
 }
 
-/**
- * The tools this server offers the in-app assistant, as an MCP client lists them (name, title,
- * description, JSON input schema), sorted by name. The Explorer's `explorer_*` tools are left
- * out: they come from the running preview, not from Creator Hub. AI sharing hashes this list
- * into each record, and the release manifest carries it, so both must read it from here.
- */
 export async function listAssistantTools(): Promise<AssistantToolDefinition[]> {
   const server = new McpServer({ name: 'creator-hub', version: '1.0.0' });
   registerTools(server, 'assistant');
@@ -972,7 +897,6 @@ export interface AssistantToolDefinition {
   inputSchema: unknown;
 }
 
-// Thrown when a request body exceeds MAX_BODY_BYTES; the handler turns it into a 413.
 class BodyTooLargeError extends Error {}
 
 function readBody(req: http.IncomingMessage): Promise<string> {
@@ -1000,21 +924,15 @@ function readBody(req: http.IncomingMessage): Promise<string> {
   });
 }
 
-// Start the MCP server once and return its localhost URL + token. Idempotent: repeat
-// callers share the same in-flight/settled start.
 export function ensureSceneMcpServer(): Promise<SceneMcpInfo> {
   if (info !== null) return Promise.resolve(info);
   if (starting !== null) return starting;
 
   starting = (async () => {
-    // Keep every live session's explorer_* tools in sync as previews start/stop; each
-    // McpServer emits tools/list_changed to its own client when its tool set changes.
     unsubscribeGatewayTools = onExplorerToolsChanged(() => syncAllSessionsExplorerTools());
 
     httpServer = http.createServer((req, res) => {
       void (async () => {
-        // Only /mcp, and only with one of our bearer tokens — this port is localhost but a
-        // token keeps other local processes from driving the editor.
         const caller = callerFor(req.headers.authorization ?? '');
         if (caller === null) {
           res.writeHead(401).end('Unauthorized');
@@ -1025,11 +943,6 @@ export function ensureSceneMcpServer(): Promise<SceneMcpInfo> {
           res.writeHead(404).end('Not found');
           return;
         }
-        // Stateful streamable HTTP with one transport per session, routed by the
-        // `Mcp-Session-Id` header. (The earlier "already initialized" failure was from
-        // sharing ONE transport across requests — the correct fix is one per session, which
-        // is also what lets the server push tools/list_changed so explorer_* tools can appear
-        // and disappear live as previews start/stop.)
         const sessionId = req.headers['mcp-session-id'] as string | undefined;
         try {
           if (req.method === 'POST') {
@@ -1045,8 +958,6 @@ export function ensureSceneMcpServer(): Promise<SceneMcpInfo> {
               const transport = new StreamableHTTPServerTransport({
                 sessionIdGenerator: () => randomUUID(),
                 onsessioninitialized: sid => {
-                  // Evict the oldest session if we're at the cap (Map preserves insertion
-                  // order), so a client that never closes can't leak sessions forever.
                   if (sessions.size >= MAX_SESSIONS) {
                     const oldest = sessions.keys().next().value;
                     const stale = oldest !== undefined ? sessions.get(oldest) : undefined;
@@ -1056,7 +967,6 @@ export function ensureSceneMcpServer(): Promise<SceneMcpInfo> {
                   }
                   const session = { server, transport, explorerHandles, caller };
                   sessions.set(sid, session);
-                  // Reconcile against the latest tool set in case a preview started during init.
                   syncSessionExplorerTools(session);
                 },
               });
@@ -1077,8 +987,6 @@ export function ensureSceneMcpServer(): Promise<SceneMcpInfo> {
             );
             return;
           }
-          // GET opens the server→client SSE stream (used for tools/list_changed); DELETE ends
-          // a session. Both must carry a known session id.
           if (req.method === 'GET' || req.method === 'DELETE') {
             const existing = sessionFor(sessionId, caller);
             if (existing === undefined) {
@@ -1132,23 +1040,17 @@ export function stopSceneMcpServer(): void {
   httpServer = null;
   info = null;
   starting = null;
-  // Remove the token-bearing config file (and its temp dir) so it doesn't linger in tmpdir,
-  // and clear the path so a later start writes a fresh one.
   if (configPath !== null) {
     fs.rmSync(path.dirname(configPath), { recursive: true, force: true });
     configPath = null;
   }
 }
 
-// Write the `--mcp-config` file the CLI reads: our server under the name `creator-hub`,
-// as an HTTP MCP server with the bearer token. One file per app run, reused across turns.
 let configPath: string | null = null;
 export function writeSceneMcpConfigFile(mcp: SceneMcpInfo): string {
   if (configPath !== null) return configPath;
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'creator-hub-mcp-'));
   const file = path.join(dir, 'mcp-config.json');
-  // The file holds the bearer token; write it owner-read/write only (the mkdtemp dir is
-  // already 0700, but 0600 on the file is defense-in-depth on shared systems).
   fs.writeFileSync(
     file,
     JSON.stringify({

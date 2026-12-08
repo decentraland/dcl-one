@@ -454,7 +454,6 @@ fn regex_for(pattern: &'static str) -> &'static Regex {
     }
     let mut cache = CACHE.write();
     cache.entry(pattern).or_insert_with(|| {
-        // ajv compiles with the `u` flag, where `\d` is ASCII; Rust's `\d` is Unicode.
         let rust = pattern.replace("\\d", "[0-9]");
         Box::leak(Box::new(
             Regex::new(&rust).unwrap_or_else(|e| panic!("schema pattern {pattern:?}: {e}")),
@@ -527,7 +526,6 @@ impl Walk {
                 }
             }
             Kind::OneOfEnums(values) => {
-                // ajv reports every failing branch, then the oneOf itself.
                 if !values.contains(value) {
                     for (i, allowed) in values.iter().enumerate() {
                         self.push(
@@ -629,7 +627,6 @@ impl Walk {
                         return false;
                     }
                 };
-                // ajv's limitNumber rule order: maximum, then minimum.
                 if let Some(max) = maximum
                     && n > *max
                 {
@@ -1942,8 +1939,6 @@ mod tests {
         let image = errors(&CREATE_SCHEDULE_BODY, &body);
         assert_eq!(image[0].schema_path, "#/properties/image/format");
         assert_eq!(image[0].params, json!({"format": "uri"}));
-        // dcl-one: the poster pattern refuses non-http(s) schemes that the
-        // `uri` format admits (fixture `events.schedules.post_image_not_http`).
         for unsafe_image in [
             "javascript:alert(1)",
             "data:text/html,<b>x</b>",
@@ -1977,7 +1972,6 @@ mod tests {
             date[0].line(),
             "active_since must match format \"date-time\" {\"format\":\"date-time\"}"
         );
-        // additionalProperties is open on the schedule schemas.
         assert!(errors(&UPDATE_SCHEDULE_BODY, &json!({"foo": 1})).is_empty());
     }
 

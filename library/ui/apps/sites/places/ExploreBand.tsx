@@ -29,15 +29,11 @@ type ExploreBandProps = {
   category: string
   categories: readonly CategoryOption[]
   onCategory: (value: string) => void
-  /** The value meaning "no category", which shows no chip. */
   allCategory: string
   labels: ExploreBandLabels
   children: ReactNode
 }
 
-/* The reference's tab glyphs (sites ToolbarIcons.tsx), inline with their exact path data: the library's drawings
-   of the compass and heart round the coordinates, and its My Places glyph sits on a 24x25 box with an intrinsic
-   size, measuring 19px wide at 19px tall where the reference's 20.18x24.94 box measures 15.36px. */
 function BrowseGlyph(props: SVGProps<SVGSVGElement>) {
   return (
     <svg viewBox="0 0 24 24" fill="none" focusable="false" {...props}>
@@ -117,7 +113,6 @@ const SECTION_ICONS = {
   my: MyPlacesGlyph
 } as const
 
-/* The reference's filter button icon: MUI's TuneRounded. */
 function TuneGlyph(props: SVGProps<SVGSVGElement>) {
   return (
     <svg
@@ -161,10 +156,6 @@ function CategorySelect({
   )
 }
 
-/**
- * Source's Explore band: the full-bleed darker band with the section pills, search and category
- * filter (a drawer on phones), above whatever the section shows.
- */
 const ExploreBand = forwardRef<HTMLDivElement, ExploreBandProps>(function ExploreBand(
   {
     section,

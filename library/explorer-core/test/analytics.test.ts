@@ -105,7 +105,6 @@ describe('page analytics', () => {
       return Promise.resolve('queued')
     })
     listenForGoogleTag()
-    // jsdom's window is its own parent, the shell's place
     const post = (data: unknown, origin = location.origin): void => {
       window.dispatchEvent(new MessageEvent('message', { data, origin, source: window }))
     }

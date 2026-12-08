@@ -1,5 +1,3 @@
-// The rule book call itself, shared by the worker and the inline fallback. Its input and output are plain,
-// structured-clonable data so a run can cross the worker boundary.
 import type { Finding, Group } from '@dcl-regenesislabs/wearable-validator'
 
 export type RuleBookJob =
@@ -15,7 +13,6 @@ export type RuleBookCheck = { check: string; status: string; skipReason?: string
 export type RuleBookOutput = {
   findings: RuleBookFinding[]
   checks: RuleBookCheck[]
-  /** Every check's title, keyed by check name. */
   titles: Record<string, string>
 }
 

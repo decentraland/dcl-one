@@ -35,7 +35,6 @@ export const LAND_SORT_LABEL: Record<LandSort, string> = {
   min_rental_price: "Cheapest rent",
 };
 
-/** The sorts that make sense for a status (upstream offers the rental sorts on "Available to rent"). */
 export function landSortsFor(status: LandStatusFilter): LandSort[] {
   if (status === "rent") return ["rental_listing_date", "min_rental_price", "max_rental_price", "name"];
   if (status === "sale") return ["recently_listed", "cheapest", "newest", "name"];
@@ -47,7 +46,6 @@ export type LandFilters = {
   category: LandCategoryFilter;
   sort: LandSort;
   search: string;
-  /** MANA, as typed. */
   minPrice: string;
   maxPrice: string;
   minEstateSize: string;
@@ -56,7 +54,6 @@ export type LandFilters = {
   minDistanceToPlaza: string;
   maxDistanceToPlaza: string;
   rentalDays: number[];
-  /** Only the signed-in account's LAND. */
   owner: string | null;
   page: number;
 };
@@ -81,10 +78,8 @@ export const DEFAULT_LAND_FILTERS: LandFilters = {
 };
 
 const num = (v: string | null) => (v && /^\d+(\.\d+)?$/.test(v.trim()) ? v.trim() : "");
-/** A price bound from the URL: any amount the query would send ([`manaParam`]). */
 const price = (v: string | null) => (v && manaParam(v) !== undefined ? v.trim() : "");
 
-/** The filters a /shop/lands URL carries (upstream's browse options, same names). */
 export function landFiltersFromSearch(search: string): LandFilters {
   const q = new URLSearchParams(search);
   const onlyOnSale = q.get("onlyOnSale");
@@ -114,7 +109,6 @@ export function landFiltersFromSearch(search: string): LandFilters {
   };
 }
 
-/** Back to the URL, keeping only what differs from the defaults. */
 export function landFiltersToSearch(f: LandFilters): string {
   const q = new URLSearchParams();
   if (f.status === "rent") q.set("onlyOnRent", "true");
@@ -136,8 +130,6 @@ export function landFiltersToSearch(f: LandFilters): string {
   return s ? `?${s}` : "";
 }
 
-/** A MANA amount as `/v1/nfts` reads `minPrice`/`maxPrice` (ethers `parseEther`, as the
- * legacy API did): a plain decimal with at most 18 fraction digits, or nothing. */
 function manaParam(mana: string): string | undefined {
   const m = /^(\d*)(?:\.(\d*))?$/.exec(mana.trim());
   if (!m || (!m[1] && !m[2])) return undefined;
@@ -146,7 +138,6 @@ function manaParam(mana: string): string | undefined {
   return frac ? `${whole}.${frac}` : whole;
 }
 
-/** The `/v1/nfts` query for the filters (upstream `buildNFTQueryString` for the LAND section). */
 export function landNftsQuery(f: LandFilters): Record<string, string | number | boolean | string[]> {
   const query: Record<string, string | number | boolean | string[]> = {
     first: LAND_PAGE_SIZE,
@@ -176,7 +167,6 @@ export function landNftsQuery(f: LandFilters): Record<string, string | number | 
 
 export type IndexOutage = { message: string; source: string | null };
 
-/** A 503 from the index: the explanation to show instead of an empty list. */
 export function indexOutage(e: unknown): IndexOutage | null {
   if (!isShopApiError(e) || e.status !== 503) return null;
   const body = e.body as { message?: unknown; source?: unknown } | null;
@@ -194,7 +184,6 @@ export async function fetchLandNfts(
   return { results: body?.data ?? [], total: body?.total ?? 0 };
 }
 
-/** One LAND, estate or NAME token with its open order and rental (upstream `fetchOne`). */
 export async function fetchNftResult(
   contractAddress: string,
   tokenId: string,
@@ -204,7 +193,6 @@ export async function fetchNftResult(
   return body?.data?.[0] ?? null;
 }
 
-/** The account's own LAND, parcels and estates, for the map's "Owned by me" layer. */
 export async function fetchOwnedLand(owner: string, { client, signal }: { client: ShopClient; signal?: AbortSignal }): Promise<NftResult[]> {
   const body = await client.market.nfts<NftsResponseBody>({ owner: owner.toLowerCase(), isLand: true, first: 1000, skip: 0 }, { signal });
   return body?.data ?? [];
@@ -216,7 +204,6 @@ export type LandNftData =
   | { kind: "name"; subdomain: string }
   | { kind: "other" };
 
-/** The typed payload of a LAND, estate or NAME NFT. */
 export function landData(result: NftResult): LandNftData {
   const data = result.nft.data as Record<string, unknown>;
   if ("parcel" in data) {
@@ -231,7 +218,6 @@ export function landData(result: NftResult): LandNftData {
   return { kind: "other" };
 }
 
-/** The parcels a LAND NFT covers. */
 export function landParcels(result: NftResult): { x: number; y: number }[] {
   const d = landData(result);
   if (d.kind === "parcel") return [{ x: d.x, y: d.y }];

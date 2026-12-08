@@ -473,7 +473,6 @@ async fn waiting(pool: &PgPool) {
 #[tokio::test]
 async fn the_object_pass_seeds_the_state_past_a_writer_it_waited_for() {
     for (isolation, held) in [
-        // An owed line below issuer 2's lowest: the seed must hold it.
         ("read committed", unchecked(2, 15)),
         ("repeatable read", unchecked(2, 15)),
         ("read committed", watch("matic", 3, 8)),
@@ -592,8 +591,6 @@ async fn the_sales_pass_and_two_windows_never_deadlock() {
             collections.commit().await
         }
     });
-    // Both wait: the pass on the sales cursor, the collections window on its
-    // own cursor, which the pass holds.
     let waits = async {
         loop {
             let n: i64 = sqlx::query_scalar(
@@ -657,7 +654,6 @@ async fn a_writer_older_than_the_state_retries_into_it() {
         };
         let pool = &db.pool;
         without_the_objects(pool).await;
-        // A completed backfill at 5, covered at 7: one change, seeded.
         run(
             pool,
             "INSERT INTO shop.nft_contract (network, contract_address, walked_from_block, backfill_from_block, backfilled_to_block) \

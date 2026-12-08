@@ -159,7 +159,6 @@ fn verdict(outcome: Result<(), SignatureRefusal>, chain: &AuthChain) -> Verdict 
         AuthError::Eip1654ValidationFailed(_) => {
             Verdict::Other(SignedFetchError::new(503, "Error connecting to catalyst"))
         }
-        // The client source spent its contract-wallet checks, before any RPC call.
         AuthError::Eip1654RateLimited => Verdict::Other(SignedFetchError::new(
             429,
             "Too many contract-wallet signature checks; retry later",
@@ -1062,7 +1061,6 @@ mod tests {
             .code,
             401
         );
-        // As upstream: the 60 s window and the current payload only.
         let current = signed_as(
             KEY,
             Shape::V6,

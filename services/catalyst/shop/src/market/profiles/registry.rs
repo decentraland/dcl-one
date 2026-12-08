@@ -443,7 +443,6 @@ mod tests {
 
     #[tokio::test]
     async fn registry_malformed_entity_is_left_out_not_the_batch() {
-        // The walk's NAMEs read the published (empty) Ethereum index.
         let Some(db) = OwnDb::create("registry_malformed").await else {
             return;
         };
@@ -693,7 +692,6 @@ mod tests {
 
     #[tokio::test]
     async fn registry_projection_uses_shared_ownership_and_entity_snapshot_identity() {
-        // The walk's NAMEs read the published (empty) Ethereum index.
         let Some(db) = OwnDb::create("registry_projection").await else {
             return;
         };
@@ -729,7 +727,6 @@ mod tests {
             avatar["avatar"]["wearables"],
             json!(["urn:decentraland:off-chain:base-avatars:eyes_00"])
         );
-        // The Registry sanitizer's snapshots: exactly these two keys.
         assert_eq!(
             avatar["avatar"]["snapshots"],
             json!({

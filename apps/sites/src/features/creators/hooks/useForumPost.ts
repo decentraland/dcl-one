@@ -13,7 +13,6 @@ import {
 import type { Item } from '@/data/lib/creators/items'
 import { profileQuery } from './useProfile'
 
-/** Opens the collection's topic, writing its link into the cached collection. */
 export function postToForum(
   queryClient: QueryClient,
   address: string,
@@ -31,14 +30,12 @@ export function postToForum(
     onPosted: forumLink => {
       if (forumLink) queryClient.setQueryData<Collection>(key, current => current && { ...current, forumLink })
       else void queryClient.invalidateQueries({ queryKey: key })
-      // Lists show the link too (curation's Discussion column).
       void queryClient.invalidateQueries(privateDomain('curation-collections'))
       void queryClient.invalidateQueries(privateDomain('collections'))
     }
   })
 }
 
-/** Replies on the collection's topic with its new assignee. */
 export function postAssignee(
   queryClient: QueryClient,
   address: string,
@@ -54,7 +51,6 @@ export function postAssignee(
   })
 }
 
-/** Creates the topic the publishing tab never did (see `shouldRecoverForumPost`). */
 export function useForumPostRecovery(address: string | undefined, collection: Collection | undefined, items: Item[]) {
   const queryClient = useQueryClient()
   const needsPost = !!collection && shouldRecoverForumPost(collection, items, address)

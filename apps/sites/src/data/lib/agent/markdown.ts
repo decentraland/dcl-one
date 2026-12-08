@@ -58,7 +58,6 @@ function heading(level: number, text: string): string {
 }
 
 function bulletList(items: string[], ordered = false): string {
-  // An ordered item keeps its position as its number, so the numbers match the rendered list.
   return items
     .map((i, n) => [clean(i), ordered ? `${n + 1}.` : "-"] as const)
     .filter(([i]) => i.length > 0)
@@ -152,12 +151,10 @@ function blogNodeToMarkdown(node: BlogRichTextNode, assets: BlogArticle["assets"
     case "table": {
       const rows = (node.content ?? []).map((row) => (row.content ?? []).map((cell) => clean(blogInlineToMarkdown(cell))));
       const lines = rows.map((cells) => `| ${cells.join(" | ")} |`);
-      // The first row is the header, as the CMS's tables are read.
       if (rows[0]) lines.splice(1, 0, `| ${rows[0].map(() => "---").join(" | ")} |`);
       return lines.join("\n");
     }
     default:
-      // document, and node types the blog does not know: their blocks, else their text.
       return (node.content ?? []).some((child) => child.nodeType !== "text" && child.nodeType !== "hyperlink")
         ? joinBlocks((node.content ?? []).map((child) => blogNodeToMarkdown(child, assets)))
         : inline();
@@ -475,10 +472,6 @@ type ShopFacts = {
   contractAddress?: string;
 };
 
-/**
- * A Shop page (src/features/shop) from its SSR head and the public facts its loader read. Prices are left
- * out: what an item costs, and in which currency, is the server's purchase offer, which the page shows.
- */
 export function shopPageToMarkdown(data: ShopPageData): string {
   const read = (name: string) => data.queries.find(([key]) => key[0] === name)?.[1] as ShopFacts | null | undefined;
   const meta = read("item-meta");

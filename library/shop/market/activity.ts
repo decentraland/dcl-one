@@ -10,7 +10,6 @@ import { groupPurchases, type PurchaseOrder } from "../credits/purchases";
 
 export type ActivityFilter = "all" | "purchases" | "sales";
 
-/** A completed sale as marketplace-server lists it (`GET /shop-api/v1/sales`). MANA wei, epoch ms. */
 export type SaleRecord = {
   id: string;
   buyer: string;
@@ -25,7 +24,6 @@ export type SaleRecord = {
   chainId: number | null;
 };
 
-/** A sale, normalised for the feed: the exact MANA the seller received. */
 export type ActivitySale = {
   id: string;
   contractAddress: string;

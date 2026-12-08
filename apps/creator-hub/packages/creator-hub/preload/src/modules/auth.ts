@@ -2,8 +2,7 @@ import { ipcRenderer, type IpcRendererEvent } from 'electron';
 import { AUTH_DEEPLINK_SIGNIN_CHANNEL, type DeepLinkSignIn } from '/shared/deeplink';
 
 /**
- * Subscribes to deep-link sign-in events pushed from the main process when a deeplink is
- * opened while the app is running. Returns a cleanup function to remove the listener.
+ * Subscribes to deep-link sign-in events pushed from main while the app runs. Returns the cleanup that removes the listener.
  */
 export function onDeepLinkSignIn(cb: (payload: DeepLinkSignIn) => void) {
   const handler = (_event: IpcRendererEvent, payload: DeepLinkSignIn) => cb(payload);

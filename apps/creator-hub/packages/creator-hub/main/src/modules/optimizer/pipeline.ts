@@ -60,10 +60,6 @@ const CODE_JSON_DIRS = new Set(['', 'src']);
 // inventory JSON above.
 const MODEL_TEXT_EXTENSIONS = new Set(['.gltf']);
 
-// This module runs in the optimizer WORKER (a child process on the bundled Node with the
-// downloaded toolchain on its module path), never in the Electron main process: main ships
-// none of sharp / gltf-transform / meshoptimizer. Progress goes back to the
-// host through the sink `runPipeline` receives, which the worker turns into stdout JSON lines.
 export type ProgressSink = (progress: Omit<OptimizeProgress, 'path'>) => void;
 
 function emitProgress(
@@ -122,8 +118,6 @@ function hasExternalImages(glbJson: any): boolean {
 // leaving every pixel at the old setting.
 function sidecarsAreReusable(state: RunState): boolean {
   if (state.manifest.optionsKey !== null) return state.manifest.optionsKey === state.optionsKey;
-  // Manifests written before `optionsKey` existed carry the same fact per GLB: if every recorded
-  // output was produced with this run's options, so were the sidecars those outputs point at.
   const records = Object.values(state.manifest.outputs);
   return records.length > 0 && records.every(record => record.options === state.optionsKey);
 }
@@ -176,7 +170,6 @@ function buildCategoryMap(document: Document): Map<Texture, TextureCategory> {
   return map;
 }
 
-// Names compare the way a case-insensitive file system matches them.
 function nameKey(name: string): string {
   return name.normalize('NFC').toLowerCase();
 }
@@ -211,7 +204,6 @@ async function writeNewSidecar(
   }
 }
 
-// Shared run-scoped state for cross-GLB texture dedup and unique filenames.
 type RunState = {
   io: NodeIO;
   emit: ProgressSink;
@@ -219,18 +211,13 @@ type RunState = {
   projectPath: string;
   texturesDirAbs: string;
   usedNames: Set<string>;
-  dedupIndex: Map<string, string>; // pixelHash -> absolute path of the canonical texture file
-  // Every external texture file a processed GLB pointed at BEFORE it was rewritten. At the end
-  // of the run, once every GLB is written, the ones nothing points at anymore are removed —
-  // whether a sidecar replaced them or a transform dropped the texture (prune replaces a
-  // solid-colour map with a material factor, leaving the file orphaned).
+  dedupIndex: Map<string, string>;
   externalBefore: Set<string>;
   manifest: OptimizeManifest;
   result: OptimizeResult;
   pool: CompressPool;
   cache: TextureCache;
-  optionsKey: string; // identifies the options this run uses, for the manifest's output records
-  // Position in the GLB loop, for texture-level progress lines.
+  optionsKey: string;
   progress: { index: number; total: number };
 };
 
@@ -239,7 +226,6 @@ type TextureJob = {
   texture: Texture;
   buffer: Buffer;
   category: TextureCategory;
-  // Set when the texture was already a sidecar file of this GLB (not embedded).
   originalAbs: string | null;
   hash: string | null;
   cacheKey: string | null;
@@ -248,14 +234,6 @@ type TextureJob = {
   onPool: boolean;
 };
 
-// Pull embedded textures out to sidecar files (deduping identical pixels across all GLBs),
-// returning the index->relative-URI map to patch into the written GLB.
-//
-// Two passes, both in texture order. Pass 1 hashes each texture and settles what needs no
-// compression — a dedup hit, a duplicate earlier in this same GLB, a texture the cache says
-// cannot shrink — and hands everything else to the pool at once (a 63-texture model took 55 s
-// serially). Pass 2 does the bookkeeping as results land, so the dedup index fills in the same
-// order a serial loop would have and duplicates resolve to the first occurrence.
 async function externalizeTextures(
   document: Document,
   glbAbsPath: string,
@@ -364,8 +342,6 @@ async function externalizeTextures(
       const noGain = !transformed && data.length >= buffer.length;
       if (job.cacheKey && noGain) cache.rememberNoGain(job.cacheKey, buffer.length);
       if (originalAbs && noGain) {
-        // Re-encoding an existing sidecar gained nothing: keep pointing at the original rather
-        // than writing a same-size copy that would only supersede it.
         canonicalAbs = originalAbs;
       } else {
         const base = sanitizeFilename(
@@ -401,7 +377,6 @@ function isInsideTexturesDir(state: RunState, abs: string): boolean {
   return !!rel && !leavesBase(rel);
 }
 
-// Every image file any GLB in the project still points at, as absolute paths.
 async function collectReferencedImages(projectPath: string, glbs: string[]): Promise<Set<string>> {
   const referenced = new Set<string>();
   for (const rel of glbs) {
@@ -419,9 +394,6 @@ async function collectReferencedImages(projectPath: string, glbs: string[]): Pro
   return referenced;
 }
 
-// Which of `names` the scene's source, composites and JSON mention, so a texture the scene loads
-// directly (UI images, material textures set in code) can be recognised. One file in memory at a
-// time, and the walk stops as soon as every name has been seen.
 async function findNamesInCode(projectPath: string, names: Set<string>): Promise<Set<string>> {
   const found = new Set<string>();
   const pending = new Set(names);
@@ -464,9 +436,6 @@ async function findNamesInCode(projectPath: string, names: Set<string>): Promise
   return found;
 }
 
-// Move superseded original textures into the backup. Runs after every GLB is written, so the
-// "still referenced" check sees the final state: a texture shared with a GLB that kept it, or
-// one the scene code loads by name, stays where it is.
 async function removeSupersededTextures(state: RunState, glbs: string[]): Promise<void> {
   if (state.externalBefore.size === 0) return;
   const { projectPath } = state;
@@ -512,7 +481,6 @@ async function removeSupersededTextures(state: RunState, glbs: string[]): Promis
   }
 }
 
-// Recompress (and optionally dedup) textures while keeping them embedded in the GLB.
 async function recompressEmbedded(document: Document, state: RunState): Promise<void> {
   const { options } = state;
   const categoryMap = buildCategoryMap(document);
@@ -572,14 +540,12 @@ async function processGlb(relPath: string, state: RunState): Promise<void> {
   const rawBuf = await fs.readFile(glbAbsPath);
   const glbJson = readGlbJson(rawBuf);
 
-  // An emote's rig would not survive the mesh pass, and it has nothing to optimize anyway.
   if (isEmoteGlb(relPath, glbJson)) {
     fileResult.status = 'skipped';
     state.result.files.push(fileResult);
     return;
   }
 
-  // Snapshot the global texture counters so we can attribute this file's share.
   const extractedBefore = state.result.texturesExtracted;
   const dedupedBefore = state.result.texturesDeduped;
 
@@ -595,7 +561,6 @@ async function processGlb(relPath: string, state: RunState): Promise<void> {
 
   let document: Document;
   try {
-    // Without readable JSON the model's references are unknown, so it is not processed.
     if (!glbJson) throw new Error('The model has no readable glTF JSON');
     document = await io.read(glbAbsPath);
   } catch {
@@ -635,7 +600,6 @@ async function processGlb(relPath: string, state: RunState): Promise<void> {
   // the two would otherwise leave a pristine copy that no revert knows about.
   await writeManifest(projectPath, state.manifest);
 
-  // `io.write` picks the format from a lower-case `.glb` extension; the walker accepts any case.
   await fs.writeFile(glbAbsPath, await io.writeBinary(document));
   if (uriMap && uriMap.size > 0) await patchGlbImageURIs(glbAbsPath, uriMap);
 
@@ -657,9 +621,6 @@ export async function runPipeline(
   emit: ProgressSink,
   deps: { pool?: CompressPool } = {},
 ): Promise<OptimizeResult> {
-  // First run is a cold start: the native/WASM tools (sharp, meshoptimizer) load and
-  // compile here, which takes a moment before any file is touched. Tell the user so it doesn't
-  // look frozen — the message is shown on the modal's progress bar.
   emitProgress(emit, 'prepare', 0, 0, 'Preparing optimizer (loading tools)…');
   await MeshoptEncoder.ready;
   await MeshoptDecoder.ready;
@@ -668,8 +629,6 @@ export async function runPipeline(
   const total = glbs.length;
   const before = await measureFootprint(projectPath, glbs);
 
-  // Re-runs merge into the previous manifest: revert must undo EVERY run since the last revert,
-  // and `backupFile` already keeps the first (pristine) copy of a GLB across runs.
   await resolveOnDisk(projectPath, projectPath, OPTIMIZE_DIR);
   const manifest = (await loadManifest(projectPath)) ?? createManifest();
 
@@ -705,9 +664,6 @@ export async function runPipeline(
   emitProgress(emit, 'backup', 0, total, 'Preparing backup…');
   await ensureDclignoreBlock(projectPath);
   await seedFromExistingSidecars(state);
-  // Until the run completes, the sidecars on disk are a mix of the previous run's and this one's
-  // — so the manifest on disk must not vouch for them with either options key. The per-output
-  // records still let a run that resumes after a crash tell them apart.
   state.manifest.optionsKey = null;
   await writeManifest(projectPath, state.manifest);
 
@@ -719,8 +675,6 @@ export async function runPipeline(
       await processGlb(rel, state);
     } catch (error: any) {
       emitProgress(emit, 'error', i, total, `Failed on ${rel}: ${error.message}`, rel);
-      // Without a record here, a run where every single model threw still resolves and reports
-      // "succeeded" with an empty file list — indistinguishable from "nothing needed doing".
       const bytes = await fs.stat(path.join(projectPath, rel)).then(
         stat => stat.size,
         () => 0,
@@ -736,15 +690,11 @@ export async function runPipeline(
       });
     }
     state.result.glbsProcessed++;
-    // Checkpoint, so a kill mid-run leaves a manifest that maps every backup and sidecar so far.
     await writeManifest(projectPath, state.manifest);
   }
 
   emitProgress(emit, 'write', total, total, 'Removing superseded textures…');
   await removeSupersededTextures(state, glbs);
-  // Same definition as the scan line (GLBs + every texture they reference), so the modal's
-  // "before → after" and its post-run scan total agree instead of differing by the originals
-  // the run left in place because they were already optimal.
   const after = await measureFootprint(projectPath, glbs);
   state.result.bytesBefore = before.glbBytes + before.textureBytes;
   state.result.bytesAfter = after.glbBytes + after.textureBytes;
@@ -759,9 +709,6 @@ export async function runPipeline(
   return state.result;
 }
 
-// Sidecars the deploy would silently drop. A creator's own `.dclignore` glob (`**/Pride*` to keep
-// a work-in-progress folder out) can match a sidecar named after its texture, and nothing else in
-// the flow would ever say so — the scene just loads with missing textures.
 async function findIgnoredSidecars(projectPath: string, createdFiles: string[]): Promise<string[]> {
   if (createdFiles.length === 0) return [];
   let text = '';

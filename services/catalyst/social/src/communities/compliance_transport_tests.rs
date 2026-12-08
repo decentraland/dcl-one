@@ -60,8 +60,6 @@ async fn response_above_four_mebibytes_matches_the_source_sdk_without_a_size_cap
     server.abort();
 }
 
-// Establish a real response before pausing time. Every later chunk is less
-// than the unchanged 300s inactivity budget after its predecessor.
 #[tokio::test]
 async fn streaming_body_can_cross_the_sdk_header_deadline_while_progress_continues() {
     streaming_body(true).await;
@@ -124,8 +122,6 @@ async fn streaming_body(finish: bool) {
             .await
     });
     entries.recv().await.unwrap();
-    // The server asks for the second chunk once the first is written to the
-    // socket; clock control starts after that, not after a wall-clock wait.
     polls.recv().await.unwrap();
     polls.recv().await.unwrap();
     tokio::time::pause();
@@ -218,7 +214,6 @@ async fn the_whole_provider_effect_is_bounded() {
             })
             .await
     });
-    // The request reached the provider; from here only controlled time moves.
     entries.recv().await.unwrap();
     tokio::time::pause();
     tokio::time::advance(EFFECT_TIMEOUT - Duration::from_secs(1)).await;
@@ -228,7 +223,6 @@ async fn the_whole_provider_effect_is_bounded() {
     assert!(!pending.is_finished(), "inside the bound the call waits");
     tokio::time::advance(Duration::from_secs(1)).await;
     tokio::time::resume();
-    // Its deadline has passed: only scheduling remains, not provider time.
     let result = tokio::time::timeout(Duration::from_secs(10), pending)
         .await
         .expect("the bound ends the effect");

@@ -37,7 +37,6 @@ export type ItemsGridScope = {
   contracts?: string[];
   hideNames?: boolean;
   lockStatus?: FilterStatus;
-  /** Whether resales may show (market/access.tsx); off, the grid lists primary sales only, as the old shop. */
   marketplace?: boolean;
 };
 
@@ -68,11 +67,9 @@ export function itemsFilterDefaults(q: string, dealsRequested: boolean) {
   };
 }
 
-/** The emote attributes in a browse page's URL state (`emotePlayMode`, `emoteSound`, `emoteProps`). */
 export const EMOTE_FILTER_DEFAULTS = { emotePlayMode: "all", emoteSound: false, emoteProps: false };
 export type EmoteFilterState = typeof EMOTE_FILTER_DEFAULTS;
 
-/** The emote attributes of a filter state, sent only while browsing emotes. */
 export function emoteAttributes(category: string, state: EmoteFilterState): EmoteAttributeFilters {
   if (category !== "emote") return {};
   const emotePlayMode = state.emotePlayMode === "simple" || state.emotePlayMode === "loop" ? state.emotePlayMode : undefined;
@@ -107,7 +104,6 @@ export function itemsGrid(filterState: ItemsFilterState, q: string, creatorSales
   const sortOptions = [...(q ? [RELEVANCE_SORT] : []), ...(deals ? DEALS_SORTS : SORTS)];
   const sortOption = sortOptions.find((s) => s.key === sort) ?? sortOptions[0]!;
   const emote = emoteAttributes(category, filterState);
-  // The creators and collection pickers; a page already scoped to its contracts (an event) offers neither.
   const creators = contracts ? [] : [...new Set(filterState.creators.map(parseEvmAddress).filter((a): a is NonNullable<typeof a> => !!a))];
   const collection = contracts ? null : parseEvmAddress(filterState.collection);
   const selectedContracts = contracts ?? (collection ? [collection] : undefined);
@@ -138,7 +134,6 @@ export function itemsGrid(filterState: ItemsFilterState, q: string, creatorSales
     sortBy: sortOption.server,
     isWearableSmart: smart || undefined,
     isOnSale: status === "not_for_sale" ? false : undefined,
-    // Nothing not for sale has a price, so the range applies to the other statuses only.
     minPriceCredits: status === "not_for_sale" ? undefined : min,
     maxPriceCredits: status === "not_for_sale" ? undefined : max,
     contractAddresses: selectedContracts?.length ? selectedContracts : undefined,

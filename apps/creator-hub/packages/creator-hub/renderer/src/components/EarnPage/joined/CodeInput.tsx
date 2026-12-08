@@ -8,16 +8,8 @@ const LENGTH = 6;
 
 const STEP: Record<string, number> = { ArrowLeft: -1, ArrowRight: 1 };
 
-/** Six empty digits. */
 export const EMPTY_CODE: readonly string[] = Array.from({ length: LENGTH }, () => '');
 
-/**
- * A six-digit one-time code, one box per digit, the first focused on mount: typing moves on,
- * Backspace on an empty box moves back, the arrow keys move between boxes, and a paste spreads
- * its digits from the box it lands in.
- * @param props.labelledBy - the id naming the group of boxes.
- * @param props.describedBy - the id of the line describing the code, e.g. its error.
- */
 export function CodeInput({
   value,
   onChange,

@@ -12,7 +12,6 @@ export type ReportOptions = { txHash: string; salts: string[]; client?: ShopClie
 
 const warn = (reason: string, detail?: unknown) => console.warn(`[shop/report] submitted-tx report gave up: ${reason}`, detail ?? "");
 
-/** Returns the pending report, for tests; callers never await it. */
 export function reportSubmittedTx(info: ReportOptions): Promise<void> {
   const gaveUp = info.onGaveUp ?? warn;
   const salts = [...new Set(info.salts)];

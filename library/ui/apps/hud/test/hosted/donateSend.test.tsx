@@ -1,5 +1,3 @@
-// The Donate panel's SEND TIP (features/donate/DonatePanel), as the /play shell draws it: the form opens with the
-// first suggestion picked, so it is ready to send at once, and only a press after it has been up a moment sends.
 import { afterEach, describe, it, expect, vi } from 'vitest'
 import { act, fireEvent, render, screen } from '@testing-library/react'
 import { ARM_MS } from '../../design'

@@ -11,7 +11,6 @@ import styles from './DebugPanel.module.css'
 
 type RunCommand = (line: string) => Promise<string>
 
-// Serialized by console::DebugSection. Fields name paths in the owning plugin's JSON reply.
 export interface DebugSection {
   title: string
   query: string
@@ -70,7 +69,6 @@ function fieldValue(data: unknown, path: string): unknown {
   return value
 }
 
-// Plugins can explain missing values by path, by enclosing object, or with a section default.
 function unavailableReason(reasons: unknown, path: string): string | undefined {
   if (!reasons || typeof reasons !== 'object') return
   const entries = reasons as Record<string, unknown>
@@ -281,8 +279,6 @@ function SectionRow({ section, run, open, toggle }: {
   )
 }
 
-/** After a pointer click (`detail > 0`), drops focus from the clicked control so a later Space or
- *  Enter does not press it again; a text field keeps focus. */
 function releasePointerFocus(event: React.MouseEvent<HTMLElement>) {
   const focused = document.activeElement
   if (event.detail > 0 && focused instanceof HTMLElement && event.currentTarget.contains(focused) && !isEditableTarget(focused)) focused.blur()
@@ -341,8 +337,6 @@ function DebugPanel({ run, initial, className }: { run: RunCommand; initial: str
   )
 }
 
-/** Renders the open panel outside the popup stack: no backdrop, no focus trap. `underPage`
- *  stacks it below the lobby and menu pages, keeping it open. */
 export function DebugPanelHost({ session, underPage = false }: { session: EngineSession; underPage?: boolean }) {
   const { state, run } = useDebugPanel(session)
   let className = styles.panel

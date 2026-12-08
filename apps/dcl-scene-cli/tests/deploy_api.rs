@@ -484,7 +484,6 @@ fn the_note_on_another_device_is_absent_when_the_flag_keeps_loopback() {
     for (extra, noted) in [(&[][..], true), (&["--host", "127.0.0.1"][..], false)] {
         let args = [&["--port", "0", "--no-browser"], extra].concat();
         let run = spawn_as(&[], &f, &args, &[]);
-        // The last note under the URL.
         assert!(
             run.out.wait_for("open the URL manually", HANG_GUARD),
             "stdout: {}\nstderr: {}",
@@ -667,7 +666,6 @@ async fn a_deploy_that_fails_prints_the_error_event() {
     assert!(!stdout.contains(TOKEN), "{stdout}");
     assert!(!stderr.contains(TOKEN), "{stderr}");
 
-    // Without --json and --programmatic no line of stdout is an event.
     let (code, stdout, stderr) = spawn_as(&[], &f, &args, &[]).end(Duration::from_secs(15));
     assert_eq!(code, Some(1), "{stderr}");
     assert!(!stdout.contains(r#""event""#), "{stdout}");
@@ -705,7 +703,6 @@ async fn a_deploy_that_fails_prints_the_error_event() {
         }
     }
 
-    // A command line that does not parse: exit code 2 and no event.
     let (code, stdout, _) =
         spawn_as(&["--json"], &f, &["--no-such-flag"], &[]).end(Duration::from_secs(15));
     assert_eq!(code, Some(2));
@@ -724,8 +721,6 @@ async fn a_deploy_stopped_by_a_signal_prints_no_error_event() {
         libc::kill(run.child.id() as libc::pid_t, libc::SIGTERM);
     };
 
-    // An answer of the server shows that the run waits for a signature, and
-    // so for a signal.
     let http = client();
     let mut run = spawn(&f, &["--port", "0"], &[]);
     let ready = run.line_with(r#""event":"ready""#);

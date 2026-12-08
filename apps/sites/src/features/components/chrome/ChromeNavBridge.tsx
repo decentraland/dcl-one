@@ -15,11 +15,7 @@ type ChromeHrefTarget = { kind: "app"; to: string } | { kind: "document" };
 const UPSTREAM_SITE = /^(?:www\.)?decentraland\.(?:org|zone|today)$/;
 const UPSTREAM_MARKETPLACE = /^marketplace\.decentraland\.(?:org|zone|today)$/;
 
-/**
- * This site's Shop page for a link to the upstream Shop or Marketplace (decentraland.org/shop/...,
- * decentraland.org/marketplace/..., marketplace.decentraland.org/...), as notifications and CMS
- * content carry them: the same item, token, list or page here. Null for any other link.
- */
+/** Maps an upstream Shop or Marketplace link (decentraland.org/shop/..., marketplace.decentraland.org/...) to this site's page for the same item. Null for other links. */
 export function upstreamShopPath(href: string): string | null {
   let url: URL;
   try {

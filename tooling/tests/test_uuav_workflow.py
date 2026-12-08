@@ -10,15 +10,12 @@ ROOT = Path(__file__).resolve().parents[2]
 WORKFLOW = ROOT / '.github/workflows/uuav.yml'
 UUAV = ROOT / 'library/uuav'
 
-
 def jobs():
     source = WORKFLOW.read_text().split('\njobs:\n', 1)[1]
     return dict(re.findall(r'(?ms)^  (\w+):\n(.*?)(?=^  \w+:|\Z)', source))
 
-
 def steps(job):
     return re.split(r'(?m)^      - ', job)[1:]
-
 
 class UuavWorkflowTest(unittest.TestCase):
     def test_the_nix_job_restores_the_store_snapshot_and_saves_it_from_main_only(self):
@@ -47,7 +44,6 @@ class UuavWorkflowTest(unittest.TestCase):
         for step in staged:
             self.assertRegex(step, r'(?m)^ +echo "### uuav-.+ \(sha256\)" >> "\$GITHUB_STEP_SUMMARY"$')
             self.assertRegex(step, r'stage-dist\.py \S+ "\$RUNNER_TEMP/\S+" --digests "\$GITHUB_STEP_SUMMARY"')
-        # The smoke harness joins the staged set after the digests are written.
         self.assertLess(nix.index('--digests'), nix.index('cp .cache/nix-roots/smoke/bin/smoke'))
 
     def test_every_action_is_allowed_by_the_repository_policy(self):
@@ -75,17 +71,14 @@ class UuavWorkflowTest(unittest.TestCase):
         self.assertIn('name: uuav-windows-x86_64\n', windows)
         self.assertIn('--example smoke --target x86_64-pc-windows-gnu', windows)
         self.assertIn('UUAV_FORCE_SW_DECODE=1 timeout 300 ./smoke.exe', windows)
-        # The AV1 clip is a file of this tree, so the smoke needs no other host for it.
         self.assertIn('UUAV_SMOKE_NO_AUDIO=1 timeout 300 ./smoke.exe "$GITHUB_WORKSPACE/$AV1_SAMPLE"', windows)
         sample = re.search(r'^  AV1_SAMPLE: (\S+)$', WORKFLOW.read_text(), re.M).group(1)
         self.assertTrue((ROOT / sample).is_file(), sample)
-        # build.sh is the developer path: its set is checked, and the smoke takes the downloaded one.
         developer = next(s for s in steps(windows) if 'bash build.sh' in s)
         self.assertIn('stage-dist.py host "$RUNNER_TEMP/developer-set"', developer)
         smoke = next(s for s in steps(windows) if './smoke.exe' in s)
         self.assertIn('cd "$RUNNER_TEMP/dist" &&', smoke)
         self.assertIn('path: ${{ runner.temp }}/dist\n', windows)
-        # The tests run on the native prefix first, then on the downloaded libraries that ship.
         shipped = next(s for s in steps(windows) if 'UUAV_EXPECT_TRIMMED_FFMPEG' in s)
         self.assertIn('PATH="$(cygpath -u "$RUNNER_TEMP/dist"):$PATH" cargo test --workspace --target x86_64-pc-windows-gnu', shipped)
         self.assertLess(windows.index('name: uuav-windows-x86_64\n'), windows.index('UUAV_EXPECT_TRIMMED_FFMPEG'))
@@ -115,7 +108,6 @@ class UuavWorkflowTest(unittest.TestCase):
         self.assertRegex(toolchain['channel'], r'^\d+\.\d+\.\d+$')
         self.assertEqual(toolchain['targets'], ['x86_64-pc-windows-gnu'])
         self.assertEqual(sorted(toolchain['components']), ['clippy', 'rustfmt'])
-
 
 if __name__ == '__main__':
     unittest.main()

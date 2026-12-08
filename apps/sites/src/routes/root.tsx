@@ -11,8 +11,6 @@ import {
   useMatches,
 } from "react-router";
 
-// The shared tokens, not foundations.css: the Inter faces are the app's own (the Sites Inter sheet, the faces the
-// Shop's text is set in, served from /fonts), and app.css holds the document's base rules.
 import "@dcl/one-ui/foundations/colors/colors.css";
 import "@dcl/one-ui/foundations/spacing/spacing.css";
 import "@dcl/one-ui/foundations/layout/layout.css";
@@ -53,7 +51,6 @@ import { serverShopApiMode } from "@/data/lib/shop/mode";
 import { homeMeta, notFoundMeta } from "./lib/social-meta";
 import type { Route } from "./+types/root";
 
-/** Reads or mints the session id once per request, before every loader, and sets its cookie once. */
 export const middleware = [sessionMiddleware];
 
 export async function loader({ request, context }: Route.LoaderArgs) {
@@ -61,12 +58,8 @@ export async function loader({ request, context }: Route.LoaderArgs) {
     (typeof process !== "undefined" && process.env.THIRDWEB_CLIENT_ID) || "";
   const walletConnectProjectId = process.env.WALLETCONNECT_PROJECT_ID || "";
   const magicApiKey = process.env.MAGIC_API_KEY || "";
-  // The public Segment write key and the optional first-party proxy host
-  // (core/lib/telemetry/track.ts); unset, the client's track() is a no-op.
   const { segmentWriteKey, segmentApiHost } = sitesSegmentPublicConfig();
-  // The Shop's own public write key (no fallback to Sites'); unset, Shop events are a no-op.
   const shopSegmentWriteKey = process.env.SHOP_SEGMENT_WRITE_KEY || process.env.VITE_SHOP_SEGMENT_WRITE_KEY || "";
-  // The sign-in pages' own public write key, the auth dapp's Segment source (no fallback); unset, they send nothing.
   const authSegmentWriteKey = process.env.AUTH_SEGMENT_WRITE_KEY || process.env.VITE_AUTH_SEGMENT_WRITE_KEY || "";
   const docsBase = (typeof process !== "undefined" && process.env.DOCS_BASE) || "";
   const commitHash = (typeof process !== "undefined" && process.env.COMMIT_HASH) || "";
@@ -76,7 +69,6 @@ export async function loader({ request, context }: Route.LoaderArgs) {
   const forwardedScheme = request.headers.get("x-forwarded-proto");
   if (forwardedScheme === "http" || forwardedScheme === "https") requestUrl.protocol = forwardedScheme + ":";
   const shopApiMode = serverShopApiMode();
-  // A response a shared cache may store names no visitor: the nav reads the account on the client after hydration.
   const shared = context.get(publicResponseContext);
   const wallet = shared ? null : readWallet(request);
   const [about, committee] = await Promise.all([
@@ -108,30 +100,18 @@ export async function loader({ request, context }: Route.LoaderArgs) {
     shopApiMode,
     wallet,
     locale: shared ? undefined : sitesLanguage(parseCookies(request.headers.get("cookie")).lang).code,
-    /** The curation committee seat; read only for a Creator Hub path, false on every other path. */
     committee,
-    /**
-     * The session id, also on a first visit, for a page whose own loader does not run on a client
-     * navigation. Null on a response a shared cache may store (the docs, the cart's shared document).
-     */
     sid: pageSid(request, context),
-    /**
-     * Segment's `userId`: the wallet the server verified (`dcl_wallet_verified`), never the display
-     * cookie `wallet` comes from, which the browser writes. Null when none, and on a shared-cacheable response.
-     */
     analyticsUserId: shared ? null : readVerifiedWallet(request),
   };
 }
 
-/** Root's data on this page came from a response a shared cache may store, so it names no visitor. */
 let rootNamesNoVisitor = false;
 
-/** App gives root's session id here: null only on a response a shared cache may store (`pageSid`). */
 export function noteRootSid(sid: string | null | undefined): void {
   rootNamesNoVisitor = sid === null;
 }
 
-// Case-insensitive, as React Router matches routes.
 const CREATOR_PATH = /^\/(create|creator-hub)(\/|$)/i;
 function isCreatorPath(pathname: string): boolean {
   return CREATOR_PATH.test(pathname);
@@ -143,59 +123,47 @@ export function shouldRevalidate({
   formMethod,
   defaultShouldRevalidate,
 }: ShouldRevalidateFunctionArgs) {
-  // The verified wallet changed (a sign-in or sign-out posted to /auth/callback): root's data, the
-  // page views' userId included, is read again, whatever else this navigation is.
   if (sessionChangePending()) {
     return true;
   }
   if (formMethod) {
     return defaultShouldRevalidate;
   }
-  // The Creator Hub framed by the Explorer reloads in place for another account.
   if (reloadingForAccount()) {
     return true;
   }
   if (currentUrl.pathname === nextUrl.pathname) {
     return false;
   }
-  // Leaving a publicly cacheable page (the docs) for one that is not: root's data there has no
-  // session, which page views need, so it is read again.
   if (isPublicResponsePath(currentUrl.pathname) && !isPublicResponsePath(nextUrl.pathname)) {
     return true;
   }
-  // The same after the cart's shared document (shared-cart.ts), also on a move to another Shop page.
   if (rootNamesNoVisitor) {
     return true;
   }
-  // Entering the Creator Hub reads the committee seat the page before it did not.
   if (isCreatorPath(nextUrl.pathname) && !isCreatorPath(currentUrl.pathname)) {
     return true;
   }
-  // Shop pages read root's data only as a first-render seed, so a move between them waits for no server request.
   if (isShopPath(currentUrl.pathname) && isShopPath(nextUrl.pathname)) {
     return false;
   }
-  // Single fetch gives true on every navigation that is not after an action (react-router
-  // dom/ssr/single-fetch.js), so a move out of the Shop reads root's data again.
   return defaultShouldRevalidate;
 }
 
 /**
- * The shell card for every page without a head of its own, without a canonical: naming the home page
- * there would tell search engines those pages duplicate it. The 404 of an unknown path has no card.
+ * The shell card for pages without a head of their own: naming the home page there would tell search engines those
+ * pages duplicate it. The 404 of an unknown path has no card.
  */
 export function meta({ error }: Route.MetaArgs) {
   if (isRouteErrorResponse(error) && error.status === 404) return notFoundMeta();
   return homeMeta(undefined);
 }
 
-/** A route's inline script for the document head: it runs while the document parses, before the page's code. */
 export type HeadScriptHandle = { headScript?: string };
 
 /**
- * The matched routes' head scripts. Only the document that the server sends runs them: React makes a script that a
- * client render adds through `innerHTML`, so the browser does not run it. Thus a route gives the browser bundle an
- * empty text, and hydration keeps the server's text in the element.
+ * The matched routes' head scripts. Only the server-sent document runs them: a script added by a client render through
+ * `innerHTML` does not run. A route therefore gives the browser bundle an empty text, and hydration keeps the server's.
  */
 export function RouteHeadScripts() {
   return useMatches().map(({ id, handle }) => {
@@ -232,11 +200,9 @@ export function Layout({ children }: { children: React.ReactNode }) {
   const catalystBase = data?.catalystBase
     ? `;window.__CATALYST_BASE__=${JSON.stringify(data.catalystBase).replace(/</g, "\\u003c")}`
     : "";
-  // The Shop client's legacy-alias fallback (library/shop/api) while the node has not mounted /shop-api.
   const shopApiMode = data?.shopApiMode === "legacy" ? `;window.__SHOP_API_MODE__="legacy"` : "";
 
   return (
-    // The docs theme boot script sets data-docs-theme* on <html> before hydration.
     <html lang={localized ? locale : "en"} suppressHydrationWarning>
       <head>
         <meta charSet="utf-8" />
@@ -281,8 +247,6 @@ const CLIENT_ERROR_DEDUPE_MS = 60_000;
 
 function installClientErrorReporter(): () => void {
   if (typeof window === "undefined") return () => {};
-  // A browser under automation (headless probes, CDP-driven checks, test rigs) reports
-  // its own environment, not the product, burying the real errors.
   if ((navigator as Navigator & { webdriver?: boolean }).webdriver) return () => {};
 
   const seen = new Map<string, number>();
@@ -390,8 +354,6 @@ function installClientErrorReporter(): () => void {
 let appHydrated = false;
 
 export default function App() {
-  // The Shop and /play components read profiles and the like through react-query hooks; one client per
-  // request on the server, one per page in the browser, so SSR never shares a cache between visitors.
   const [queryClient] = useState(() => new QueryClient(QUERY_CLIENT_CONFIG));
   useRoutePageView();
   useSessionChangeRevalidation();
@@ -441,7 +403,6 @@ export function ErrorBoundary({ error }: Route.ErrorBoundaryProps) {
   }
 
   useEffect(() => {
-    // The error page is hydrated too: the pending bar the head script started goes away as App's does.
     document.documentElement.removeAttribute("data-nav-loading");
     if (isRouteError) {
       if (routeStatus === 404 && appHydrated) {
@@ -490,7 +451,6 @@ function RouteErrorView({
 }: {
   error: { status: number; statusText?: string; data?: unknown };
 }) {
-  // A dead link lands on the page decentraland.org shows, with the 404 status kept.
   if (error.status === 404) return <NotFoundPage />;
   return <StatusPage status={error.status} />;
 }

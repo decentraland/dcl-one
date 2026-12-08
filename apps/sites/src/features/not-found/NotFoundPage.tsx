@@ -1,6 +1,4 @@
-// The fullscreen page an unknown path lands on, outside the
-// site's chrome (no nav, no footer). The root error boundary renders it for a 404 (routes/root.tsx), so the response
-// keeps its status; the CTA is a plain link to /whats-on, the What's On page.
+// Fullscreen page for unknown paths, outside the site chrome. The root error boundary renders it for a 404 so the status is kept; the CTA links to /whats-on.
 import { Link } from "react-router";
 
 import { AnimatedBackground, Button, errorsNotFoundAvatarUrl as notFoundAvatar, GeneralDecentralandColor } from "@dcl/one-ui";

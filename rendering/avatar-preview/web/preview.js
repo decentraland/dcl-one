@@ -62,7 +62,6 @@ const PEER = { prod: 'https://peer.decentraland.org', dev: 'https://peer.decentr
 const parent = window.parent || window;
 const send = (type, payload) => parent.postMessage({ type, payload }, '*');
 
-// --- options (the wearable-preview `useOptions` subset the renderer understands) ---
 const num = (v) => (v === null || v === undefined || v === '' ? null : Number.parseFloat(v));
 const flag = (v) => v !== null && v !== 'false';
 export function parseOptions(search) {
@@ -116,7 +115,6 @@ export function parseOptions(search) {
   };
 }
 
-// --- state ---
 const state = {
   options: parseOptions(location.search),
   overrides: {},
@@ -154,7 +152,6 @@ function request(op, extra = {}) {
   });
 }
 
-// --- engine events ---
 function onEngineEvent(json) {
   const event = JSON.parse(json);
   state.log(`<- ${json.length > 200 ? json.slice(0, 200) + '…' : json}`);
@@ -220,7 +217,6 @@ function onEngineEvent(json) {
   }
 }
 
-// --- resolving options into commands ---
 const hex = (c) => '#' + [c.r, c.g, c.b].map((v) => Math.round(Math.max(0, Math.min(1, v)) * 255).toString(16).padStart(2, '0')).join('');
 
 const getJson = async (url) => {
@@ -584,7 +580,6 @@ function autoRotateFor(o) {
   return state.view === 'item' || (mode === 'marketplace' && !state.itemEmote);
 }
 
-// --- the view: the item on its own, or tried on the avatar ---
 const FACIAL = ['eyes', 'eyebrows', 'mouth'];
 // the view the user last picked, as the Unity renderer keeps it (its PlayerPrefs) for the next page
 const AVATAR_SHOWN = 'PreviewAvatarShown';
@@ -665,7 +660,6 @@ async function apply() {
   try { await run; } catch (e) { console.error(e); send('error', { message: String(e?.message ?? e) }); }
 }
 
-// --- controller ---
 const unsupported = (what) => Promise.reject(new Error(`${what} is not supported by the ${RENDERER} renderer yet`));
 const controller = {
   scene: {
@@ -725,7 +719,6 @@ const controller = {
   },
 };
 
-// --- the Unity renderer's controls (index.html lays them out) ---
 state.bridgeSound = true;
 state.muted = false;
 const ui = (() => {

@@ -24,12 +24,9 @@ export function StorePanel({
 }: {
   title: ReactNode
   titleId: string
-  /** A line under the title. */
   sub?: ReactNode
-  /** A line on the right of the head, beside the actions. */
   hint?: ReactNode
   actions?: ReactNode
-  /** How the head's two sides line up; `start` when the title has a line under it. */
   align?: 'start' | 'baseline' | 'center'
   children: ReactNode
   id?: string
@@ -56,12 +53,10 @@ export function StorePanel({
   )
 }
 
-/** The sort a column is under, as `aria-sort` reads it. */
 export function ariaSort(dir: SortDir | undefined): 'ascending' | 'descending' | undefined {
   return dir === 'asc' ? 'ascending' : dir === 'desc' ? 'descending' : undefined
 }
 
-/** A column label that sorts its table. The arrow is always drawn, faintly when idle, so touch screens can find it. */
 export function StoreSortHeader({
   label,
   dir,
@@ -70,7 +65,6 @@ export function StoreSortHeader({
   testId
 }: {
   label: string
-  /** The direction in force when this column is the sorted one; undefined otherwise. */
   dir?: SortDir
   onSort: () => void
   align?: 'left' | 'right'
@@ -95,7 +89,6 @@ export function StoreSortHeader({
   )
 }
 
-/** A table on the page: fixed columns from the header's widths, the design's 2px gaps between rows. */
 export function StoreFeed({
   columns,
   children,
@@ -103,7 +96,6 @@ export function StoreFeed({
   compact,
   label
 }: {
-  /** One header cell per column; `width` fixes it, the rest share what is left. */
   columns: { key: string; head: ReactNode; width?: string; align?: 'left' | 'right' | 'center'; sort?: SortDir }[]
   children: ReactNode
   minWidth?: number
@@ -139,7 +131,6 @@ export function StoreFeed({
   )
 }
 
-/** What a list shows under its rows: how much of it is on screen, and the pager. */
 export function StoreListFoot({
   summary,
   page,
@@ -151,7 +142,6 @@ export function StoreListFoot({
   page: number
   pages: number
   onPage: (page: number) => void
-  /** Names the pager for tests and for its landmark. */
   name: string
 }) {
   if (!summary && pages <= 1) return null
@@ -188,7 +178,6 @@ export function StoreNote({ children, testId }: { children: ReactNode; testId?: 
   )
 }
 
-/** An item in a table: its picture on the rarity's backdrop and its name, linking to its page when it has one. */
 export function StoreItemCell({
   href,
   name,
@@ -201,9 +190,7 @@ export function StoreItemCell({
   href?: string
   name: string
   thumbnail?: string
-  /** The rarity's backdrop behind a transparent picture. */
   backdrop?: string
-  /** A second line under the name (a chip, the collection). */
   below?: ReactNode
   testId?: string
   onOpen?: () => void
@@ -239,7 +226,6 @@ export function StoreItemCell({
   )
 }
 
-/** A buyer or owner: their face and name, linking to the account that lists what they hold. */
 export function StorePerson({
   href,
   name,
@@ -281,7 +267,6 @@ export function StoreMoney({ children }: { children: ReactNode }) {
   return <span className={styles.money}>{children}</span>
 }
 
-/** A first sale or a resale, the one fact about a sale row nothing else on the page answers. */
 export function StoreSaleKind({ kind }: { kind: 'mint' | 'order' | 'bid' }) {
   return (
     <span className={styles.kind} data-kind={kind === 'mint' ? 'mint' : 'resale'} title={t('myStore.kindHint')}>

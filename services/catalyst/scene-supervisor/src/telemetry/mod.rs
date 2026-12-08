@@ -245,7 +245,6 @@ impl Telemetry {
             return;
         }
         let body = truncate_body(body);
-        // a full queue is checked first, so a collector outage does not drain the budget
         if state.pending_logs >= LOG_MAX_QUEUE - NOTICE_RESERVE {
             metrics::logs_dropped("queue_full", 1);
             return;
@@ -386,7 +385,6 @@ impl TelemetrySink for Telemetry {
 
     fn engine_started(&self, engine_start: u64) {
         let mut state = self.state();
-        // an engine that was still exiting may have reported on these pipes first
         state.order = stats::Ordering::default();
         state.last_snapshot_ms = None;
         state.engine_start = Some(engine_start);
@@ -435,8 +433,7 @@ impl TelemetrySink for Telemetry {
             return;
         };
         snapshot.engine_start = state.engine_start;
-        // sums are deltas: a window that arrived late is kept, a repeated or earlier one is not;
-        // this spaces the engine's clock, and METRIC_MAX_PENDING below bounds what is held
+        // Sums are deltas: a late window is kept, a repeated or earlier one dropped; this spaces the engine's clock. METRIC_MAX_PENDING bounds what is held.
         let at_ms = snapshot.observed_at_ms.unwrap_or(snapshot.received_at_ms);
         if state
             .last_snapshot_ms
@@ -583,11 +580,9 @@ mod tests {
             telemetry.scene_stats(&observed(seq, now - 60_000));
         }
         assert_eq!(telemetry.state().pending_snapshots, 1);
-        // a new engine run starts its own cadence
         telemetry.engine_started(1);
         telemetry.scene_stats(&observed(1, now - 60_000));
         assert_eq!(telemetry.state().pending_snapshots, 2);
-        // an earlier window is not kept after a later one
         telemetry.scene_stats(&observed(2, now - 70_000));
         assert_eq!(telemetry.state().pending_snapshots, 2);
     }
@@ -608,7 +603,6 @@ mod tests {
                 environment: "dev".into(),
             },
         );
-        // three 10 s windows the pipe held back, read in one burst
         let now = wall_ms();
         for (seq, age_ms) in [(1, 20_000), (2, 10_000), (3, 0)] {
             let line = serde_json::json!({"scene": "bafkreiscene", "window_s": 10.0,
@@ -617,7 +611,6 @@ mod tests {
             telemetry.scene_stats(&line.to_string());
         }
         assert_eq!(telemetry.state().pending_snapshots, 3);
-        // without the engine's clock the interval is measured on arrival
         telemetry.new_incarnation();
         for _ in 0..3 {
             let line = serde_json::json!({"scene": "bafkreiscene", "window_s": 10.0,
@@ -642,7 +635,6 @@ mod tests {
             cut.chars().count(),
             MAX_BODY_UTF16 + "…[truncated]".chars().count()
         );
-        // a surrogate pair at the boundary is not split
         let emoji = format!("{}😀", "a".repeat(MAX_BODY_UTF16 - 1));
         assert_eq!(
             truncate_body(&emoji),

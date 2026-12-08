@@ -295,7 +295,6 @@ pub(crate) fn import_once<'e>(
                 ..Entry::default()
             },
         );
-        // nothing is served from the stage now: it stops growing
         sweep_when_off(root);
         if was_enabled {
             send(ImportStatus {
@@ -326,8 +325,7 @@ pub(crate) fn import_once<'e>(
     if unchanged {
         return false;
     }
-    // the stage is shared with any other dcl-scene-cli on this project (a
-    // deploy in another terminal): held until the swap, prune and sweep are done
+    // The stage is shared with other dcl-scene-cli runs on this project, so it is held until the swap, prune and sweep finish.
     let _stage_lock = match lock_stage(root) {
         Ok(lock) => lock,
         Err(e) => return failed(anyhow::Error::new(e).context("locking the texture stage")),
@@ -424,7 +422,6 @@ mod tests {
         .unwrap();
         s.request();
         started_rx.recv().unwrap();
-        // the first run is in progress: three requests queue one run
         s.request();
         s.request();
         s.request();
@@ -434,7 +431,6 @@ mod tests {
         assert_eq!(s.wait_idle(), 2);
         assert!(started_rx.try_recv().is_err(), "no third run");
 
-        // an idle scheduler runs a request once
         s.request();
         started_rx.recv().unwrap();
         gate_tx.send(()).unwrap();

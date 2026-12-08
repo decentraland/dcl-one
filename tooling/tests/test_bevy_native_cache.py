@@ -16,10 +16,8 @@ TARGET_SPEC = importlib.util.spec_from_file_location('bevy_target_cache', ROOT /
 target_cache = importlib.util.module_from_spec(TARGET_SPEC)
 TARGET_SPEC.loader.exec_module(target_cache)
 WORKSPACE = 'workspaces: rendering/bevy-explorer/source -> target'
-# The key file works because this version hashes each .cargo/config.toml below the workspace into
-# the last part of its key. Check that again before a change of this pin.
+# The key file works because this version hashes each .cargo/config.toml below the workspace into the key's last part; recheck before changing this pin.
 RUST_CACHE = 'Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0'
-
 
 class NativeCacheTest(unittest.TestCase):
     def setUp(self):
@@ -104,7 +102,6 @@ class NativeCacheTest(unittest.TestCase):
             with self.assertRaises(subprocess.CalledProcessError):
                 cache.prepare()
 
-
 class NativeCacheKeyTest(unittest.TestCase):
     def test_the_key_file_changes_with_each_vendored_tree_and_only_then(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -116,7 +113,6 @@ class NativeCacheKeyTest(unittest.TestCase):
                 texts.append(key_file.read_bytes())
         self.assertEqual(texts[0], texts[1])
         self.assertEqual(len(set(texts)), 3)
-        # A comment only: Cargo would get no setting from it.
         self.assertTrue(all(line.startswith(b'# ') for line in texts[0].splitlines()))
 
     def test_the_trees_are_the_path_dependencies_outside_the_engine_workspace(self):
@@ -130,8 +126,7 @@ class NativeCacheKeyTest(unittest.TestCase):
                 if source.resolve() not in target.parents:
                     outside.add(target.relative_to(ROOT.resolve()).as_posix())
         self.assertTrue(outside)
-        # Bevy and the forked crates are git dependencies: Cargo.lock names their revisions and the
-        # cache action hashes it.
+        # Bevy and the forks are git dependencies: Cargo.lock names their revisions and the cache action hashes it.
         for path in outside:
             self.assertTrue(any(path == tree or path.startswith(tree + '/') for tree in cache.VENDORED), path)
         for tree in cache.VENDORED:
@@ -168,8 +163,7 @@ class NativeCacheKeyTest(unittest.TestCase):
         self.assertLessEqual(set(cache.VENDORED), set(target_cache.VENDORED))
 
     def test_the_scenes_cache_names_the_release_of_the_runner_image(self):
-        # The key of rust-cache names the system and the architecture only. A cache from another
-        # release holds bindings to that release's FFmpeg, and Cargo does not rebuild them.
+        # rust-cache's key names only the system and architecture; a cache from another release holds bindings to its FFmpeg, which Cargo does not rebuild.
         before, step = (ROOT / '.github/workflows/bevy-explorer-scenes.yml').read_text().split(
             '- uses: Swatinem/rust-cache@')
         self.assertIn('          key: bevy-explorer-native-${{ steps.image.outputs.release }}',
@@ -178,7 +172,6 @@ class NativeCacheKeyTest(unittest.TestCase):
         self.assertIn('id: image\n', image)
         self.assertIn('. /etc/os-release\n', image)
         self.assertIn('echo "release=$ID-$VERSION_ID" >> "$GITHUB_OUTPUT"\n', image)
-
 
 if __name__ == '__main__':
     unittest.main()

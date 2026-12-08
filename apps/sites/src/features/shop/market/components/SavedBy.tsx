@@ -34,22 +34,18 @@ export default function SavedBy(props: Props) {
 }
 
 function SavedByDialog({ itemKey, name, onClose, returnFocusRef }: Props) {
-  // An account's page is the Marketplace's (market/access.tsx): without it the names are not links.
   const marketplace = useMarketplace();
   const q = useInfiniteQuery({
     queryKey: ["saved-by", itemKey],
     queryFn: ({ pageParam }) => fetchWhoPicked(shopClient(), itemKey, { first: SAVED_BY_PAGE, skip: pageParam }),
     initialPageParam: 0,
-    // A failed read says so, with its retry: the reader chooses to ask again.
     retry: false,
-    // Read afresh on each open: a save made since the last open belongs in the list.
     refetchOnMount: "always",
     getNextPageParam: (last, pages) => {
       const read = pages.reduce((n, p) => n + p.addresses.length, 0);
       return last.addresses.length > 0 && read < last.total ? read : undefined;
     },
   });
-  // Offset pages over a list that grows can repeat an address at a page edge: each account is listed once.
   const addresses = [...new Set(q.data?.pages.flatMap((p) => p.addresses) ?? [])];
   const profiles = useProfiles(addresses);
   return (

@@ -1,8 +1,8 @@
 const PAIR_API_PATH = "/internal/pair";
 
 /**
- * Hands the phone's signature to the waiting computer. Every answer's body is either read or released, so a
- * refused or expired code does not hold its connection open.
+ * Hands the phone's signature to the waiting computer. Each answer body is read or released, so a
+ * refused or expired code holds no connection.
  */
 export async function completePairing(id: string, signer: string, signature: string): Promise<void> {
   const res = await fetch(PAIR_API_PATH, {

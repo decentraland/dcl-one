@@ -122,8 +122,7 @@ pub async fn simple_price(
         tracing::error!(%err, "failed to read latest price snapshot");
         PriceError::Internal
     })?;
-    // A snapshot past the freshness budget is no quote: a dead poller must
-    // not degrade into a weeks-old price under a 30 s cache header.
+    // A snapshot past the freshness budget is no quote, so a dead poller cannot serve a stale price under a 30 s cache header.
     let (snapshot, stale_age) = match newest {
         Some(snap) if snap.is_fresh_at(now) => (Some(snap), None),
         Some(snap) => (None, Some(snap.age_at(now))),
@@ -163,7 +162,6 @@ pub async fn simple_price(
                 .iter()
                 .any(|cur| ["usd", "eth", "btc"].contains(&cur.as_str()))
         {
-            // A currency the archive never held: the old empty object.
             out.insert(id.clone(), Value::Object(inner));
             continue;
         }

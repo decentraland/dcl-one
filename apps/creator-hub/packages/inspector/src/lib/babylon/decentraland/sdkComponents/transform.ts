@@ -16,7 +16,6 @@ export const putTransformComponent: ComponentOperation = (entity, component) => 
     if (!currentValue && newValue) {
       needsReparenting = true;
     } else if (currentValue && !newValue) {
-      // remove current value
       needsReparenting = true;
       entity.position.setAll(0);
       if (!entity.rotationQuaternion) entity.rotationQuaternion = Quaternion.Identity();
@@ -25,7 +24,6 @@ export const putTransformComponent: ComponentOperation = (entity, component) => 
       reparentChildrenToRoot(entity);
     }
 
-    // set the new value
     if (newValue) {
       needsReparenting ||= currentValue?.parent !== newValue.parent;
       entity.position.set(newValue.position.x, newValue.position.y, newValue.position.z);
@@ -99,13 +97,10 @@ function reparentEntity(entity: EcsEntity) {
   if (context) {
     if (entity.parent && (entity.parent as EcsEntity).entityId === parentEntityId) return;
     if (!parentEntityId) {
-      // parent with the scene root
       entity.parent = context.rootNode;
     } else {
-      // parent with other entity
       const parentEntity = context.getEntityOrNull(parentEntityId);
       if (parentEntity) {
-        // happy path, the parent entity already exists
         entity.parent = parentEntity;
       } else {
         scheduleFutureReparenting(entity, parentEntityId);

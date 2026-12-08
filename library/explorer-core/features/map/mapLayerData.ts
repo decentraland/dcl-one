@@ -19,14 +19,12 @@ export type MarkerLayer = 'liveEvents' | 'pois' | 'people'
 export interface MapLayerSnapshot {
   liveEvents: EventMarker[]
   pois: PlaceMarker[]
-  /** The connected players the catalyst lists; the engine's nearby players are in `nearbyPlayers`. */
   peers: Peer[]
 }
 
 export interface MapLayerDataStore {
   subscribe: (listener: () => void) => () => void
   getSnapshot: () => MapLayerSnapshot
-  /** A map holds `layer`; returns the release. */
   want: (layer: MarkerLayer) => () => void
 }
 

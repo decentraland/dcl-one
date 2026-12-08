@@ -18,9 +18,8 @@ export default mergeConfig(
           },
         },
         {
-          // Tests that drive Chrome or Chromium over the DevTools protocol. `pnpm test` leaves them out;
-          // `pnpm test:browser` runs them, with BROWSER_PATH or CHROME_PATH naming the browser when it is not
-          // in a usual place.
+          // Browser tests (Chrome or Chromium over DevTools): `pnpm test` leaves them out; `pnpm test:browser` runs them,
+          // with BROWSER_PATH or CHROME_PATH naming the browser.
           extends: true,
           test: {
             name: "sites-browser",

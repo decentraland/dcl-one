@@ -3,8 +3,7 @@ import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-// `security-restrictions` registers its handlers as a side effect of being imported, so the
-// electron surface it touches has to exist before the module body runs.
+// Importing security-restrictions registers its handlers as a side effect, so the electron surface must exist first.
 const mocks = vi.hoisted(() => ({
   appOn: vi.fn(),
   onHeadersReceived: vi.fn(),
@@ -38,14 +37,6 @@ async function loadModule() {
   ];
   return {
     urls: filter.urls,
-    /**
-     * Every value the response ends up carrying for `name`, across all casings.
-     *
-     * Electron writes one header line per key of the object the handler returns, so two keys
-     * differing only in case become two header lines — which Chromium joins into a single
-     * unparseable value. Reading case-insensitively is what makes that visible: a duplicate
-     * shows up here as two entries rather than hiding behind a same-case lookup.
-     */
     valuesFor(url: string, name: string, responseHeaders: Headers = {}) {
       let result: { responseHeaders: Headers } | undefined;
       handler({ url, responseHeaders }, r => (result = r));
@@ -150,10 +141,6 @@ describe('response header rules', () => {
     });
   });
 
-  /**
-   * The origins the inspector will put in a markdown `<iframe>`, read from its own allowlist
-   * rather than repeated here — a copy would agree with itself while drifting from the source.
-   */
   function markdownIframeOrigins() {
     const source = readFileSync(
       resolve(
@@ -167,8 +154,7 @@ describe('response header rules', () => {
     const origins = [...(allowlist?.[1] ?? '').matchAll(/'(https:\/\/[^']+)'/g)].map(
       match => match[1],
     );
-    // An entry written as a constant, a spread or an http:// literal would be skipped by the
-    // pattern above and silently drop out of every assertion below.
+    // A constant, spread or http:// entry would be skipped by the pattern above and drop out of every assertion.
     expect(origins, 'every allowlist entry must be a plain https string literal').toHaveLength(
       entries.length,
     );

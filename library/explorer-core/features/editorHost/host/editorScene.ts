@@ -13,7 +13,6 @@ async function verified(url: string, hash: string): Promise<Uint8Array<ArrayBuff
   return bytes
 }
 
-/** The id of the scene a static realm's `about` lists first. */
 export function sceneIdFromAbout(about: unknown): string {
   const urn = (about as { configurations?: { scenesUrn?: unknown[] } } | null)?.configurations?.scenesUrn?.[0]
   const id = typeof urn === 'string' ? /^urn:decentraland:entity:([^?]+)/.exec(urn)?.[1] : undefined
@@ -21,8 +20,6 @@ export function sceneIdFromAbout(about: unknown): string {
   return id
 }
 
-/** Fetch entity `entityId` and its files from `packageScene` (`<base>scene`), check each against
- *  its hash and store them for the service worker. Resolves to the realm url to spawn. */
 export async function stageEditorScene(packageScene: string, entityId: string, pageDir: string): Promise<string> {
   if (!CID_PATTERN.test(entityId)) throw new Error(`the editor scene id ${entityId} is not a content hash`)
   if (navigator.serviceWorker?.controller == null) throw new Error('the page has no service worker to serve the editor scene')

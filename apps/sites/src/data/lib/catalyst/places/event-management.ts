@@ -34,8 +34,7 @@ export async function loadOwnedEvents(identity: AuthIdentity, options: { offset:
 }
 
 /**
- * Every event the signer created, page after page: the list comes newest first, so its soonest upcoming
- * event can sit on any page and a single page could hide it.
+ * Every event the signer created, page after page: the newest come first, but the soonest upcoming one can sit on any page.
  */
 export async function loadAllOwnedEvents(identity: AuthIdentity, signal?: AbortSignal): Promise<ManagedEvent[]> {
   const limit = 100;
@@ -94,7 +93,6 @@ export async function loadEventProfiles(identity: AuthIdentity, signal?: AbortSi
   return apiOkOf(z.array(Profile)).parse(await signedGetJSON("/events/api/profiles/settings", { identity, signal })).data;
 }
 
-/** One wallet's stored grants, a moderator's read; null when the wallet never saved settings. */
 export async function loadEventProfileSettings(identity: AuthIdentity, address: string, signal?: AbortSignal): Promise<EventProfile | null> {
   if (!/^0x[0-9a-fA-F]{40}$/.test(address)) throw new Error("Enter a valid wallet address.");
   return apiOkOf(Profile.nullable()).parse(await signedGetJSON(`/events/api/profiles/${address.toLowerCase()}/settings`, { identity, signal })).data;
@@ -106,10 +104,8 @@ export async function saveEventPermissions(identity: AuthIdentity, address: stri
   return apiOkOf(Profile).parse(await postJSON(`/events/api/profiles/${address.toLowerCase()}/settings`, { permissions }, { identity, method: "PATCH" })).data;
 }
 
-/** An account's event permissions. */
 export type EventAccess = { profile: EventProfile };
 
-/** The signed reads of the admin pages are the account's own, so they sit under `["private", account, ...]`. */
 export const eventAdminKeys = {
   all: (account: string) => ["private", account.toLowerCase(), "event-admin"] as const,
   access: (account: string) => ["private", account.toLowerCase(), "event-admin", "access"] as const,
@@ -117,23 +113,17 @@ export const eventAdminKeys = {
   queue: (account: string) => ["private", account.toLowerCase(), "event-admin", "queue"] as const,
 };
 
-/** The member's own events (My Events), read signed, so private to the account. */
 export const ownedEventsKeys = {
   mine: (account: string) => ["private", account.toLowerCase(), "events", "mine"] as const,
 };
 
 export type EventReviewStatus = "pending" | "approved" | "rejected";
 
-/** Where an event stands in review; a rejection wins over a stale approval. */
 export function eventReviewStatus(event: Pick<ManagedEvent, "approved" | "rejected">): EventReviewStatus {
   if (event.rejected) return "rejected";
   return event.approved ? "approved" : "pending";
 }
 
-/**
- * The occurrence an event is shown by, as decentraland.org: a recurring event with a next occurrence
- * counts by it (start and finish together), any other by its own start and finish.
- */
 export function eventOccurrence(event: Pick<ManagedEvent, "recurrent" | "start_at" | "finish_at" | "next_start_at" | "next_finish_at">): { start: string | null; finish: string | null } {
   return event.recurrent && event.next_start_at && event.next_finish_at
     ? { start: event.next_start_at, finish: event.next_finish_at }
@@ -147,8 +137,7 @@ export function editEventHref(id: string): string {
 const EVENT_ADMIN_STALE_MS = 30_000;
 
 /**
- * Every account's grants, or null when the list (moderators and `edit_any_profile` grantees) refuses this account (403): the server,
- * not the `edit_any_profile` hint, decides who may read other accounts. Any other failure throws.
+ * Every account's grants, or null when the list refuses this account (403); the server, not the `edit_any_profile` hint, decides who may read others.
  */
 export async function loadEventGrants(identity: AuthIdentity, signal?: AbortSignal): Promise<EventProfile[] | null> {
   try {
@@ -159,10 +148,6 @@ export async function loadEventGrants(identity: AuthIdentity, signal?: AbortSign
   }
 }
 
-/**
- * The account's own grants. Every account's grants are a separate read for the Users page alone, so a
- * failure of that moderator-only list cannot take the Pending Events queue down with it.
- */
 export async function loadEventAccess(identity: AuthIdentity, signal?: AbortSignal): Promise<EventAccess> {
   return { profile: await loadEventProfile(identity, signal) };
 }

@@ -6,7 +6,6 @@ import { openSignIn } from "../components/auth/signin-store";
 
 const noSubscription = () => () => {};
 
-/** False while the server's markup hydrates, so the first render matches it; true after. */
 function useHydrated(): boolean {
   return useSyncExternalStore(
     noSubscription,
@@ -20,10 +19,7 @@ export type AccountIdentity =
   | { state: "signed-out"; identity: null }
   | { state: "signed-in"; identity: AuthIdentity };
 
-/**
- * The account pages sign every read with the browser's session, which the server never holds. The
- * server only sees the wallet cookie, so a session that expired since sends the reader to sign in here.
- */
+/** Account pages sign every read with the browser's session, which the server never holds: an expired session sends the reader to sign in here. */
 export function useAccountIdentity(): AccountIdentity {
   const { identity, status } = useAuth();
   const hydrated = useHydrated();

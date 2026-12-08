@@ -57,9 +57,6 @@ function show(
   return { onBuy, onAddToCart, onRetry };
 }
 
-
-// The split (Credits and MANA together) follows its rollout (`dapps-shop-credits-mana-split`), off unless a render says
-// on: these tests cover it as it runs once it is offered.
 let undoSplit: () => void = () => {};
 beforeEach(() => {
   undoSplit = setSplitPaymentForTests(true);
@@ -103,7 +100,6 @@ describe("an eligible primary wearable (a store mint)", () => {
   });
 
   it("the split follows the flags file as this page holds it: off while it is absent or false, on only when it says true", () => {
-    // Without the tests' switch: only the page's rollout (`dapps-shop-credits-mana-split`) can offer it.
     undoSplit();
     const offer = storeMint(web3());
     expect(offer.splittable).toBe(true);
@@ -120,7 +116,6 @@ describe("an eligible primary wearable (a store mint)", () => {
       expect(splitShown({})).toBe(false);
       expect(splitShown({ "dapps-shop-credits-mana-split": false })).toBe(false);
       expect(splitShown({ "dapps-shop-credits-mana-split": true })).toBe(true);
-      // The flag on, for an offer the node does not mark (an older node, or its rollout off): nothing.
       primeRemoteFlags({ "dapps-shop-credits-mana-split": true });
       show({ ...offer, splittable: false }, web3(), { creditsBalance: usdCents(50) });
       fireEvent.click(screen.getByTestId("pay-mana"));

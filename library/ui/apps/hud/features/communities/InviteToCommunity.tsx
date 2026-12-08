@@ -1,7 +1,3 @@
-// The Invite to Community submenu: when a person's menu opens, the communities the user owns or
-// moderates that the person is not in are read; the option shows only when there are some, and
-// picking one invites the person to it.
-// Shared by the profile card and the passport.
 
 import { useEffect } from 'react'
 import type { ContextMenuItem } from '../../design'
@@ -20,28 +16,19 @@ function InviteToCommunityIcon(): React.JSX.Element {
   )
 }
 
-/** The items with `close` run first, so picking a community closes the menu it is in. */
 function closingFirst(items: ContextMenuItem[], close: () => void): ContextMenuItem[] {
   return items.map((it) => ('onClick' in it && it.onClick != null ? { ...it, onClick: () => { close(); it.onClick?.() } } : it))
 }
 
-/** Whether a person's menu offers Invite to Community: every menu but the user's own and those of
- *  the friend request and blocked lists. */
 export function offersInvite(isSelf: boolean, context?: 'default' | 'friend' | 'request' | 'blocked' | 'community'): boolean {
   return !isSelf && context !== 'request' && context !== 'blocked'
 }
 
-/** The Invite to Community menu entry, for the profile card and the passport alike: a submenu of
- *  the communities, each closing the menu (`close`) before it invites. Null when there are none,
- *  so the entry is hidden. */
 export function inviteSubmenuItem(items: ContextMenuItem[], close: () => void): Extract<ContextMenuItem, { kind?: 'item' | 'submenu' }> | null {
   if (items.length === 0) return null
   return { kind: 'submenu', label: INVITE_TO_COMMUNITY, icon: <InviteToCommunityIcon />, items: closingFirst(items, close) }
 }
 
-/** The submenu's items for a person: one per community the user may invite them to, empty while
- *  reading or when there are none. Nothing is read when `enabled` is false (the user's own menu, a
- *  guest, or a host that has no invite). */
 export function useInviteToCommunityItems(address: string, enabled: boolean): ContextMenuItem[] {
   const { communities, profile } = useSession()
   const { loadInvitable, invite } = communities

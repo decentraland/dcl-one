@@ -21,18 +21,15 @@ export type TransactionRoute =
       kind: "relayed";
       contract: RelayContract;
       call: DecodedCall;
-      /** The reviewed call: what is relayed, never a fresh reading of the request. */
       to: `0x${string}`;
       data: `0x${string}`;
     };
 
-/** The functions the page relays, per contract: the ones the Explorer's tips and gifts call. */
 export const RELAYED_FUNCTIONS: Readonly<Record<RelayContract["kind"], ReadonlySet<string>>> = {
   mana: new Set(["transfer"]),
   collection: new Set(["transferFrom", "safeTransferFrom"]),
 };
 
-/** A transaction to one of the contracts the page relays that the page won't send: refused, and the app is told. */
 export class RefusedDecentralandCall extends Error {
   readonly rejection: RequestRejection;
   constructor(kind: "malformed_transaction" | "malformed_signature" | "unrelayed_call" | "wrong_chain", message: string) {
@@ -42,7 +39,6 @@ export class RefusedDecentralandCall extends Error {
   }
 }
 
-/** Decentraland's RPC couldn't say whether the target is one of its contracts: nothing is decided, and it can be retried. */
 export class ContractLookupUnavailable extends Error {
   constructor(readonly address: string) {
     super(`Could not verify whether ${address} is a Decentraland contract`);
@@ -51,7 +47,6 @@ export class ContractLookupUnavailable extends Error {
 }
 
 export type RouteContext = {
-  /** The chain this site relays meta-transactions on (relayChainFor): the only chain a relayed call runs on. */
   relayChainId: number;
   isCollection: CollectionLookup;
 };
@@ -62,7 +57,6 @@ const malformed = (reason: string) =>
     `The "eth_sendTransaction" transaction parameters are malformed: ${reason}`,
   );
 
-/** The chain a request's transaction names, if it names one: a hex or decimal quantity. Throws on anything else. */
 function requestedChain(transaction: unknown): number | null {
   const raw = (transaction as Record<string, unknown>).chainId;
   if (raw === undefined) return null;
@@ -74,17 +68,6 @@ function requestedChain(transaction: unknown): number | null {
   return parsed;
 }
 
-/**
- * Where a validated `eth_sendTransaction` goes. A transaction to MANA or to a collection one of the factories deployed,
- * on the relay chain, is relayed when it is one of the relayed calls, canonical and carrying no value, and refused with
- * {@link RefusedDecentralandCall} otherwise: another function, a malformed or value-carrying call, or a request naming
- * another chain. Every other transaction goes to the wallet. Throws {@link ContractLookupUnavailable} when the
- * collection lookup couldn't answer.
- *
- * Unlike upstream, which reads the wallet's chain first, the target is judged on the relay chain alone: neither MANA's
- * Polygon address nor a factory collection is a Decentraland contract on Ethereum, so the wallet's chain can't change the
- * answer for the two contracts recognized here.
- */
 export async function routeTransaction(params: unknown[], context: RouteContext): Promise<TransactionRoute> {
   const [{ to, data, value }] = buildTransactionParams(params);
   // Looked up whatever the calldata: a plain transfer of value to MANA or a collection is refused like any other request

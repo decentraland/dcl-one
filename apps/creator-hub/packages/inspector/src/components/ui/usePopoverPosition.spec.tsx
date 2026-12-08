@@ -109,7 +109,6 @@ describe('usePopoverPosition', () => {
     expect(placed.left).toBe(796);
   });
 
-  // A menu taller than the window fit nowhere and used to run off the bottom edge, unreachable.
   it('caps a popover that fits on neither side so it scrolls within the roomier one', () => {
     render(
       <Harness

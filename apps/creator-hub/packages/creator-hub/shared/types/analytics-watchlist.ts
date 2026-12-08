@@ -1,19 +1,12 @@
-/**
- * Bump when what a place id means changes (its format, or the scenes it names): every stored
- * watchlist is then read as empty instead of pinning ids that no longer match any place.
- */
+/** Bump when what a place id means changes: stored watchlists then read as empty. */
 export const ANALYTICS_WATCHLIST_VERSION = 1;
 
-/** One wallet's Analytics watchlist: the places pinned to the top of the list. */
 export interface AnalyticsWatchlist {
   version: number;
   placeIds: string[];
 }
 
-/**
- * `AppSettings.analyticsWatchlist`: watchlists per wallet (lowercase address). Pins belong to
- * the account, so a second wallet signing in on the same machine starts with none.
- */
+/** `AppSettings.analyticsWatchlist`: watchlists per wallet (lowercase address). Pins belong to the account. */
 export type AnalyticsWatchlistByWallet = Record<string, AnalyticsWatchlist>;
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
@@ -26,10 +19,7 @@ function uniqueStrings(values: unknown[]): string[] {
   return [...new Set(values.filter((value): value is string => typeof value === 'string'))];
 }
 
-/**
- * The places `address` pinned. A missing, malformed or other-version value reads as no pins,
- * never as an error: the stored value is the creator's own file and may be anything.
- */
+/** The places `address` pinned. A missing or malformed value reads as no pins, never as an error. */
 export function watchlistFor(byWallet: unknown, address: string | null | undefined): string[] {
   if (!address || !isPlainObject(byWallet)) return [];
   const key = address.toLowerCase();
@@ -39,10 +29,7 @@ export function watchlistFor(byWallet: unknown, address: string | null | undefin
   return Array.isArray(entry.placeIds) ? uniqueStrings(entry.placeIds) : [];
 }
 
-/**
- * The stored watchlists with `address`'s replaced by `placeIds`. Other wallets keep theirs; an
- * empty list removes the wallet's entry. A malformed stored value is replaced as a whole.
- */
+/** The stored watchlists with `address`'s replaced by `placeIds`; an empty list removes the entry. */
 export function withWatchlist(
   byWallet: unknown,
   address: string,
@@ -51,7 +38,6 @@ export function withWatchlist(
   const key = address.toLowerCase();
   const others: AnalyticsWatchlistByWallet = {};
   if (isPlainObject(byWallet)) {
-    // Kept as stored, valid or not: `watchlistFor` checks each entry when it is read.
     for (const [wallet, entry] of Object.entries(byWallet)) {
       if (wallet !== key && isPlainObject(entry)) {
         others[wallet] = entry as unknown as AnalyticsWatchlist;

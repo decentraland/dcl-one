@@ -1,7 +1,5 @@
 // @vitest-environment jsdom
 import "./test-setup";
-// The page's overrides of the Shop's relay, RPCs and chains (./pageOverride): honoured in tests and local builds,
-// ignored by a production build whatever a script on the page sets.
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { CHAIN } from "@shop/model/chain";
 import { settlementChainId } from "@dcl/one-ui/apps/shop/checkout/chain/config";

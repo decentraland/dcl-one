@@ -19,19 +19,12 @@ import { createAsyncThunk } from '/@/modules/store/thunk';
 import { sortPlaces } from './utils';
 
 /**
- * Analytics for every scene the connected account owns or collaborates on.
+ * Analytics for every scene the account owns or collaborates on. One batched request answers the
+ * whole feature, so this is the only thunk; switching tabs re-reads the same snapshot.
  *
- * One batched request answers the whole feature — the list and every tab of the
- * detail page — so this is the only thunk. Switching window or opening a scene
- * re-reads the same snapshot rather than fetching again.
- *
- * The scenes to ask about are fetched here rather than read out of the
- * management slice: that slice holds the Manage page's own list, narrowed by its
- * search box, filter and page, so borrowing it makes this list silently inherit
- * a view the creator set somewhere else.
- *
- * Skipped while one is already running: a second run would rebuild the list from
- * whatever the store held when it started, and the slower one wins.
+ * The scenes come from a fetch here, not the Manage slice, whose list is narrowed by that page's
+ * search, filter and page. Skipped while a run is in flight, since a second run could rebuild the
+ * list from stale state.
  */
 export const fetchAnalytics = createAsyncThunk(
   'placeAnalytics/fetchAnalytics',
@@ -70,13 +63,10 @@ export const savePinnedPlaces = createAsyncThunk(
   { condition: isSignedInAccount },
 );
 
-// state
 export type PlaceAnalyticsState = {
-  /** The warehouse's export stamp, shown as an "as of" date. */
   exportedAt: string;
   places: AnalyticsPlace[];
   metricsByPlaceId: Record<string, LocationMetrics>;
-  /** Which trailing window the scalar metrics are read over. */
   window: MetricsWindow;
   sortBy: SortBy;
   searchQuery: string;
@@ -85,7 +75,6 @@ export type PlaceAnalyticsState = {
    * settings; may name places the current snapshot lacks, which the list simply leaves out.
    */
   pinnedPlaceIds: string[];
-  /** Loading of the stored watchlist: for which wallet (lowercase), and how far it got. */
   watchlist: { address: string | null; status: Status; requestId: string | null };
   requestId: string | null;
 };
@@ -104,7 +93,6 @@ export const initialState: Async<PlaceAnalyticsState> = {
   error: null,
 };
 
-// slice
 const slice = createSlice({
   name: 'placeAnalytics',
   initialState,
@@ -171,15 +159,11 @@ const slice = createSlice({
 });
 
 /**
- * Pins or unpins a place, then saves the account's whole list. The list in the store is the one
- * saved, pins of places the last fetch did not return included, so a failed or empty fetch never
- * removes them. Nothing is saved before the stored list has loaded: that save would replace it.
- * A stored list that could not be read is read again first. What the click asks for is taken
- * from the list on screen before that read (Pin on a row that showed unpinned pins it, even
- * when the reread list already has it), so a reread never turns the click into its opposite.
- * The thunk rejects when the pin is
- * not on disk (the list still unread, or the save failed), which the snackbar slice reports.
- * Writes run one after another (`setConfig`), so the last toggle's list is the one on disk.
+ * Pins or unpins a place, then saves the account's whole list. Pins of places the last fetch did not
+ * return are kept, so a failed or empty fetch never removes them. Nothing is saved before the stored
+ * list has loaded (that save would replace it); an unreadable one is read again first. The click's
+ * direction is taken from the list on screen, so a reread never flips it. Rejects when the pin is not
+ * on disk; the snackbar slice reports it. Writes run one after another, so the last toggle wins.
  */
 export const togglePin = createAsyncThunk(
   'placeAnalytics/togglePin',
@@ -218,7 +202,6 @@ const getVisiblePlaces = createSelector(getPlaceAnalyticsState, analytics =>
   ),
 );
 
-/** The metrics for one scene, or `undefined` if it is not in the snapshot. */
 export const getPlaceMetrics = (state: AppState, placeId: string): LocationMetrics | undefined =>
   state.placeAnalytics.metricsByPlaceId[placeId];
 

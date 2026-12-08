@@ -14,7 +14,6 @@ import type {
   RemoteItemCurationBody
 } from './wire'
 
-/** The collection's latest curation request: GET /collections/{id}/curation. Empty data when it was never reviewed. */
 export async function fetchCollectionCuration(
   address: string,
   collectionId: string
@@ -30,13 +29,11 @@ export async function fetchCollectionCuration(
   return curation ? fromRemoteCuration(curation) : null
 }
 
-/** The committee's address list: GET /committee (public). */
 export async function fetchCommittee(): Promise<string[]> {
   const accounts = await request<{ address: string }[]>(undefined, 'GET', '/committee')
   return accounts.map(account => account.address.toLowerCase())
 }
 
-/** Every published standard collection the committee reviews: GET /collections (committee only). */
 export async function fetchCurationCollections(
   address: string,
   filters: CurationFilters
@@ -50,17 +47,12 @@ export async function fetchCurationCollections(
   return { ...remote, results: remote.results.map(fromRemoteCollection) }
 }
 
-/** The latest curation request of every collection the signer may see (all of them for the committee). */
 export async function fetchCurations(address: string): Promise<CollectionCuration[]> {
   const remote = await request<RemoteCollectionCuration[]>(address, 'GET', '/curations')
   return remote.map(fromRemoteCuration)
 }
 
-/**
- * Opens a new review request: POST /collections/{id}/curation. Creators use it to push changes of an
- * approved collection, optionally with a note saying what changed; the committee to assign a collection that
- * was never requested. 400 while one is pending.
- */
+/** Opens a review request (POST /collections/{id}/curation): pushes changes of an approved collection with an optional note, or asks the committee to assign a never-requested one. 400 while one is pending. */
 export async function pushCollectionCuration(
   address: string,
   collectionId: string,
@@ -89,11 +81,9 @@ export type CurationUpdate = {
   assignee?: string | null
   rejectionReasons?: RejectReasonCode[]
   rejectionMessage?: string
-  /** Kept with an approval only: what the curator wants the creator to know. */
   note?: string
 }
 
-/** Updates the latest request: PATCH /collections/{id}/curation. Status changes and assignees are committee-only. */
 export async function updateCollectionCuration(
   address: string,
   collectionId: string,
@@ -111,15 +101,10 @@ export async function updateCollectionCuration(
   return fromRemoteCuration(remote)
 }
 
-/**
- * Opens the collection's forum topic: POST /collections/{id}/post. The server writes the post and saves the link as
- * `forum_link`; 409 when the collection isn't published yet or already has a topic (its link in the error data).
- */
 export async function createCollectionForumPost(address: string, collectionId: string): Promise<string> {
   return request<string>(address, 'POST', `/collections/${collectionId}/post`)
 }
 
-/** Replies on the collection's forum topic (committee only): POST /collections/{id}/curation/post. */
 export async function createCurationForumReply(
   address: string,
   collectionId: string,
@@ -128,10 +113,6 @@ export async function createCurationForumReply(
   await request(address, 'POST', `/collections/${collectionId}/curation/post`, '', { forumPost }, false)
 }
 
-/**
- * The latest curation of each item of a linked collection: GET /collections/{id}/itemCurations, optionally only
- * for some items (`itemIds[]`, sent in chunks like the legacy builder does).
- */
 export async function fetchItemCurations(
   address: string,
   collectionId: string,
@@ -161,18 +142,11 @@ function chunk<T>(list: T[], size: number): T[][] {
   return chunks.length > 0 ? chunks : [[]]
 }
 
-/** Sends an already-curated linked item's changes for review again: POST /items/{id}/curation (no cheque). */
 export async function pushItemCuration(address: string, itemId: string): Promise<ItemCuration> {
   const remote = await request<RemoteItemCuration>(address, 'POST', `/items/${itemId}/curation`)
   return fromRemoteItemCuration(remote)
 }
 
-/**
- * Sets a linked item curation's status: PATCH /items/{id}/curation. Creators send `pending` to refresh a pending
- * request with the item's current hash; committee members approve, naming the content hash they approve, or reject.
- * The hash goes only to the node's own builder: builder-server's schema closes the body and refuses it, and there
- * the approval's own hash check stands for it.
- */
 export async function updateItemCuration(
   address: string,
   itemId: string,

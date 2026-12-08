@@ -188,12 +188,7 @@ impl Market for LocalMarket {
                 "the item catalogue is not configured on this node: credits pricing was built without the marketplace",
             ));
         };
-        // What the credits charge is a price: the catalogue's priced read,
-        // whose snapshot the items are read in, joined to the open trades
-        // (whether an item is store-mintable), checked in that snapshot at
-        // its clock. A refusal keeps the source it names (the mirror, the
-        // collections index, the trades mirror or the trade-events index)
-        // and its Retry-After.
+        // The credit charge is a price: the catalogue's priced read, with items read in its snapshot and joined to open trades, checked at that snapshot's clock. A refusal keeps the source it names and its Retry-After.
         let mut read = crate::market::catalogue::begin_checked(
             market,
             crate::market::catalogue::Purpose::Priced,
@@ -342,12 +337,7 @@ impl Market for LocalMarket {
     }
 
     async fn mana_usd(&self) -> Result<String, ApiError> {
-        // The marketplace's feed where it is wired: the rate the contract converts
-        // with. It sizes credit charges (authorize, quote, top-up), so its
-        // round keeps the spot's bound, `MANA_PRICE_MAX_STALENESS_SECS`, on the
-        // slot's monotonic clock (`mana::feed_rate::current_for_charge`); the
-        // catalog may still show an older one. Why a read failed is logged by the
-        // refresher; the client gets the generic reason only.
+        // The marketplace's feed where wired: the contract's conversion rate. It sizes credit charges, so its round keeps `MANA_PRICE_MAX_STALENESS_SECS` on the slot's monotonic clock (`mana::feed_rate::current_for_charge`). The refresher logs why a read failed; clients get the generic reason.
         let max_round_age = u64::try_from(self.max_staleness_secs).unwrap_or(0);
         if let Some(feed) = crate::mana::feed_rate::current_for_charge(max_round_age) {
             return feed
@@ -712,7 +702,6 @@ pub fn select_cheapest_listing(
 ) -> Option<OpenListing> {
     let mut best: Option<(u128, OpenListing)> = None;
     for o in orders {
-        // Credits never pay a wallet for its own listing, as seller or payee.
         if buyer.is_some_and(|b| {
             o.seller.eq_ignore_ascii_case(b)
                 || o.payee

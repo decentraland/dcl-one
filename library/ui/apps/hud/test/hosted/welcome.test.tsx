@@ -4,7 +4,6 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { LaunchHostOptions } from '@explorer-core/engine/engineRpc'
 import { FakeDriver, renderSession, type Harness } from '../harness'
 
-// The web engine: launched by the page, which reads the terms state before it does.
 class LaunchRecordingDriver extends FakeDriver {
   hosts: Array<LaunchHostOptions | undefined> = []
   constructor(private readonly terms: boolean | null) {
@@ -19,7 +18,6 @@ class LaunchRecordingDriver extends FakeDriver {
   }
 }
 
-// A driver whose getWelcome the test answers itself.
 function manual(): FakeDriver {
   const driver = new FakeDriver()
   driver.welcome = null
@@ -50,13 +48,11 @@ describe('welcome page', () => {
   it('shows for a new account after sign-in, then goes straight in (no lobby) once accepted', async () => {
     const h = renderSession(undefined, manual())
     await signIn(h)
-    // the lobby waits for the answer, behind the bare stage
     expect(h.session().phase).toBe('welcome')
     expect(h.session().welcome.pending).toBe(true)
 
     h.driver.emit({ kind: 'welcome', terms: true, newProfile: true })
     await waitFor(() => expect(h.session().phase).toBe('welcome'))
-    // the page shows the name the new profile offers
     expect(h.driver.sentOf('getProfile')).toHaveLength(1)
     const offered = { address: '0xguest', name: 'MicaGreywood', hasClaimedName: false, isGuest: true }
     h.driver.emit({ kind: 'profile', profile: offered })
@@ -68,10 +64,8 @@ describe('welcome page', () => {
     expect(h.session().welcome.saving).toBe(true)
 
     h.driver.emit({ kind: 'welcomeAccepted', ok: true })
-    // a new account made here skips the lobby: it travels to its home (Genesis Plaza) at once
     await waitFor(() => expect(h.session().phase).toBe('entering'))
     expect(h.driver.last('teleport')).toMatchObject({ x: 0, y: 0 })
-    // the page's read held the offered name: the chosen one is read again, and the Me panel shows it
     expect(h.session().profile.data?.name).toBe('MicaGreywood')
     expect(h.driver.sentOf('getProfile')).toHaveLength(2)
     h.driver.emit({ kind: 'profile', profile: { ...offered, name: 'NewName' } })
@@ -102,7 +96,6 @@ describe('welcome page', () => {
     expect(driver.calls).toContain('launch')
   })
 
-  // A failed guest sign-in leaves nothing for the account signed in next on the page: it gets its own page.
   it('shows the page to an account signed in after a failed guest sign-in', async () => {
     expectConsoleOutput('error', [['[login] post-launch login failed:', new Error('guest wallet unavailable')]])
     class FailingGuestNative extends FakeDriver {
@@ -155,7 +148,6 @@ describe('welcome page', () => {
       const h = renderSession({ userId: null }, manual())
       await signIn(h)
       h.driver.emit({ kind: 'welcome', terms: true, newProfile: false })
-      // an existing account has no terms step: they are accepted for it, with no page
       await waitFor(() => expect(h.driver.last('acceptWelcome')).toEqual({ kind: 'acceptWelcome', name: undefined }))
       expect(h.session().welcome.newProfile).toBe(false)
       expect(h.driver.sentOf('getProfile')).toHaveLength(0)
@@ -227,7 +219,6 @@ describe('welcome page', () => {
       const h = renderSession({ userId: null }, driver)
       await signIn(h)
       expect(driver.hosts).toEqual([undefined])
-      // the engine doesn't ask for the terms in preview
       h.driver.emit({ kind: 'welcome', terms: false, newProfile: false })
       await waitFor(() => expect(h.session().welcome.terms).toBe(false))
       expect(h.driver.sentOf('teleport')).toHaveLength(0)

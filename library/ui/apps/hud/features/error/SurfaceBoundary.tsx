@@ -2,7 +2,6 @@ import { Component, type ReactNode } from 'react'
 import { showDialog } from '../../design/popups'
 
 interface Props {
-  /** Shown to the user, e.g. "Backpack". */
   name: string
   open: boolean
   onCrash: () => void
@@ -14,8 +13,6 @@ interface State {
   wasOpen: boolean
 }
 
-// Keeps one crashing page or panel from taking down the whole HUD: it closes and retries on the next
-// open. Resetting only on a closed→open edge stops a surface that crashes while closed from looping.
 export class SurfaceBoundary extends Component<Props, State> {
   state: State = { failed: false, wasOpen: this.props.open }
 

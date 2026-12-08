@@ -19,12 +19,8 @@ async function world(): Promise<Harness> {
 
 const cancel = { kind: 'systemAction', action: 'Cancel', pressed: true } as const
 
-/** The engine's word on the keyboard (boot.js on the web, the CEF bridge natively): it reports every keyboard claim,
- *  the HUD's declared text focus included, and lets it go a few frames after the HUD does. */
 const engineKeyboard = window as Window & { __engineTextFocus?: boolean }
 
-/** The Backpack open, with the hair colour popup over it; its Hue bar dragged, so it holds the focus, and the engine
- *  reports the keyboard claimed by it. */
 async function draggedHueBar(): Promise<{ h: Harness; bar: HTMLInputElement }> {
   const h = await world()
   act(() => h.session().backpack.toggle())
@@ -40,7 +36,6 @@ async function draggedHueBar(): Promise<{ h: Harness; bar: HTMLInputElement }> {
 
 const popup = (): HTMLElement | null => screen.queryByRole('dialog', { name: 'Hair color' })
 
-/** A popup holding one control, which takes the focus. */
 function popupWith(control: React.JSX.Element): HTMLElement {
   render(<PopupHost />)
   act(() => {
@@ -54,7 +49,7 @@ function popupWith(control: React.JSX.Element): HTMLElement {
 afterEach(() => {
   engineKeyboard.__engineTextFocus = false
   resetPopups()
-  act(() => setBindingsSnapshot([])) // module store leaks across tests
+  act(() => setBindingsSnapshot([]))
   document.body.innerHTML = ''
 })
 
@@ -150,8 +145,6 @@ describe('the cancel key on a focused slider', () => {
   })
 
   it("natively leaves the press to the engine before the bar's claim lands: one close in all", async () => {
-    // A native engine still hears the key until the HUD's text focus reaches it, and resolves Cancel itself. On the
-    // web the page withholds the key either way, so a press in that window only leaves the bar.
     const { h, bar } = await draggedHueBar()
     engineKeyboard.__engineTextFocus = false
     act(() => {
@@ -170,7 +163,6 @@ describe('the cancel key on a focused slider', () => {
       fireEvent.keyDown(bar, { key: 'Escape', code: 'Escape' })
     })
     expect(popup()).toBeNull()
-    // the repeats land where the focus went; the page keeps them off the engine (bootKeyForwarding)
     for (let i = 0; i < 3; i++) {
       act(() => {
         fireEvent.keyDown(document.activeElement ?? document.body, { key: 'Escape', code: 'Escape', repeat: true })
@@ -193,7 +185,7 @@ describe('the cancel key elsewhere (unchanged)', () => {
   it('in a text field leaves the field first; the popup closes on the engine Cancel after it', async () => {
     const h = await world()
     const field = popupWith(<input type="text" />)
-    engineKeyboard.__engineTextFocus = true // the field's claim, as the engine reports it
+    engineKeyboard.__engineTextFocus = true
     act(() => {
       fireEvent.keyDown(field, { key: 'w', code: 'KeyW' })
     })
@@ -203,7 +195,7 @@ describe('the cancel key elsewhere (unchanged)', () => {
     })
     expect(document.activeElement).not.toBe(field)
     expect(screen.getByTestId('popup')).toBeTruthy()
-    engineKeyboard.__engineTextFocus = false // released after the blur
+    engineKeyboard.__engineTextFocus = false
     act(() => h.driver.emit(cancel))
     expect(screen.queryByTestId('popup')).toBeNull()
   })

@@ -14,18 +14,14 @@ import {
 
 export type SpringBonesModel = {
   hash: string
-  /** Body shapes whose representation uses this model. */
   bodyShapes: string[]
   bones: BoneNode[]
 }
 
 export type SpringBonesData = {
   isLoading: boolean
-  /** Some model couldn't be read: its spring bones are unknown, not absent. */
   isError: boolean
-  /** Models with spring bones, in representation order. */
   models: SpringBonesModel[]
-  /** Saved params (or seeded defaults) per model hash: the form's pristine state. */
   initialParams: SpringBoneParamsByHash
   bonesByHash: Record<string, BoneNode[]>
 }
@@ -40,12 +36,10 @@ function springBonesQuery(hash: string, blob?: Blob) {
   }
 }
 
-/** Parses a model's spring bones through the same cache the editor form reads. */
 export function springBonesFetcher(queryClient: QueryClient): (hash: string, blob?: Blob) => Promise<BoneNode[]> {
   return (hash, blob) => queryClient.fetchQuery(springBonesQuery(hash, blob))
 }
 
-/** Parses each representation GLB of a wearable for spring bones and merges the item's saved params. */
 export function useSpringBones(item: Item | null): SpringBonesData {
   const hashes = useMemo(() => (item && isSpringBoneItem(item) ? getRepresentationModelHashes(item) : []), [item])
   const queries = useQueries({ queries: hashes.map(hash => springBonesQuery(hash)) })

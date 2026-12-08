@@ -320,7 +320,6 @@ pub async fn drain(pool: &PgPool, net: ChainNet) -> anyhow::Result<Drained> {
         .fetch_one(&mut *tx)
         .await?;
         if owed {
-            // Nothing was changed: only the pass is recorded.
             note_pass(&mut *tx, network).await?;
             tx.commit().await?;
             REBUILDS_DEFERRED.handle([network]).increment(1);
@@ -358,8 +357,6 @@ pub async fn drain(pool: &PgPool, net: ChainNet) -> anyhow::Result<Drained> {
         });
     let outcome = if rebuild {
         if recently_built {
-            // A marker committed after the check above, consumed here: the
-            // consumption rolls back, and the pass is recorded on its own.
             tx.rollback().await?;
             note_pass(pool, network).await?;
             REBUILDS_DEFERRED.handle([network]).increment(1);
@@ -880,7 +877,6 @@ mod tests {
         .execute(&pool)
         .await
         .unwrap();
-        // Fresh connections take the database's default.
         let pool = sqlx::postgres::PgPoolOptions::new()
             .max_connections(3)
             .connect_with(pool.connect_options().as_ref().clone())
@@ -1062,8 +1058,6 @@ mod tests {
             return;
         };
         drain_all(&pool).await.unwrap();
-        // Polygon's lock held elsewhere: its drain waits out the lock timeout
-        // and fails.
         let mut holder = pool.begin().await.unwrap();
         sqlx::query(
             "SELECT pg_advisory_xact_lock(hashtextextended('shop.trade_listing_legs:matic', 0))",
@@ -1101,7 +1095,6 @@ mod tests {
         assert_eq!((pass.ran, pass.failed), (2, vec!["matic"]));
         assert!(backoff.until.contains_key("matic") && !backoff.until.contains_key("ethereum"));
         assert_eq!(journal("ethereum").await, 0, "ethereum drained");
-        // Within Polygon's backoff it is not attempted, and Ethereum drains.
         owe("ethereum").await;
         owe("matic").await;
         let started = std::time::Instant::now();
@@ -1114,7 +1107,6 @@ mod tests {
         );
         assert_eq!((journal("ethereum").await, journal("matic").await), (0, 1));
         holder.rollback().await.unwrap();
-        // Past the backoff, Polygon drains again and leaves it.
         backoff
             .until
             .insert("matic", std::time::Instant::now() - Duration::from_secs(1));
@@ -1163,8 +1155,6 @@ mod tests {
             return;
         };
         drain_all(&pool).await.unwrap();
-        // Ethereum's drain fails at once (the journal is out of reach);
-        // Polygon's waits out the 5 s lock timeout on a held lock first.
         let mut holder = pool.begin().await.unwrap();
         sqlx::query(
             "SELECT pg_advisory_xact_lock(hashtextextended('shop.trade_listing_legs:matic', 0))",
@@ -1179,7 +1169,6 @@ mod tests {
         let jobs = crate::jobs::Jobs::new();
         let network_backoff = Duration::from_secs(8);
         let started = std::time::Instant::now();
-        // Ethereum's deadline is at least this: it fails after the start.
         let first_deadline = started + network_backoff;
         spawn_with(
             &jobs,
@@ -1194,7 +1183,6 @@ mod tests {
             "both networks failed: {error}"
         );
         holder.rollback().await.unwrap();
-        // While both wait, no pass completes: no success, no depth poll.
         while std::time::Instant::now() < first_deadline - Duration::from_millis(1_500) {
             let now = drain_job(&jobs);
             assert_eq!(now.passes, 1, "{:?}", now.progress);
@@ -1233,7 +1221,6 @@ mod tests {
             "Ethereum drained on its deadline"
         );
         assert_eq!(owed_on(&pool, "matic").await, 1, "Polygon is still waiting");
-        // Ethereum keeps its cadence; Polygon drains once its deadline comes.
         let polygon_by = std::time::Instant::now() + Duration::from_secs(20);
         while owed_on(&pool, "matic").await > 0 {
             assert!(
@@ -1266,7 +1253,6 @@ mod tests {
             Duration::from_secs(60),
         );
         passes_reach(&jobs, 1, Duration::from_secs(20)).await;
-        // Pass 2 is waiting for the first network's deadline.
         tokio::time::sleep(Duration::from_millis(500)).await;
         assert_eq!(drain_job(&jobs).passes, 1);
         cancel.cancel();

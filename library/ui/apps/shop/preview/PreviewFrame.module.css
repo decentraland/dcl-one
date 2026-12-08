@@ -1,4 +1,3 @@
-/* The wearable-preview iframe fills the stage it is placed in, which positions it; its scene draws without a background. */
 .frame {
   position: absolute;
   inset: 0;
@@ -6,7 +5,6 @@
   height: 100%;
   border: 0;
   background: transparent;
-  /* The Shop's root is dark and the preview documents declare no scheme: a mismatch paints the iframe an opaque
-     white backdrop over the rarity glow, whatever the renderer draws (as Sites' WearablePreview.module.css). */
+  /* A dark Shop root with an undeclared preview colour scheme paints an opaque white backdrop over the rarity glow. */
   color-scheme: light;
 }

@@ -131,14 +131,12 @@ export interface ForwardEditBridgeOptions {
     BevySceneContext,
     'onChange' | 'Name' | 'Transform' | 'getForwardableComponent' | 'editorComponents' | 'engine'
   >;
-  /** The live engine window to send console commands to. */
   engineWindow: EngineWindow;
   /**
    * Test seam: send a console command. Defaults to the real `consoleCommand`
    * against `engineWindow`. Tests inject a recorder.
    */
   send?: (cmd: string, args: string[]) => Promise<string>;
-  /** Test seam: how a failed forward command is reported. */
   onError?: (context: string, error: unknown) => void;
   /**
    * Gate: forward a change only when this returns true. Defaults to a settle
@@ -194,7 +192,6 @@ const ARM_DELAY_MS = 3000;
  * wedge the inspector.
  */
 export interface ForwardEditBridge {
-  /** Tear down the change subscription + arm timer. */
   disconnect(): void;
   /** Apply the scene run/freeze toggle to what the engine renders: pause
    * (frozen=true) or resume (false) time-based playback by forwarding each
@@ -206,9 +203,6 @@ export interface ForwardEditBridge {
    * is ready: its boot pins the clock at noon, also under a scene that is playing
    * (an engine reboot while playing, or a Play pressed while the agent logged in). */
   syncSceneClock(): void;
-  /** Re-evaluate which camera-attached entities are hidden (see
-   * `hideCameraAttachments`). Call when its inputs change: the camera mode or the
-   * run state. */
   refreshCameraAttachments(): void;
   /** Re-read the engine's copy of the scene (entities its code created, its root
    * lighting) while it is stopped. Call when the engine's entity set changes, e.g.
@@ -226,7 +220,6 @@ export interface ForwardEditBridge {
 
 export function createForwardEditBridge(options: ForwardEditBridgeOptions): ForwardEditBridge {
   const { context, engineWindow } = options;
-  // Default frozen — the editor boots static (see setSceneFrozen / #1382).
   const isFrozen = options.isFrozen ?? (() => true);
   const isStopped = options.isStopped ?? isFrozen;
   const hideCameraAttachments = options.hideCameraAttachments ?? (() => false);
@@ -322,12 +315,9 @@ export function createForwardEditBridge(options: ForwardEditBridgeOptions): Forw
     // only in the engine. The first load and a Stop both land here, so both keep
     // the editor's lighting and hide the attachments the same way.
     void scanEngineScene();
-    // A Play pressed before forwarding armed never reached the clock.
     syncSceneClock();
   };
 
-  // Arm after a delay so the initial CRDT load burst is not forwarded (see
-  // ARM_DELAY_MS). Overridable for tests.
   let armed = false;
   const armTimer = options.shouldForward
     ? null
@@ -422,7 +412,6 @@ export function createForwardEditBridge(options: ForwardEditBridgeOptions): Forw
   // model back, colliders included. A Pause changes nothing: the invisible wall
   // stays invisible and keeps blocking the player.
   const GLTF_CONTAINER = 'core::GltfContainer';
-  // Whether the engine may hold placeholder GLTFs that the next Play must swap out.
   let placeholdersShown = false;
   const shownPlaceholderSrc = (entity: Entity, stopped = isStopped()): string | null => {
     if (!stopped) return null;
@@ -487,7 +476,6 @@ export function createForwardEditBridge(options: ForwardEditBridgeOptions): Forw
     }
     return attached;
   };
-  // The editor's parents and local AvatarAttach entities as of the last scene load.
   let loadedAttachments = {
     parents: new Map<Entity, Entity | undefined>(),
     localAvatarAttached: new Set<Entity>(),
@@ -758,7 +746,6 @@ export function createForwardEditBridge(options: ForwardEditBridgeOptions): Forw
       component?: ComponentDefinition<unknown>,
       value?: unknown,
     ) => {
-      // Suppress the initial load burst; forward only once armed.
       if (!shouldForward()) return;
       if (op === CrdtMessageType.DELETE_ENTITY) {
         forgetEntity(entity);
@@ -779,7 +766,6 @@ export function createForwardEditBridge(options: ForwardEditBridgeOptions): Forw
             // VisibilityComponent is decided by the editor, not the authored value
             // (see forwardEditorVisibility) — forward it separately, below.
             if (engineName === 'VisibilityComponent') continue;
-            // A shown placeholder stands in for the authored model (forwarded below).
             if (engineName === 'GltfContainer' && shownPlaceholderSrc(entity) != null) continue;
             // Stopped, the viewport keeps the editor's lighting (applySceneLighting).
             if (isStopped() && isRootLighting(entity, engineName)) continue;
@@ -828,7 +814,6 @@ export function createForwardEditBridge(options: ForwardEditBridgeOptions): Forw
       }
 
       const engineName = ENGINE_COMPONENT_NAMES[component.componentName];
-      // Deferred (custom/schema) components: skip rather than mis-address them.
       if (!engineName) return;
 
       // While stopped a placeholder stands in for the authored model; Play forwards

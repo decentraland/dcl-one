@@ -115,11 +115,7 @@ function ViewerUnavailable({ kind, reason }: { kind: PreviewKind; reason?: strin
   );
 }
 
-/**
- * Audio and video play through the browser's own decoders, which reject codecs and containers
- * they do not ship (an unsupported .wav encoding, a non-H.264 .mp4). The media element reports
- * that as an `error` event, not an exception, so without this the pane would show a dead player.
- */
+/** Audio and video use the browser's decoders, which reject some codecs; that arrives as an `error` event, not an exception. */
 function MediaViewer({
   source,
   kind,
@@ -162,12 +158,10 @@ function MediaViewer({
   );
 }
 
-/** What the pane learns about the asset while its viewer runs. */
 type Details = {
   stats?: ModelStats;
   dimensions?: string;
   duration?: number;
-  /** A model file that turned out to be an avatar animation. */
   isEmote?: boolean;
 };
 
@@ -178,8 +172,7 @@ function Viewer({
   source: PreviewSource;
   onDetails: (patch: Details) => void;
 }) {
-  // Keyed by URL rather than reset in an effect: a viewer that fails while mounting reports
-  // before this component's own effects run, and a reset there would wipe that report.
+  // Keyed by URL, not reset in an effect, which would wipe a failure reported during mount.
   const [failedUrl, setFailedUrl] = useState<string>();
   const failed = failedUrl !== undefined && failedUrl === source.url;
   const previewEmote = getBuiltInPreviewEmote(source.builtInEmote);
@@ -248,8 +241,7 @@ function Viewer({
           />
         );
       }
-      // A built-in that is neither known to the avatar preview nor published as a base emote only
-      // ships its animated thumbnail.
+      // A built-in with no preview or base emote ships only its animated thumbnail.
       return source.url ? (
         <>
           <ImageViewer source={source} />
@@ -298,7 +290,6 @@ function Row({ label, value }: { label: string; value?: React.ReactNode }) {
   );
 }
 
-/** A labelled field whose value needs its own lines (prose, a list of chips). */
 function Block({ label, children }: { label: string; children: React.ReactNode }) {
   return (
     <div className="PreviewPane-block">
@@ -482,11 +473,7 @@ function PreviewPane() {
   );
 }
 
-/**
- * The viewer has its own boundary so a file the browser rejects still shows its name and size;
- * this outer one covers the details themselves (a custom item with a malformed composite, say).
- * Either way a bad file costs its preview, never the inspector.
- */
+/** Outer boundary: the viewer has its own, so a rejected file still shows its name and size. */
 function GuardedPreviewPane() {
   const { selection } = useAssetSelection();
   return (

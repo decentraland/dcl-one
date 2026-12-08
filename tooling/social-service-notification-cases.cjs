@@ -1,6 +1,5 @@
 #!/usr/bin/env node
-// Output fixture: services/catalyst/tests/fixtures/conformance/social/notification-cases.json
-// Execute the actual source notification creator/retrier with a local publisher.
+// Output fixture: services/catalyst/tests/fixtures/conformance/social/notification-cases.json. Runs the source notification creator and retrier with a local publisher.
 const { requireNode26, sourceCapture, sha256 } = require('./social-capture-common.cjs')
 requireNode26()
 const fs=require('node:fs')

@@ -27,18 +27,12 @@ function useWide(): boolean {
   return wide;
 }
 
-/** With two months shown, the one holding the range goes on the right, so the month before it is the left one. */
 function openOn(date: Date, twoMonths: boolean): Date {
   return twoMonths ? new Date(date.getFullYear(), date.getMonth() - 1, 1) : date;
 }
 
 const monthIndex = (date: Date) => date.getFullYear() * 12 + date.getMonth();
 
-/**
- * A month's header with a month select (each month and its year) on the first column and arrows on the outer ones.
- * The select reads the column's own `monthDate`, and a pick moves the calendar by the difference, which keeps
- * whichever column the library anchors on.
- */
 function MonthYearHeader({
   monthDate,
   date,
@@ -61,7 +55,6 @@ function MonthYearHeader({
     changeMonth(target % 12);
   };
   const title = new Intl.DateTimeFormat(LOCALE, { month: "long", year: "numeric" });
-  // Every month with a day that can be picked, newest first: one pick reaches any of them.
   const months = Array.from({ length: monthIndex(max) - monthIndex(min) + 1 }, (_, i) => monthIndex(max) - i);
   return (
     <>
@@ -113,9 +106,7 @@ export default function StoreRangePicker({
 }: {
   from: number;
   to: number;
-  /** The last day that can be picked; the month list ends there. */
   max: number;
-  /** Ready-made ranges listed beside the calendar; picking one applies it straight away. */
   presets: RangePreset[];
   onApply: (from: number, to: number) => void;
   onClose: () => void;
@@ -137,7 +128,6 @@ export default function StoreRangePicker({
     function onKey(event: KeyboardEvent) {
       if (event.key === "Escape") close();
       if (event.key !== "Tab" || !ref.current) return;
-      // Keeps Tab inside the dialog while it is open, wrapping at either end.
       const focusable = [...ref.current.querySelectorAll<HTMLElement>('button:not([disabled]), select:not([disabled]), [tabindex="0"]')];
       const first = focusable[0];
       const last = focusable[focusable.length - 1];
@@ -158,7 +148,6 @@ export default function StoreRangePicker({
     };
   }, [close]);
 
-  // Focus goes in on open, on the preset in force, and back to the trigger on the way out.
   useEffect(() => {
     const panel = ref.current;
     const preset = panel?.querySelector<HTMLElement>('[data-preset][aria-pressed="true"]');

@@ -4,13 +4,8 @@ import { captureError } from '@/data/lib/creators/monitoring'
 import { domainOf } from '@/data/lib/creators/queryKeys'
 import { isExpectedWalletError } from '@/data/lib/creators/walletErrors'
 
-// The site's own queries share the client; their failures are the site's to report.
 const SITE_DOMAINS = new Set(['chrome'])
 
-/**
- * Reports the queries and mutations that fail while a creators page is on screen. A failure only becomes
- * `error` state, never an unhandled rejection, so nothing else would see it.
- */
 export function useFailureReports(): void {
   const client = useQueryClient()
   useEffect(() => {
@@ -29,7 +24,6 @@ export function useFailureReports(): void {
     const stopMutations = client.getMutationCache().subscribe(event => {
       if (event.type !== 'updated' || event.action.type !== 'error') return
       const { error } = event.action
-      // Dismissing the wallet prompt is a choice; a wallet on the wrong account or network is the creator's to fix.
       if (isExpectedWalletError(error)) return
       captureError(error, { flow: 'mutation', mutation_key: domainOf(event.mutation.options.mutationKey) })
     })

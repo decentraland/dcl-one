@@ -5,10 +5,6 @@ import { ItemFileError, MAX_VIDEO_FILE_MB, VIDEO_EXTENSIONS, validateVideoFile }
 import { loadVideoMetadata } from '@/data/lib/creators/media'
 import styles from './VideoDropzone.module.css'
 
-/**
- * Validates a picked preview video (mp4, ≤ 250MB, decodable) and returns it; throws ItemFileError
- * with the `add_items_modal.file_error.*` key to show.
- */
 async function pickVideoFile(file: File): Promise<File> {
   validateVideoFile(file)
   try {
@@ -21,16 +17,12 @@ async function pickVideoFile(file: File): Promise<File> {
 }
 
 type Props = {
-  /** Called with a validated file; the caller stores it. */
   onPick: (file: File) => void
-  /** Rendered instead of the empty CTA when a video exists; the zone still accepts a replacement drop. */
   children?: ReactNode
-  /** Shorter zone for use as a form field. */
   compact?: boolean
   testId?: string
 }
 
-/** Drag-and-drop / browse target for a smart wearable preview video, with validation and inline errors. */
 export function VideoDropzone({ onPick, children, compact = false, testId = 'video-dropzone' }: Props) {
   const { t } = useTranslation()
   const inputRef = useRef<HTMLInputElement>(null)

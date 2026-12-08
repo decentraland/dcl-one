@@ -294,8 +294,6 @@ pub async fn set_ranking_from_score(
     let mut tx = pool.begin().await?;
     // Scene before catalogue row, the order every other curation write takes.
     lock_world_scenes(&mut tx, &[id.to_string()]).await?;
-    // A scene wins over a catalogue row with its id, as on read, and is
-    // written under its canonical id, the one its projection reads.
     let scene: Option<(bool, String)> = match uuid::Uuid::parse_str(id) {
         Ok(identity) => {
             sqlx::query_as(sqlx::AssertSqlSafe(scene_curation_sql()))
@@ -453,7 +451,6 @@ pub async fn replace_ranking(
             .collect();
         let is_scene =
             |id: &str| uuid::Uuid::parse_str(id).is_ok_and(|identity| scenes.contains(&identity));
-        // A scene wins over a catalogue row with its id, as on read.
         curation.retain(|row| !is_scene(&row.id));
         world_backed_ids.extend(place_ids.iter().filter(|id| is_scene(id)).cloned());
     }
@@ -520,8 +517,6 @@ pub async fn replace_ranking(
                 .bind(&keep)
                 .fetch_all(&mut *tx)
                 .await?;
-        // A scene named in this run is reported world-backed and keeps its ranking;
-        // its id is compared in the identity's canonical spelling.
         let spared: Vec<String> = keep
             .iter()
             .cloned()
@@ -574,7 +569,6 @@ pub async fn replace_ranking(
                     .map(|id| (id, json!({ "ranking": 0 })))
                     .collect();
             write_overlays(&mut tx, &scenes, actor).await?;
-            // Disjoint from the catalogue clear, which leaves scene ids out.
             cleared_count += crate::casts::len_i64(scenes.len());
         }
         if world {

@@ -7,11 +7,6 @@ import { markPublicResponse, pageSid, requestSession, sessionMiddleware, sidLoad
 type Seen = { root?: string | null; page?: string; wallet?: string | null };
 type Args = { request: Request; context: Readonly<RouterContextProvider> };
 
-/**
- * The request pipeline the Sites server runs (`createRequestHandler`), over a minimal build: the
- * root route with Sites' session middleware and a loader that records its sid, and child pages that
- * answer, fail, redirect or throw and record theirs.
- */
 function app(seen: Seen) {
   const page = (module: Record<string, unknown>) => ({ default: () => null, ...module });
   const entry = {
@@ -52,28 +47,23 @@ function app(seen: Seen) {
         throw new Error("boom");
       },
     }) },
-    // A resource route with a publicly cacheable reply, like internal/feature-flags.
     { id: "routes/asset", parentId: "root", path: "asset", module: page({
       default: undefined,
       loader: () => Response.json({ ok: true }, { headers: { "Cache-Control": "public, max-age=60" } }),
     }) },
-    // A reply only a shared cache may store, by s-maxage alone.
     { id: "routes/shared", parentId: "root", path: "shared", module: page({
       default: undefined,
       loader: () => Response.json({ ok: true }, { headers: { "Cache-Control": "s-maxage=60" } }),
     }) },
-    // A public document route, like the docs: its middleware marks it before the loaders run.
     { id: "routes/docs", parentId: "root", path: "docs", module: page({
       middleware: [({ context }: Args, next: () => Promise<Response>) => (markPublicResponse(context), next())],
       loader: () => ({ page: "docs" }),
       headers: () => ({ "Cache-Control": "public, max-age=300" }),
     }) },
-    // A child middleware that answers before any loader, like the docs files.
     { id: "routes/early", parentId: "root", path: "early", module: page({
       middleware: [() => new Response("early", { status: 200 })],
       loader: () => null,
     }) },
-    // A loader that returns a response whose headers cannot change (Response.redirect).
     { id: "routes/frozen", parentId: "root", path: "frozen", module: page({
       loader: () => Response.redirect("https://sites.test/page", 302),
     }) },

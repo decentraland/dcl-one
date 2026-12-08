@@ -1,5 +1,4 @@
-// Nearby voice preferences kept on this device. Whether you hear others is the engine's
-// `Hear Nearby Voice` setting; a device that still stores that choice here hands it over once.
+// Nearby voice preferences on this device. The engine's `Hear Nearby Voice` setting owns hearing; a stored off choice is handed over once.
 
 import { getPref, PREF, setPref } from '../../lib/prefs'
 
@@ -10,8 +9,7 @@ const USED_KEY = PREF.voiceUsed
 const read = getPref
 const write = setPref
 
-/** When this device stores "hear others" as off: the Voice volume to give back to the engine,
- *  which was zeroed with it. Answers once; null otherwise. */
+/** When stored "hear others" is off, returns the Voice volume to give back to the engine, else null. Answers once. */
 export function takeStoredHearingOff(): number | null {
   if (read(DISABLED_KEY) !== 'true') return null
   write(DISABLED_KEY, 'false')

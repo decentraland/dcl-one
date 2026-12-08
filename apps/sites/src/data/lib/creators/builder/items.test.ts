@@ -120,7 +120,6 @@ describe('saveItem', () => {
       .mockResolvedValueOnce(jsonResponse({ ok: false, error: 'too large' }, false, 413))
       .mockResolvedValueOnce(okResponse(remoteItem))
 
-    // `video` is the curation-approved hash; `contents` already carries the new one the PUT stored.
     const approved = {
       ...item,
       isPublished: true,
@@ -146,7 +145,6 @@ describe('saveItem', () => {
       .mockResolvedValueOnce(jsonResponse({ ok: false, error: 'too large' }, false, 413))
       .mockResolvedValueOnce(okResponse(remoteItem))
 
-    // Not approved: the save already moved `video` to the new hash, so only the caller knows the old one.
     const smartItem = { ...item, video: 'QmNewVideo', contents: { ...item.contents, 'video.mp4': 'QmNewVideo' } }
     await expect(
       saveItem(

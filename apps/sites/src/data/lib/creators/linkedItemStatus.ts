@@ -1,6 +1,3 @@
-// Per-item state of linked collections, ported from the legacy builder (item/selectors getStatusForTP,
-// item/utils isAllowedToPushChanges, ItemStatusBadge). Linked items are curated one by one: their latest
-// item curation, not the collection, says where they stand.
 import { CurationStatus } from './collections'
 import type { Item } from './items'
 
@@ -8,7 +5,6 @@ export type ItemCuration = {
   id: string
   itemId: string
   status: CurationStatus
-  /** The builder copy's content hash when the curation was opened. */
   contentHash: string
   isMappingComplete: boolean | null
   createdAt: number
@@ -16,17 +12,12 @@ export type ItemCuration = {
 }
 
 export enum LinkedItemStatus {
-  /** Never sent for review (or its last request was rejected). */
   READY_TO_PUBLISH = 'ready_to_publish',
   UNDER_REVIEW = 'under_review',
   REJECTED = 'rejected',
-  /** Approved and in the Catalyst as last reviewed. */
   PUBLISHED = 'published',
-  /** Approved, then edited: the changes wait to be sent for review. */
   READY_TO_PUSH = 'ready_to_push',
-  /** The item has no token mapping yet, so it can't be published. */
   PENDING_MAPPING = 'pending_mapping',
-  /** Published before mappings existed: its mapping has not been reviewed yet. */
   PENDING_MIGRATION = 'pending_migration'
 }
 
@@ -35,7 +26,6 @@ export function isLinkedItemPublished(item: Item, curation: ItemCuration | null 
   return item.isPublished || !!curation
 }
 
-/** The row's status; `curation` is the item's latest item curation, null when it has none. */
 export function getLinkedItemStatus(item: Item, curation: ItemCuration | null | undefined): LinkedItemStatus {
   if (!item.mappings) return LinkedItemStatus.PENDING_MAPPING
   if (item.isMappingComplete === false) return LinkedItemStatus.PENDING_MIGRATION
@@ -50,15 +40,10 @@ export function getLinkedItemStatus(item: Item, curation: ItemCuration | null | 
   return LinkedItemStatus.READY_TO_PUBLISH
 }
 
-/** Items that go through the publish flow (a cheque and, when slots are missing, a fee). */
 export function canPublishLinkedItem(status: LinkedItemStatus): boolean {
   return status === LinkedItemStatus.READY_TO_PUBLISH || status === LinkedItemStatus.REJECTED
 }
 
-/**
- * Items whose changes can be sent for review again without a cheque (legacy isAllowedToPushChanges): approved
- * ones whose builder copy no longer matches what curation last saw.
- */
 export function canPushLinkedItem(item: Item, curation: ItemCuration | null | undefined): boolean {
   if (!item.isApproved || !curation) return false
   if (curation.status === CurationStatus.REJECTED) return false
@@ -72,7 +57,6 @@ export type LinkedPublishAction = 'publish' | 'push' | 'publish_and_push'
 
 export type LinkedSelection = { toPublish: Item[]; toPush: Item[] }
 
-/** Splits the selected items into the ones to publish and the ones to push, as the legacy publish button does. */
 export function splitLinkedSelection(selected: Iterable<Item>, curations: Map<string, ItemCuration>): LinkedSelection {
   const toPublish: Item[] = []
   const toPush: Item[] = []
@@ -91,16 +75,13 @@ export function getLinkedPublishAction(selection: LinkedSelection): LinkedPublis
   return null
 }
 
-/** Whether a row can be selected for the publish button at all. */
 export function isLinkedItemSelectable(item: Item, curation: ItemCuration | null | undefined): boolean {
   const status = getLinkedItemStatus(item, curation)
   return canPublishLinkedItem(status) || canPushLinkedItem(item, curation)
 }
 
-/** The filters of the linked collection's item list, mapped to builder-server's query params. */
 export enum LinkedItemFilter {
   ALL = 'all',
-  /** Never submitted for review, or rejected: picked client-side, as builder-server can't filter it. */
   DRAFT = 'draft',
   UNDER_REVIEW = 'under_review',
   PUBLISHED = 'published',
@@ -132,7 +113,6 @@ export function linkedItemFilterToQuery(filter: LinkedItemFilter): LinkedItemsQu
   }
 }
 
-/** A draft: an item never submitted for review, or one a curator rejected. */
 export function isLinkedDraft(curation: ItemCuration | null | undefined): boolean {
   return !curation || curation.status === CurationStatus.REJECTED
 }
@@ -144,17 +124,12 @@ export function parseLinkedItemFilter(raw: string | null): LinkedItemFilter {
 }
 
 export type LinkedWorkCounts = {
-  /** Items in the collection. */
   itemCount: number
-  /** Latest curation of every item ever submitted. */
   curations: Map<string, ItemCuration>
-  /** Approved items whose content changed since (the server's `synced=false`). */
   unsynced: number
-  /** Ids of the items with no token mapping, which can't be published yet. */
   missingMappingIds: string[]
 }
 
-/** Whether anything in the collection, on any page, can be published or pushed. */
 export function hasLinkedWork({ itemCount, curations, unsynced, missingMappingIds }: LinkedWorkCounts): boolean {
   if (unsynced > 0) return true
   const rejected = [...curations.values()].filter(curation => curation.status === CurationStatus.REJECTED).length

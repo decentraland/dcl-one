@@ -26,11 +26,9 @@ import signInArt from "./myitems/signin-empty.svg";
 
 export const MY_ITEMS_SECTIONS = ["wearables", "emotes", "names", "land", "bids"] as const;
 export type MyItemsSection = (typeof MY_ITEMS_SECTIONS)[number];
-/** The sections that are the Marketplace's, shown only with it on (market/access.tsx). */
 const MARKETPLACE_SECTIONS: ReadonlySet<MyItemsSection | "creations"> = new Set(["land", "bids"]);
 
 const SECTION_LABEL: Record<MyItemsSection, string> = { wearables: "Wearables", emotes: "Emotes", names: "Names", land: "LAND", bids: "Bids" };
-/** The closed Items section's summary: the section shown, as the sidebar names it. */
 const SIDEBAR_LABEL: Record<MyItemsSection | "creations", string> = { ...SECTION_LABEL, names: "NAMEs", land: "Lands", creations: "My Creations" };
 const CATEGORY: Record<Exclude<MyItemsSection, "bids" | "land">, MyAssetsCategory> = { wearables: "wearable", emotes: "emote", names: "ens" };
 const SORTS = [
@@ -39,11 +37,9 @@ const SORTS = [
   { key: "cheapest", label: "filterBar.sortCheapest", server: "cheapest" },
 ] as const satisfies readonly SortOption[];
 type SortKey = (typeof SORTS)[number]["key"];
-/** The sidebar's CategoryFilter keys for the sections it lists (upstream's CATEGORY_OF_SECTION). */
 const CATEGORY_OF_SECTION: Partial<Record<MyItemsSection | "creations", string>> = { wearables: "wearable", emotes: "emote", names: "names" };
 const SECTION_OF_CATEGORY = Object.fromEntries(Object.entries(CATEGORY_OF_SECTION).map(([section, category]) => [category, section])) as Record<string, MyItemsSection>;
 
-/** The section a sub-category (or one of its leaves) belongs to: Head is a wearable's, Dance an emote's. */
 function sectionOfSub(key: string): MyItemsSection | null {
   for (const top of CATEGORIES)
     for (const sub of top.subs ?? []) if (sub.key === key || sub.subs?.some((leaf) => leaf.key === key)) return SECTION_OF_CATEGORY[top.key] ?? null;
@@ -142,7 +138,6 @@ function OwnedGrid({
   section: Exclude<MyItemsSection, "bids">;
   owned: ReturnType<typeof useOwned>;
   onSale: boolean;
-  /** A search, status, rarity or sub-category narrows the list: an empty grid is then no match, not an empty backpack. */
   filtered: boolean;
   onClear: () => void;
 }) {
@@ -157,7 +152,6 @@ function OwnedGrid({
  {items.map(asset=><AssetTile key={asset.id} asset={asset}/>)}
  </ShopInventoryGrid>
 }
-
 
 export function BidsSection({ address, bidId = null }: { address: string; bidId?: string | null }) {
   const [tab, setTab] = useState<"received" | "made">("received");
@@ -228,7 +222,6 @@ function OwnedMain({
   const owned = useOwned(address, section, { status, rarities, subCategory: showRarity ? subCategory : null, search, sort });
   const toggleRarity = (r: string) => setRarities((rs) => (rs.includes(r) ? rs.filter((x) => x !== r) : [...rs, r]));
 
-  // The chip bar's Clear all clears the chips; the search is not one and stays. The empty panel's clears everything.
   const clearChips = () => {
     setStatus("all");
     setRarities([]);
@@ -255,7 +248,6 @@ function OwnedMain({
         sort={sort}
         onSort={(k) => setSort(k as SortKey)}
         sortOptions={[...SORTS]}
-        // A failed read has no count: "0 Items" over an outage would read as an empty backpack.
         total={owned.query.isError ? null : owned.total}
         loading={owned.query.isPending}
         query={search}
@@ -282,16 +274,12 @@ export function MyItemsView({
   storeOn?: boolean;
   bidId?: string | null;
 }) {
-  // LAND and Bids are the Marketplace's (market/access.tsx): without it, they show the wearables instead. While the
-  // answer is pending a link to them waits, rather than mounting the wearables (and their reads) first.
   const access = useMarketplaceAccess();
   const marketplace = access === "on";
   const shown = (section === "creations" && storeOn) || (!marketplace && section !== "creations" && MARKETPLACE_SECTIONS.has(section)) ? "wearables" : section;
   const [filtersOpen, setFiltersOpen] = useState(false);
   const [itemsOpen, setItemsOpen] = useState(true);
   const waiting = access === "pending" && section !== "creations" && MARKETPLACE_SECTIONS.has(section);
-  // A sub-category filters the section it was picked in: any section change (the sidebar, the header's My Assets, a
-  // ?section= link, Back) drops it, as it drops the section's other filters (OwnedMain is keyed by section).
   const [subCategory, setSubCategory] = useState<string | null>(null);
   const [subFor, setSubFor] = useState(shown);
   if (subFor !== shown) {
@@ -302,7 +290,6 @@ export function MyItemsView({
     setFiltersOpen(false);
     onSection(s);
   };
-  // Only the shown section's group is open (CategoryFilter collapses the others), so a picked sub-category is its.
   const pickSub = (key: string | null) => {
     if (key === null || sectionOfSub(key) === shown) setSubCategory(key);
   };
@@ -350,7 +337,6 @@ export function MyItemsView({
     </ShopFilterSidebar>
   );
 
-  // Whether this session may open LAND or Bids is still being read: the page's frame with the grid's skeletons.
   if (waiting) {
     return (
       <BrowseLayout sidebar={renderSidebar(null)} sidebarWidth={291} open={filtersOpen} onClose={() => setFiltersOpen(false)} testId="my-items-browse">

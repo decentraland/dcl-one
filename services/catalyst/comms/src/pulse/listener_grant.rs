@@ -372,7 +372,6 @@ mod tests {
 
     #[test]
     fn decompose_tiles_a_shape_without_overlap() {
-        // an L with a hole
         let mut parcels = BTreeSet::new();
         for x in 0..10 {
             for z in 0..3 {
@@ -441,7 +440,6 @@ mod tests {
         );
         assert_eq!(s.overlap(&aoi(vec![rect(0, 0, 1, 1), rect(0, 0, 0, 1)])), 6);
 
-        // a rect across two grant rects and past them
         let (across, cut) = s.clip(&aoi(vec![rect(1, 0, 9, 9)]));
         assert!(cut);
         assert_eq!(across, aoi(vec![rect(1, 0, 1, 1), rect(2, 0, 3, 0)]));
@@ -467,7 +465,6 @@ mod tests {
 
     #[test]
     fn clip_keeps_exactly_the_granted_parcels_the_aoi_names() {
-        // an L of two grant rects and a far one
         let s = scope(vec![
             rect(0, 0, 4, 1),
             rect(0, 2, 1, 6),
@@ -477,7 +474,7 @@ mod tests {
             rect(-3, -3, 20, 20), // spans every grant rect
             rect(1, 1, 3, 4),     // overlaps the first two and the previous rect
             rect(11, 11, 11, 11),
-            rect(2, 5, 3, 9), // misses every grant rect
+            rect(2, 5, 3, 9),
         ]);
         let (clipped, cut) = s.clip(&sent);
         assert!(cut);
@@ -525,7 +522,6 @@ mod tests {
         let encoded: usize = sent.iter().map(prost::Message::encoded_len).sum();
         assert!(encoded <= crate::pulse::hardening::SCENE_LISTENER_EXEMPT_MAX_AOI_BYTES);
 
-        // admitted as an update: what it covers is exactly the grant
         assert_eq!(s.overlap(&sent), s.parcels());
         let (clipped, cut) = s.clip(&sent);
         assert!(!cut);

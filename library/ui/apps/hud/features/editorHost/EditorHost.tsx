@@ -1,4 +1,3 @@
-// The scene editor's host and Create page: a chunk of its own, loaded only once Create is wanted.
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { bridgeChannelName } from '@explorer-core/engine/protocol'
@@ -19,13 +18,10 @@ type HostWindow = Window & {
 }
 
 export interface EditorEntry {
-  /** The editor package, loaded (and the host published) the first time. */
   load: () => Promise<EditorPackage>
-  /** The editor package is downloading. */
   loading: boolean
 }
 
-/** `entrySearch`: the ENTRY url's query, from before the engine's url sync rewrote it. */
 export function useEditorHost(entrySearch: string, session: EngineSession): EditorEntry | null {
   const latest = useRef(session)
   latest.current = session
@@ -49,7 +45,7 @@ export function useEditorHost(entrySearch: string, session: EngineSession): Edit
     async (): Promise<EditorPackage> => {
       if (!offered) throw new Error('no editor on this page')
       setLoading(true)
-      bridgeChannelName() // seeds __bridgeSession when nothing has yet
+      bridgeChannelName()
       try {
         source.current ??= editorSource(entrySearch, location.hostname, PAGE_DIR, BASE_DOMAIN)
         const resolved = await source.current.catch((e: unknown) => {
@@ -92,7 +88,6 @@ export function useEditorHost(entrySearch: string, session: EngineSession): Edit
     [offered, entrySearch, flag, features]
   )
 
-  // once: Create opens when the player is first in-world
   const auto = useRef(entry.open)
   const inWorld = session.phase === 'world'
   useEffect(() => {
@@ -114,7 +109,6 @@ export default function EditorHost({
   onNavigate: (page: string) => void
 }): React.JSX.Element | null {
   const entry = useEditorHost(entrySearch, session)
-  // a travel (back to scenes) is 'entering': the page stays over it, the loading overlay yields to it
   if (entry == null || (session.phase !== 'world' && session.phase !== 'entering') || session.menuOpen) return null
   return <CreatePage entry={entry} create={session.create} profile={session.profile} onNavigate={onNavigate} />
 }

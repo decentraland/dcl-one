@@ -30,8 +30,7 @@ describe('useSceneOpBridge', () => {
       ref = { current: { scene: { createEntity } } };
     });
 
-    // No AI-assistant flag reaches this hook: an outside agent's write must be answered with
-    // the in-app assistant switched off (the bridge used to listen only while it was on).
+    // Answers an outside agent's write even with the in-app assistant switched off.
     it('should answer a write op with the inspector result', async () => {
       renderHook(() => useSceneOpBridge(ref));
 

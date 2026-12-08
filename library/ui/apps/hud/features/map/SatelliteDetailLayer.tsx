@@ -1,5 +1,3 @@
-// The satellite tile imagery, drawn over the base chunks in the same map units. The camera
-// says what is in view; the store (explorer-core's satelliteTiles) loads and keeps the tiles.
 
 import { useEffect, useMemo, useSyncExternalStore, type CSSProperties } from 'react'
 import { SatelliteDetail } from '@explorer-core/features/map/satelliteTiles'
@@ -17,9 +15,7 @@ export function SatelliteDetailLayer({
   fetchTile
 }: {
   camera: MapCamera
-  /** Genesis City's satellite map is showing. */
   enabled: boolean
-  /** The engine's tile decoder; without one the map keeps its base imagery. */
   fetchTile: ((path: string) => Promise<string | null>) | undefined
 }): React.JSX.Element | null {
   const store = useMemo(() => (fetchTile == null ? null : new SatelliteDetail({ fetchTile })), [fetchTile])

@@ -103,7 +103,6 @@ async fn replay(app: &axum::Router, name: &str) -> Vec<String> {
             .get(key)
             .and_then(|v| v.to_str().ok())
             .map(str::to_string)
-            // hyper writes the length of a sized body on the wire, not here
             .or_else(|| {
                 key.eq_ignore_ascii_case("content-length")
                     .then(|| bytes.len().to_string())

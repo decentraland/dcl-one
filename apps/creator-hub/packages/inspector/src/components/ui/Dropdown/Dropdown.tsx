@@ -116,7 +116,6 @@ const Dropdown = React.forwardRef<HTMLInputElement, Props>((props, parentRef) =>
     popoverRef: optionListRef,
     open: showOptions,
     onDismiss: handleCloseDropdown,
-    // The menu sizes to its options (at least as wide as a field), so let the hook measure it.
     align: menuAlign,
     gap: 1,
   });
@@ -258,7 +257,6 @@ const Dropdown = React.forwardRef<HTMLInputElement, Props>((props, parentRef) =>
         );
       }, 0);
 
-      // To calculate the option's max width, we need to substract the drop icon width, the horizontal padding and the left and right icon width
       const maxWidth =
         isField && containerSize.width
           ? containerSize.width - (iconWidth + leftIconWidth + rightIconWidth + horizontalPadding)

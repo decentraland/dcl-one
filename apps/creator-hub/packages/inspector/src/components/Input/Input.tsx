@@ -41,10 +41,7 @@ const Input = ({
   const onBlurCallback = (e: FocusEvent) => {
     const relatedTarget = e.relatedTarget as HTMLElement | null;
     const { parentRole, role } = getRolesFromTarget(relatedTarget);
-    // custom fix for context menu to avoid stealing focus (thus triggering onBlur on input's)
-    // when hiding. We check if the relatedTarget's role and it's parent role is in the
-    // dismissable targets list. If it is, instead of running the onBlur cb, we focus the input.
-    // Otherwise, we run the onBlur cb...
+    // Keeps a hiding context menu from stealing focus: refocus the input when the new target is dismissable.
     if (dismissableTargets.has(role) || dismissableTargets.has(parentRole)) {
       ref.current?.focus();
     } else {
@@ -53,7 +50,6 @@ const Input = ({
   };
 
   useEffect(() => {
-    // force focus to input
     ref.current?.focus();
     ref.current?.addEventListener('keyup', onKeyUp);
     ref.current?.addEventListener('blur', onBlurCallback);

@@ -11,7 +11,6 @@ import {
 
 type Toggle = { identity: AuthIdentity; eventId: string; attending: boolean };
 
-/** What a page says when a Remind me toggle fails. */
 export const REMIND_FAILED = "Couldn't update your reminder. Try again.";
 
 export type Reminder = { active: boolean; pending: boolean; toggle: () => void };
@@ -21,14 +20,11 @@ const withId = (ids: readonly string[], id: string, attending: boolean): string[
 
 const TOGGLE_KEY = ["attendance", "toggle"] as const;
 
-/** Pending and failed writes, each by account and event, so concurrent toggles never share state. */
 const slot = (signer: string, eventId: string) => `${signer.toLowerCase()}\u0000${eventId}`;
 
 /**
- * Remind Me for every event on a page from one signed read, the member's attending list. A toggle
- * flips that event in the list at once; a failure puts back only that event, so a concurrent toggle
- * on another card keeps its own outcome. The identity travels in the mutation variables, so a write
- * started before an account switch signs, and rolls back, as the account that started it.
+ * Remind Me for an event on a page, from one signed read of the member's attending list. A failure rolls back only that event.
+ * The identity travels in the mutation, so a write started before an account switch rolls back as the account that started it.
  */
 export function useEventReminders(identity: AuthIdentity | null, onSignIn: () => void) {
   const client = useQueryClient();
@@ -46,7 +42,6 @@ export function useEventReminders(identity: AuthIdentity | null, onSignIn: () =>
     onMutate: async ({ identity, eventId, attending }: Toggle) => {
       const key = attendanceKeys.list(identity.signer);
       setPending((prev) => new Set(prev).add(slot(identity.signer, eventId)));
-      // A new attempt replaces the last failure notice, whichever card it was on.
       setFailed(null);
       await client.cancelQueries({ queryKey: key });
       const ids = client.getQueryData<string[]>(key);
@@ -67,10 +62,8 @@ export function useEventReminders(identity: AuthIdentity | null, onSignIn: () =>
         next.delete(slot(identity.signer, eventId));
         return next;
       });
-      // Re-read once the last write settles: an earlier re-read would overwrite the optimistic flags of
-      // writes still in flight. Not awaited, so a slow re-read never keeps a toggle disabled.
+      // Re-read once the last write settles, so an earlier re-read cannot overwrite optimistic flags still in flight. Not awaited.
       if (client.isMutating({ mutationKey: TOGGLE_KEY }) > 1) return;
-      // The list and any single-event flag (/jump) of this account.
       void client.invalidateQueries({ queryKey: ["private", identity.signer.toLowerCase(), "attendance"] });
     },
   });
@@ -78,7 +71,6 @@ export function useEventReminders(identity: AuthIdentity | null, onSignIn: () =>
   const signer = identity?.signer ?? "";
   const ids = identity ? list.data : undefined;
   return {
-    /** The event whose last write failed for the member signed in now. */
     failed: identity && failed && failed.slot === slot(signer, failed.eventId) ? failed.eventId : null,
     get: (eventId: string): Reminder => ({
       active: ids?.includes(eventId) ?? false,

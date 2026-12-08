@@ -3,18 +3,14 @@ import type { BlogImage } from './blogModel'
 import styles from './BlogCover.module.css'
 
 export type BlogCoverProps = {
-  /** Sizes the cover and paints the hue gradient behind it (the no-image fallback). */
   className?: string
   image: BlogImage | null
   gradient?: boolean
   hue: number
-  /** Above the fold: loaded at once. Otherwise lazily. */
   priority?: boolean
-  /** Next to a link that already names the post: the picture adds nothing for a screen reader. */
   decorative?: boolean
 }
 
-/** A post's picture, or its hue gradient when the CMS has none. */
 export function BlogCover({
   className,
   image,

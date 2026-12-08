@@ -13,12 +13,10 @@ export type AuthChain = AuthLink[]
 
 export type Session = {
   address: string
-  /** How the account signs: `web3` with a browser wallet, `managed` through the in-app signer (email and social accounts). */
   kind: 'web3' | 'managed'
   provider: Eip1193Provider
 }
 
-// A web3 identity whose wallet is not in this browser (signed in on another device, or through WalletConnect).
 const absentWallet: Eip1193Provider = {
   request: async () => {
     throw new WalletError('No browser wallet found for this account.')
@@ -31,12 +29,10 @@ function activeIdentity(address?: string): AuthIdentity | null {
   return address === undefined || identity.signer.toLowerCase() === address.toLowerCase() ? identity : null
 }
 
-/** The identity `address` is signed in with, as Sites keeps it; null when it is another account's or expired. */
 export function identityOf(address: string): AuthIdentity | null {
   return activeIdentity(address)
 }
 
-/** The signed-in account and its wallet, or null for a visitor. */
 export function currentSession(): Session | null {
   const identity = activeIdentity()
   if (!identity) return null
@@ -46,14 +42,12 @@ export function currentSession(): Session | null {
   return { address, kind, provider }
 }
 
-/** Calls `listener` whenever the visitor signs in, out, or as another account (in this tab or another). */
 export const subscribeSession = subscribe
 
 export function isSocialLogin(session: Pick<Session, 'kind'>): boolean {
   return session.kind === 'managed'
 }
 
-/** Signs `payload` (an entity id) with the account's identity, as the content servers expect a deployment signed. */
 export async function signWithIdentity(address: string, payload: string): Promise<AuthChain | null> {
   const identity = activeIdentity(address)
   if (!identity) return null
@@ -81,11 +75,6 @@ export async function createAuthHeaders(
   return signed.headers
 }
 
-/**
- * The single signing chokepoint for server requests. `path` is relative to `baseUrl` and may carry
- * a query string; what gets signed is the resulting URL's pathname, which is what the servers verify.
- * `metadata` is signed along and sent as-is for servers that check the caller's `signer`/`intent`.
- */
 export async function signedFetch(
   address: string | undefined,
   baseUrl: string,

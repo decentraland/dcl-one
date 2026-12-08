@@ -6,7 +6,6 @@ export type Allowed = Set<string> | Bounds;
 
 const clamp = (value: number, min: number, max: number) => Math.min(max, Math.max(min, value));
 
-/** Whether a parcel may be picked: a member of the set, or inside the bounds. */
 export function isAllowed(allowed: Allowed, { x, y }: Coord) {
   if (allowed instanceof Set) return allowed.has(coordsToId(x, y));
   const { min, max } = allowed;
@@ -31,7 +30,6 @@ export const toCoord = (id: string): Coord => {
 
 export const toId = ({ x, y }: Coord) => coordsToId(x, y);
 
-/** The allowed parcel nearest `from` in `direction`: its own row or column first, then the closest in that half-plane. */
 export function nextParcel(from: Coord, direction: Direction, allowed: Allowed) {
   const step = STEPS[direction];
   if (!(allowed instanceof Set)) {
@@ -56,7 +54,6 @@ export function nextParcel(from: Coord, direction: Direction, allowed: Allowed) 
   return best?.coord ?? null;
 }
 
-/** The allowed parcel nearest `point`. */
 export function nearestParcel(point: Coord, allowed: Allowed) {
   if (!(allowed instanceof Set))
     return {

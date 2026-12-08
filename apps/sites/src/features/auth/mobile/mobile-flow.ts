@@ -17,22 +17,16 @@ function isValidUuidV4(value: string): boolean {
   return UUID_V4_RE.test(value);
 }
 
-/** How long the identity handed to the mobile app lasts: three months, as upstream's mobile sign-in signs it. */
 export const MOBILE_IDENTITY_MS = 3 * 30 * 24 * 60 * 60 * 1000;
 
-/** What the app's link says, and what has to survive a social sign-in's trip through the provider. */
 export type MobileSignIn = {
-  /** The request the app waits on: a UUID v4, kept exactly as received (the app may compare it byte for byte). */
   authRequestId: string | null;
-  /** The app's user and session ids, for the sign-in's reports. */
   userId: string | null;
   sessionId: string | null;
 };
 
-/** The providers the app may name, as the sign-in page names its options. Email has its own code flow: never started. */
 const MOBILE_PROVIDERS: readonly ConnectionOption[] = ["google", "apple", "discord", "x", "metamask", "wallet-connect"];
 
-/** The app's `provider` as a sign-in option to start: `twitter` is X, `walletconnect` / `wallet_connect` WalletConnect. */
 export function mobileProvider(value: string | null): ConnectionOption | null {
   if (!value) return null;
   const normalized = value.trim().toLowerCase().replace(/_/g, "-");
@@ -40,7 +34,6 @@ export function mobileProvider(value: string | null): ConnectionOption | null {
   return option && MOBILE_PROVIDERS.includes(option) ? option : null;
 }
 
-// The app's ids are opaque, but a link sets them: anything longer than an id is not kept.
 const MAX_APP_ID_LENGTH = 128;
 
 function appId(value: unknown): string | null {
@@ -63,7 +56,6 @@ export function mobileSignInFrom(params: URLSearchParams): MobileSignIn | null {
   };
 }
 
-/** The Magic customData fields of a mobile sign-in, under upstream's names. */
 export type MobileCustomData = {
   isMobileFlow: true;
   authRequestId: string | null;
@@ -80,10 +72,6 @@ export function mobileCustomData(signIn: MobileSignIn): MobileCustomData {
   };
 }
 
-/**
- * The mobile sign-in a Magic return carries: null for the website's own, and "malformed" when it names a request id
- * that isn't a UUID v4 (refused, as on /auth/mobile). An absent one (null) is the unbound legacy sign-in.
- */
 export function mobileSignInFromCustomData(data: unknown): MobileSignIn | "malformed" | null {
   if (!data || typeof data !== "object" || (data as { isMobileFlow?: unknown }).isMobileFlow !== true) return null;
   const { authRequestId, mobileUserId, mobileSessionId } = data as Record<string, unknown>;
@@ -97,10 +85,8 @@ export function mobileSignInFromCustomData(data: unknown): MobileSignIn | "malfo
   };
 }
 
-/** What a page says when the app's link names a request id that isn't one. */
 export const MALFORMED_MOBILE_LINK = "This sign-in link is damaged. Start the sign-in again from the Decentraland app.";
 
-/** /auth/mobile again, for the same request: where a cancelled or failed social sign-in goes back to. */
 export function mobilePath(signIn: MobileSignIn): string {
   const params = new URLSearchParams();
   if (signIn.authRequestId) params.set("authRequestId", signIn.authRequestId);

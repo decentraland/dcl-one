@@ -1,4 +1,3 @@
-// from: catalyrst/crates/catalyrst-pulse/tests/application_transport.rs
 use std::io::ErrorKind;
 use std::time::{Duration, Instant};
 

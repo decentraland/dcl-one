@@ -1,7 +1,5 @@
 #!/usr/bin/env node
-// Output fixture: services/catalyst/tests/fixtures/conformance/social/limiter-cases.json
-// Executes upstream's actual Redis adapter and friends component against an
-// isolated Redis over a Unix socket. No listener port or project dependency.
+// Output fixture: services/catalyst/tests/fixtures/conformance/social/limiter-cases.json. Runs the upstream Redis adapter against an isolated Redis over a Unix socket.
 const { requireNode26, sourceCapture, sha256 } = require('./social-capture-common.cjs')
 requireNode26()
 const fs = require('node:fs')

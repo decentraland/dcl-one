@@ -28,14 +28,12 @@ type CarouselProps<T> = {
   labels: CarouselLabels
   className?: string
   slideClassName?: string
-  /** Source's weekly carousel uses 4000ms; video clips stay manual. */
   autoplayDelay?: number
 }
 const SWIPE_THRESHOLD_PX = 50
 const TRANSITION_MS = 400
 const REDUCED_MOTION = '(prefers-reduced-motion: reduce)'
 
-/** Adjacent copies let source's track slide through a wrap before an invisible reset. */
 function Carousel<T>({
   items,
   getKey,
@@ -80,8 +78,6 @@ function Carousel<T>({
     return () => document.removeEventListener('visibilitychange', update)
   }, [])
   useEffect(() => {
-    // Autoplay runs while a part of the carousel is on screen: decentraland.org starts the carousels of its
-    // lower sections at their first intersection with the viewport.
     const element = root.current
     if (!element || typeof IntersectionObserver === 'undefined') {
       setInView(true)
@@ -107,7 +103,6 @@ function Carousel<T>({
       setPosition((previous) => {
         const next = previous + offset
         if (reduced) return total + (((next % total) + total) % total)
-        // Fast repeated input may exhaust the clone range before a transition settles.
         return next < 0 || next >= total * 3 ? total + (((next % total) + total) % total) : next
       })
     },
@@ -139,7 +134,6 @@ function Carousel<T>({
   }, [position, total, current])
   useEffect(() => {
     if (!animated) return
-    // Also settles when transitionend is absent after a resize, interruption or hidden tab.
     const timeout = setTimeout(settle, reduced ? 0 : TRANSITION_MS)
     return () => clearTimeout(timeout)
   }, [animated, settle, reduced])

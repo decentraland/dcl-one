@@ -1,6 +1,5 @@
 use super::*;
 use serde_json::Value;
-// Existing structural fixtures do not depend on insertion order.
 macro_rules! json {
     ($($tokens:tt)*) => { serde_json::from_value::<crate::content::OrderedJson>(serde_json::json!($($tokens)*)).unwrap() };
 }
@@ -125,7 +124,6 @@ async fn thumbnail_only_sql_matches_full_projection_for_metadata_and_selection_v
         }
         pointers.push(pointer);
     }
-    // Request duplicates and reverse order must not change grouped local selection order.
     let mut wanted: Vec<_> = pointers.iter().rev().cloned().collect();
     wanted.push(pointers[0].clone());
     let full: Vec<crate::content::OrderedJson> =
@@ -256,7 +254,6 @@ async fn selected_sql_content_applies_shared_denylist_before_top_100() {
     let coordinate = 1_000_000_000_000 + (tag.as_u128() % 1_000_000_000) as u64 * 1024;
     let mut pointers = Vec::new();
     let mut ids = Vec::new();
-    // Synthetic binder rows exercise selected-source SQL, not deployment admission.
     for i in 0..102 {
         let id = format!("scene-{tag}-{i:03}");
         let pointer = format!("{},0", coordinate + i);

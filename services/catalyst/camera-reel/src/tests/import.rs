@@ -237,8 +237,6 @@ async fn the_import_copies_the_old_service_and_keeps_its_urls() {
         bucket.objects.lock().unwrap().insert(key, bytes.to_vec());
     };
 
-    // The owner as the old service stored it: a checksummed address
-    // (lowercased on import) whose document names it in lowercase.
     let checksummed = s
         .owner(&random_address())
         .to_uppercase()
@@ -337,8 +335,6 @@ async fn the_import_copies_the_old_service_and_keeps_its_urls() {
         )
         .await;
 
-    // A thumbnail key whose file is not the image's could not be served at
-    // its old URL, which is derived from the stored file name.
     source
         .insert(
             thumb_other_file,
@@ -364,7 +360,6 @@ async fn the_import_copies_the_old_service_and_keeps_its_urls() {
         v
     };
 
-    // A dry run fetches and checks, and writes nothing.
     let dry = import(&source, &s, &bucket_url, true, false).await;
     assert_eq!(
         (dry.read, dry.imported, dry.thumbnails_generated),
@@ -430,8 +425,6 @@ async fn the_import_copies_the_old_service_and_keeps_its_urls() {
         assert!(row(&pool, id).await.is_none(), "{id}");
     }
 
-    // An import is not an upload: no photo event, no ranking count, nothing
-    // for the ranking repair to publish.
     let events: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM camera_reel.photo_events WHERE photo_id = ANY($1)",
     )
@@ -451,7 +444,6 @@ async fn the_import_copies_the_old_service_and_keeps_its_urls() {
     let pending = s.db().pending_rankings(Uuid::nil()).await.unwrap();
     assert!(pending.iter().all(|(id, ..)| !ids.contains(id)));
 
-    // The second pass fetches nothing new and changes nothing.
     let fetched_before = bucket.requests.lock().unwrap().len();
     let second = import(&source, &s, &bucket_url, false, false).await;
     assert_eq!(
@@ -466,7 +458,6 @@ async fn the_import_copies_the_old_service_and_keeps_its_urls() {
     );
     assert_eq!(skipped(&second), expected_skips);
     assert_eq!(second.bytes_stored, 0);
-    // Only the rows that still fail are asked for again.
     let asked: Vec<String> = bucket.requests.lock().unwrap()[fetched_before..].to_vec();
     assert!(
         asked
@@ -476,9 +467,6 @@ async fn the_import_copies_the_old_service_and_keeps_its_urls() {
     );
     assert_eq!(row(&pool, full).await.unwrap(), a);
 
-    // The old service's URLs keep working: `/api/images/{id}-{file}`
-    // redirects as upstream did, and the local byte route resolves the
-    // stored file name to the imported blobs.
     let app = s.app();
     let get = |path: String| {
         let app = app.clone();
@@ -503,7 +491,6 @@ async fn the_import_copies_the_old_service_and_keeps_its_urls() {
     let (status, _, body) = get(format!("/api/files/{}", a.image_hash)).await;
     assert_eq!((status, body), (StatusCode::OK, image_full.clone()));
     for missing in [
-        // The file name is stored and compared.
         format!("{full}-1790074770.jpg"),
         format!("{image_missing}-shot.png"),
         format!("{}-shot.png", Uuid::new_v4()),
@@ -512,7 +499,6 @@ async fn the_import_copies_the_old_service_and_keeps_its_urls() {
         let (status, _, _) = get(format!("/api/files/{missing}")).await;
         assert_eq!(status, StatusCode::NOT_FOUND, "{missing}");
     }
-    // The photo's metadata hands out the URLs the old service did.
     let (status, _, body) = get(format!("/api/images/{full}/metadata")).await;
     assert_eq!(status, StatusCode::OK);
     let wire: Value = serde_json::from_slice(&body).unwrap();
@@ -521,7 +507,6 @@ async fn the_import_copies_the_old_service_and_keeps_its_urls() {
         wire["thumbnailUrl"],
         format!("{API_URL}/api/images/{full}-thumbnail-shot.png")
     );
-    // With a bucket origin configured, the redirect keeps the old key.
     let mut with_bucket = Settings::new(API_URL);
     with_bucket.bucket_url = Some("https://blobs.example/store/".into());
     let redirecting = axum::Router::new().nest(
@@ -547,9 +532,6 @@ async fn the_import_copies_the_old_service_and_keeps_its_urls() {
         format!("https://blobs.example/store/{full}-thumbnail-shot.png").as_str()
     );
 
-    // The source stays the authority for visibility and the document of an
-    // unmoderated imported row; a moderated one and a photo uploaded here
-    // are not the source's to change.
     let moved = Uuid::new_v4().to_string();
     sqlx::query("UPDATE images SET is_public = false, metadata = $2 WHERE id = $1")
         .bind(full)
@@ -612,7 +594,6 @@ async fn the_import_copies_the_old_service_and_keeps_its_urls() {
     .unwrap();
     assert_eq!(events, 0, "a refresh records no privacy event");
 
-    // A photo the source deleted goes with --prune; one uploaded here stays.
     sqlx::query("DELETE FROM images WHERE id = ANY($1)")
         .bind(vec![thumb_missing, uploaded_here])
         .execute(&source.pool)

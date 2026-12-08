@@ -36,7 +36,6 @@ import type { ParticleSystemComponentType } from './ParticleSystem';
 export { SceneAgeRating, SceneCategory };
 export { CoreComponents, AllComponentsType } from './types';
 
-// Override the Scene property with the dynamic value
 export const EditorComponentNames = {
   ...BaseEditorComponentNames,
 } as const;
@@ -255,7 +254,6 @@ export function createComponents(engine: IEngine): SdkComponents {
 
 /* istanbul ignore next */
 export function createEditorComponents(engine: IEngine): EditorComponents {
-  // Define all versioned inspector components from registry
   const inspectorComponents = defineAllInspectorComponents(engine);
 
   const {
@@ -283,10 +281,7 @@ export function createEditorComponents(engine: IEngine): EditorComponents {
 
   return {
     Selection: inspectorComponents['inspector::Selection'],
-    // Scene resolves to the SceneMetadata version the data-layer actually uses, so
-    // reads + writes round-trip even when the (Bevy) realm's pinned sdk-commands is
-    // a version behind this inspector. Transparent when versions match (the active
-    // version is then the latest). See scene-metadata-version.ts.
+    // Scene resolves to the SceneMetadata version the data layer uses (see scene-metadata-version.ts).
     Scene: createActiveSceneComponentProxy(
       engine,
     ) as unknown as LastWriteWinElementSetComponentDefinition<EditorComponentsTypes['Scene']>,

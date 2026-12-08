@@ -76,7 +76,6 @@ function evalLiteral(init: AstNode | undefined): string | number | boolean | und
   return undefined;
 }
 
-/** Format a user-entered default as the TS literal to splice into the state object, per the variable's type. */
 export function literalForType(type: string, raw?: string): string {
   if (raw === undefined || raw === '') return STATE_DEFAULT[type] ?? "''";
   if (type === 'number') {
@@ -87,7 +86,6 @@ export function literalForType(type: string, raw?: string): string {
   return JSON.stringify(raw);
 }
 
-/** Locate the `state` const's object initializer and the interface body that types it. */
 export function findStateNodes(program: AstNode): StateNodes {
   const interfaceByName = new Map<string, AstNode>();
   let stateDeclarator: AstNode | undefined;
@@ -115,7 +113,6 @@ export function findStateNodes(program: AstNode): StateNodes {
   return { object, interfaceBody };
 }
 
-/** Read the bindable variables declared by the state convention, typed from the interface or inferred from the initializer. */
 export function readStateVariables(program: AstNode): StateVar[] {
   const { object, interfaceBody } = findStateNodes(program);
   if (!object) return [];
@@ -157,7 +154,6 @@ const TYPE_ANNOTATION: Record<string, string> = {
 
 const annotationFor = (type: string): string => TYPE_ANNOTATION[type] ?? type;
 
-/** Produce the edits that add `name` to the `state` object (and its typing interface); [] when no `state` object exists. */
 export function addStateProperty(
   program: AstNode,
   name: string,
@@ -239,7 +235,6 @@ function spanRemovingElement(list: AstNode[], i: number, container: AstNode): Ed
   return { start: el.start, end: list[i + 1].start, text: '' };
 }
 
-/** Remove a state variable: delete its object property and, when typed, its interface member; [] when not found. */
 export function removeStateProperty(program: AstNode, name: string): Edit[] {
   const loc = locateProperty(program, name);
   const edits: Edit[] = [];
@@ -249,7 +244,6 @@ export function removeStateProperty(program: AstNode, name: string): Edit[] {
   return edits;
 }
 
-/** Change a state variable's type: rewrite its interface member's annotation and reset its initializer to the new type's default; [] when not found. */
 export function setStatePropertyType(program: AstNode, name: string, newType: string): Edit[] {
   const loc = locateProperty(program, name);
   if (!loc.prop) return [];
@@ -261,7 +255,6 @@ export function setStatePropertyType(program: AstNode, name: string, newType: st
   return edits;
 }
 
-/** Set a state variable's default value: replace its object initializer with `rawDefault` formatted per `type`; [] when not found. */
 export function setStatePropertyValue(
   program: AstNode,
   name: string,

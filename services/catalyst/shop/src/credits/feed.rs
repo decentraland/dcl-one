@@ -344,7 +344,6 @@ mod tests {
             block_time: now,
             aggregator: AGGREGATOR,
             tolerance: U256::from(3_600),
-            // 0.45 USD/MANA at 8 decimals.
             answer: I256::try_from(45_000_000i64).unwrap(),
             decimals: 8,
             updated_at: (now - 30) as u64,
@@ -575,7 +574,6 @@ mod tests {
             let (f, _) = feed(c, max_age).await;
             assert_eq!(f.read(137, MARKETPLACE).await.is_ok(), ok, "{what}");
         }
-        // The Shop's reader answers a round past the tolerance, and the local limit still holds.
         let (f, _) = feed(at(30, now - 31), 3_600).await;
         let past = f
             .reading_past_tolerance()

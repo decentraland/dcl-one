@@ -778,8 +778,6 @@ impl ChainIndex for RentalsIndex {
     }
 
     async fn rewind(&self, conn: &mut PgConnection, to: i64) -> anyhow::Result<()> {
-        // The cursor's cleared fold marker makes the next fold a rebuild,
-        // which revisits every listing of the venue from the remaining log.
         sqlx::query("DELETE FROM shop.rental_event WHERE network = $1 AND rentals_address = $2 AND block_number > $3")
             .bind(self.chain.event_network())
             .bind(&self.venue)
@@ -1486,8 +1484,6 @@ pub(crate) mod tests {
         let sig = |n: u8| format!("0x{}", hex::encode([n; 65]));
         let lessor_a = format!("0x{}a1", &tag[..38]);
         let lessor_b = format!("0x{}b1", &tag[..38]);
-        // A venue of its own: the rebuild below revisits every listing of
-        // the venue, and sibling tests leave mainnet listings in this database.
         let venue = format!("0x{}", &tag[24..64]);
         let at_venue = |mut e: RentalEvent| {
             e.rentals_address = venue.clone();
@@ -1630,8 +1626,6 @@ pub(crate) mod tests {
             "nothing new past the fold's block"
         );
 
-        // A reorg rewind: the rent and the claim vanish; the rebuild reopens
-        // the listing (the venue's other listings' verdicts still hold).
         sqlx::query("DELETE FROM shop.rental_event WHERE network = 'ethereum' AND contract_address = $1 AND token_id = 1").bind(&land).execute(&pool).await.unwrap();
         assert_eq!(
             fold(
@@ -1707,10 +1701,6 @@ pub(crate) mod tests {
         };
         let nonce = || ("cancelled".to_string(), Some(CANCEL_NONCE.to_string()));
 
-        // Token 1: the bump cancels the old listing, then a new one opens.
-        // Token 2: two listings cancelled by two bumps (the second posted
-        // between them), so a rebuild without the bumps would reopen both.
-        // Token 3: a listing an unrelated rent executes in the same fold.
         let old = seed("1", 1).await;
         let first = seed("2", 2).await;
         let mut conn = pool.acquire().await.unwrap();
@@ -1762,7 +1752,6 @@ pub(crate) mod tests {
         assert_eq!(fold_as_owner(&pool, &venue, Some(9_200)).await.unwrap(), 1);
         assert_eq!(state(second).await, nonce());
 
-        // The reorg removes every bump and lands a rent of token 3.
         sqlx::query(
             "DELETE FROM shop.rental_event WHERE network = 'ethereum' AND rentals_address = $1",
         )
@@ -1838,7 +1827,6 @@ pub(crate) mod tests {
         let lessor = format!("0x{}a1", &tag[..38]);
         let venue = format!("0x{}", &tag[24..64]);
         let sig = |n: u8| format!("0x{tag}{tag}{n:02x}");
-        // `alone` is its asset's only listing; `older` and `newer` share one.
         let mut ids = Vec::new();
         for (n, token) in [(1u8, "1"), (2, "2"), (3, "2")] {
             let id = seed_listing(
@@ -1883,7 +1871,6 @@ pub(crate) mod tests {
             }
         };
 
-        // No event of the venue remains: every verdict is `open`.
         assert_eq!(fold_as_owner(&pool, &venue, None).await.unwrap(), 1);
         let nonce = ("cancelled".to_string(), Some(CANCEL_NONCE.to_string()));
         assert_eq!(state_of(alone).await, nonce);
@@ -2115,7 +2102,6 @@ pub(crate) mod tests {
         let land = format!("0x{}{}", &tag[..24], "0000000000000000");
         let lessor = format!("0x{}a1", &tag[..38]);
         let venue = format!("0x{}", &tag[24..64]);
-        // Signatures of this test alone: the column is unique across the shared database.
         let sig = |n: u8| format!("0x{tag}{tag}{n:02x}");
         let mut ids = Vec::new();
         for n in 1..=5u8 {
@@ -2149,8 +2135,6 @@ pub(crate) mod tests {
                 &land,
                 U256::from(1u8),
                 1,
-                // Blocks apart from the sibling test's: the log's key is
-                // the chain position, shared across venues.
                 9_100,
                 0,
             ))],
@@ -2191,7 +2175,6 @@ pub(crate) mod tests {
             .unwrap();
         }
 
-        // The reorg removes the bump; the rebuild reopens only that one.
         sqlx::query(
             "DELETE FROM shop.rental_event WHERE network = 'ethereum' AND rentals_address = $1",
         )
@@ -2213,8 +2196,6 @@ pub(crate) mod tests {
             );
         }
 
-        // A rent of a transfer-cancelled listing is the chain's truth, on an
-        // incremental fold too.
         let mut conn = pool.acquire().await.unwrap();
         insert_events(
             &mut conn,

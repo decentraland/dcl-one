@@ -316,8 +316,6 @@ async fn the_operator_plane_end_to_end_against_a_running_node() {
     let node = &l.node;
     let tag = Uuid::new_v4().simple().to_string();
 
-    // 1. Credits: enrol, progress, the mock card top-up, the balance, the
-    // operator's ledger; an unsigned read answers the ADR-44 envelope.
     let w = Wallet::random();
     let a = node.signed(&w, "post", "/credits/users", None).await;
     assert!(
@@ -466,8 +464,6 @@ async fn the_operator_plane_end_to_end_against_a_running_node() {
     assert_eq!(a.body["source"], json!("shop-outfits"), "{}", a.body);
     assert_eq!(a.header("retry-after"), "60");
 
-    // 2. The relay: eth_blockNumber from mainnet, a state-changing method
-    // refused, the networks index, the admin edits with their audit rows.
     let a = node
         .post_json(
             "/rpc/mainnet",
@@ -513,7 +509,6 @@ async fn the_operator_plane_end_to_end_against_a_running_node() {
         .bearer(&l.rpc_token, "get", "/rpc/admin/rpc/config", None)
         .await;
     assert_eq!(a.status, 200, "{}", a.body);
-    // The relay admits read methods only (eth_get*).
     let method = format!("eth_getLive{}", &tag[..6]);
     let a = node
         .bearer(
@@ -539,8 +534,6 @@ async fn the_operator_plane_end_to_end_against_a_running_node() {
     .await;
     assert!(audited >= 2, "the allowlist edit and the reset: {audited}");
 
-    // 3. The operator console: SIWE sign-in, the sync controls with their
-    // audit rows, the reports; every route 403 without the cookie.
     let a = node.get("/admin/api/jobs").await;
     assert_eq!(a.status, 403);
     let cookie = admin_cookie(node, &l.admin).await;
@@ -654,7 +647,6 @@ async fn the_operator_plane_end_to_end_against_a_running_node() {
         .await;
     assert_eq!(a.status, 403, "{}", String::from_utf8_lossy(&a.bytes));
 
-    // 4. The imposter supply and the asset-bundle CDN: their shapes.
     let a = node.get("/bvimposters/status").await;
     assert_eq!(a.status, 200, "{}", a.body);
     assert_eq!(a.body["bake_enabled"], json!(false), "{}", a.body);
@@ -718,7 +710,6 @@ async fn the_gates_hold_when_the_switches_are_off() {
     let Some(l) = live("gated").await else { return };
     let node = &l.node;
 
-    // Credits: every write 503, the reads and the quote serve.
     let w = Wallet::random();
     let a = node.signed(&w, "post", "/credits/users", None).await;
     is_503_envelope(&a, "OPS_WRITES_ENABLED");
@@ -756,7 +747,6 @@ async fn the_gates_hold_when_the_switches_are_off() {
         .post_json("/credits/prices/quote", Vec::new(), json!({ "items": [] }))
         .await;
     assert_ne!(a.status, 503, "the quote is a read: {}", a.body);
-    // The same gate on the canonical paths: the pack order write 503, the quote read open.
     let a = node
         .signed(
             &w,

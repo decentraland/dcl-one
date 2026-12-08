@@ -42,7 +42,6 @@ async fn an_undecided_entity_outlives_the_cap_and_a_refused_one_is_never_retried
     };
     let tmp = temp_dir("retry-undecided");
     let storage = Arc::new(catalyst_storage::Storage::from_config(&tmp).await.unwrap());
-    // No L1 RPC: a scene's LAND access cannot be decided.
     let sources = Arc::new(Sources::new(
         storage.clone(),
         dcl_http::Outbound::for_tests(),
@@ -82,8 +81,6 @@ async fn an_undecided_entity_outlives_the_cap_and_a_refused_one_is_never_retried
             .unwrap()
         }
     };
-    // Moves every record back by `extra` minutes past its wait: its wait served and then some.
-    // The extra second keeps it due against the worker's millisecond clock.
     let elapse = |extra: i32| {
         let pool = pool.clone();
         async move {
@@ -156,7 +153,6 @@ async fn an_undecided_entity_outlives_the_cap_and_a_refused_one_is_never_retried
             }
             assert_eq!(waits, [15, 15, 30, 60, 120], "the backoff doubles");
 
-            // Sync reports it undecided again: the first failure and the deadline stay.
             let before = read(entity_id.clone()).await.unwrap();
             store
                 .report_failure(FailedDeployment {
@@ -179,7 +175,6 @@ async fn an_undecided_entity_outlives_the_cap_and_a_refused_one_is_never_retried
             let record = read(entity_id.clone()).await.unwrap();
             assert_eq!(record.wait_min.round(), 240.0, "the backoff kept growing");
 
-            // Past the retry cap and the prune it stays.
             sqlx::query("UPDATE content.failed_deployments SET retry_count = $1")
                 .bind(MAX_RETRIES as i32 + 5)
                 .execute(&pool)
@@ -196,7 +191,6 @@ async fn an_undecided_entity_outlives_the_cap_and_a_refused_one_is_never_retried
                 .expect("never evicted or pruned");
             assert_eq!(record.reason, "Validation undecided");
 
-            // A week undecided: given up, recorded as a refusal.
             elapse(7 * 24 * 60).await;
             let stats = retry.execute_retry_cycle().await.unwrap();
             assert_eq!(stats.still_failing, 1);

@@ -253,7 +253,6 @@ impl Explorer {
                     self.log_tail(25)
                 );
             }
-            // any answer, even a refusal of the call id, means the console is up
             if self
                 .rpc("dcl/console_result", json!({ "id": 0 }))
                 .await
@@ -262,7 +261,6 @@ impl Explorer {
                 return Ok(());
             }
             if started.elapsed() >= deadline {
-                // the lock is not held across the wait: the child is killed first
                 let _ = self.child.lock().start_kill();
                 self.wait_for_exit().await;
                 bail!(
@@ -398,7 +396,6 @@ impl Explorer {
                 let mut characters = line.chars();
                 while let Some(character) = characters.next() {
                     if character == '\u{1b}' {
-                        // an escape sequence ends at its first letter
                         for skipped in characters.by_ref() {
                             if skipped.is_ascii_alphabetic() {
                                 break;
@@ -548,7 +545,6 @@ mod tests {
     fn an_explorer_is_not_given_a_console_port_something_listens_on() {
         let options = ExplorerOptions::default();
         let first = console_port(&options).unwrap();
-        // something else on the machine takes that port before the explorer starts
         let _held = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, first)).unwrap();
         let second = console_port(&options).unwrap();
         assert_ne!(first, second, "the port in use was chosen again");
@@ -556,7 +552,6 @@ mod tests {
             std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, second)).is_ok(),
             "port {second} is in use"
         );
-        // a port the scenario names is taken as it is
         let named = ExplorerOptions {
             automation_port: Some(first),
             ..ExplorerOptions::default()
@@ -612,7 +607,6 @@ pulse_front = \"127.0.0.1:4\"
                 )
             })
             .collect();
-        // `None` is an explicit removal from the inherited environment
         for variable in ["E2E_MODERATOR", "E2E_SCENE", "E2E_KEY", "E2E_SECRET"] {
             assert_eq!(environment.get(variable), Some(&None), "{variable}");
         }

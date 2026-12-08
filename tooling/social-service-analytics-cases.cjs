@@ -1,7 +1,5 @@
 #!/usr/bin/env node
-// Output fixture: library/dcl-http/tests/fixtures/social-analytics-source-cases.json
-// Runs the installed source analytics/fetch SDKs with controlled responses and
-// a local redirect server. No request reaches a real analytics endpoint.
+// Output fixture: library/dcl-http/tests/fixtures/social-analytics-source-cases.json. Runs the installed source SDKs against controlled responses and a local redirect server; no real endpoint.
 const { requireNode26, sourceCapture } = require('./social-capture-common.cjs')
 requireNode26()
 if (!process.argv[2] || !process.argv[3]) throw Error('Usage: node tooling/social-service-analytics-cases.cjs <upstream-checkout> <output.json>')

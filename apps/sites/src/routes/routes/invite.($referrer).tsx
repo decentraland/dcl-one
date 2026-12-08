@@ -24,7 +24,6 @@ import type { StoryId } from "@/core/lib/telemetry/story-id";
 
 const STORY: StoryId = "landings/invite-referral";
 
-// The card names the referrer when the node knows the name, with their face as a small image.
 export function meta({ loaderData, matches, location }: Route.MetaArgs) {
   const referrer = loaderData?.referrer;
   const param = loaderData?.referrerParam ?? "";
@@ -46,9 +45,7 @@ export async function loader({ request, context, params }: Route.LoaderArgs) {
 
   const { sid, wrap } = sidLoader(request, context);
 
-  // An invite is someone's: no referrer, or one that names no wallet, is not a page.
   if (!referrerParam) throw data(null, { status: 404, statusText: "Not Found" });
-  // A lookup that fails keeps the page, without a referrer; the log is what shows the node could not answer.
   const load = await loadInviteReferral(referrerParam, request.signal).catch((err: unknown) => {
     if (!request.signal.aborted) console.error(`[invite] referrer lookup failed: ${err instanceof Error ? err.message : String(err)}`);
     return null;

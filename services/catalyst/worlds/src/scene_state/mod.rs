@@ -475,7 +475,6 @@ impl Settings {
                 return Err(anyhow!("{name} must be at least 1"));
             }
         }
-        // getMessages copies a client's whole queue, crdtGetState the whole snapshot.
         if raw.js_array_buffer_limit_mb.saturating_mul(1024 * 1024)
             < raw.client_inbound_max_bytes.max(raw.crdt_max_bytes)
         {
@@ -486,13 +485,11 @@ impl Settings {
         if raw.crdt_max_value_bytes > raw.crdt_max_bytes {
             return Err(anyhow!("CRDT_MAX_VALUE_BYTES exceeds CRDT_MAX_BYTES"));
         }
-        // A client must be able to queue at least one frame of the largest size.
         if raw.client_inbound_max_bytes < raw.ws_max_frame_bytes {
             return Err(anyhow!(
                 "CLIENT_INBOUND_MAX_BYTES is below WS_MAX_FRAME_BYTES"
             ));
         }
-        // A quarter of the scene bound is for frames held before registration.
         let readable = raw.scene_inbound_max_bytes
             - runtime::InboundBudget::held_share(raw.scene_inbound_max_bytes);
         if readable < raw.client_inbound_max_bytes {
@@ -720,7 +717,6 @@ impl SceneHostState {
     fn reserve_slot(&self, key: &SceneKey) -> anyhow::Result<SlotReservation<'_>> {
         let _membership = self.loads.membership.lock();
         let loading = &self.loads.loading;
-        // A reload keeps its slot while the old scene is down.
         if self.scenes.get(&key.room_key()).is_some() {
             loading.fetch_add(1, Ordering::SeqCst);
             return Ok(SlotReservation(Some(loading)));
@@ -1066,7 +1062,6 @@ impl SceneHostState {
             hints
                 .worlds
                 .retain(|world, _| by_world.contains_key(world.as_str()));
-            // One connection per pending world per turn, at most half the pass.
             for _ in 0..32 {
                 let world = hints
                     .worlds
@@ -1341,7 +1336,6 @@ mod key_tests {
         assert!(!ok(
             |r| r.scene_inbound_max_bytes = r.client_inbound_max_bytes
         ));
-        // The boundary: three quarters of the scene bound hold exactly one client.
         assert!(ok(|r| {
             r.client_inbound_max_bytes = 3 << 20;
             r.scene_inbound_max_bytes = 4 << 20;

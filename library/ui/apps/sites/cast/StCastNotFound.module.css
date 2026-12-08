@@ -1,5 +1,3 @@
-/* The cast not-found page as decentraland.org draws it (decentraland-ui2 theme, border-box).
-   Values equal to a @dcl/one-ui token use the token; the others name the reference value. */
 .root {
   box-sizing: border-box;
   display: flex;
@@ -35,7 +33,7 @@
 }
 
 .title {
-  font-size: 3rem; /* reference 3rem, no token (heading-lg is 32px below 768px) */
+  font-size: 3rem;
   font-weight: bold;
   line-height: 1.5;
   margin: 0 0 var(--dcl-space-16) 0;
@@ -57,11 +55,8 @@
   justify-content: center;
 }
 
-/* Go Home is the library Button (primary, md). The reference is the decentraland-ui2 contained primary
-   button at its medium size (36px tall with no border, a 20px start icon 8px before the label; the row
-   stretches it to its sibling's height), so this page sets that size, type and hover on top. */
 .goHome {
-  --button-height: 36px; /* reference 36px: 6px padding, 24px line, no border */
+  --button-height: 36px;
   --button-gap: var(--dcl-space-8);
   height: auto;
   min-width: 200px;
@@ -71,7 +66,7 @@
   background: var(--dcl-primary-primary);
   color: var(--dcl-neutrals-white);
   font-size: var(--dcl-font-size-button-md);
-  font-weight: 600; /* reference 600, no token (button/md is 700) */
+  font-weight: 600;
   line-height: 24px;
   letter-spacing: 0.4px;
   transition:
@@ -92,11 +87,8 @@
   font-size: 20px;
 }
 
-/* View Documentation is the library Button (secondary, lg). The reference is a styled link on the
-   decentraland-ui2 secondary palette (50px tall, a 24px icon 8px before the label), so this page sets its
-   fill, border, size and type on top. */
 .viewDocs {
-  --button-height: 50px; /* reference 50px: 12px padding, 24px line, 1px border */
+  --button-height: 50px;
   --button-gap: var(--dcl-space-8);
   height: auto;
   min-width: 200px;

@@ -25,8 +25,7 @@ export function createInMemoryStorage(initialFs: Record<string, Buffer> = {}): S
       storage.delete(path);
     },
     async rmdir(dirPath: string) {
-      // In in-memory storage, directories are virtual (just path prefixes)
-      // To remove a directory, we need to delete all files that start with this path
+      // Directories are virtual prefixes here, so removing one deletes every file under that path.
       const normalizedDirPath = dirPath.endsWith('/') ? dirPath : dirPath + '/';
       for (const key of Array.from(storage.keys())) {
         if (key.startsWith(normalizedDirPath) || key === dirPath) {

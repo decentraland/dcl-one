@@ -14,7 +14,6 @@ export function mana(wei: bigint): string {
   return whole >= 10 ? Math.round(whole).toLocaleString(LOCALE) : whole.toFixed(2)
 }
 
-/** How long ago, in the largest unit that is at least one. */
 export function ago(ms: number, now = Date.now()): string {
   const mins = Math.max(1, Math.round((now - ms) / 60_000))
   if (mins < 60) return t('myStore.agoMinutes', { n: mins })
@@ -23,7 +22,6 @@ export function ago(ms: number, now = Date.now()): string {
   return t('myStore.agoDays', { n: Math.round(hours / 24) })
 }
 
-/** A custom period as the trigger writes it; the year once when both ends share it. */
 export function rangeLabel(from: number, to: number): string {
   const sameYear = new Date(from).getFullYear() === new Date(to).getFullYear()
   const start = new Intl.DateTimeFormat(LOCALE, {
@@ -37,7 +35,6 @@ export function rangeLabel(from: number, to: number): string {
 
 const formatters = new Map<string, Intl.DateTimeFormat>()
 
-/** One formatter per shape: the chart's tooltip formats on every pointer move. */
 function formatter(options: Intl.DateTimeFormatOptions): Intl.DateTimeFormat {
   const key = JSON.stringify(options)
   let found = formatters.get(key)
@@ -68,7 +65,6 @@ export function capitalizeFirst(text: string): string {
   return text.charAt(0).toUpperCase() + text.slice(1)
 }
 
-/** A buyer or owner by profile name, or their shortened address when they have none. */
 export function personName(address: string, name?: string | null): string {
   return name ? capitalizeFirst(name) : shortAddress(address)
 }

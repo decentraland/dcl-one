@@ -49,7 +49,6 @@ impl Seeded {
     }
 
     pub fn draw(&mut self) -> u64 {
-        // splitmix64
         self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
         let mut z = self.0;
         z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
@@ -82,14 +81,11 @@ mod tests {
         let prepared = Arc::new(AtomicU32::new(0));
         let started = Arc::new(AtomicU32::new(0));
         let releases = together(STEPS as usize, |index| {
-            // preparing a step takes a while, so a step let go early would see the count short
             std::thread::sleep(Duration::from_millis(5));
             prepared.fetch_add(1, Ordering::SeqCst);
             let (prepared, started) = (prepared.clone(), started.clone());
             async move {
-                // how many steps existed when this one was let go: all of them
                 let prepared_when_released = prepared.load(Ordering::SeqCst);
-                // and none waits for another to finish: every step is running at once
                 started.fetch_add(1, Ordering::SeqCst);
                 let deadline = Instant::now() + Duration::from_secs(30);
                 while started.load(Ordering::SeqCst) < STEPS && Instant::now() < deadline {
@@ -124,7 +120,6 @@ mod tests {
                 finished.fetch_add(1, Ordering::SeqCst);
             }
         });
-        // a scenario's deadline drops whatever the scenario was waiting on
         assert!(
             tokio::time::timeout(Duration::from_millis(50), steps)
                 .await

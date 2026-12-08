@@ -117,7 +117,6 @@ type Entry = string | { pathname: string; search: string; state: unknown };
 function show(path: Entry = `/social/communities/${ID}`, sid = SID, seed?: (client: QueryClient) => void) {
   client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   seed?.(client);
-  // Under a root route with a session, as in the app, so the page view goes out.
   const router = createMemoryRouter(
     [{ id: "root", path: "/", loader: () => ({ sid: "s" }), HydrateFallback: () => null, children: [{ path: "/social/communities/:id", element: <CommunityPage id={ID} now={0} sid={sid} /> }] }],
     { initialEntries: [path] },
@@ -130,7 +129,6 @@ function show(path: Entry = `/social/communities/${ID}`, sid = SID, seed?: (clie
   return router;
 }
 
-/** The anonymous read, then the member's own read with `role`. */
 function serve(anonymous: CommunityInfo, viewer?: Partial<CommunityInfo>) {
   net.fetchCommunity.mockImplementation(async (_id: string, opts: { identity?: unknown } = {}) =>
     opts.identity ? { ...anonymous, ...viewer } : anonymous,
@@ -402,7 +400,6 @@ describe("CommunityPage", () => {
           });
 
           describe("and jumps in", () => {
-            // Keeps jsdom from following the link.
             const stay = (click: MouseEvent) => click.preventDefault();
 
             beforeEach(async () => {
@@ -484,7 +481,6 @@ describe("CommunityPage", () => {
           });
 
           describe("and the visitor jumps in", () => {
-            // Keeps jsdom from following the link.
             const stay = (click: MouseEvent) => click.preventDefault();
 
             beforeEach(async () => {
@@ -510,7 +506,6 @@ describe("CommunityPage", () => {
           ["the middle button", { button: 1 }],
         ])("and the visitor opens its card with %s", (_name, modifier) => {
           let prevented: boolean | undefined;
-          // Runs after the page's handlers: records what they did, then keeps jsdom from navigating.
           const browser = (click: MouseEvent) => {
             prevented = click.defaultPrevented;
             click.preventDefault();
@@ -669,7 +664,6 @@ describe("CommunityPage", () => {
 
         describe("and the next page fails while its sentinel is always on screen", () => {
           beforeEach(() => {
-            // The sentinel is always on screen here, as on a short list.
             class Visible {
               constructor(private readonly cb: IntersectionObserverCallback) {}
               observe() {
@@ -814,7 +808,6 @@ describe("CommunityPage", () => {
           expect((await screen.findByRole("alert")).textContent).toBe("Failed to join community");
           expect(screen.getByRole("button", { name: "Join" })).toHaveProperty("disabled", false);
           expect(screen.queryByRole("button", { name: "Joined" })).toBeNull();
-          // Nothing was re-read: the member's standing is what it was.
           expect(net.fetchCommunity).toHaveBeenCalledTimes(2);
         });
 
@@ -851,7 +844,6 @@ describe("CommunityPage", () => {
         });
 
         it("should not join while the detail is open", async () => {
-          // The member's standing has resolved: the card offers Join behind the dialog.
           expect(await screen.findByRole("button", { name: "Join", hidden: true })).toBeTruthy();
           expect(net.joinCommunity).not.toHaveBeenCalled();
           expect(router.state.location.search).toBe("?event=ev-1");
@@ -1206,7 +1198,6 @@ describe("when a signed-out visitor asks for an event reminder", () => {
     await waitFor(() => expect(reminders.onSignIn).not.toBeNull());
     reminders.onSignIn!();
 
-    // No options: the store sends the reader to /auth/login, to come back to this page (signin-store.test).
     expect(signIn.openSignIn).toHaveBeenCalledWith();
   });
 

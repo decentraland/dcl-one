@@ -14,7 +14,6 @@ const BACKGROUND_BINDABLE_PATHS = new Set([
   'avatarTexture.userId',
 ]);
 
-/** Which code-mode variable types a field kind can bind to; a kind absent here is not bindable at all. */
 export const KIND_TO_CODE_TYPES: Partial<Record<FieldKind, string[]>> = {
   string: ['string', 'number', 'boolean'],
   number: ['number'],
@@ -32,13 +31,11 @@ export const KIND_TO_CODE_TYPES: Partial<Record<FieldKind, string[]>> = {
   'string-array': ['string[]'],
 };
 
-/** The prop path a field's binding is written to and read back from. */
 export function bindPathFor(field: { path: string; writeAll?: string[] }): string {
   if (!field.writeAll) return field.path;
   return flattenedToErgonomicPath(field.path)?.group ?? field.path;
 }
 
-/** Whether a prop can carry a binding that round-trips to source and back. */
 export function isBindableProp(field: {
   componentId: string;
   path: string;

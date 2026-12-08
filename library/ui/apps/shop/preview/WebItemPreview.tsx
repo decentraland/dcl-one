@@ -28,11 +28,7 @@ type WebItemPreviewProps = {
   unityFlag: boolean | null
   bevyFlag: boolean | null
 }
-// The web preview, as decentraland.org's Shop draws it (shop@3a322cf9 ItemPreview): the shopper's own avatar when it
-// can wear the item, otherwise a default one of a shape the item fits; the item alone in the item view; an emote on the
-// avatar. The Bevy avatar preview where the `shop-bevy-avatar-preview` flag and this device allow it, then the Unity
-// renderer where the `unity-wearable-preview` flag does, Babylon otherwise; one that fails to load gives way to the next.
-// Unity ships its own view and emote controls, as Bevy does after it, so the page draws its own only over Babylon.
+// The web preview as decentraland.org's Shop draws it: the shopper's avatar when it can wear the item (else a default of a fitting shape), the item alone in the item view, an emote on the avatar. Bevy where its flag and device allow, then Unity, then Babylon; a renderer that fails gives way to the next. Unity and Bevy ship their own controls, so the page draws its own only over Babylon.
 export function WebItemPreview({
   item,
   urn,

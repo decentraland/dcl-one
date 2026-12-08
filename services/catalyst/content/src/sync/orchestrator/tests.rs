@@ -225,8 +225,6 @@ async fn bootstrap_callbacks_require_success_and_keep_parent_cancellation_scope(
     use crate::sync_deployer::{LiveSyncDeployer, SyncValidation};
     use std::sync::atomic::AtomicUsize;
 
-    // A partially synced node is still bootstrapping profiles: the callback (the
-    // failed-deployments retry) waits for `Syncing`.
     let partial = SyncState::PartiallySynced {
         ready_types: vec!["scene".into()],
     };
@@ -371,7 +369,6 @@ fn stream_backoff_resets_only_after_a_settled_poll_and_a_full_cycle() {
 fn a_stalled_stream_run_grows_the_backoff_however_long_it_lasted() {
     let cfg = SyncOrchestratorConfig::default();
     let base = cfg.syncing_reconnect_time_ms as f64;
-    // A peer that served a page, then hung for an hour before erroring: no poll settled.
     assert_eq!(
         cfg.next_syncing_backoff(base, true, false, Duration::from_secs(3_600)),
         base * 1.2

@@ -3,13 +3,9 @@ import { Spinner } from "@dcl/one-ui";
 import "./routepending.css";
 
 /**
- * Inline in <head>: a click that leaves the app (/social, /play, /docs, or any
- * link the router did not take) loads a whole document, which useNavigation
- * never sees, so the old page sat unchanged for seconds. Marks <html> as
- * loading once the click has bubbled past React unhandled; pageshow clears it
- * for a page restored from the back/forward cache. It also starts marked: the
- * server HTML paints long before it hydrates (seconds under the dev server),
- * and clicks in between do nothing, so App clears it once hydrated.
+ * Inline in <head>: a click that leaves the app loads a whole document that useNavigation never sees, so this marks
+ * <html> as loading. It starts marked (the server HTML paints before hydration); App clears it once hydrated, and
+ * pageshow clears it for back/forward cache restores.
  */
 export const NAV_PENDING_SCRIPT = `(function(){var d=document.documentElement,t;
 function on(){d.setAttribute("data-nav-loading","");clearTimeout(t);t=setTimeout(off,15000)}

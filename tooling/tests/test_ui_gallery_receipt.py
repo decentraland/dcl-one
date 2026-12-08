@@ -24,7 +24,6 @@ FILES = {'index.html': b'<!doctype html>', 'hud.html': b'hud', 'assets/index-a1.
 HEAD, PARENT, GRANDPARENT = 'c' * 40, 'b' * 40, 'a' * 40
 STARTED = '2026-11-21T00:00:00Z'
 
-
 def archive(files, prefix='ui-gallery/'):
     data = io.BytesIO()
     with zipfile.ZipFile(data, 'w') as zipped:
@@ -33,15 +32,12 @@ def archive(files, prefix='ui-gallery/'):
             zipped.writestr(prefix + name, content)
     return data.getvalue()
 
-
 def scan_log(sha, artifact_id, ran=True):
     return (f'2026-11-21T00:10:00.0Z   HEAD_SHA: {sha}\n'
             f'2026-11-21T00:10:01.0Z - ui-review-{sha} (ID: {artifact_id}, Size: 1, Expected Digest: sha256:00)\n'
             + ('2026-11-21T00:10:02.0Z check key: ran\n' if ran else ''))
 
-
 NOW = datetime(2026, 11, 21, 0, 30, tzinfo=timezone.utc)
-
 
 class FakeGitHub:
     """Main history GRANDPARENT <- PARENT <- HEAD. `inputs` lists the commits that changed a gallery input, newest
@@ -110,7 +106,6 @@ class FakeGitHub:
     def download(self, artifact_id):
         return next(data for sha, data in self.artifacts.items() if 50 + self.run_id(sha) == artifact_id)
 
-
 class ReceiptTest(unittest.TestCase):
     def setUp(self):
         self.gh = FakeGitHub()
@@ -174,7 +169,6 @@ class ReceiptTest(unittest.TestCase):
             self.require()
 
     def test_a_foreign_scan_fails_closed(self):
-        # A run of another workflow, branch or event proves nothing, and no check run is read.
         self.built(HEAD)
         for fields in ({'path': '.github/workflows/forged.yml'}, {'branch': 'feat/forged'}, {'event': 'push'}):
             with self.subTest(**fields):
@@ -197,7 +191,6 @@ class ReceiptTest(unittest.TestCase):
             self.require()
 
     def test_a_pull_request_scan_of_the_same_commit_does_not_decide(self):
-        # A PR whose head is this commit gets a scan of its own run's artifact; the push run's scan still counts.
         self.built(HEAD)
         self.gh.scan(HEAD)
         self.gh.scan(HEAD, 'failure', artifact=99)
@@ -244,7 +237,6 @@ class ReceiptTest(unittest.TestCase):
         self.assertEqual(self.require(), GRANDPARENT)
 
     def test_an_input_commit_whose_scan_ended_long_ago_is_found_on_a_later_page(self):
-        # The scan list is paginated and windowed on the run, so an old receipt is still found.
         self.gh.library[HEAD] = 'skipped'
         self.built(PARENT)
         self.gh.scan(PARENT)
@@ -281,14 +273,12 @@ class ReceiptTest(unittest.TestCase):
         with self.assertRaisesRegex(receipt.ReceiptError, 'kept 90 days.*makes a new one'):
             self.require()
 
-
 class _Response(io.BytesIO):
     def __enter__(self):
         return self
 
     def __exit__(self, *_):
         self.close()
-
 
 def http_error(code, reason, body=b'', url='https://api.github.com/repos/decentraland/dcl-one/actions/artifacts/1',
                **headers):
@@ -297,14 +287,11 @@ def http_error(code, reason, body=b'', url='https://api.github.com/repos/decentr
         message[name.replace('_', '-')] = value
     return urllib.error.HTTPError(url, code, reason, message, io.BytesIO(body))
 
-
 class _Unreadable(io.BytesIO):
     def read(self, *_):
         raise ConnectionResetError(54, 'reset')
 
-
 CLOCK = 1764612345
-
 
 class GitHubFetchTest(unittest.TestCase):
     """Every answer the receipt reads either parses or fails: none reads as "nothing found"."""
@@ -457,7 +444,6 @@ class GitHubFetchTest(unittest.TestCase):
         self.assertEqual(len(retries), 4)
         self.assertNotRegex(printed.getvalue(), r'blob|sig=')
 
-
 class DigestTest(unittest.TestCase):
     def setUp(self):
         self.dir = Path(tempfile.mkdtemp())
@@ -489,7 +475,6 @@ class DigestTest(unittest.TestCase):
         with self.assertRaisesRegex(receipt.ReceiptError, 'is a link'):
             receipt.tree_digest(self.dir)
 
-
 class WorkflowTest(unittest.TestCase):
     def test_a_commit_changing_the_gallerys_nix_inputs_gets_a_scan(self):
         nix = (ROOT / 'infra/packages/ui-gallery.nix').read_text()
@@ -519,9 +504,7 @@ class WorkflowTest(unittest.TestCase):
         self.assertIn('tooling/ui-gallery-receipt.py', step)
         self.assertIn('/build/client/ui-gallery', step)
         self.assertLess(build.index('Require a key scan of the UI gallery'), build.index('Test the exact images'))
-        # The receipt reads runs, jobs, logs and artifacts (actions: read), never check runs.
         self.assertNotIn('checks:', images)
-
 
 if __name__ == '__main__':
     unittest.main()

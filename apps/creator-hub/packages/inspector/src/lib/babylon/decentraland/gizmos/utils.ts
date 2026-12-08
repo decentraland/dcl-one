@@ -50,7 +50,6 @@ export const TransformUtils = {
     if (currentEntities.length === 1) {
       const entity = currentEntities[0];
       if (entity.rotationQuaternion && gizmoNode.rotationQuaternion) {
-        // If the entity has a parent, convert to world rotation
         if (entity.parent && entity.parent instanceof TransformNode) {
           const parent = entity.parent as TransformNode;
           const parentWorldRotation =
@@ -58,15 +57,12 @@ export const TransformUtils = {
           const worldRotation = parentWorldRotation.multiply(entity.rotationQuaternion);
           gizmoNode.rotationQuaternion.copyFrom(worldRotation);
         } else {
-          // If no parent, apply directly
           gizmoNode.rotationQuaternion.copyFrom(entity.rotationQuaternion);
         }
       }
     } else {
-      // For multiple entities, always reset to identity rotation
-      // This provides a consistent reference point for scaling operations
       if (gizmoNode.rotationQuaternion) {
-        gizmoNode.rotationQuaternion.set(0, 0, 0, 1); // Quaternion.Identity()
+        gizmoNode.rotationQuaternion.set(0, 0, 0, 1);
       }
     }
 
@@ -74,7 +70,6 @@ export const TransformUtils = {
   },
 };
 
-// Helper function to configure gizmo buttons for left-click only
 export function configureGizmoButtons(gizmo: GizmoAxis, buttons: number[]) {
   if (gizmo && gizmo.xGizmo && gizmo.yGizmo && gizmo.zGizmo) {
     gizmo.xGizmo.dragBehavior.dragButtons = buttons;
@@ -115,7 +110,7 @@ export function createPlane(
   material.disableLighting = true;
   plane.material = material;
   plane.parent = rootMesh;
-  plane.isPickable = true; // always pickable
+  plane.isPickable = true;
 
   return [plane, material];
 }

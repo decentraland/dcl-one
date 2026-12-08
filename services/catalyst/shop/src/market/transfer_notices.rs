@@ -379,8 +379,6 @@ pub(crate) mod tests {
             Pass::Waiting(_)
         ));
         publish(&pool, INDEXER_TRADE_EVENTS, "matic", 120, 1_700_000_120).await;
-        // A node whose collections are on Amoy: the nft index reads Polygon
-        // mainnet only, so no pair of indexes matches and nothing moves.
         assert!(matches!(
             run_once(&pool, 80_002).await.unwrap(),
             Pass::Waiting(_)
@@ -397,7 +395,6 @@ pub(crate) mod tests {
             Pass::Emitted(0),
             "the first pass starts at the newest published transfer"
         );
-        // A gift of token (item 3, issue 12).
         let token: i64 = 12;
         sqlx::query(
             "INSERT INTO shop.nft (network, contract_address, token_id, owner, item_id, issued_id, minted_block, minted_at, transferred_block, transferred_log, transferred_at) \
@@ -412,9 +409,7 @@ pub(crate) mod tests {
         transfer(101, 0, token, alice, bob).await;
         transfer(101, 1, 2, ZERO_ADDRESS, bob).await;
         transfer(101, 2, 3, bob, ZERO_ADDRESS).await;
-        // To oneself, in any case.
         transfer(101, 3, 8, bob, "0x00000000000000000000000000000000000000B0").await;
-        // A legacy order sale.
         transfer(102, 0, 4, alice, bob).await;
         sqlx::query(
             "INSERT INTO shop.nft_event (network, block_number, log_index, block_time, kind, emitter, contract_address, token_id, from_address, to_address) \
@@ -426,7 +421,6 @@ pub(crate) mod tests {
         .execute(&pool)
         .await
         .unwrap();
-        // An off-chain Traded sale.
         transfer(103, 0, 5, alice, bob).await;
         sqlx::query(
             "INSERT INTO shop.trade_event (network, block_number, log_index, block_time, marketplace_address, kind, caller, hashed_signature, signer, assets, tx_hash) \
@@ -442,10 +436,8 @@ pub(crate) mod tests {
         .execute(&pool)
         .await
         .unwrap();
-        // An ERC721Bid acceptance: owner -> bid contract -> bidder.
         transfer(104, 0, 6, alice, bid).await;
         transfer(104, 1, 6, bid, bob).await;
-        // Past the published nft block.
         transfer(106, 0, 7, alice, bob).await;
         assert_eq!(run_once(&pool, 137).await.unwrap(), Pass::Emitted(1));
         assert_eq!(
@@ -552,7 +544,6 @@ pub(crate) mod tests {
         publish(&pool, INDEXER_TRADE_EVENTS, "matic", 101, 1_700_000_101).await;
         assert_eq!(run_once(&pool, 137).await.unwrap(), Pass::Emitted(1));
 
-        // Not ready (the fold marker cleared): nothing read, the cursor kept.
         sqlx::query(
             "UPDATE shop.chain_cursor SET folded_block = NULL, folded_at = NULL WHERE indexer = $1",
         )
@@ -575,8 +566,6 @@ pub(crate) mod tests {
         );
         assert_eq!(cursor().await, (102, 0));
 
-        // A reorg rewinds the nft index: block 102's log is replaced.
-        // chain_walk's order: plan, delete and rewind, then apply.
         let mut tx = pool.begin().await.unwrap();
         let plan = notice_cursor::plan_replay(&mut tx, INDEXER_NFT, ChainNet::Matic, -1, 102)
             .await
@@ -606,7 +595,6 @@ pub(crate) mod tests {
             cursor().await < (101, 0),
             "moved back below the rewritten rows"
         );
-        // A different gift where block 102's was; that one mined again later.
         transfer(102, 0, 3, carol).await;
         transfer(102, 4, 2, bob).await;
         publish(&pool, INDEXER_NFT, "matic", 102, 1_700_000_102).await;
@@ -617,7 +605,6 @@ pub(crate) mod tests {
         );
         assert_eq!(notified().await, vec![bob, bob, carol]);
 
-        // A late backfill writes a gift below the cursor, within the replay window.
         let mut tx = pool.begin().await.unwrap();
         transfer(100, 5, 4, carol).await;
         notice_cursor::replay(&mut tx, INDEXER_NFT, ChainNet::Matic, 99, 100)
@@ -680,8 +667,6 @@ pub(crate) mod tests {
                 .unwrap()
             }
         };
-        // An off-chain Traded sale of token 5 at block 103: its nft transfer
-        // and its trade log.
         sqlx::query(
             "INSERT INTO shop.nft_event (network, block_number, log_index, block_time, kind, emitter, contract_address, token_id, from_address, to_address) \
              VALUES ('matic', 103, 0, 1700000103, 'transfer', $1, $1, 5, $2, $3)",
@@ -700,9 +685,6 @@ pub(crate) mod tests {
         publish(&pool, INDEXER_TRADE_EVENTS, "matic", 200, 1_700_000_200).await;
         assert_eq!(start(&pool, 137).await.unwrap(), None, "both ready");
 
-        // On another connection: the trade publication is withdrawn (its
-        // rows still there), then the rewind to the fork at 101 drops the
-        // trade log and publishes there; the nft transfer stays.
         let mut other = pool.acquire().await.unwrap();
         sqlx::query(
             "UPDATE shop.chain_cursor SET folded_block = NULL, folded_at = NULL \
@@ -735,7 +717,6 @@ pub(crate) mod tests {
         );
         assert_eq!(gifts().await, 0, "no gift from the truncated trades");
 
-        // The sale indexed and published again: the cursor passes it, no gift.
         sale().execute(&pool).await.unwrap();
         publish(&pool, INDEXER_TRADE_EVENTS, "matic", 200, 1_700_000_200).await;
         assert_eq!(run_once(&pool, 137).await.unwrap(), Pass::Emitted(0));

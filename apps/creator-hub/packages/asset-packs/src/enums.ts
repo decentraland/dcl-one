@@ -2,7 +2,6 @@ import type { YGAlign, YGJustify } from '@dcl/ecs';
 import { getLatestVersionName } from './versioning/registry';
 import { BaseComponentNames } from './constants';
 
-// Re-export for backward compatibility
 export { BaseComponentNames } from './constants';
 
 export const ComponentName = {
@@ -119,10 +118,9 @@ export enum ActionType {
   SPAWN_ENTITY = 'spawn_entity',
 }
 
-// Re-export trigger enums from versioning (source of truth)
 export { TriggerType, TriggerConditionType, TriggerConditionOperation } from './trigger-enums';
 
-// Defined values instead of using from @dcl/ecs because Schemas doesn't support const enums
+// Local copy: @dcl/ecs const enums are not supported by Schemas.
 export enum AlignMode {
   TAM_TOP_LEFT = 0,
   TAM_TOP_CENTER = 1,
@@ -135,7 +133,7 @@ export enum AlignMode {
   TAM_BOTTOM_RIGHT = 8,
 }
 
-// Defined values instead of using from @dcl/ecs because Schemas doesn't support const enums
+// Local copy: @dcl/ecs const enums are not supported by Schemas.
 export enum Font {
   F_SANS_SERIF = 0,
   F_SERIF = 1,
@@ -147,13 +145,10 @@ export type ScreenAlignMode = {
   justifyContent: YGJustify;
 };
 
-// Defined values instead of using from @dcl/ecs because Schemas doesn't support const enums
+// Local copy: @dcl/ecs const enums are not supported by Schemas.
 export enum Colliders {
-  /** CL_NONE - no collisions */
   CL_NONE = 0,
-  /** CL_POINTER - collisions with the player's pointer ray (e.g. mouse cursor hovering) */
   CL_POINTER = 1,
-  /** CL_PHYSICS - collision affecting your player's physics i.e. walls, floor, moving platfroms */
   CL_PHYSICS = 2,
   CL_RESERVED1 = 4,
   CL_RESERVED2 = 8,
@@ -171,9 +166,8 @@ export enum Colliders {
   CL_CUSTOM8 = 32768,
 }
 
-// Defined values instead of using from @dcl/ecs because Schemas doesn't support const enums
+// Local copy: @dcl/ecs const enums are not supported by Schemas.
 export enum TextureMovementType {
-  /** default = TextureMovementType.TMT_OFFSET */
   TMT_OFFSET = 0,
   TMT_TILING = 1,
 }
@@ -184,5 +178,4 @@ export enum ProximityLayer {
   NON_PLAYER = 'non_player',
 }
 
-// Re-export for backward compatibility
 export { AdminPermissions, MediaSource } from './constants';

@@ -1,7 +1,3 @@
-// `/hud_login` (lib/hudAutomation.ts): a test runner's sign-in through the HUD's own flow. The
-// session takes the identity as this page's stored sign-in and goes in as Jump In does; the
-// command answers once the sign-in has landed and the welcome page is done, in the lobby or on
-// the way to its destination, or with what ended it.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, waitFor } from '@testing-library/react'
 import type { NewAccountPick } from '@explorer-core/engine/driver'
@@ -10,8 +6,6 @@ import type { AuthIdentity, StoredLogin } from '@explorer-core/features/auth/sso
 import { LOGIN_COMMANDS, loginThroughHud, parseLoginArgs, provideHudLogin, provideHudLogout } from '@explorer-core/lib/hudAutomation'
 import { FakeDriver, renderSession } from '../harness'
 
-// The page's stored sign-in as the session reads it at startup, held back when a test sets
-// `read.late`: the read can settle after a /hud_login took the stored sign-in.
 const read = vi.hoisted(() => ({ late: null as Promise<StoredLogin | null> | null }))
 vi.mock('@explorer-core/features/auth/sso', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@explorer-core/features/auth/sso')>()
@@ -33,8 +27,6 @@ const IDENTITY = identityOf(ADDRESS)
 const ENCODED = btoa(JSON.stringify(IDENTITY))
 const REALM = 'https://realm.example.test'
 
-/** A driver whose welcome page's accept is answered, whose sign-in can be held until `release`,
- *  and can fail the way the engine driver's does: with a raw string. */
 class IdentityDriver extends FakeDriver {
   failWith: string | null = null
   accept: { ok: true } | { ok: false; error: string } = { ok: true }
@@ -60,14 +52,10 @@ class EngineNotReadyDriver extends IdentityDriver {
   }
 }
 
-/** An engine the page launches itself (the web), as the link flow needs: without `launch` the
- *  hook takes the standalone's branch, where the engine is already at its realm. */
 class LaunchingDriver extends IdentityDriver {
   launch(): void {}
 }
 
-/** An engine whose boot panic (`panic`) surfaces only after its launch returned, as the boot
- *  poll then finds it. */
 class PanickingDriver extends LaunchingDriver {
   panic: string | null = null
   enginePanic(): { message: string } | null {
@@ -79,20 +67,17 @@ class PanickingDriver extends LaunchingDriver {
   }
 }
 
-/** A driver whose welcome-page answers wait for `answerWelcome`, one per ask. */
 class HeldWelcomeDriver extends IdentityDriver {
   private readonly answers: (() => void)[] = []
   answerWelcome(): void {
     this.answers.shift()?.()
   }
-  /** The next ask is never answered. */
   loseWelcome(): void {
     this.answers.shift()
   }
   send(msg: PageToScene): void {
     const welcome = this.welcome
     if (msg.kind !== 'getWelcome' || welcome == null) return super.send(msg)
-    // recorded as sent, but not answered until asked to
     this.welcome = null
     super.send(msg)
     this.welcome = welcome
@@ -100,7 +85,6 @@ class HeldWelcomeDriver extends IdentityDriver {
   }
 }
 
-/** An engine whose launch panics at once (the generic wasm trap), so `launchEngine` fails. */
 class LaunchFailingDriver extends IdentityDriver {
   launch(): void {
     throw new Error('unreachable')
@@ -123,7 +107,6 @@ async function logout(rest = ''): Promise<string> {
   return LOGIN_COMMANDS['/hud_logout'].run(rest)
 }
 
-/** A stored sign-in the page has for `address`, as the auth site's return leaves one. */
 function storedOf(address: string): StoredLogin {
   return { address: address.toLowerCase(), identity: identityOf(address) }
 }
@@ -135,7 +118,6 @@ async function ready(driver: IdentityDriver): Promise<ReturnType<typeof renderSe
   return h
 }
 
-/** A link's page: `search` on the address until the test is over. */
 function onPage(search: string): () => void {
   const url = new URL(location.href)
   history.replaceState(null, '', search)
@@ -202,7 +184,6 @@ describe('/hud_login arguments', () => {
 describe('/hud_login through the session', () => {
   it('signs in as a stored login, accepts the terms for an existing account without renaming it, and goes to the destination from the lobby', async () => {
     const driver = new IdentityDriver()
-    // a fresh install: the terms wait on the welcome page; the account has its profile
     driver.welcome = { terms: true, newProfile: false }
     const h = await ready(driver)
 
@@ -210,17 +191,13 @@ describe('/hud_login through the session', () => {
     expect(reply).toEqual({ address: ADDRESS.toLowerCase(), guest: false, phase: 'entering' })
     expect(driver.identityLogins).toEqual([{ identity: IDENTITY, defaultOnError: false, guest: false, pick: { name: 'tester', look: 2 } }])
     expect(driver.calls).not.toContain('jumpIn')
-    // the terms are accepted; the existing profile keeps its name (no name, no deploy)
     expect(driver.sentOf('acceptWelcome')).toEqual([{ kind: 'acceptWelcome' }])
     expect(driver.last('teleport')).toMatchObject({ realm: REALM, x: 10, y: 20 })
     expect(h.session().phase).toBe('entering')
     expect(h.session().login.error).toBeNull()
-    // the identity is the page's stored sign-in now
     expect(h.session().login.account).toBe(ADDRESS)
-    // and the session knows it as an account, which is what the Me panel's Sign Out row asks
     expect(h.session().login.signedInAs).toBe('fully_registered')
 
-    // signed in: a second sign-in is refused, with the way out
     await expect(login(ENCODED)).rejects.toThrow('already signed in: /hud_logout first')
   })
 
@@ -265,7 +242,6 @@ describe('/hud_login through the session', () => {
     expect(driver.sentOf('acceptWelcome')).toEqual([])
     await waitFor(() => expect(h.session().phase).toBe('welcome'))
     expect(h.session().welcome.newProfile).toBe(true)
-    // the advice holds: signed out through the HUD, the sign-in goes in again with the pick
     await act(async () => expect(await logout()).toBe('signed out'))
     await waitFor(() => expect(h.session().phase).toBe('login'))
     await expect(login(`${ENCODED} --name tester --look 1`)).resolves.toMatchObject({ phase: 'lobby' })
@@ -281,7 +257,6 @@ describe('/hud_login through the session', () => {
     expect(h.session().login.error).toBe('profile fetch failed: 503')
     expect(h.session().login.account).toBeNull()
     expect(driver.sentOf('teleport')).toEqual([])
-    // the failed one is over: another can be tried
     driver.failWith = null
     await expect(login(ENCODED)).resolves.toMatchObject({ phase: 'lobby' })
     expect(h.session().login.account).toBe(ADDRESS)
@@ -295,7 +270,6 @@ describe('/hud_login through the session', () => {
     const h = await ready(driver)
     await waitFor(() => expect(h.session().login.account).toBe(previous))
     await expect(login(ENCODED)).rejects.toThrow('profile fetch failed: 503')
-    // the stored sign-in goes back with the failure's state update, which lands on the next render
     await waitFor(() => expect(h.session().login.account).toBe(previous))
   })
 
@@ -305,15 +279,11 @@ describe('/hud_login through the session', () => {
     try {
       const driver = new IdentityDriver()
       driver.failWith = 'profile fetch failed: 503'
-      // a stored account (a real-shaped address: the profile of any other is not even asked for),
-      // its profile still loading: the auto Jump In waits for it
       const h = renderSession({ userId: '0x' + 'cd'.repeat(20) }, driver)
       await waitFor(() => expect(h.session().login.status).toBe('reuse-login-or-new'))
       await waitFor(() => expect(h.session().login.engineReady).toBe(true))
       await expect(login(ENCODED)).rejects.toThrow('profile fetch failed: 503')
       await waitFor(() => expect(h.session().phase).toBe('login'))
-      // the failure leaves the first screen, and the profile arriving after it doesn't jump the
-      // stored account in on the runner's behalf
       expect(h.session().login.status).toBe('sign-in-or-guest')
       await act(async () => profileArrives(new Response('{}', { status: 404 })))
       expect(driver.calls).not.toContain('jumpIn')
@@ -376,7 +346,6 @@ describe('/hud_login through the session', () => {
     act(() => h.session().logout())
     await expect(first).rejects.toThrow('signed out')
     expect(h.session().login.account).toBeNull()
-    // the engine still holds the first sign-in: a new one waits for it, and is told so
     await expect(login(ENCODED)).rejects.toThrow('a sign-in is still finishing')
     driver.hold = false
     driver.release()
@@ -406,7 +375,6 @@ describe('/hud_login through the session', () => {
       expect(driver.identityLogins).toHaveLength(1)
       await waitFor(() => expect(h.session().phase).toBe('login'))
       driver.failWith = null
-      // the link's destination wins over the command's own; the terms are accepted before the reply
       const reply = await login(`${ENCODED} --realm ${REALM} --position 10,20`)
       expect(reply).toMatchObject({ address: ADDRESS.toLowerCase(), phase: 'entering' })
       expect(driver.identityLogins).toHaveLength(2)
@@ -440,8 +408,6 @@ describe('/hud_login through the session', () => {
       expect(driver.identityLogins).toEqual([])
       await waitFor(() => expect(h.session().fatalError).toMatchObject({ source: 'realm' }))
       await waitFor(() => expect(h.session().login.account).toBeNull())
-      // back to the start page, not the picker the dismissed dialog would lead to, where a pick
-      // would still run the refused sign-in
       expect(h.session().phase).toBe('login')
     } finally {
       fetchSpy.mockRestore()
@@ -456,12 +422,10 @@ describe('/hud_login through the session', () => {
     const h = await ready(driver)
     const first = login(ENCODED)
     await waitFor(() => expect(driver.identityLogins).toHaveLength(1))
-    // the same-document engine: boot.js's crash watchdog calls window.__onEngineCrash directly
     act(() => {
       ;(window as Window & { __onEngineCrash?: (message: string, source: string) => void }).__onEngineCrash?.('engine stalled', 'watchdog')
     })
     await expect(first).rejects.toThrow('engine stalled')
-    // a stall may pass: the engine still holds the sign-in, and its answer decides
     expect(h.session().login.account).toBe(ADDRESS)
     driver.release()
     await waitFor(() => expect(h.session().login.account).toBeNull())
@@ -481,11 +445,9 @@ describe('/hud_login through the session', () => {
     await expect(first).rejects.toThrow('The HUD could not reach the explorer bridge')
     expect(h.session().fatalError).toMatchObject({ source: 'bridge' })
     expect(h.session().login.account).toBe(ADDRESS)
-    // the engine lands the sign-in after all: the page's stored sign-in is the account it runs as
     driver.release()
     await waitFor(() => expect(h.session().login.busy).toBe(false))
     expect(h.session().login.account).toBe(ADDRESS)
-    // while the dialog is up a new sign-in is refused with it
     await expect(login(ENCODED)).rejects.toThrow('The HUD could not reach the explorer bridge')
   })
 
@@ -517,7 +479,6 @@ describe('/hud_login through the session', () => {
     expect(h.session().login.account).toBeNull()
     const first = login(ENCODED)
     await waitFor(() => expect(driver.identityLogins).toHaveLength(1))
-    // the page's own stored sign-in arrives while the runner's is in flight
     await act(async () => readArrives(storedOf(previous)))
     expect(h.session().login.account).toBe(ADDRESS)
     driver.release()
@@ -534,7 +495,6 @@ describe('/hud_login through the session', () => {
       const h = await ready(driver)
       await expect(login(`${ENCODED} --name tester --look 1`)).rejects.toThrow("isn't reachable right now")
       await waitFor(() => expect(h.session().phase).toBe('login'))
-      // a person goes in with the page's own sign-in: their welcome page is theirs to answer
       act(() => h.session().login.exploreAsGuest())
       await waitFor(() => expect(driver.calls).toContain('loginGuest'))
       await waitFor(() => expect(h.session().phase).toBe('welcome'))
@@ -578,7 +538,6 @@ describe('/hud_login through the session', () => {
     await waitFor(() => expect(h.session().login.engineReady).toBe(true))
     await waitFor(() => expect(h.session().login.account).toBe(previous))
     await act(async () => expect(await logout()).toBe('signed out'))
-    // the fallback reads the stored sign-in the page had before the sign-out
     await act(async () => fail(new Error('engine busy')))
     expect(h.session().login.status).toBe('sign-in-or-guest')
     expect(h.session().login.account).toBeNull()
@@ -605,7 +564,6 @@ describe('/hud_login through the session', () => {
   })
 
   it("is answered by a boot panic found after the launch returned, the page's stored account put back", async () => {
-    // a link's page: the launch is the sign-in's own
     const leave = onPage('/?position=1,2')
     try {
       const previous = '0x' + 'Cd'.repeat(20)
@@ -639,7 +597,6 @@ describe('/hud_login through the session', () => {
   })
 
   it('is answered when the engine fails to launch for it, the stored sign-in put back', async () => {
-    // a link's page: no launch before the sign-in, so the launch that fails is the sign-in's own
     const leave = onPage('/?position=1,2')
     try {
       const driver = new LaunchFailingDriver()
@@ -695,7 +652,6 @@ describe('/hud_logout', () => {
     const ended = expect(first).rejects.toThrow('signed out')
     await act(async () => expect(await logout()).toBe('signed out'))
     await ended
-    // the engine still holds the first sign-in: a new one waits for it
     await expect(login(ENCODED)).rejects.toThrow('a sign-in is still finishing')
     driver.hold = false
     driver.release()
@@ -739,7 +695,6 @@ describe('/hud_logout', () => {
     const h = await ready(driver)
     const welcomes = driver.sentOf('getWelcome').length
     let ended!: Promise<void>
-    // in one task: the sign-in waits a paint before it runs, and the sign-out comes first
     await act(async () => {
       ended = expect(login(ENCODED)).rejects.toThrow('signed out')
       expect(await logout()).toBe('signed out')
@@ -763,11 +718,9 @@ describe('/hud_logout', () => {
       await waitFor(() => expect(answers).toHaveLength(1))
       await act(async () => expect(await logout()).toBe('signed out'))
       await ended
-      // signed in again while the first check is still out: it starts its own
       const second = login(ENCODED)
       await waitFor(() => expect(answers).toHaveLength(2))
       await act(async () => answers[0](new Response('', { status: 404 })))
-      // no "World not found" from the dropped check
       expect(h.session().fatalError).toBeNull()
       await act(async () => answers[1](new Response('{}', { status: 200 })))
       await expect(second).resolves.toMatchObject({ address: ADDRESS.toLowerCase() })
@@ -806,11 +759,9 @@ describe('/hud_logout', () => {
     await waitFor(() => expect(driver.sentOf('getWelcome')).toHaveLength(1))
     await act(async () => expect(await logout()).toBe('signed out'))
     await ended
-    // the signed-out account's answer arrives late
     await act(async () => driver.answerWelcome())
     const next = login(ENCODED)
     await waitFor(() => expect(driver.sentOf('getWelcome')).toHaveLength(2))
-    // waiting for its own answer, with no page from the last one meanwhile
     expect(h.session().welcome.pending).toBe(true)
     expect(driver.sentOf('acceptWelcome')).toEqual([])
     await act(async () => driver.answerWelcome())
@@ -830,7 +781,6 @@ describe('/hud_logout', () => {
       next = login(`${ENCODED} --name second --look 2`)
     })
     await first
-    // the signed-out sign-in's answer arrives while the next one is under way
     await act(async () => driver.answerWelcome())
     expect(driver.sentOf('acceptWelcome')).toEqual([])
     await waitFor(() => expect(driver.sentOf('getWelcome')).toHaveLength(2))

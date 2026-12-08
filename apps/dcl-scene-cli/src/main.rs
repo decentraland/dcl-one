@@ -947,8 +947,7 @@ fn main() {
         .enable_all()
         .build()
         .expect("the tokio runtime starts");
-    // deploy --json and deploy --programmatic have no event stream, but a
-    // failure of the run is the same `error` event that start --json prints.
+    // deploy --json and --programmatic have no event stream; a failed run still emits the same `error` event as start --json.
     let deploy_events = matches!(
         &cli.command,
         Command::Deploy { programmatic, .. } if cli.json || *programmatic

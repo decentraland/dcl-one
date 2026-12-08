@@ -20,7 +20,6 @@ async function fetchFromService(address: string, offset: number, limit: number):
   try {
     const res = await fetch(`${serviceUrl('cameraReel')}/api/users/${address.toLowerCase()}/images?${params}`)
     if (!res.ok) {
-      // Release the unread error body rather than leave the connection holding it.
       await res.body?.cancel()
       throw new Error(`camera reel returned ${res.status}`)
     }
@@ -43,7 +42,6 @@ export function fetchPublicReelPage(address: string, offset: number, limit: numb
   return fetcher(address, offset, limit)
 }
 
-/** Swap the source (the ?mock=1 HUD has no service to read); null restores the service. */
 export function setPublicReelFetcher(next: PublicReelFetcher | null): void {
   fetcher = next ?? fetchFromService
 }

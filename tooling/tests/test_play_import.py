@@ -22,11 +22,9 @@ spec.loader.exec_module(play)
 contract = play.artifact
 SHA = 'a' * 40
 
-
 def run(**changes):
     return {'id': 42, 'run_attempt': 1, 'path': play.WORKFLOW, 'head_sha': SHA, 'head_branch': 'main', 'event': 'push',
             'head_repository': {'full_name': play.REPO}, 'status': 'completed', 'conclusion': 'success', **changes}
-
 
 class GitHubReadTests(unittest.TestCase):
     def error(self, status):
@@ -77,7 +75,6 @@ class GitHubReadTests(unittest.TestCase):
                 self.assertEqual(play.api('actions/runs/42'), {})
                 self.assertEqual(get.call_count, 2)
                 sleep.assert_called_once_with(60)
-        # Without a wait budget: five tries. With one: doubled to a cap, never past the deadline.
         with patch.object(play.subprocess, 'check_output', side_effect=limited[0]) as get, \
                 patch.object(play.time, 'sleep') as sleep:
             with self.assertRaises(subprocess.CalledProcessError):
@@ -93,7 +90,6 @@ class GitHubReadTests(unittest.TestCase):
                 play.api('actions/runs/42', deadline=500)
             self.assertEqual([call.args[0] for call in sleep.call_args_list], [60, 120, 240, 80])
             self.assertEqual(clock[0], 500)
-        # A long wait for a Bevy build does not become a wait for the token budget: five tries, then fail.
         for failure in limited:
             clock = [0]
             with self.subTest(failure=failure.stderr), \
@@ -189,7 +185,6 @@ class GitHubReadTests(unittest.TestCase):
             self.assertEqual(get.call_count, 1)
             sleep.assert_not_called()
 
-
     def test_long_wait_recovers_after_more_than_four_failures_with_capped_backoff(self):
         clock = [0]
         with patch.object(play.subprocess, 'check_output',
@@ -229,7 +224,7 @@ class GitHubReadTests(unittest.TestCase):
         sleep.assert_called_once_with(2)
 
     def test_a_body_cut_short_after_a_server_error_is_retried_again(self):
-        # Seen in CI: a 502, then a retry whose body ended early, then the answer.
+        # A 502, then a truncated body, then the answer.
         failures = [subprocess.CalledProcessError(1, ['gh', 'api'], stderr='gh: Server Error (HTTP 502)\n'),
                     subprocess.CalledProcessError(1, ['gh', 'api'], stderr='unexpected end of JSON input\n')]
         with patch.object(play.subprocess, 'check_output', side_effect=[*failures, '{"jobs": []}']) as get, \
@@ -261,7 +256,6 @@ class GitHubReadTests(unittest.TestCase):
             with self.assertRaises(subprocess.CalledProcessError):
                 play.api('actions/runs/42/jobs?per_page=100')
             self.assertEqual(get.call_count, 5)
-        # No token, a usage error, no network, and a 4xx that mentions EOF stay single attempts.
         for text in ('gh: To use GitHub CLI in a GitHub Actions workflow, set the GH_TOKEN environment variable.\n',
                      'unknown flag: --methd\n',
                      'dial tcp: lookup api.github.com: no such host\n',
@@ -281,7 +275,6 @@ class GitHubReadTests(unittest.TestCase):
         self.addCleanup(temporary.cleanup)
         archive = Path(temporary.name) / 'web.zip'
         command = ['gh', 'api', f'repos/{play.REPO}/actions/artifacts/9/zip']
-        # A 5xx, a dropped connection and a stalled transfer each get a second attempt with a full 300 s.
         for failure in (subprocess.CalledProcessError(1, command, stderr=b'gh: HTTP 503\n'),
                         subprocess.CalledProcessError(1, command, stderr=b'error reading response body: unexpected EOF\n'),
                         subprocess.TimeoutExpired(command, 300)):
@@ -302,13 +295,11 @@ class GitHubReadTests(unittest.TestCase):
             self.assertEqual(calls, [(command, 300)] * 2)
             sleep.assert_called_once_with(2)
             self.assertEqual(errors.getvalue(), (failure.stderr or b'').decode())
-        # Any other failure is reported at once.
         missing = subprocess.CalledProcessError(1, ['gh', 'api'], stderr=b'gh: HTTP 404\n')
         with patch.object(play.subprocess, 'run', side_effect=missing), patch.object(play.time, 'sleep') as sleep, \
                 self.assertRaises(subprocess.CalledProcessError):
             play.download({'id': 9}, archive)
         sleep.assert_not_called()
-
 
 class PlayImportTests(unittest.TestCase):
     def setUp(self):
@@ -367,7 +358,7 @@ class PlayImportTests(unittest.TestCase):
         meta = json.loads((destination / contract.MANIFEST).read_text())
         meta['files']['service_worker.js'] = contract.digest(worker.read_bytes())
         (destination / contract.MANIFEST).write_text(json.dumps(meta))
-        contract.verify(destination, self.root)  # Internally valid, but not the trusted archive.
+        contract.verify(destination, self.root)
         with self.assertRaisesRegex(ValueError, 'differs from the validated import'):
             play.install(self.build, production=True)
 
@@ -422,8 +413,7 @@ class PlayImportTests(unittest.TestCase):
             self.write('build/build-info.json', json.dumps({**info, 'preview': value}))
             with self.subTest(preview=value), self.assertRaises(ValueError):
                 contract.pack(self.build, self.root)
-        # A PR that changes only the preview restores main's optimized engine and compiles its own:
-        # the artifact is unoptimized, which production refuses.
+        # A preview-only PR compiles its own engine, unoptimized; production refuses that artifact.
         self.write('build/build-info.json', json.dumps({**info, 'preview': {**info['preview'], 'optimized': False}}))
         with self.assertRaisesRegex(ValueError, 'optimization flag'):
             contract.pack(self.build, self.root)
@@ -435,8 +425,6 @@ class PlayImportTests(unittest.TestCase):
         contract.pack(self.build, self.root)
         engine, preview, whole = (contract.engine_inputs(self.root), contract.preview_inputs(self.root),
                                   contract.inputs(self.root))
-        # The preview's crate recompiles the preview but never the engine; its page and packaging
-        # change only the assembled artifact; its build outputs and prose are no inputs.
         self.write(contract.PREVIEW + 'src/lib.rs', 'fn preview() {}\n')
         self.assertEqual(contract.engine_inputs(self.root), engine)
         self.assertNotEqual(contract.preview_inputs(self.root), preview)
@@ -451,7 +439,6 @@ class PlayImportTests(unittest.TestCase):
         for name in ('README.md', 'target/wasm32-unknown-unknown/release/x.wasm', 'web/pkg/x.wasm'):
             self.write(contract.PREVIEW + name, 'ignored')
             self.assertEqual((contract.inputs(self.root), contract.preview_inputs(self.root)), (whole, preview))
-        # An engine change recompiles the preview from the same crates.
         self.write(contract.SOURCE + 'src/lib.rs', 'fn engine() { changed() }\n')
         self.assertNotEqual(contract.preview_inputs(self.root), preview)
 
@@ -489,14 +476,12 @@ class PlayImportTests(unittest.TestCase):
             play.install(self.build)
 
     def test_a_changed_revision_of_a_patched_source_invalidates_the_artifact(self):
-        # Bevy and the forked crates are git dependencies: the lock names the revision the engine
-        # compiles. This fixture has no .git, so this is the walk Nix's filtered contract takes.
+        # Git dependencies are named by the lock; this fixture has no .git, so the walk follows Nix's filtered contract.
         self.write(contract.SOURCE + 'Cargo.lock', '[[package]]\nname = "bevy"\n')
         with self.assertRaisesRegex(ValueError, 'inputs differ'):
             play.install(self.build)
 
     def test_a_patch_series_is_not_an_engine_input(self):
-        # The series only records how a revision was made; the engine compiles the revision.
         self.write('rendering/bevy-explorer/patches/bevy/series/0001-scene-spawner.patch', 'fn changed() {}\n')
         play.install(self.build)
 
@@ -531,8 +516,7 @@ class PlayImportTests(unittest.TestCase):
         self.assertNotEqual(key, contract.engine_inputs(self.root))
 
     def test_an_in_tree_crate_edit_invalidates_the_artifact(self):
-        # bevy_dui and rpc-rust are compiled from tracked bytes. No .git here: the walk Nix's
-        # filtered contract takes.
+        # bevy_dui and rpc-rust compile from tracked bytes; no .git here.
         name = 'rendering/bevy-explorer/vendor/bevy_dui/src/lib.rs'
         key = contract.engine_inputs(self.root)
         self.write(name, name + ' changed\n')
@@ -548,7 +532,6 @@ class PlayImportTests(unittest.TestCase):
             play.install(self.build)
 
     def test_the_patch_tool_is_not_an_engine_input(self):
-        # No build step runs the tool: Cargo fetches each revision.
         self.write('tooling/patched-sources.py', 'changed\n')
         play.install(self.build)
 
@@ -596,7 +579,6 @@ class PlayImportTests(unittest.TestCase):
         play.install(self.build)
 
     def test_shared_hud_sources_are_inputs_in_git_and_in_the_nix_contract(self):
-        # Each entry, a tree or one file, the same in a checkout, in a commit and in Nix's filtered copy.
         names = list(SHARED)
         for name in names:
             self.write(name, 'export const zero = 0n;\n')
@@ -645,12 +627,10 @@ class PlayImportTests(unittest.TestCase):
         spec.loader.exec_module(smoke)
         entity = 'baf' + 'a' * 56
         self.write(f'build/bridge-scene/static/{entity}', '{"content": []}')
-        # The movement scene as scripts/scene-export.mjs exports it: content beside the realm.
         movement = 'baf' + 'b' * 56
         self.write(f'build/movement-scene/static/{movement}', '{"content": []}')
         self.write('build/movement-scene/static/MovementScene/about', json.dumps({'configurations': {
             'scenesUrn': [f'urn:decentraland:entity:{movement}?=&baseUrl=../']}}))
-        # A packaged avatar preview (rendering/avatar-preview/tools/package.py).
         script, module = 'preview.0123456789abcdef.js', 'pkg.fedcba9876543210/dcl_avatar_preview_bg.wasm'
         self.write('build/avatar-preview/index.html', f"<script>import('../assets/avatar-preview/{script}')</script>")
         self.write('build/avatar-preview/assets/' + script, 'export {}')
@@ -744,7 +724,6 @@ class PlayImportTests(unittest.TestCase):
                 responses[url] = broken
                 run()
         responses.update(gallery)
-        # The avatar preview: the same build's page, revalidated, and its immutable module.
         preview = {url: responses[url] for url in responses if 'avatar-preview/' in url}
         page, wasm = 'http://sites:5212/avatar-preview/', f'http://sites:5212/assets/avatar-preview/{module}'
         for url, body, header, message in (
@@ -771,7 +750,6 @@ class PlayImportTests(unittest.TestCase):
         self.assertIn(f'http://sites:5212/play/bridge-scene/static/{entity}', requested)
         self.assertIn('http://sites:5212/play/movement-scene/static/MovementScene/about', requested)
         self.assertIn(f'http://sites:5212/play/movement-scene/static/{movement}', requested)
-        # A realm other than the one built, or a scene other than the one built behind it, fails the smoke.
         about = 'http://sites:5212/play/movement-scene/static/MovementScene/about'
         scene = f'http://sites:5212/play/movement-scene/static/{movement}'
         built = {url: responses[url] for url in (about, scene)}
@@ -788,7 +766,6 @@ class PlayImportTests(unittest.TestCase):
         self.assertIn('Image smoke passed:', output.getvalue())
 
     def test_movement_scene_edits_rebuild_the_artifact_but_not_the_engine(self):
-        # The engine loads the scene's export (scripts/scene-export.mjs); it compiles none of it.
         engine = contract.engine_inputs(self.root)
         for name in ('movement-scene/src/index.ts', 'scripts/scene-export.mjs'):
             with self.subTest(name=name):
@@ -798,8 +775,7 @@ class PlayImportTests(unittest.TestCase):
                 self.assertEqual(engine, contract.engine_inputs(self.root))
 
     def test_an_lfs_input_is_its_object_whether_pulled_or_a_pointer(self):
-        # The web build pulls the movement scene's Git LFS files before it packs; Sites checks out
-        # their pointers, and a commit's blobs are the pointers.
+        # The web build pulls the scene's LFS files first; Sites checks out only their pointers.
         clip = contract.SOURCE + 'movement-scene/assets/clip.glb'
         data = b'glTF pulled bytes'
         self.write(clip, data)
@@ -812,7 +788,6 @@ class PlayImportTests(unittest.TestCase):
         subprocess.run([*git, 'add', '-A'], cwd=self.root, check=True)
         subprocess.run([*git, 'commit', '-q', '-m', 'pointers'], cwd=self.root, check=True)
         self.assertEqual(contract.inputs(self.root, 'HEAD'), produced)
-        # another object is another input
         self.write(clip, b'glTF other bytes')
         self.assertNotEqual(contract.inputs(self.root), produced)
 
@@ -855,7 +830,6 @@ class PlayImportTests(unittest.TestCase):
         self.write('rust-toolchain.notes', 'not a Rust toolchain input')
         self.write(contract.SOURCE + 'target/generated.rs', 'untracked build output')
         self.assertEqual(key, contract.inputs(self.root))
-        # Nix receives only tracked files, with no repository metadata.
         filtered = self.root / 'nix-contract'
         for name in git('ls-files').splitlines():
             target = filtered / name
@@ -963,11 +937,9 @@ class PlayImportTests(unittest.TestCase):
                              side_effect=lambda root, revision=None: 'theirs' if revision else 'ours') as inputs, \
                 patch.object(play, 'download_run', side_effect=[None, self.build]) as download:
             self.assertEqual(play.fetch(), self.build)
-        # The running newest is tried first (its web job may already have passed), then the newest finished one;
-        # each is fingerprinted at its own commit (fetched if absent) and verified against it.
         self.assertEqual([call.args[0]['id'] for call in download.call_args_list], [45, 44])
         self.assertEqual([call.kwargs['producer'] for call in download.call_args_list], [SHA, 'd' * 40])
-        self.assertEqual(inputs.call_count, 4)  # The tree, the base (read once in fetch) and two producer revisions.
+        self.assertEqual(inputs.call_count, 4)
         self.assertEqual([call.args[0][:2] for call in git.call_args_list],
                          [['git', 'cat-file'], ['git', 'log']] + [['git', 'cat-file']] * 2)
 
@@ -978,7 +950,6 @@ class PlayImportTests(unittest.TestCase):
         subprocess.run([*git, 'commit', '-q', '-m', 'inputs'], cwd=self.root, check=True)
         head = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=self.root, text=True).strip()
         self.assertEqual(play.inputs_at(head), contract.inputs(self.root))
-        # Absent from the checkout and not fetchable (no origin): skipped, never a crash.
         self.assertIsNone(play.inputs_at('f' * 40))
 
     def test_non_engine_pr_skips_a_main_build_the_tree_rejects_and_takes_the_next(self):
@@ -993,7 +964,6 @@ class PlayImportTests(unittest.TestCase):
                 patch.object(play, 'download_run', side_effect=[rejected, self.build]) as download:
             self.assertEqual(play.fetch(), self.build)
         self.assertEqual([call.args[0]['id'] for call in download.call_args_list], [44, 43])
-        # A build of the tree's own inputs that fails verification is corruption, never skipped.
         with patch.object(play, 'api', return_value={'workflow_runs': [newest, older]}), \
                 patch.object(play, 'current_pr', return_value=pr), \
                 patch.object(play, 'engine_changed', return_value=False), \
@@ -1006,8 +976,7 @@ class PlayImportTests(unittest.TestCase):
         self.assertIsNone(download.call_args.kwargs['producer'])
 
     def test_main_build_of_other_inputs_is_verified_against_the_commit_that_built_it(self):
-        # The tree moved on (main merged an engine change since the build); the build's inputs
-        # are those of its producer commit, which is what a non-engine PR imports.
+        # The build's inputs are its producer commit's, not main's, which may have moved on.
         meta = json.loads((self.build / contract.MANIFEST).read_text())
         tree_inputs, tree_engine = contract.inputs, contract.engine_inputs
 
@@ -1026,7 +995,6 @@ class PlayImportTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'inputs differ'):
                 contract.verify(self.build, self.root)
             self.assertEqual(contract.verify(self.build, self.root, producer=SHA)['build_revision'], SHA)
-            # Without fetch-play's validation record, --trust-inputs is the usual check.
             with self.assertRaisesRegex(ValueError, 'inputs differ'):
                 contract.verify(self.build, self.root, trust_inputs=True)
             destination = play.install(self.build, producer=SHA)
@@ -1041,7 +1009,6 @@ class PlayImportTests(unittest.TestCase):
                     patch.object(contract, 'preview_inputs', side_effect=preview_inputs), \
                     self.assertRaisesRegex(ValueError, 'inputs differ'):
                 contract.verify(destination, self.root, trust_inputs=True)
-        # The bindings are still the tree's, whatever built the engine.
         self.write(contract.BINDINGS + '/Example.ts', 'different protocol')
         with patch.object(contract, 'inputs', side_effect=inputs), \
                 patch.object(contract, 'engine_inputs', side_effect=engine_inputs), \
@@ -1050,7 +1017,6 @@ class PlayImportTests(unittest.TestCase):
             contract.verify(destination, self.root, producer=SHA)
 
     def test_trust_inputs_passes_a_build_of_the_trees_own_inputs_without_a_record(self):
-        # Every PR image build passes --trust-inputs; an engine-changing PR's exact-match import has no record.
         self.assertEqual(contract.verify(self.build, self.root, trust_inputs=True)['build_revision'], SHA)
         destination = play.install(self.build)
         self.assertFalse((destination / contract.PRODUCER_VALIDATION).exists())
@@ -1112,7 +1078,6 @@ class PlayImportTests(unittest.TestCase):
             play.fetch()
         download.assert_not_called()
         self.assertNotIn('50', str(failure.exception))
-        # A main push whose own run was replaced by a newer push names that run.
         superseded = run(id=52, conclusion='cancelled')
         with patch.object(play, 'api', return_value={'workflow_runs': [superseded, other]}), \
                 patch.object(play, 'current_pr', return_value=None), \
@@ -1130,11 +1095,8 @@ class PlayImportTests(unittest.TestCase):
 
         older = own(id=51, conclusion='failure')
         cases = [
-            # A newer run under way, as inside the Bevy CI run itself: nothing to rerun.
             ([own(id=53, status='in_progress', conclusion=None), older], None),
-            # Two failures, after a close and reopen: the newest is the one to rerun.
             ([own(id=53, conclusion='cancelled'), older], r'did not succeed: 53 \(cancelled\)\. Rerun it'),
-            # A success whose web artifact is gone: rerunning it is the fix.
             ([own(id=53), older], r'succeeded, but its web artifact is unavailable: 53\. Rerun it'),
         ]
         for runs, named in cases:
@@ -1443,9 +1405,7 @@ class PlayImportTests(unittest.TestCase):
                     self.assertEqual(contract.verify(destination, self.root)['build_revision'], pr['merge'])
 
     def test_wait_ends_when_the_producer_of_a_running_workflow_ends_without_an_upload(self):
-        # A consumer job inside the Bevy run keeps that run under way; the wait must not last to the deadline.
         expected = contract.inputs(self.root)
-        # A skipped producer is no failure to rerun: the run found the engine inputs unchanged.
         named = {'failure': r'did not upload a web build: 42 \(failure\)\. Rerun it, then this job',
                  'cancelled': r'did not upload a web build: 42 \(cancelled\)\. Rerun it, then this job',
                  'skipped': r'skipped the web build: 42\. Refresh main with:'}
@@ -1465,8 +1425,6 @@ class PlayImportTests(unittest.TestCase):
                 sleep.assert_not_called()
                 self.assertEqual(api.call_count, 2)
                 self.assertEqual('Rerun it' in str(failure.exception), conclusion != 'skipped')
-        # A second run of the same commit that has no producer job yet keeps the wait open,
-        # and the older run is not read before the first poll.
         class Waited(Exception):
             pass
         ended = {'name': play.PRODUCER, 'status': 'completed', 'conclusion': 'failure'}
@@ -1482,7 +1440,6 @@ class PlayImportTests(unittest.TestCase):
                 self.assertRaises(Waited):
             play.fetch(wait=60)
         self.assertEqual(api.call_count, 2)
-        # The same job in a completed run keeps the old answer: no record, no exception.
         with patch.object(play, 'api', return_value={'total_count': 1, 'jobs': [
                 {'name': play.PRODUCER, 'status': 'completed', 'conclusion': 'skipped'}]}):
             self.assertIsNone(play.producer_record(run()))
@@ -1536,7 +1493,6 @@ class PlayImportTests(unittest.TestCase):
     def test_a_pr_finds_its_own_run_without_reading_main(self):
         pr = {'number': 7, 'head': SHA, 'base': 'b' * 40, 'merge': 'c' * 40}
         own = run(event='pull_request', head_branch='feature', pull_requests=[{'number': 7}])
-        # Without a readable base, main is still searched, but only after the own run gives no build.
         for base in ('base inputs', None):
             with self.subTest(base=base), \
                     patch.object(play, 'api', return_value={'workflow_runs': [own]}) as api, \
@@ -1585,7 +1541,6 @@ class PlayImportTests(unittest.TestCase):
         self.assertEqual(reads[1], 'actions/workflows/bevy-explorer-ci.yml/runs?per_page=100&branch=main&page=1')
 
     def test_the_base_is_read_once_for_both_decisions(self):
-        # Two reads could disagree: an unreadable one makes engine_changed() guess, a readable one limits the search.
         pr = {'number': 7, 'head': SHA, 'base': 'b' * 40, 'merge': 'c' * 40}
         failed = run(id=70, event='pull_request', head_branch='feature', pull_requests=[{'number': 7}],
                      conclusion='failure')
@@ -1637,7 +1592,6 @@ class PlayImportTests(unittest.TestCase):
     def test_a_run_without_a_head_repository_is_not_trusted(self):
         self.assertFalse(play.trusted(run(head_repository=None)))
 
-    # Main builds made before and after the PR's base commit (BASE_TIME).
     BASE_TIME = datetime.fromisoformat('2026-11-23T12:00:00Z').timestamp()
     OLDER, NEWER = '2026-11-23T10:00:00Z', '2026-11-23T14:00:00Z'
 
@@ -1682,7 +1636,6 @@ class PlayImportTests(unittest.TestCase):
         self.assertIsNone(play.commit_time('f' * 40))
 
     def test_rejected_builds_newer_than_the_base_do_not_stop_the_walk(self):
-        # Main changed after the PR's base: its newer builds fail, and the one before the change fits.
         main = [run(id=60 - n, head_sha=f'{n}' * 40, created_at=self.NEWER) for n in range(6)]
         fits = run(id=40, head_sha='9' * 40, created_at=self.OLDER)
         rejected = ValueError('Sites engine bindings differ from this build')
@@ -1773,12 +1726,12 @@ class PlayImportTests(unittest.TestCase):
                 patch.object(play.time, 'sleep', side_effect=lambda delay: clock.__setitem__(0, clock[0] + delay)) as sleep:
             self.assertEqual(play.fetch(wait=600, production=True), self.build)
         requests = [call.args[0] for call in api.call_args_list]
-        self.assertEqual(len(requests), 10)  # 4 main pages + 3 * (recent page + pending ID).
+        self.assertEqual(len(requests), 10)
         for page in range(2, 5):
             self.assertEqual(requests.count(
                 f'actions/workflows/bevy-explorer-ci.yml/runs?per_page=100&branch=main&page={page}'), 1)
         self.assertEqual(requests.count('actions/runs/42'), 3)
-        self.assertEqual(inputs.call_count, 2)  # Current input key and one producer revision.
+        self.assertEqual(inputs.call_count, 2)
         git.assert_called_once()
         download.assert_called_once_with(run(), None, True, None, 600, producer=None)
         self.assertEqual([call.args[0] for call in sleep.call_args_list], [60, 120, 120])
@@ -1798,11 +1751,9 @@ class PlayImportTests(unittest.TestCase):
         download.assert_called_once()
 
     def history(self, first, older):
-        # Page one: `first`, then 99 failed main runs. Page two: `older`.
         return [[first] + [run(id=900 + n, head_sha='f' * 40, conclusion='failure') for n in range(99)], older]
 
     def test_wait_polls_a_matching_run_under_way_before_it_reads_older_history(self):
-        # The consumer of an engine change: its own run is the newest, and its build is not uploaded yet.
         under_way = run(id=60, status='in_progress', conclusion=None)
         pages = self.history(under_way, [run(id=41, head_sha='b' * 40), run(id=40, head_sha='c' * 40)])
         polls = iter([[under_way], [run(id=60)]])
@@ -1822,7 +1773,7 @@ class PlayImportTests(unittest.TestCase):
                 patch.object(play.time, 'sleep') as sleep:
             self.assertEqual(play.fetch(wait=600, production=True), self.build)
         self.assertEqual([call.args[0].rsplit('=', 1)[1] for call in api.call_args_list], ['1', '1', '1'])
-        self.assertEqual([call.args[0] for call in inputs_at.call_args_list], [SHA])  # no older commit fetched
+        self.assertEqual([call.args[0] for call in inputs_at.call_args_list], [SHA])
         self.assertEqual([call.args[0] for call in sleep.call_args_list], [60, 120])
         download.assert_called_once_with(run(id=60), None, True, None, ANY, producer=None)
 
@@ -1918,8 +1869,6 @@ class PlayImportTests(unittest.TestCase):
         download.assert_called_once_with(replacement, None, True, None, 60, producer=None)
 
     def test_wait_reconsiders_a_new_attempt_but_deduplicates_the_completed_attempt(self):
-        # A failure or a successful run with no web artifact may be rerun under
-        # the same ID while another matching run keeps this importer waiting.
         for conclusion in ('failure', 'success'):
             with self.subTest(previous_conclusion=conclusion):
                 previous = run(conclusion=conclusion)
@@ -1961,7 +1910,6 @@ class PlayImportTests(unittest.TestCase):
         download.assert_not_called()
 
     def test_pending_run_is_revalidated_after_refresh(self):
-        # A changed response cannot bypass the trust checks via the pending set.
         with patch.object(play, 'api', side_effect=[
                 {'workflow_runs': [run(status='in_progress', conclusion=None)]},
                 {'workflow_runs': []},
@@ -1986,25 +1934,23 @@ class PlayImportTests(unittest.TestCase):
                 self.assertRaisesRegex(RuntimeError, r'Bevy CI run 42 has not passed after the 330 s wait\. '
                                        'Rerun this job when it has') as failure:
             play.fetch(wait=330, production=True)
-        self.assertNotIn('Refresh main with:', str(failure.exception))  # a second main run is no help
+        self.assertNotIn('Refresh main with:', str(failure.exception))
         self.assertEqual(api.call_count, 5)
         self.assertEqual([call.args[0] for call in sleep.call_args_list], [60, 120, 120, 30])
         self.assertEqual(clock[0], 330)
         download.assert_not_called()
-
 
 class HudSharedSourcesTests(unittest.TestCase):
     """The checked resolver graph supplies all consumers without a second import parser."""
 
     def test_checked_graph_contains_the_shared_entry_and_the_components_the_hud_imports(self):
         root = Path(__file__).resolve().parents[2]
-        # At the revision, so a checkout without the graph's Git LFS assets still reads it.
+        # Read at the revision, so no LFS checkout is needed.
         manifest = contract.shared_inputs.read_manifest(root, 'HEAD')
         paths = {row['path'] for row in manifest['files']}
         self.assertTrue(any(p.startswith('library/ui/foundations/') for p in paths))
         self.assertIn('library/ui/index.ts', paths)
         self.assertIn('library/ui/components/Skeleton/Skeleton.tsx', paths)
-        # A composed stylesheet is an input of the stylesheet that composes it.
         composed = {(edge['from'], edge['to']) for edge in manifest['edges'] if edge['kind'].endswith(':composes')}
         self.assertIn(('library/ui/components/JumpInCTA/JumpInCTA.module.css',
                        'library/ui/foundations/typography/text-styles.module.css'), composed)
@@ -2020,7 +1966,6 @@ class HudSharedSourcesTests(unittest.TestCase):
         self.assertIn('hashFile "sha256"', validator)
         self.assertLess(nix.index('checked = assert import'), nix.index('sharedFiles ='))
         self.assertNotIn('/library/ui/foundations', nix)
-
 
 if __name__ == '__main__':
     unittest.main()

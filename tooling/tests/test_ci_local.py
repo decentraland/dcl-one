@@ -17,10 +17,8 @@ SPEC = importlib.util.spec_from_file_location('ci_local', Path(__file__).parents
 ci = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(ci)
 
-
 class CiLocalTest(unittest.TestCase):
     def setUp(self):
-        # Standalone runs must inspect this checkout, not a stale hook worktree.
         tree = patch.object(ci, 'TREE', ci.ROOT)
         tree.start()
         self.addCleanup(tree.stop)
@@ -194,7 +192,6 @@ class CiLocalTest(unittest.TestCase):
                      section.group(1).split('    paths:\n', 1)[1].splitlines()
                      if line.strip().startswith('- ')]
             self.assertIn('.cargo/**', paths)
-            # Pull requests run on every change so the Explorer CI gate always reports.
             self.assertIsNone(ci.workflow_paths(workflow))
 
     def test_bevy_selection_changes_run_their_guards_locally_and_in_ci(self):
@@ -208,7 +205,6 @@ class CiLocalTest(unittest.TestCase):
                      'rendering/bevy-explorer/source/crates/scene_runner/src/lib.rs',
                      'rendering/bevy-explorer/source/Cargo.lock', 'rendering/bevy-explorer/source/deploy/headless/launcher/install.js'):
             self.assertTrue(ci.triggered('bevy-explorer-headless.yml', {name}, event='push'), name)
-        # The headless build takes each patched source by the revision that Cargo.lock names.
         for name in ('rendering/bevy-explorer/source/react-web/src/App.tsx', 'rendering/bevy-explorer/source/deploy/web/engine/boot.js',
                      'apps/bevy-explorer/Dockerfile.web', 'tooling/patched-sources.py',
                      'rendering/bevy-explorer/patches/bevy/series/0001-scene-spawner.patch'):
@@ -258,7 +254,6 @@ class CiLocalTest(unittest.TestCase):
             result = subprocess.run(['bash', '-c', f'set -e; {command}'], cwd=empty, capture_output=True, text=True)
         self.assertNotEqual(result.returncode, 0)
         self.assertNotIn('ran', result.stdout)
-
 
 class HookQueueTest(unittest.TestCase):
     def test_a_legitimate_run_holding_the_lock_longer_than_120_seconds_is_queued(self):
@@ -310,7 +305,6 @@ class HookQueueTest(unittest.TestCase):
                     self.assertEqual(calls, expected)
                 self.assertEqual(notice.getvalue().count('Waiting for another local CI run'), int(held))
 
-
 def stock_lfs_hook(name):
     """What git-lfs 3.x writes."""
     return ('#!/bin/sh\ncommand -v git-lfs >/dev/null 2>&1 || { printf >&2 "\\n%s\\n\\n" "This repository is '
@@ -318,13 +312,11 @@ def stock_lfs_hook(name):
             f"remove this hook by deleting the '{name}' file in the hooks directory (set by 'core.hookspath'; usually "
             f"'.git/hooks').\"; exit 2; }}\ngit lfs {name} \"$@\"\n")
 
-
 def old_lfs_hook(name):
     """What git-lfs 2.x writes."""
     return ('#!/bin/sh\ncommand -v git-lfs >/dev/null 2>&1 || { echo >&2 "\\nThis repository is configured for Git LFS '
             "but 'git-lfs' was not found on your path. If you no longer wish to use Git LFS, remove this hook by "
             f'deleting .git/hooks/{name}.\\n"; exit 2; }}\ngit lfs {name} "$@"\n')
-
 
 @unittest.skipIf(os.name == 'nt', 'the hooks are POSIX shell scripts, and symlinks need extra rights on Windows')
 class HookTest(unittest.TestCase):
@@ -344,8 +336,7 @@ class HookTest(unittest.TestCase):
             os.environ.pop(name, None)
         os.environ.update(GIT_CONFIG_NOSYSTEM='1', GIT_CONFIG_GLOBAL=str(config), HOME=str(self.folder),
                           XDG_CONFIG_HOME=str(self.folder), GIT_CEILING_DIRECTORIES=str(self.folder.parent))
-        # The ceiling stops git searching above the temp folder, so until repo() makes one ROOT is no
-        # repository and an unisolated git call fails here.
+        # The ceiling stops git searching above the temp folder; until repo() makes one, ROOT is no repository and an unisolated git call fails here.
         for name, value in (('ROOT', self.folder), ('STATE', self.folder / 'state'), ('TREE', self.folder / 'state/tree')):
             patcher = patch.object(ci, name, value)
             patcher.start()
@@ -631,7 +622,6 @@ class HookTest(unittest.TestCase):
         self.assertEqual(env['GIT_CONFIG_SYSTEM'], '/dev/null')
         self.assertEqual(env['GIT_CONFIG_GLOBAL'], os.environ['GIT_CONFIG_GLOBAL'])
         self.assertFalse(set(hook) & set(env))
-
 
 if __name__ == '__main__':
     unittest.main()

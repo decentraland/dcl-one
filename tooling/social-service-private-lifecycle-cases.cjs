@@ -1,7 +1,5 @@
 #!/usr/bin/env node
-// Output fixture: services/catalyst/tests/fixtures/conformance/social/private-lifecycle-source-cases.json
-// Run: node this-file <clean-social-pin> <output.json> <clean-companion-pin>.
-// Original source queries use an owned PostgreSQL database; no media egress.
+// Output fixture: services/catalyst/tests/fixtures/conformance/social/private-lifecycle-source-cases.json. Run: node this-file <clean-social-pin> <output.json> <clean-companion-pin>. Queries use an owned PostgreSQL; no media egress.
 const { requireNode26, sourceCapture, sha256, requireDatabaseUrl, GATEKEEPER_REVISION: companionRevision } = require('./social-capture-common.cjs')
 requireNode26()
 if (!process.argv[2] || !process.argv[3]) throw Error('Usage: node tooling/social-service-private-lifecycle-cases.cjs <upstream-checkout> <output.json> <companion-checkout>')
@@ -14,8 +12,7 @@ const logs = { getLogger: () => ({ error() {}, warn() {}, info() {}, debug() {} 
 const caller = '0x1111111111111111111111111111111111111111'
 const target = '0x2222222222222222222222222222222222222222'
 const ts = req('typescript'), cache = new Map()
-// Compile original DB/enum/error source. The LiveKit constant dependency is
-// read from its original source; no media transport module is instantiated.
+// Compile the original DB/enum/error source; the LiveKit constant is read from its source, and no media transport is instantiated.
 function original(file) {
  file = path.resolve(file)
  if(cache.has(file))return cache.get(file)

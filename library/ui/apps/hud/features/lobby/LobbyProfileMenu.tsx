@@ -43,8 +43,6 @@ export function LobbyProfileMenu({
   onBadges: (() => void) | null
   onSettings: () => void
   onReportBug: (() => void) | null
-  /** Asked first. Null where the page cannot end the sign-in (the desktop client in world, a
-   *  sign-in the scene owns). */
   onSignOut: (() => void) | null
   onExit: (() => void) | null
 }): React.JSX.Element {

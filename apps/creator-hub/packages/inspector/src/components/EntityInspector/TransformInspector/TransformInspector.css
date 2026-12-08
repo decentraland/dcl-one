@@ -1,4 +1,3 @@
-/* Transform Inspector specific styles */
 
 /* The rows adapt to the width of the section, which follows the entity panel (it narrows when
    the window is small or the AI Assistant is open), so the values never get cut off. */
@@ -40,7 +39,6 @@
   width: 15px;
 }
 
-/* Too narrow for the label column: the label takes its own row above the three fields. */
 @container transform (width < 420px) {
   .Container.Transform .Block .content {
     grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -58,7 +56,6 @@
   }
 }
 
-/* Too narrow for three fields side by side: one field per row. */
 @container transform (width < 320px) {
   .Container.Transform .Block .content {
     grid-template-columns: minmax(0, 1fr);

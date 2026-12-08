@@ -34,7 +34,6 @@ type Props = {
   children: ReactNode;
 };
 
-/** A toggletip behind an ⓘ or ⚠ glyph: opens on hover, focus or click; Escape, click-away or leaving it closes it. */
 export function InfoTip({ label, variant = 'info', size = 'medium', children }: Props) {
   const [open, setOpen] = useState(false);
   const [placed, setPlaced] = useState(OVER_AND_CENTRED);
@@ -64,7 +63,6 @@ export function InfoTip({ label, variant = 'info', size = 'medium', children }: 
     return () => document.removeEventListener('click', handleClick);
   }, [open]);
 
-  // The tip is inside the wrapper, so the keyboard reaches its links.
   useLayoutEffect(() => {
     if (!open || !tip.current) {
       setPlaced(OVER_AND_CENTRED);
@@ -76,8 +74,6 @@ export function InfoTip({ label, variant = 'info', size = 'medium', children }: 
     const frame = parent?.getBoundingClientRect();
     const originX = frame?.left ?? 0;
     const originY = frame?.top ?? 0;
-    // Whole pixels from the positioned ancestor: the left edge from its left, the bottom edge
-    // from its bottom. The bubble and its text keep their place between two openings.
     const centred =
       Math.round(glyph.left - originX + glyph.width / 2 - tip.current.offsetWidth / 2) + originX;
     const base =

@@ -87,7 +87,6 @@ async fn the_day_is_queued_once_from_the_hour() {
     assert_eq!(first, PassOutcome::Queued(day(20)));
     let again = summary.run_pass(&credits, at(21, 23, 59, 0)).await.unwrap();
     assert_eq!(again, PassOutcome::AlreadyQueued(day(20)));
-    // A replica past the EXISTS check inserts nothing either, and knows it.
     let payload = figures(&credits, day(20), at(21, 9, 0, 0)).await.unwrap();
     let mut conn = db.pool.acquire().await.unwrap();
     let added = super::alerts::queue(&mut conn, DAILY_SUMMARY, "2026-11-20", payload)
@@ -101,7 +100,6 @@ async fn the_day_is_queued_once_from_the_hour() {
     assert_eq!(rows[0].1["day"], "2026-11-20");
     assert_eq!(rows[0].1["floatWei"], Value::Null, "no chain, no float");
 
-    // The 22nd's window was missed: the 23rd reports the 22nd only.
     let later = summary.run_pass(&credits, at(23, 15, 0, 0)).await.unwrap();
     assert_eq!(later, PassOutcome::Queued(day(22)));
     let keys: Vec<String> = summaries(&db.pool).await.into_iter().map(|r| r.0).collect();
@@ -249,8 +247,6 @@ async fn the_figures_read_the_closed_day() {
     lines(&pool, &b0, 5).await;
     lines(&pool, &b1, 1).await;
     lines(&pool, &c1, 5).await;
-    // a1 and a2 are one cart: one transaction. b0 makes b a returning buyer,
-    // and its remainder that day adds credits and MANA, not items.
     settled(
         &pool,
         0,
@@ -323,7 +319,6 @@ async fn the_figures_read_the_closed_day() {
         at(21, 0, 0, 0),
     )
     .await;
-    // a1's cart took a second credit: another log, the same items.
     settled(
         &pool,
         8,
@@ -336,7 +331,6 @@ async fn the_figures_read_the_closed_day() {
         at(20, 10, 0, 0),
     )
     .await;
-    // A single item keeps its line on the authorization: one item.
     settled(
         &pool,
         7,
@@ -349,7 +343,6 @@ async fn the_figures_read_the_closed_day() {
         at(20, 13, 0, 0),
     )
     .await;
-    // Outside the seven days that end with the 20th.
     settled(
         &pool,
         6,
@@ -368,8 +361,6 @@ async fn the_figures_read_the_closed_day() {
 
     expired_on(&pool, at(19, 23, 59, 59)).await;
     expired_on(&pool, at(20, 5, 0, 0)).await;
-    // A dispute records no amount: it is counted apart from the refunds. A
-    // refund followed by a dispute keeps both on its row, and counts in both.
     for (intent, cents, disputed, when) in [
         ("pi_in", 500, false, at(20, 8, 0, 0)),
         ("pi_disputed", 0, true, at(20, 9, 0, 0)),
@@ -476,7 +467,6 @@ async fn a_goal_grant_owes_what_its_own_usages_left() {
     };
     let other = format!("0x{}", "9".repeat(40));
     let other_credit = format!("0x{}", "8".repeat(64));
-    // Each differs from the grant in one of the four.
     used(0, 1, &contract, &credit, &wallet, 100).await;
     used(1, 137, &other, &credit, &wallet, 100).await;
     used(2, 137, &contract, &other_credit, &wallet, 100).await;
@@ -517,7 +507,6 @@ async fn an_unreadable_chain_still_queues_the_summary() {
     let text = message(&rows[1].1);
     assert!(text.contains("CreditsManager 1,000 MANA\n"), "{text}");
     assert!(text.contains("Coverage unpriced"), "{text}");
-    // The delivery job renders the row by its kind.
     assert_eq!(
         super::alerts::render(DAILY_SUMMARY, &rows[1].1, "https://shop.example"),
         text
@@ -603,7 +592,6 @@ fn a_short_float_is_warned() {
     low["owed"]["manaWei"] = json!("40000000000000000000");
     low["outflow7dWei"] = json!("140000000000000000000");
     let text = message(&low);
-    // $25 against $2,000 of credits and 40 MANA ($10) owed.
     assert!(text.contains("0.01× the $2,010.00 owed"), "{text}");
     assert!(
         text.contains(":warning: Float covers only 0.01× the unspent credits"),
@@ -629,11 +617,8 @@ async fn rpc(broken: bool, updated_at: i64) -> String {
             }
             let data = req["params"][0]["data"].as_str().unwrap_or("");
             let result = match &data[..10.min(data.len())] {
-                // balanceOf: 1,000 MANA.
                 "0x70a08231" => format!("0x{}", word(1_000 * 10u128.pow(18))),
-                // decimals: 8.
                 "0x313ce567" => format!("0x{}", word(8)),
-                // latestRoundData: $0.25 with 8 decimals.
                 "0xfeaf968c" => format!(
                     "0x{}{}{}{}{}",
                     word(1),

@@ -30,13 +30,11 @@ type Scenario = {
   signError?: unknown
   noRequestAccounts?: boolean
   activeAccount?: string
-  /** The account the wallet answers from its second accounts request on. */
   switchesTo?: string
   wrapsAnswers?: boolean
   relay?: { status: number; body: object }
 }
 
-/** A wallet on Ethereum signing with the test key and refusing to leave it, a Polygon read node answering the nonce, and the relayer. */
 function world(scenario: Scenario = {}) {
   const walletLog: Request[] = []
   let answered = 0
@@ -67,7 +65,6 @@ function world(scenario: Scenario = {}) {
         const withoutDomain = Object.fromEntries(Object.entries(types).filter(([name]) => name !== 'EIP712Domain'))
         const signature = await testAccount.signTypedData({ types: withoutDomain, domain, primaryType, message })
         if (!scenario.ledger) return signature
-        // Ledger answers the recovery id as 0 or 1.
         return signature.slice(0, -2) + (parseInt(signature.slice(-2), 16) - 27).toString(16).padStart(2, '0')
       }
     }
@@ -110,7 +107,6 @@ const transfer = [
   'transferCreatorship',
   ['0x00000000000000000000000000000000000000bb']
 ] as const
-// increaseSignerSignatureIndex() keeps the calldata short; the meta-transaction style comes from the deployment.
 const increaseIndex = [
   { ...getContract('OffChainMarketplaceV3', 80002), abi: parseAbi(['function increaseSignerSignatureIndex()']) },
   'increaseSignerSignatureIndex',

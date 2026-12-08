@@ -2503,7 +2503,6 @@ mod tests {
         ];
         for have in [HashSet::new(), HashSet::from([other_hash.clone()])] {
             let (send, reuse) = split_stored(&files, &have);
-            // The tally counts what travels, one per hash.
             assert_eq!(reuse.upload_files, send.len(), "{have:?}");
             assert_eq!(reuse.upload_bytes, payload_len(0, &send), "{have:?}");
             assert_eq!(reuse.reused_files + reuse.upload_files, 2, "{have:?}");

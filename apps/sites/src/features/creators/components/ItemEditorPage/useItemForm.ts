@@ -20,7 +20,6 @@ const EMPTY_DRAFT: ItemDraft = {
   mappings: null
 }
 
-/** The properties form state for the selected item: field draft plus spring bone params, reset on selection. */
 export function useItemForm(item: Item | null) {
   const [draft, dispatch] = useReducer(itemDraftReducer, item, initial =>
     initial ? createItemDraft(initial) : EMPTY_DRAFT

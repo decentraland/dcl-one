@@ -8,7 +8,6 @@ fn at(v: &str) -> NaiveDateTime {
 
 #[test]
 fn reminders_follow_the_source_schedule() {
-    // 2026-11-19 is a Thursday.
     assert!(!Kind::DoNotMissOut.due(at("2026-11-19 08:59")));
     assert!(Kind::DoNotMissOut.due(at("2026-11-19 09:00")));
     assert!(!Kind::DoNotMissOut.due(at("2026-11-20 10:00")));
@@ -177,7 +176,6 @@ async fn reminders_pick_eligible_wallets_once_with_source_metadata() {
     let salt = format!("0x{}{}", "0".repeat(24), &used[2..]);
     sqlx::query("INSERT INTO credits.usages(chain_id,block_number,log_index,contract,tx_hash,sender,credit_id,salt,credit_value,credit_expires_at,value_wei) VALUES(137,1,0,$1,$2,$3,$2,$2,1,0,1)")
         .bind(MANAGER).bind(&salt).bind(&used).execute(pool).await.unwrap();
-    // No progress row this week: dormant, or only last week's row.
     wallet(pool, 8).await;
     let last_week = wallet(pool, 9).await;
     progress(pool, &last_week, 1, 2, 0).await;
@@ -242,7 +240,6 @@ async fn reminders_pick_eligible_wallets_once_with_source_metadata() {
     assert!(keys.contains(&format!("{tomorrow}-usage-24-hours-reminder-1")));
     assert_eq!(keys.len(), 6);
 
-    // Weekly reminders stop once the season is over.
     sqlx::query("DELETE FROM social.notifications")
         .execute(pool)
         .await
@@ -442,7 +439,6 @@ async fn cancellation_stops_a_kind_between_pages() {
         .unwrap();
     assert!(done.is_empty());
     assert!(ran.lock().is_empty());
-    // At most the page in flight when cancelled (two rows under test).
     assert!(sent(pool).await.len() <= 2);
     db.drop().await;
 }

@@ -1,7 +1,4 @@
-// Discount attempts whose outcome this tab could not confirm, kept across reloads. Each one is a step the creator
-// already paid for or signed: a cancellation that was broadcast but not seen mined, or a coupon that was signed
-// but whose POST got no readable answer. Offering the action again before reconciling it would pay for a second
-// cancellation or put a second, independently redeemable coupon on sale.
+// Discount attempts whose outcome this tab could not confirm, kept across reloads. Each is a step already paid for or signed, so offering the action again would pay twice or put a second redeemable coupon on sale.
 import type { CouponCreation } from './coupons'
 
 export type PendingEnd = {
@@ -21,18 +18,13 @@ export type PendingEnd = {
 export type UnconfirmedCreate = {
   collectionId: string
   payload: CouponCreation
-  /**
-   * The creator chose to sign a new one anyway: no longer holding the form back, but kept until it expires as the
-   * record that a coupon of theirs may be on sale without this app having seen it stored.
-   */
+  /** The creator chose to sign a new one anyway: kept until it expires, as the record that a coupon of theirs may be on sale unseen. */
   acknowledged?: boolean
 }
 type Attempts = { ends: PendingEnd[]; creates: UnconfirmedCreate[] }
 
 const STORAGE_PREFIX = 'collection-discount-attempts:'
-// Attempts this tab could not persist (private mode, blocked storage, a full quota). While a key has one it is the
-// truth for this tab, whatever storage holds, until a later write persists it; another tab's changes to that key are
-// not seen meanwhile. It does not survive a reload: only persisted attempts do.
+// Attempts this tab could not persist (private mode, blocked storage, a full quota). They are the truth for this tab until a later write persists them; they do not survive a reload.
 const unpersisted = new Map<string, Attempts>()
 
 const keyOf = (address: string) => `${STORAGE_PREFIX}${address.toLowerCase()}`

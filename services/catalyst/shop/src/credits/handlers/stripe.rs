@@ -100,8 +100,7 @@ pub async fn webhook(
         .ok_or_else(|| ApiError::bad_request("event missing type"))?
         .to_string();
 
-    // Before the claim, so a refused event never consumes its id; an event without `livemode` is not live.
-    // Without a secret key (a node only settling payments already started) there is no mode to compare.
+    // Before the claim, so a refused event never consumes its id. Without a secret key (a node only settling started payments) there is no mode to compare.
     let event_live = event.get("livemode").and_then(JsonValue::as_bool) == Some(true);
     if let Some(server_live) = state.settings.stripe_secret_key.as_deref().map(is_live_key)
         && event_live != server_live
@@ -127,7 +126,6 @@ pub async fn webhook(
         .unwrap_or(JsonValue::Null);
 
     let mut granted = None;
-    // What this transaction makes true, recorded once it commits.
     let mut facts = Facts::default();
     match event_type.as_str() {
         "payment_intent.succeeded" => {
@@ -198,8 +196,7 @@ pub async fn webhook(
         alerts::record_pack_credited(&mut tx, purchase, &event_id).await?;
     }
     tx.commit().await?;
-    // After the commit, so a rolled-back grant is never reported; past the
-    // event's claim, so a redelivery never reports it twice.
+    // After the commit, so a rolled-back grant is never reported; past the claim, so a redelivery never reports it twice.
     facts.record();
     if let Some(purchase) = granted {
         report_pack_granted(&state, &purchase);
@@ -426,15 +423,13 @@ async fn credit_settled(
         }
         MarkPaidOutcome::NotSettleable { status } => {
             facts.purchase(PurchaseOutcome::AlreadySettled);
-            // The other settled event of a delayed payment, or a later
-            // one: Stripe delivers both, in no set order.
+            // The other settled event of a delayed payment, or a later one: Stripe delivers both in no set order.
             tracing::info!(event_id = %event_id, event_type = %event_type, matched_by, matched = %matched, order_status = %status, "settled payment already credited by an earlier event; no grant");
         }
         MarkPaidOutcome::NoPurchase => {
             facts.purchase(PurchaseOutcome::NoPurchase);
             match by {
-                // A Checkout payment's intent is unknown until its session's
-                // event records it, and that event credits the order then.
+                // A Checkout payment's intent is unknown until its session's event records it, which then credits the order.
                 SettledBy::PaymentIntent(_) => {
                     tracing::info!(event_id = %event_id, event_type = %event_type, matched_by, matched = %matched, "settled payment intent matched no purchase; no grant");
                 }

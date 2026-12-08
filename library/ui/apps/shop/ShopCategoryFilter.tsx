@@ -38,10 +38,8 @@ export function ShopCategoryFilter({
   collections?: boolean
   onCollections?: () => void
   collectionsTestId?: string
-  /** The Lands row's link. */
   lands?: { href: string }
   linkComponent?: ComponentType<ShopCardLinkProps>
-  /** Rows after the categories, as ShopCategoryButton (My Items' My Creations, Lands and Bids). */
   children?: ReactNode
 }) {
   // The browsed category with sub-categories is open; any other (another page's section, none) is closed.
@@ -216,7 +214,6 @@ export function ShopFilterSection({
    * content, space/8 above and below. `default` is the catalogue's.
    */
   variant?: 'default' | 'filterSection'
-  /** Ends the section with the filter-section's divider (Transparencies/White 20), as shop-filters draws each one. */
   divider?: boolean
   children: ReactNode
 }) {
@@ -303,7 +300,6 @@ export function ShopRarityFilter({
     </div>
   )
 }
-/** The Lands row's 20px navbar/places, for another LAND row (My Items'): its pin inset in the box as the design's. */
 export function ShopCategoryLandsIcon() {
   return (
     <span className={styles.fs_places} aria-hidden="true">
@@ -311,7 +307,6 @@ export function ShopCategoryLandsIcon() {
     </span>
   )
 }
-/** A filters column laid out as the design's shop-filters: its sections stacked, each closed by its divider. */
 export function ShopFilterSidebar({ children, testId }: { children: ReactNode; testId?: string }) {
   return (
     <div data-testid={testId} className={styles.filters} data-layout="shop-filters">
@@ -319,7 +314,6 @@ export function ShopFilterSidebar({ children, testId }: { children: ReactNode; t
     </div>
   )
 }
-/** A bold/menu-item row after ShopCategoryFilter's categories: a 20px icon and its label, pressed while shown. */
 export function ShopCategoryButton({
   icon,
   label,

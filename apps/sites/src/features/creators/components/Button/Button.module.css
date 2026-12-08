@@ -78,7 +78,6 @@
       padding: 0;
     }
 
-    /* The sites landing recipes below (MUI medium, the FAQ "see more" and the hero download CTA). */
     &[data-variant="light"] {
       border: 1px solid var(--color-dcl-red-line);
       background: var(--dcl-neutrals-white);
@@ -134,7 +133,6 @@
     &[data-size="hero"]:hover:not(:disabled):not([aria-disabled]) {
       background: var(--dcl-brand-ruby);
     }
-    /* A white ring that grows out of the edge on hover. */
     &[data-size="hero"]::before {
       content: "";
       position: absolute;

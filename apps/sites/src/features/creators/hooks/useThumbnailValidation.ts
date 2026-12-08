@@ -28,12 +28,10 @@ export function thumbnailValidationKey(source: ThumbnailSource | null) {
   return ['thumbnail-validation', 'blob', blobId(source.blob)] as const
 }
 
-/** Query options for a thumbnail check, shared across screens; saved thumbnails' results persist across reloads. */
 export function thumbnailValidationQuery(source: ThumbnailSource | null, t: Translate) {
   const queryKey = thumbnailValidationKey(source)
   return queryOptions<ValidationResult>({
     queryKey,
-    // A check that could not run must never read as a pass.
     queryFn: ({ signal }) =>
       cachedRun(source?.kind === 'item' ? queryKey : null, () =>
         getValidator().validateThumbnail(source!, { signal })
@@ -52,7 +50,6 @@ export function thumbnailValidationQuery(source: ThumbnailSource | null, t: Tran
   })
 }
 
-/** Validates a thumbnail through `lib/validation`, re-running when its bytes change. `null` disables the query. */
 export function useThumbnailValidation(source: ThumbnailSource | null) {
   const { t } = useTranslation()
   return useQuery(thumbnailValidationQuery(source, t))

@@ -18,7 +18,6 @@ vi.mock("./track", () => ({ page, adoptSitesSegmentConfig: vi.fn() }));
 import { dropTrackedUser, restoreTrackedUser } from "./tracked-user";
 import { isOutsideLegacySites, isPageTrackingExempt, lookupSession, useNotFoundPageView, usePageView, useRoutePageView, type PageView } from "./page-view";
 
-// A view a test sets once its "data" arrives, as a page reading it from a query does.
 let pendingView: PageView | null = null;
 const listeners = new Set<() => void>();
 function setPendingView(view: PageView | null) {
@@ -113,7 +112,6 @@ describe("usePageView", () => {
 
   it("sends nothing on the suppressed paths, and does on /events", async () => {
     const router = setup(undefined, "/whats-on");
-    // Routes match case-insensitively, so a case variant is the same page and its own view.
     for (const path of ["/discover/places", "/events/event", "/cast", "/storage/env", "/places/abc", "/social/communities/1", "/Blog/news/post", "/PLACES/abc"]) {
       await act(() => router.navigate(path));
     }
@@ -233,7 +231,6 @@ describe("useNotFoundPageView", () => {
     return null;
   }
 
-  // `root` null: the cold 404 of a URL no route matches, rendered without the root loader's data.
   function renderAt(path: string, notFound: boolean, root: { sid?: string | null } | null = { sid: "sid-1" }, strict = false) {
     const router = createMemoryRouter(
       [{ id: "root", path: "*", loader: () => root, Component: () => <NotFoundAt notFound={notFound} />, HydrateFallback: () => null }],
@@ -314,7 +311,6 @@ describe("useNotFoundPageView", () => {
     fetchMock.mockResolvedValueOnce(failed);
     renderAt("/missing/a/b", true, null);
     await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
-    // The error's body is released, not left unread.
     await waitFor(() => expect(cancel).toHaveBeenCalledOnce());
     cleanup();
     fetchMock.mockResolvedValueOnce(Response.json({}));

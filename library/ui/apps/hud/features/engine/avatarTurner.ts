@@ -1,7 +1,3 @@
-// The page's turn of an engine preview avatar under a drag, as the passport's avatar turns: the drag sets a
-// speed the avatar picks up over a second, a screen pixel a degree, and loses once the drag stops, so it
-// coasts. The page works the turn out frame by frame (@explorer-core/engine/avatarTurn) and hands each
-// frame's degrees on.
 
 import { dragTurn, restingTurn, stepTurn } from '@explorer-core/engine/avatarTurn'
 
@@ -18,15 +14,11 @@ const FIRST_FRAME_MS = 1000 / 60
 const MAX_FRAME_SECONDS = 0.1
 
 export type AvatarTurner = {
-  /** The pointer moved `cssDx` CSS pixels across the avatar while dragging it. */
   drag: (cssDx: number) => void
-  /** Degrees turned so far, coasting included. */
   turned: () => number
-  /** Stops the turn where it is: no more frames, nothing more handed on. */
   stop: () => void
 }
 
-/** A turner that hands `rotate` the degrees the avatar turns each frame, while it is dragged or coasting. */
 export function createAvatarTurner(rotate: (degrees: number) => void): AvatarTurner {
   let turn = restingTurn()
   let pendingPx = 0
@@ -40,7 +32,6 @@ export function createAvatarTurner(rotate: (degrees: number) => void): AvatarTur
     const dt = Math.min(MAX_FRAME_SECONDS, Math.max(0, (at - lastFrame) / 1000))
     lastFrame = at
     if (pendingPx !== 0) {
-      // the frame's drag over the frame's time
       turn = dragTurn(turn, pendingPx, Math.max(1 / 240, dt))
       pendingPx = 0
     }
@@ -58,7 +49,6 @@ export function createAvatarTurner(rotate: (degrees: number) => void): AvatarTur
       if (!Number.isFinite(cssDx) || cssDx === 0) return
       // from rest the frame before is a frame ago, not whenever the last turn ended
       if (frame === 0) lastFrame = now() - FIRST_FRAME_MS
-      // screen pixels: a degree a pixel
       pendingPx += cssDx * (typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1)
       if (frame === 0) frame = nextFrame(tick)
     },

@@ -61,7 +61,7 @@ export function dealDamageInRadius(
   const originTree = Array.from(getComponentEntityTree(engine, originEntity, Transform));
 
   for (const target of damageTargets) {
-    if (originTree.some(e => e === target)) continue; // don't damage self/children
+    if (originTree.some(e => e === target)) continue;
     if (layer === ProximityLayer.PLAYER) {
       const root = getRoot(target);
       if (root !== engine.PlayerEntity && root !== engine.CameraEntity) continue;

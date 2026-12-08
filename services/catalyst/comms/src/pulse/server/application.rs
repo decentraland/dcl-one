@@ -594,7 +594,6 @@ mod tests {
             .await
             .unwrap();
 
-        // The old subject's leave is on the wire before the tick that introduces the new slot.
         assert_presence(
             &mut rig,
             &subjects,
@@ -626,7 +625,6 @@ mod tests {
         )
         .await;
 
-        // A fresh occupant with the same wallet in the same slot must acquire fresh views.
         admit_avatar_peer(&mut rig, replacement, avatar("wallet", "a", None), 200).await;
         rig.server.run_tick(&mut rig.transports, 200).await.unwrap();
         assert_presence(&mut rig, &subjects, &joined).await;
@@ -685,7 +683,6 @@ mod tests {
             .await
             .unwrap();
         assert!(!rig.server.peers.contains_key(&peer));
-        // ENet disconnect_now does not yield a server Disconnect event. Its ID can be reused.
         assert_eq!(
             rig.server.connect_pending(peer, "192.0.2.1".into(), 1),
             Ok(())
@@ -711,9 +708,8 @@ mod tests {
         }
     }
 
-    // The transport rigs start at an authenticated connection, as do the relay's
-    // other transport tests. This exercises client bytes across both real network
-    // boundaries; the existing handshake suites own connection authentication.
+    // The transport rigs start at an authenticated connection, as the relay's other transport tests do. This
+    // exercises client bytes across both real network boundaries; the handshake suites own authentication.
     async fn composed_authority(mut rig: Rig, webtransport: bool) {
         use crate::gatekeeper::admission::relay_authority::{self, RelayAuthority};
         use crate::protocol::pulse::decentraland::pulse::{

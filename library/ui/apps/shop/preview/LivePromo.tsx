@@ -12,16 +12,12 @@ import {
 import PreviewFrame, { UNITY_LOAD_TIMEOUT_MS, type PreviewFrameOptions } from './PreviewFrame'
 import styles from './LivePromo.module.css'
 
-// Upstream's close-up framing, passed as the preview's own zoom so it survives the camera framing the avatar again as
-// its items stream in. Its wheel range is widened to match; the tile takes no pointer input, so it only sets the range.
+// Upstream's close-up framing, set as the preview's zoom so the camera framing doesn't undo it. The wheel range is widened to match; the tile takes no pointer input.
 const ZOOM = 100
 const WHEEL_ZOOM = 2.5
 
 /**
- * The tile's avatar, as upstream draws it: Babylon whatever the Unity flag says (the Bevy avatar preview where its own
- * flag is on, in upstream's marketplace mode), a default body in the promo's items doing
- * PreviewEmote.FASHION (an emote item among the urns, listed first, plays instead). The urns are mainnet's, so the iframe
- * reads mainnet's peer and marketplace whatever the Shop's environment (previewBase).
+ * The tile's avatar as upstream draws it: Babylon unless the Bevy flag is on, a default body doing PreviewEmote.FASHION (an emote among the urns plays instead). The urns are mainnet's, so the iframe reads mainnet whatever the Shop's environment (previewBase).
  */
 function previewOptions(urns: string[], bevy: boolean): PreviewFrameOptions {
   const options: PreviewFrameOptions = {
@@ -78,9 +74,7 @@ export function LivePromo({
   const bevy = bevyFlag === true && !bevyFailed
 
   const live = allowed && !failed
-  // The iframe lives only while the tile is on screen: off screen its render loop runs at full speed for nobody. A hidden
-  // tab keeps it, since the browser all but stops its frames there.
-  // Mounted once the flag has said which renderer, so the tile never loads one and then the other.
+  // The iframe lives only while the tile is on screen, so its loop doesn't run for nobody; a hidden tab keeps it. Mounted once the flag picks the renderer, so the tile never loads both.
   const mounted = live && onScreen && bevyFlag !== null
   // A new iframe has drawn nothing: back on screen, the picture stays until it has.
   if (!mounted && ready) setReady(false)

@@ -38,12 +38,8 @@ import zipfile
 LIBRARY_WORKFLOW = '.github/workflows/ui-library.yml'
 SCAN_WORKFLOW = '.github/workflows/ui-library-key-scan.yml'
 PREFIX = 'ui-gallery/'
-# What the gallery bytes are built from: infra/packages/ui-gallery.nix's fileset roots, the package itself and the
-# flake lock that pins its Node and pnpm. The Shared UI library scope (both workflows' pathspecs) holds all of them.
+# Gallery build inputs: infra/packages/ui-gallery.nix's fileset roots and the flake lock (Node and pnpm pins).
 GALLERY_INPUTS = ('library/ui', 'library/explorer-core', 'library/web-core/pageWindow.ts', 'library/shop/land/atlas.ts', 'library/shop/land/tiles.ts', 'library/shop/model/address.ts', 'infra/packages/ui-gallery.nix', 'flake.lock')
-# The newest commits, per input, that changed it. The newest one overall built the bytes the head ships; older ones
-# only matter when that one has no usable receipt, so one page per input reaches far past the 90 days a main
-# artifact is kept.
 CANDIDATES_PER_INPUT = 100
 PAGE = 100
 MAX_PAGES = 10
@@ -51,22 +47,18 @@ RETRIES = 4
 RATE_BUDGET = 660
 SERVER_ERRORS = (500, 502, 503, 504)
 RATE_HEADERS = ('x-ratelimit-remaining', 'x-ratelimit-reset', 'retry-after')
-# A scan run is created when its Shared UI library run ends; a rerun moves the window with the run's latest attempt.
 SCAN_MARGIN = timedelta(hours=1)
 RECONCILE = ('The hosted gallery the Shared UI library run scanned and the one Nix built for the image differ. Both '
              'must build with the same Node major and pnpm lockfile: compare setup-node in the library job of '
              '.github/workflows/ui-library.yml with nodejs-slim in infra/packages/ui-gallery.nix, and the fileset '
              'of that package with the files the gallery reads.')
 
-
 class ReceiptError(Exception):
     pass
-
 
 class FetchError(Exception):
     """A GitHub API call that failed or answered nothing usable. It always fails the receipt: an unreadable answer is
     never read as "nothing found", so it cannot hide a newer failing scan behind an older passing one."""
-
 
 def _digest(files):
     """sha256 over `<sha256>  <path>` lines sorted by path; the same digest as gallery/scripts/hosted-digest.mjs."""
@@ -75,11 +67,9 @@ def _digest(files):
         raise ReceiptError('the gallery holds no index.html')
     return hashlib.sha256(''.join(f'{line}\n' for line in lines).encode()).hexdigest()
 
-
 def _check_name(name):
     if any(part.startswith('.') or part == '' for part in name.split('/')):
         raise ReceiptError(f'{name} is a hidden or empty path, which the artifact upload drops unscanned')
-
 
 def tree_digest(root):
     root = Path(root).resolve()
@@ -96,7 +86,6 @@ def tree_digest(root):
         files.append((name, path.read_bytes()))
     return _digest(files)
 
-
 def artifact_digest(archive):
     files = []
     with zipfile.ZipFile(io.BytesIO(archive)) as zipped:
@@ -110,7 +99,6 @@ def artifact_digest(archive):
         raise ReceiptError(f'the artifact holds no {PREFIX}')
     return _digest(files)
 
-
 class _NoAuthOnRedirect(urllib.request.HTTPRedirectHandler):
     """Logs and artifacts redirect to signed storage URLs, which must not receive the token."""
 
@@ -119,7 +107,6 @@ class _NoAuthOnRedirect(urllib.request.HTTPRedirectHandler):
         if new is not None and urllib.parse.urlsplit(newurl).netloc != urllib.parse.urlsplit(req.full_url).netloc:
             new.remove_header('Authorization')
         return new
-
 
 def _failure(error):
     """Never error.url: after a redirect it is the signed storage URL."""
@@ -134,7 +121,6 @@ def _failure(error):
               + (f' ({", ".join(limits)})' if limits else ''))
     return ' '.join(detail.split())
 
-
 def _rate_wait(headers, now):
     retry_after = headers.get('retry-after') or ''
     if retry_after.isdigit():
@@ -143,7 +129,6 @@ def _rate_wait(headers, now):
     if headers.get('x-ratelimit-remaining') == '0' and reset.isdigit():
         return max(0, int(reset) - int(now))
     return 0
-
 
 class GitHub:
     """The REST API over HTTPS with the job's token. Logs come back as bytes, escape sequences included."""
@@ -157,7 +142,7 @@ class GitHub:
         return f'{self.base}/repos/{self.repo}/{path}' if path else f'{self.base}/repos/{self.repo}'
 
     def _open(self, path):
-        # A new request each attempt: urllib counts redirects on the request, so a reused one fails its fifth.
+        # New request per attempt: urllib counts redirects per request.
         request = urllib.request.Request(self._url(path), headers={
             'Accept': 'application/vnd.github+json', 'X-GitHub-Api-Version': '2022-11-28',
             'Authorization': f'Bearer {self.token}', 'User-Agent': 'ui-gallery-receipt'})
@@ -219,14 +204,11 @@ class GitHub:
     def download(self, artifact_id):
         return self._get(f'actions/artifacts/{artifact_id}/zip')
 
-
 def _time(value):
     return datetime.fromisoformat(value.replace('Z', '+00:00'))
 
-
 def _stamp(value):
     return value.astimezone(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
-
 
 def library_run(gh, sha):
     """The commit's Shared UI library push run, latest attempt; None when there is none."""
@@ -236,7 +218,6 @@ def library_run(gh, sha):
             and run.get('path') == LIBRARY_WORKFLOW]
     return max(runs, key=lambda run: run['id']) if runs else None
 
-
 def built_gallery(gh, run):
     """Whether the run's library job built the gallery artifact; None while the run is not finished."""
     if run.get('status') != 'completed':
@@ -245,7 +226,6 @@ def built_gallery(gh, run):
         raise ReceiptError(f'the Shared UI library run {run["id"]} concluded {run.get("conclusion")}')
     jobs = gh.pages(f'actions/runs/{run["id"]}/jobs?per_page={PAGE}', 'jobs')
     return any(job.get('name') == 'library' and job.get('conclusion') == 'success' for job in jobs)
-
 
 def trusted_scan(gh, sha, run, default_branch):
     """The newest run of the trusted scan workflow that read `run`'s artifact for `sha`, as (conclusion, artifact id);
@@ -267,8 +247,7 @@ def trusted_scan(gh, sha, run, default_branch):
         if job.get('status') != 'completed':
             pending = True
             continue
-        # Only a skipped job has no log, and a skipped scan read nothing. Any other log must be read, or the receipt
-        # fails (FetchError): an unreadable log could be the newest scan of this commit, and it may have failed.
+        # Only a skipped job has no log; any other unreadable log fails the receipt (FetchError).
         if job.get('conclusion') == 'skipped':
             continue
         log = gh.text(f'actions/jobs/{job["id"]}/logs')
@@ -276,7 +255,6 @@ def trusted_scan(gh, sha, run, default_branch):
             continue
         downloaded = re.search(rf'^\S*\s+- ui-review-{sha} \(ID: (\d+),', log, re.M)
         if downloaded:
-            # A pull request whose head is this commit gets a scan of its own run's artifact: not this run's.
             artifact = gh.api(f'actions/artifacts/{downloaded[1]}')
             if (artifact.get('workflow_run') or {}).get('id') != run['id']:
                 continue
@@ -286,7 +264,6 @@ def trusted_scan(gh, sha, run, default_branch):
         return (job.get('conclusion'), int(downloaded[1]) if downloaded else None)
     return ('in_progress', None) if pending else None
 
-
 def scanned_digest(gh, sha, artifact_id, run):
     """The digest of `ui-gallery/` in the artifact the trusted scan downloaded, which `run` uploaded for `sha`."""
     artifact = gh.api(f'actions/artifacts/{artifact_id}')
@@ -294,7 +271,6 @@ def scanned_digest(gh, sha, artifact_id, run):
             or (artifact.get('workflow_run') or {}).get('id') != run['id']):
         raise ReceiptError(f'the scanned artifact {artifact_id} is expired or not the ui-review-{sha} of run {run["id"]}')
     return artifact_digest(gh.download(artifact_id))
-
 
 def receipt_for(gh, sha, digest, default_branch, now):
     """'ok' when a trusted scan of `sha` read `digest`; 'none' when `sha` has no scanned gallery; 'wait' while its run
@@ -320,7 +296,6 @@ def receipt_for(gh, sha, digest, default_branch, now):
         raise ReceiptError(f'the key scan of {sha} read {scanned}, but the image ships {digest}. {RECONCILE}')
     return 'ok'
 
-
 def candidates(gh, head):
     """The head, then its ancestors that changed a gallery input, newest first."""
     commits = {}
@@ -332,7 +307,6 @@ def candidates(gh, head):
             commits[commit['sha']] = _time(commit['commit']['committer']['date'])
     commits.pop(head, None)
     return [head] + sorted(commits, key=lambda sha: commits[sha], reverse=True)
-
 
 def require_receipt(gh, head, digest, wait=2700, poll=60, sleep=time.sleep,
                     now=lambda: datetime.now(timezone.utc)):
@@ -361,7 +335,6 @@ def require_receipt(gh, head, digest, wait=2700, poll=60, sleep=time.sleep,
             raise ReceiptError(f'the trusted key scan of {sha} did not finish within {wait}s')
         sleep(poll)
 
-
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('--repo', required=True)
@@ -382,7 +355,6 @@ def main(argv=None):
         with open(os.environ['GITHUB_STEP_SUMMARY'], 'a') as summary:
             print(f'UI gallery {digest}: key scan receipt on {receipt}', file=summary)
     return 0
-
 
 if __name__ == '__main__':
     sys.exit(main())

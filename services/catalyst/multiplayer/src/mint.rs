@@ -422,8 +422,7 @@ impl Minter {
         if self.realms.check(&assignment.location()).is_err() {
             return Err(Refusal::NotAssigned);
         }
-        // A room named with a realm name the node no longer has: refused here; the controller
-        // keeps or stops the pod per `decide_renamed`.
+        // A realm name the node no longer has is refused here; the controller keeps or stops the pod per `decide_renamed`.
         let canonical = Target::of(
             &assignment.location(),
             &assignment.entity_hash,
@@ -465,7 +464,6 @@ impl Minter {
         let Some(last) = minted.get(&(uid.to_owned(), kind)) else {
             return Ok(None);
         };
-        // a claim names one assignment: another engine start gets its own
         if kind == Kind::CreditsDelegation && last.assignment != assignment {
             return Ok(None);
         }
@@ -548,8 +546,7 @@ impl Minter {
             )
             .await
         {
-            // Minted only over the parcels the server holds the scene at: a pod given other
-            // parcels (or a base outside them) is not the scene's.
+            // Minted only over the parcels the server holds the scene at.
             Ok(Activity::Active { footprint }) => {
                 let mut held = footprint;
                 let mut given = assignment.parcels.clone();

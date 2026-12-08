@@ -61,7 +61,6 @@ export const FILTER_MODE_OPTIONS = [
   { label: 'Trilinear', value: String(TextureFilterMode.TFM_TRILINEAR) },
 ];
 
-// Engine defaults for unset texture modes (used for display only; unset values stay unset).
 export const DEFAULT_WRAP_MODE = String(TextureWrapMode.TWM_CLAMP);
 export const DEFAULT_FILTER_MODE = String(TextureFilterMode.TFM_BILINEAR);
 
@@ -69,7 +68,6 @@ export type EulerInput = { x: string; y: string; z: string };
 
 export type TextureInput = {
   src: string;
-  // Empty string means "unset" (engine default); the value only gets written when the user sets it.
   wrapMode: string;
   filterMode: string;
   // Hidden pass-through (no UI control): the explorers' particle texture path ignores offset

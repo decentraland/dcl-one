@@ -1,5 +1,3 @@
-// The `@hud-host` module the library's own HUD tests run against: a web host on decentraland.org,
-// with images as given and no Shop page of its own.
 import type { AcceptedParam, BootMode, HudHost } from '@explorer-core/hostContract'
 
 export const BASE_DOMAIN = 'decentraland.org'
@@ -32,6 +30,5 @@ export const unrecognisedEntryParams: HudHost['unrecognisedEntryParams'] = () =>
 export const hostEntryParams: HudHost['hostEntryParams'] = () => []
 export const exitUrl: HudHost['exitUrl'] = () => 'https://decentraland.org'
 
-// Fails the type check when the contract gains a member this stub lacks, as each real host does.
 const host: HudHost = { acceptedEntryParams, BUILD_VERSION, exitUrl, hostEntryParams, unrecognisedEntryParams, untrustedLaunchParams, BASE_DOMAIN, bootMode, engineExited, engineLaunch, seedBridgeSession, DEFAULT_REALM, entryRealm, IN_WORLD_SHOP, CAN_ASK_BEFORE_LEAVING, donations, gifting, credits, siteRevision, isNativeHud, nativeProfileImage, ownShopItemUrl, PAGE_DIR, publicUrl, serviceUrl, gatewaySignedPath, siteUrl, checkoutSiteUrl, unattendedRun }
 void host

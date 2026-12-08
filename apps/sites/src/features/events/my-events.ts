@@ -10,10 +10,6 @@ import type { CreatorProfiles } from "@/data/lib/catalyst/social/creator-profile
 import type { Zone } from "../components/event-schedule";
 import { eventCreator, eventImage, relativeStart } from "./view";
 
-/**
- * The member's own read, every page of it, under `["private", account, "events", "mine"]`: sign-out and
- * an account switch drop it, and `invalidateEventsAfterWrite` refreshes it. Nothing is read without a session.
- */
 export function myEventsQuery(identity: AuthIdentity | null) {
   return queryOptions({
     queryKey: ownedEventsKeys.mine(identity?.signer ?? ""),
@@ -21,10 +17,6 @@ export function myEventsQuery(identity: AuthIdentity | null) {
   });
 }
 
-/**
- * Source's My Events: the member's own events that have not ended, in review or not, soonest first. A
- * recurring event counts by its next occurrence.
- */
 export function myEventCards(
   events: readonly ManagedEvent[],
   ctx: { signer: string; now: number; zone: Zone; pageOrigin: string; profiles: CreatorProfiles; locale: EventsLocale },

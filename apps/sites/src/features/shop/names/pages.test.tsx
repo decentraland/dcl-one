@@ -43,11 +43,9 @@ type Setup = {
   extra?: Record<string, Answer>;
   host?: Record<string, unknown>;
   path?: string;
-  /** The Shop client's request signer, in place of the stub's (one that waits, to hold a request while it is signed). */
   sign?: ShopSigner["sign"];
 };
 
-/** Where the page left the URL. */
 const Where = () => {
   const { pathname, search } = useLocation();
   return <output data-testid="location">{pathname + search}</output>;
@@ -92,9 +90,6 @@ const type = (value: string) => fireEvent.change(screen.getByRole("textbox", { n
 beforeEach(() => sessionStorage.clear());
 afterEach(() => vi.restoreAllMocks());
 
-
-// The split (Credits and MANA together) follows its rollout (`dapps-shop-credits-mana-split`), off unless a render says
-// on: these tests cover it as it runs once it is offered.
 let undoSplit: () => void = () => {};
 beforeEach(() => {
   undoSplit = setSplitPaymentForTests(true);
@@ -248,7 +243,6 @@ describe("NAME registration search", () => {
     setup({ session: "web2", path: "/shop/names?name=Nacho&utm_source=bevy-web-client" });
     expect(await screen.findByRole("dialog", { name: "Buy Nacho.dcl.eth" })).toBeInTheDocument();
     expect(screen.getByTestId("location")).toHaveTextContent("/shop/names?utm_source=bevy-web-client");
-    // The superseded top-up NAME is taken too: it would reopen on a later visit.
     expect(sessionStorage.getItem(RESUME_NAME_KEY)).toBeNull();
   });
 
@@ -372,7 +366,6 @@ describe("the NAME buy dialog", () => {
     setup({ session: "web2", balanceCents: 1_000, extra: { "POST /shop-api/v1/pack-orders": { body: { orderId: "o1", url: "https://[" } } } });
     const dialog = await open();
     const button = await within(dialog).findByRole("button", { name: "Buy Credits" });
-    // Another checkout saved its NAME, and the storage is now full: this attempt's write fails.
     sessionStorage.setItem(RESUME_NAME_KEY, "Mira");
     const setItem = Storage.prototype.setItem;
     vi.spyOn(Storage.prototype, "setItem").mockImplementation(function (this: Storage, key: string, value: string) {
@@ -453,7 +446,6 @@ describe("the NAME buy dialog", () => {
     fireEvent.click(await within(dialog).findByRole("button", { name: "Buy Credits" }));
     await sent;
     view.unmount();
-    // Meanwhile a newer dialog saved its own NAME for its checkout.
     sessionStorage.setItem(RESUME_NAME_KEY, "Mira");
     answer();
     await new Promise((r) => setTimeout(r, 20));

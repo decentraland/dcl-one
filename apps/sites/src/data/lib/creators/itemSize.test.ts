@@ -22,8 +22,6 @@ const { captureError } = await import('./monitoring')
 const MB = 1024 * 1024
 const bytes = (size: number) => new Blob([new Uint8Array(size)])
 
-// "Bull&Bear Merch" (Builder item 50b42c0b-57fa-4d41-adc0-ede21ae1cbb8): saved one body shape at a time, measured
-// ~1.5 MB per save by the legacy Builder, 3,243,672 bytes in all — over the 3 MB the catalyst allows.
 const BULL_AND_BEAR = {
   thumbnail: 201_089,
   image: 87_467,
@@ -141,7 +139,6 @@ describe('measureItem', () => {
     const { bytes: total } = await measureItem(built, { sizeOf })
     const thumbnail = built.blobs['thumbnail.png'].size
     const image = built.blobs['image.png'].size
-    // The thumbnail and the rarity image are their own files on the catalyst; here (no canvas) they may share bytes.
     const pictures =
       built.item.contents['image.png'] === built.item.contents['thumbnail.png'] ? thumbnail : thumbnail + image
     expect(total).toBe(2 * MB + pictures)
@@ -149,7 +146,6 @@ describe('measureItem', () => {
   })
 
   it('still counts the other body shape, the thumbnail and the rarity image when one shape is replaced', async () => {
-    // The legacy Builder measured only the new file here, so a 1.5 MB save passed for a 3.09 MB item.
     const built = await withReplacedRepresentation(storedItem(), BodyShapeType.MALE, {
       contents: { 'shirt_v2.glb': bytes(BULL_AND_BEAR.male) },
       model: 'shirt_v2.glb',

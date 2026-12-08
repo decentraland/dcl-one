@@ -26,10 +26,7 @@ export type CollectionItemPreview = {
   rarity?: string
 }
 
-/**
- * The creator's collections: GET /{address}/collections. Always sends page+limit — without both,
- * builder-server answers with a bare array instead of the paginated envelope.
- */
+/** The creator's collections: GET /{address}/collections. Page and limit must both be sent, or builder-server answers a bare array. */
 export async function fetchCollections(address: string, params: FetchCollectionsParams): Promise<CollectionsList> {
   const page = params.page ?? 1
   const limit = params.limit ?? 20
@@ -38,22 +35,17 @@ export async function fetchCollections(address: string, params: FetchCollections
   return { ...remote, results: remote.results.map(fromRemoteCollection) }
 }
 
-/** A single collection: GET /collections/{id}. 403/404 when the signer can't see it. */
 export async function fetchCollection(address: string, collectionId: string): Promise<Collection> {
   const remote = await request<RemoteCollection>(address, 'GET', `/collections/${collectionId}`)
   return fromRemoteCollection(remote)
 }
 
-/** Every item of a collection (bare-array legacy response) — the rename flow re-encodes them all. */
 export async function fetchAllCollectionItems(address: string, collectionId: string): Promise<Item[]> {
   const remote = await request<RemoteItem[]>(address, 'GET', `/collections/${collectionId}/items`)
   return remote.map(fromRemoteItem)
 }
 
-/**
- * Create or update a collection: PUT /collections/{id} with { collection, data }, where `data` is
- * the ERC721CollectionV2 initialize calldata the server derives the contract address from.
- */
+/** Create or update a collection: PUT /collections/{id} with `{ collection, data }`; `data` is the ERC721CollectionV2 init calldata the server derives the address from. */
 export async function saveCollection(address: string, collection: Collection, data: string): Promise<Collection> {
   const remote = await request<RemoteCollection>(address, 'PUT', `/collections/${collection.id}`, '', {
     collection: toRemoteCollection(collection),
@@ -62,15 +54,10 @@ export async function saveCollection(address: string, collection: Collection, da
   return fromRemoteCollection(remote)
 }
 
-/** Delete an unpublished collection and its items: DELETE /collections/{id} (409 published, 423 locked). */
 export async function deleteCollection(address: string, collectionId: string): Promise<void> {
   await request<boolean>(address, 'DELETE', `/collections/${collectionId}`, '', undefined, false)
 }
 
-/**
- * The first items of a collection, for the 2x2 mosaic cover: GET /collections/{id}/items.
- * Same request the legacy CollectionImage makes.
- */
 export async function fetchCollectionItemPreviews(
   address: string | undefined,
   collectionId: string,
@@ -87,7 +74,6 @@ export async function fetchCollectionItemPreviews(
 
 const PUBLISH_COLLECTION_TOS_EVENT = 'publish_collection_tos'
 
-/** Records the creator's Terms of Service acceptance for a publication: POST /collections/{id}/tos. */
 export async function saveCollectionTOS(address: string, collection: Collection, email: string): Promise<void> {
   await request<unknown>(
     address,
@@ -103,10 +89,7 @@ export async function saveCollectionTOS(address: string, collection: Collection,
   )
 }
 
-/**
- * Starts the one-day publish lock: POST /collections/{id}/lock. Answers the lock timestamp; the
- * body mirrors the legacy client (the server ignores it).
- */
+/** Starts the one-day publish lock (POST /collections/{id}/lock). The body mirrors the legacy client and is ignored. */
 export async function lockCollection(address: string, collectionId: string): Promise<number> {
   const lock = await request<string>(address, 'POST', `/collections/${collectionId}/lock`, '', {
     collection_address: collectionId
@@ -114,16 +97,12 @@ export async function lockCollection(address: string, collectionId: string): Pro
   return +new Date(lock)
 }
 
-/**
- * Stores the collection's on-chain owner: POST /collections/{id}/owner/sync. The answer carries the owner
- * builder read from its chain copy, which is still the previous one until the transfer is indexed.
- */
+/** Stores the collection's on-chain owner (POST /collections/{id}/owner/sync). The answer carries the owner from its chain copy, still the previous one until the transfer is indexed. */
 export async function syncCollectionOwner(address: string, collectionId: string): Promise<Collection> {
   const remote = await request<RemoteCollection>(address, 'POST', `/collections/${collectionId}/owner/sync`)
   return fromRemoteCollection(remote)
 }
 
-/** Consolidates a published collection with the chain: POST /collections/{id}/publish, which gives every item its on-chain id. */
 export async function publishCollectionItems(
   address: string,
   collectionId: string

@@ -70,18 +70,15 @@ describe('bold and italic tags', () => {
       tag('</b>', 'b', true)
     ])
     expect(parseMessage('<i>italic</i>').map((t) => t.type)).toEqual(['tag', 'text', 'tag'])
-    // anything after whitespace up to the `>`
     expect(parseMessage('<b x=1>a</b\ty>')).toEqual([tag('<b x=1>', 'b'), { type: 'text', value: 'a' }, tag('</b\ty>', 'b', true)])
   })
 
   it('a tag ends at its own >, within reach', () => {
-    // no further than another tag's start
     expect(parseMessage('x <b hello <i>world')).toEqual([{ type: 'text', value: 'x <b hello ' }, tag('<i>', 'i'), { type: 'text', value: 'world' }])
     const long = `<b ${'x'.repeat(33)}>`
     expect(parseMessage(long)).toEqual([{ type: 'text', value: long }])
     const fits = `<b ${'x'.repeat(32)}>`
     expect(parseMessage(`${fits}a`)).toEqual([tag(fits, 'b'), { type: 'text', value: 'a' }])
-    // many openings with no end are read once each
     const flood = '<b '.repeat(20000)
     const start = performance.now()
     expect(parseMessage(flood)).toEqual([{ type: 'text', value: flood }])
@@ -95,11 +92,9 @@ describe('bold and italic tags', () => {
   })
 
   it('a tag that styles no text is text itself', () => {
-    // an empty pair, a closing tag with nothing open, an opening one with nothing after
     for (const text of ['<b></b>', 'a</i>b', 'a <b>', '<b><i></b></i>', '<b><i></i></b>', '</b >']) {
       expect(parseMessage(text)).toEqual([{ type: 'text', value: text }])
     }
-    // so no hidden tag parts a link from the text beside it
     expect(parseMessage('boe<i></i>do.dcl.eth')).toEqual([
       { type: 'text', value: 'boe<i></i>' },
       { type: 'world', value: 'do.dcl.eth' }
@@ -109,17 +104,11 @@ describe('bold and italic tags', () => {
       { type: 'text', value: '</b>' },
       { type: 'url', value: 'https://x.org' }
     ])
-    // a second opening inside the first, and the closing left over
     expect(parseMessage('<b>a<b>b</b>c</b>')).toEqual([tag('<b>', 'b'), { type: 'text', value: 'a<b>b' }, tag('</b>', 'b', true), { type: 'text', value: 'c</b>' }])
-    // a tag of the other style between is no text
     expect(parseMessage('<b><i>a</i></b>').map((t) => t.type)).toEqual(['tag', 'tag', 'text', 'tag', 'tag'])
-    // whitespace is text: the pair is hidden around it
     expect(parseMessage('<b> </b>')).toEqual([tag('<b>', 'b'), { type: 'text', value: ' ' }, tag('</b>', 'b', true)])
-    // a closing tag past the one that ended the style
     expect(parseMessage('<b>x</b></b>')).toEqual([tag('<b>', 'b'), { type: 'text', value: 'x' }, tag('</b>', 'b', true), { type: 'text', value: '</b>' }])
-    // each style ends at its own closing tag, in whichever order they come
     expect(parseMessage('<b><i>x</b></i>')).toEqual([tag('<b>', 'b'), tag('<i>', 'i'), { type: 'text', value: 'x' }, tag('</b>', 'b', true), tag('</i>', 'i', true)])
-    // many tags are read once each
     const flood = '<b><i>'.repeat(20000)
     const start = performance.now()
     expect(parseMessage(flood)).toEqual([{ type: 'text', value: flood }])
@@ -128,12 +117,9 @@ describe('bold and italic tags', () => {
 
   it('reads links between tags once a space parts them, and a URL up to a tag', () => {
     expect(parseMessage('<b> @Alice </b>').map((t) => t.type)).toEqual(['tag', 'text', 'mention', 'text', 'tag'])
-    // a tag ends a word as a space does: a mention may stand right inside one
     expect(parseMessage('<b>@Alice</b>')).toEqual([tag('<b>', 'b'), { type: 'mention', value: '@Alice', name: 'Alice', tag: undefined }, tag('</b>', 'b', true)])
     expect(parseMessage('<i>hi @Bob#12ab</i>').map((t) => t.type)).toEqual(['tag', 'text', 'mention', 'tag'])
-    // a tag with more in its brackets is one too
     expect(parseMessage('<b x>@Alice').map((t) => t.type)).toEqual(['tag', 'mention'])
-    // any other tag is text, and no boundary: an uppercase one among them
     expect(parseMessage('<u>@Alice</u>')).toEqual([{ type: 'text', value: '<u>@Alice</u>' }])
     expect(parseMessage('<B>@Alice</B>')).toEqual([{ type: 'text', value: '<B>@Alice</B>' }])
     expect(parseMessage('mail@Alice')).toEqual([{ type: 'text', value: 'mail@Alice' }])
@@ -159,13 +145,10 @@ describe('buildNameIndex + mentionsMe', () => {
   it('a claimed name is mentioned by name alone', () => {
     const me = { address: '0x00000000000000000000000000000000000000aa', name: 'Me', hasClaimedName: true }
     expect(mentionsMe('hey @Me!', me)).toBe(true)
-    // what renders as a mention is what counts as one
     for (const text of ['<b>@Me</b>', '<b x>@Me', 'hi<i>@Me</i >there']) {
       expect(mentionsMe(text, me)).toBe(true)
       expect(parseMessage(text).some((t) => t.type === 'mention')).toBe(true)
     }
-    // text in a tag's brackets is hidden, and no mention; the space a tag counts as completes no
-    // other tag
     for (const text of ['<u>@Me</u>', '<B>@Me</B>', '<I>@Me', '<b @Me x>hello', 'hey <i @Me>', '<b @Me x>', '<b<i>>@Me', '@Me<b <i>>x']) {
       expect(mentionsMe(text, me)).toBe(false)
       expect(parseMessage(text).some((t) => t.type === 'mention')).toBe(false)

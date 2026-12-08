@@ -22,14 +22,11 @@ import styles from './BlogArticlePage.module.css'
 
 export type BlogArticlePageProps = {
   post: BlogArticle
-  /** The post's absolute public URL, for sharing. */
   shareUrl: string
-  /** Null when they could not be read: like an empty list, no related section. */
   related: readonly BlogRelatedCard[] | null
   categories: readonly BlogCategory[]
 }
 
-/** One post: header, byline and share, the hero, the standfirst, the body, then related posts. */
 export function BlogArticlePage({ post, shareUrl, related, categories }: BlogArticlePageProps) {
   const relatedId = useId()
   const date = formatBlogDate(post.publishedAt)

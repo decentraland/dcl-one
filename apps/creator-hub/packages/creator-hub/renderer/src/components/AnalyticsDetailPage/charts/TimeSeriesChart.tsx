@@ -26,12 +26,9 @@ import './styles.css';
 
 type Props = {
   points: TimeSeriesPoint[];
-  /** Names the series in the tooltip. The chart's own title is its label. */
   seriesName: string;
   formatValue: (value: number) => string;
-  /** Upper bound of the y axis; the axis starts at 0. */
   maxValue?: number;
-  /** Dashed benchmark drawn across the plot, e.g. the Day 7 target. Always kept in view. */
   reference?: { value: number; label: string };
 };
 

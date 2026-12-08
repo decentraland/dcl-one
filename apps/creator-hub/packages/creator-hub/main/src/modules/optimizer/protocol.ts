@@ -1,8 +1,7 @@
 import type { OptimizeWorkerMessage } from '/shared/types/optimizer';
 
-// Turns the worker's stdout stream back into messages. One JSON object per line is the contract,
-// but a pipe delivers arbitrary chunks: a line can arrive split across two chunks or several
-// lines in one, and anything a library prints to stdout shows up as a non-JSON line.
+// Turns the worker's stdout into messages. One JSON object per line is the contract, but a pipe delivers arbitrary chunks:
+// a line can split across chunks, several can share one, and library output shows up as non-JSON lines.
 export type WorkerOutputHandlers = {
   onMessage: (message: OptimizeWorkerMessage) => void;
   onLog?: (line: string) => void;
@@ -10,8 +9,6 @@ export type WorkerOutputHandlers = {
 
 export type WorkerOutputReader = {
   push: (chunk: Buffer | string) => void;
-  // Call once the stream has ended: a final line without a trailing newline is only known to be
-  // complete then.
   flush: () => void;
 };
 

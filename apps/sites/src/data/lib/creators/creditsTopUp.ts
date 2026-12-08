@@ -1,6 +1,4 @@
-// The hand-off across the Stripe redirect. Buying credits leaves the app for Stripe's hosted page,
-// which wipes the publish wizard's state; this record is written just before leaving and read once
-// on the way back, so the creator lands on the payment step they left, not on a fresh wizard.
+// The hand-off across the Stripe redirect: Stripe's hosted page wipes the publish wizard's state, so this record is written before leaving and read once on the way back.
 import { isValidEmail } from './email'
 import type { PaymentMethod } from './publishCollection'
 

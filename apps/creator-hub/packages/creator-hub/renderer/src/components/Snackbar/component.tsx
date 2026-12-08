@@ -21,7 +21,6 @@ const SLOT_HEIGHT_IN_PX = 60;
 export function SnackbarComponent() {
   const { notifications, close, dismiss } = useSnackbar();
   const { isInstallingProject: isInstallingDependencies } = useEditor();
-  // Mounted once for the whole app, like this component; its only output is a notice here.
   useExternalAgentAccess();
 
   const getComponent = useCallback((notification: Notification) => {

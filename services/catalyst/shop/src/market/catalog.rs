@@ -160,7 +160,6 @@ impl CatalogFilters {
             || self.max_price.is_some()
     }
 
-    // Concrete lookups use the existing scoped query.
     fn can_rank_page(&self) -> bool {
         self.contract_addresses.is_empty()
             && self.ids.is_empty()
@@ -3470,7 +3469,6 @@ async fn catalog_scope(
                 {
                     continue;
                 }
-                // A missing legacy book does not withdraw the NFT fold.
                 let published = scope.reads_book
                     || super::chain_walk::cursor_with_rows_publication(
                         &mut read.tx,
@@ -3552,7 +3550,6 @@ pub async fn on_sale_item(
     if !super::owned_items::walks_here(state) {
         return Ok(None);
     }
-    // The catalogue spells a Polygon item's network `matic`.
     let mut canonical = segments.clone();
     if network == Network::Matic {
         canonical[2] = "matic";
@@ -3624,7 +3621,6 @@ async fn catalog_inner(
         {
             break Arc::new((Vec::new(), 0));
         }
-        // Every row carries the item's minter price: the money rule.
         let mut read = match catalogue::preflight(
             &state,
             Purpose::Priced,
@@ -4092,7 +4088,6 @@ mod tests {
                 ("skip", &skip.to_string()),
             ]))
             .unwrap();
-            // The cheaper Ethereum orders must stay out of the raw prefix.
             let ranked = rank_catalog_page(&mut read, &filters, false, Some(&polygon))
                 .await
                 .unwrap()
@@ -4787,8 +4782,6 @@ mod tests {
             ),
             "https://x/urn:decentraland:ethereum:collections-v1:atari_launch:hat/thumbnail"
         );
-        // A port, or a network word in the authority, moves no part of the URN; a
-        // canonical URL, with or without them, comes back byte for byte.
         let contents = "https://peer.example:443/lambdas/collections/contents";
         assert_eq!(
             fix_thumbnail(
@@ -4811,9 +4804,6 @@ mod tests {
         ] {
             assert_eq!(fix_thumbnail(&canonical, "7"), canonical);
         }
-        // A URN only in the query or the fragment is the origin's, not the item's:
-        // the URL comes back byte for byte. A URN in the path is repaired and the
-        // query after it kept as it is.
         for opaque in [
             "https://cdn.example:8443/thumb.png?source=urn:decentraland:polygon:collections-v2:1111111111111111111111111111111111111111&sig=abc",
             "https://cdn.example/thumb.png#urn:decentraland:polygon:collections-v2:1111111111111111111111111111111111111111",
@@ -4832,9 +4822,6 @@ mod tests {
                 "{contents}/urn:decentraland:matic:collections-v2:0xabc:5/thumbnail?sig=urn:decentraland:polygon:collections-v2:abc&v=1#urn:decentraland:mainnet:x"
             )
         );
-        // A URL with an empty path: the slash after `?` or `#` is the query's or the
-        // fragment's, not a path segment's. A `://` in a relative URL's query is no
-        // scheme: the path URN before it is repaired.
         let urn =
             "urn:decentraland:polygon:collections-v2:1111111111111111111111111111111111111111";
         for opaque in [
@@ -4855,7 +4842,6 @@ mod tests {
             fix_thumbnail(&format!("//cdn.example:8443/{urn}/thumbnail"), "5"),
             "//cdn.example:8443/urn:decentraland:matic:collections-v2:0x1111111111111111111111111111111111111111:5/thumbnail"
         );
-        // A bare contract followed by its item id gets only its `0x`.
         assert_eq!(
             fix_thumbnail(
                 "https://x:80/urn:decentraland:polygon:collections-v2:abc:3/thumbnail",
@@ -5054,7 +5040,6 @@ mod tests {
         for id in &ids {
             crate::test_db::open_trade_verdict(pool, id).await;
         }
-        // The greater id gets the lower price, so neither MAX pairs them.
         ids.sort();
         let (cheap, dear) = (ids[1].clone(), ids[0].clone());
         for (id, price) in [(&cheap, "5"), (&dear, "9")] {
@@ -5087,7 +5072,6 @@ mod tests {
         };
         assert_eq!(open_item_orders().await, Some((cheap, "5".to_string())));
 
-        // A marketplace the collection does not list as a minter cannot sell its items.
         sqlx::query(
             "UPDATE shop.collections SET minters = ARRAY['0x0000000000000000000000000000000000000001'] \
              WHERE network = 'matic' AND contract_address = $1",

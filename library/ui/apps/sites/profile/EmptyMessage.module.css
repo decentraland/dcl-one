@@ -1,5 +1,4 @@
-/* The empty message: the design system has none yet, so its icon frame, title and text are drawn
- * here. The 100px icon frame follows the source and has no token. */
+/* Empty message: the design system has none yet, so it is drawn here; the 100px icon frame has no token. */
 .empty {
   display: flex;
   flex-direction: column;

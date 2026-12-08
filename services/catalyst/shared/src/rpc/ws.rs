@@ -351,8 +351,7 @@ impl Transport for AxumWsTransport {
             tokio::pin!(receipt);
             match tokio::time::timeout_at(expires_at, &mut receipt).await {
                 Ok(result) => result,
-                // Only one side can take the frame. Once the writer owns it, its
-                // receipt distinguishes an expired guard from an interrupted flush.
+                // Only one side can take the frame. Once the writer owns it, its receipt tells an expired guard from an interrupted flush.
                 Err(_) if queued.lock().take().is_some() => Err(TransportError::Resync),
                 Err(_) => receipt.await,
             }
@@ -377,7 +376,6 @@ impl Transport for AxumWsTransport {
     }
 }
 
-// Opt-in lane shares the existing writer; ordinary multiplexed procedure behavior stays intact.
 const GUARDED_CAPACITY: usize = 16;
 type QueuedGuarded = std::sync::Weak<parking_lot::Mutex<Option<GuardedOutbound>>>;
 struct GuardedOutbound {
@@ -419,7 +417,6 @@ async fn run_writer_with_idle<S>(
 {
     let mut prefer_guarded = true;
     loop {
-        // Alternate priority when both lanes are ready: neither can indefinitely starve the other.
         let next = if prefer_guarded {
             tokio::select! { biased;
                 _ = close.ended() => None,
@@ -475,8 +472,7 @@ async fn run_writer_with_idle<S>(
             }
         }
     }
-    // A partial/uncertain guarded sink write poisons this socket and all queued envelopes;
-    // a socket the writer gives up on is the transport closing.
+    // A partial or uncertain guarded sink write poisons this socket and its queued envelopes; a socket the writer gives up on is closing.
     let (code, reason) = RPC_TRANSPORT_CLOSED;
     close.end(code, reason);
     drop(guarded);
@@ -486,9 +482,7 @@ async fn run_writer_with_idle<S>(
     let _ = tokio::time::timeout(CLOSE_BUDGET, sink.close()).await;
 }
 
-// Both Social lanes observe a frame only once the actual sink accepts it.
-// SUCCESS here is the Tokio handoff; native uWS buffering/result classification
-// is unavailable in this backend. Flush failure cannot revoke accepted bytes.
+// Social lanes observe a frame only once the sink accepts it: SUCCESS is the Tokio handoff. uWS buffering is unavailable in this backend; a flush failure cannot revoke accepted bytes.
 async fn write_binary<S>(sink: &mut S, bytes: Vec<u8>, social_metrics: bool) -> Result<(), S::Error>
 where
     S: futures::Sink<Message> + Unpin,
@@ -534,8 +528,7 @@ where
         let _ = completion.send(Err(TransportError::Resync));
         return true;
     }
-    // A buffered sink can stall before start_send. Recheck eligibility only
-    // after that wait, immediately before admitting the frame to the sink.
+    // A buffered sink can stall before start_send: recheck eligibility after that wait, just before admitting the frame.
     let check = async {
         futures::future::poll_fn(|cx| std::pin::Pin::new(&mut *sink).poll_ready(cx))
             .await
@@ -567,8 +560,7 @@ where
         let _ = completion.send(Ok(GuardedSend::Suppressed));
         return true;
     }
-    // This is the irrevocable application handoff. A concurrent change after it cannot
-    // revoke bytes already given to the sink/network. Any interrupted write retires it.
+    // The irrevocable application handoff: a later change cannot revoke bytes already given to the sink. Any interrupted write retires the socket.
     let write = write_ready_binary(sink, bytes, social_metrics);
     let sent = tokio::select! {
         biased;
@@ -1013,7 +1005,7 @@ mod guarded_tests {
                 let frame = sink.frames.lock().unwrap()[start].clone();
                 let frame = StreamMessage::decode(frame.as_slice()).unwrap();
                 let offline = StreamMessage::decode(frame.payload.as_slice()).unwrap();
-                retained_online = offline.payload[0] == 0; // existing enum ONLINE=0, OFFLINE=1
+                retained_online = offline.payload[0] == 0;
                 handler.complete_test_ack(
                     21,
                     21,
@@ -1094,7 +1086,6 @@ mod guarded_tests {
         settle().await;
         assert!(task.await.unwrap().is_ok());
         assert!(output.closed.load(Ordering::Acquire));
-        // The stalled sink takes the close frame's whole budget before it is closed.
         tokio::time::advance(CLOSE_BUDGET).await;
         settle().await;
         assert!(sink.retired.load(Ordering::Acquire));
@@ -1399,7 +1390,7 @@ mod guarded_tests {
         let sink = SinkState::new(false);
         let transport = transport(sink.clone());
         transport.send(vec![99]).await.unwrap();
-        settle().await; // ordinary write holds the same physical writer
+        settle().await;
         let allowed = Arc::new(AtomicBool::new(true));
         let checked = Arc::new(AtomicUsize::new(0));
         let (source, yielder) = Generator::bounded(16, Duration::from_secs(5));
@@ -1422,7 +1413,7 @@ mod guarded_tests {
             0,
             "encoder cannot consume the final fence"
         );
-        allowed.store(false, Ordering::SeqCst); // models committed block or replaced topology before dequeue
+        allowed.store(false, Ordering::SeqCst);
         sink.release();
         settle().await;
         assert_eq!(checked.load(Ordering::SeqCst), 1);

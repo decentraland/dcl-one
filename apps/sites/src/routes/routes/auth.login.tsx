@@ -16,15 +16,11 @@ export async function loader({ request }: Route.LoaderArgs) {
   const url = new URL(request.url);
   return {
     redirectTo: url.searchParams.get("redirectTo"),
-    // the method the player already picked in the Explorer, started at once
     loginMethod: requestedOption(url.searchParams.get("loginMethod")),
     walletSwitch: url.searchParams.get("walletSwitch") === "1",
-    // a link for someone without an account yet (`?newUser` and its spellings): the page asks them to create one
     newUser: isNewUserLink(url.searchParams),
     layoutVariant: await signInLayoutVariant(),
-    // Magic's publishable key: public by design, but deployment configuration, so it comes from the environment.
     magicApiKey: process.env.MAGIC_API_KEY || null,
-    // the sign-in relay, whose clock a new session's is checked against
     authApiUrl: resolveAuthApiUrl(process.env.AUTH_API_URL, url.host),
   };
 }

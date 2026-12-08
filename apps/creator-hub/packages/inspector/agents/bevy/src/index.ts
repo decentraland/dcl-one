@@ -55,11 +55,8 @@ import { createSceneUiVisibility, sceneUiVisibleAfter } from './scene-ui-visibil
  * the editor-agent portable. */
 let pinnedSceneHash: string | null = null;
 
-/** The pinned scene's parcels, as the engine lists them (set by pinInspectedScene). */
 let inspectedParcels: ParcelCoords[] = [];
 
-/** The inspected scene's base parcel, as the inspector sends it (`set-scene-base`).
- * Null until it arrives. */
 let inspectedBase: ParcelCoords | null = null;
 
 /**
@@ -104,7 +101,6 @@ const sceneUi = createSceneUiVisibility({
 const ENGINE_AUTO_FREEZES_EDITOR_SCENE = true;
 
 export function main(): void {
-  // Inspector → agent messages.
   bus.onSceneMessage(msg => {
     // Track the current selection + its world position so the gizmo attaches to
     // it (the agent can't read the inspected scene's Transform).
@@ -128,39 +124,31 @@ export function main(): void {
       });
       return;
     }
-    // Toggle the editor camera (native avatar ⇄ editor fly-camera).
     if (msg.kind === 'set-camera') {
       setCameraMode(msg.mode);
       return;
     }
-    // Frame an entity with the editor camera (world position supplied by the
-    // inspector, which owns the Transform).
     if (msg.kind === 'focus-camera') {
       frameTarget(msg.position);
       return;
     }
-    // Reset the editor camera to a default framing of the scene.
     if (msg.kind === 'reset-camera') {
       resetCamera(msg.position);
       return;
     }
-    // Dolly the editor fly-camera in/out (toolbar zoom buttons + scroll).
     if (msg.kind === 'zoom-camera') {
       zoomCamera(msg.delta);
       return;
     }
-    // Show/hide the spawn-point move-handle at a scene-local position.
     if (msg.kind === 'set-spawn-gizmo') {
       setSpawnGizmo(msg.position);
       return;
     }
-    // The inspected scene's base parcel: the origin of every scene-local position.
     if (msg.kind === 'set-scene-base') {
       inspectedBase = { x: msg.base.x, y: msg.base.y };
       applySceneOrigin();
       return;
     }
-    // Draw the scene's spawn areas (translucent boxes; #1374).
     if (msg.kind === 'set-spawn-areas') {
       setSpawnAreas(msg.areas, msg.shown);
       return;
@@ -173,13 +161,11 @@ export function main(): void {
       setAvatarHitboxes(msg.hitboxes);
       return;
     }
-    // Freeze (static) or run the inspected scene (the toolbar's run/freeze toggle).
     if (msg.kind === 'set-scene-frozen') {
       setActivitySceneFrozen(msg.frozen);
       void setSceneFrozen(msg.frozen);
       return;
     }
-    // Stop/reset: restart the inspected scene to its initial state (toolbar Stop).
     if (msg.kind === 'reset-scene') {
       void resetScene();
       return;
@@ -202,18 +188,14 @@ export function main(): void {
       setEditingEnabled(msg.enabled);
       return;
     }
-    // Session recorder: report pointer target / scene clicks / player moves.
     if (msg.kind === 'set-activity-reporting') {
       setActivityReporting(msg.enabled);
       return;
     }
   });
 
-  // setupGizmo installs the pointer-down handler (grab-or-pick) + drag system.
   setupGizmo();
-  // setupCamera installs the (initially inactive) editor fly-camera.
   setupCamera();
-  // setupActivityReporting installs the player-move sampler (idle until reporting).
   setupActivityReporting(getSceneOffset);
   // Watch the inspected scene's logs for a runtime error (#1448). The SDK wraps
   // main() (and each system) in a try/catch that `console.error(e)`s the throw, so
@@ -226,15 +208,12 @@ export function main(): void {
   void boot();
 }
 
-// --- Scene runtime-error watch (#1448) ---
-
 /** Log-line signatures already reported, so a persisted error isn't re-toasted
  * every poll. Cleared on Stop/reset (the reloaded scene starts a fresh log). */
 const reportedErrors = new Set<string>();
 let sinceErrorCheck = 0;
-const ERROR_CHECK_INTERVAL = 1.5; // seconds
+const ERROR_CHECK_INTERVAL = 1.5;
 
-/** Poll `/scene_logs` for NEW error entries and report them to the host. */
 async function reportSceneErrors(): Promise<void> {
   const api = getBevyApi();
   if (!api) return;
@@ -242,7 +221,7 @@ async function reportSceneErrors(): Promise<void> {
   try {
     reply = await api.consoleCommand('scene_logs', ['100']);
   } catch {
-    return; // no pinned scene yet / command failed — nothing to report
+    return;
   }
   // Each entry is `<seq> [<ts>] [scene] <severity> <message>` after a header line; a
   // scene-side throw the SDK caught and console.error'd (prefixed "ERROR ") and an
@@ -273,8 +252,6 @@ function sceneError(line: string): { key: string; message: string } | undefined 
   return older ? { key: line, message: older[1] } : undefined;
 }
 
-/** Turn a raw log message into a short, single-line summary for the toast, or '' if
- * the engine gave us nothing usable (the host then shows a generic detail). */
 function cleanErrorMessage(raw: string): string {
   // `console.error(...)` prefixes every entry with "ERROR " (the engine's console
   // shim) — drop it. The value may inline a stack as escaped or real `\n`; keep the
@@ -285,13 +262,11 @@ function cleanErrorMessage(raw: string): string {
   // enumerable keys) collapses to "{}" — useless as a message. Treat contentless
   // blobs as empty so the host falls back to a generic detail.
   if (/^(\{\s*\}|\[\s*\]|null|""|'')$/.test(firstLine)) return '';
-  // JSON.stringify also wraps a plain string arg in quotes — unwrap for readability.
   const quoted = firstLine.match(/^"(.*)"$/);
   if (quoted) firstLine = quoted[1];
   return firstLine.length > 200 ? `${firstLine.slice(0, 197)}...` : firstLine;
 }
 
-/** Install the throttled scene-error poll. */
 function setupSceneErrorWatch(): void {
   engine.addSystem((dt: number) => {
     sinceErrorCheck += dt;
@@ -360,7 +335,6 @@ function highlightEntities(entities: number[]): void {
   const api = getBevyApi();
   if (!api) return;
   const ids = entities.filter(e => e !== 0).map(String);
-  // `/highlight` with no ids clears; otherwise replaces the previous set.
   void api.consoleCommand('highlight', ids).catch(e => {
     console.error('[bevy-agent] highlight failed:', e);
   });
@@ -536,7 +510,6 @@ async function waitForEngineAutoFreeze(): Promise<void> {
       if (/unknown command/i.test(stats)) return;
       if (isFrozenStatus(stats)) return;
     } catch (e) {
-      // The scene may still be resolving right after the re-pin — keep polling.
       console.log('[bevy-agent] scene_stats failed while waiting for auto-freeze:', e);
     }
     await new Promise<void>(resolve => setTimeout(() => resolve(), AUTO_FREEZE_POLL_MS));
@@ -563,7 +536,6 @@ async function teleportPlayerToSpawn(): Promise<void> {
   }
 }
 
-/** Resolve once the player entity has actually spawned, or false after `ms`. */
 async function playerWithin(ms: number): Promise<boolean> {
   const deadline = Date.now() + ms;
   while (Date.now() < deadline) {

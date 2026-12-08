@@ -329,7 +329,6 @@ fn append_unified_filters(
     if f.is_smart {
         wheres.push("mv.item_type = 'smart_wearable_v1'".to_string());
     }
-    // A wearable's emote columns are NULL, so these keep emotes only.
     if let Some(looped) = f.emote_loop {
         wheres.push(format!("mv.emote_loop = {looped}"));
     }

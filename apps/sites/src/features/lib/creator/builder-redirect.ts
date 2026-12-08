@@ -63,7 +63,6 @@ export function buildDestination(
 
   let to = rule.to;
   if (rule.param) {
-    // The legacy page takes it in the path or, like publish-collection, in the query.
     const raw = params[rule.param.name] ?? url.searchParams.get(rule.param.name);
     to = raw != null && raw !== "" ? to.replace(`:${rule.param.name}`, encodeURIComponent(raw)) : "/create/collections";
   }

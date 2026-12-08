@@ -8,11 +8,6 @@ export function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-/**
- * What `search` finds in the published catalog for `term`, after a pause in typing; nothing for
- * an empty `term`. A newer term, or a change of `key` (what else the search depends on), aborts
- * the request before it.
- */
 export function useCatalogSearch<T>(
   term: string,
   search: (term: string, signal: AbortSignal) => Promise<T[]>,

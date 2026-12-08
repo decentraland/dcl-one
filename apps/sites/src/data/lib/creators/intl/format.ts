@@ -9,7 +9,6 @@ type Node =
 
 export type FormatValue = string | number | ((chunks: never[]) => unknown)
 
-/** Parses the ICU subset the copy uses: `{name}`, `{n, number}`, `{n, plural, …}`, `{v, select, …}` and `<tag>…</tag>`. */
 function parse(source: string): Node[] {
   let at = 0
 
@@ -98,7 +97,6 @@ function render(nodes: Node[], values: Record<string, FormatValue>, count: strin
   return parts
 }
 
-/** The message's parts with its values filled in: strings, plus whatever the tag functions returned. */
 export function formatParts(message: string, values: Record<string, FormatValue> = {}): unknown[] {
   let nodes = parsed.get(message)
   if (!nodes) parsed.set(message, (nodes = parse(message)))

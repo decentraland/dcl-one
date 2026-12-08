@@ -82,7 +82,6 @@ export function fitSphereIntoCameraFrustum(
   const coneAngle = Math.min(horizontalFov, verticalFov) / 2;
 
   let adjustedSphereRadius = sphereRadius;
-  // if a sphere is too small, parts of it would be behind near plane of camera
   const distance = sphereRadius * (1 / Math.sin(coneAngle) - 1);
   if (distance < cameraNearZ) {
     adjustedSphereRadius = cameraNearZ / (1 / Math.sin(coneAngle) - 1);
@@ -96,7 +95,6 @@ export function fitSphereIntoCameraFrustum(
       position = Vector3.add(spherePos, direction);
       direction = Vector3.scale(direction, -1);
     }
-    // camera looks down, therefore raising it won't violate sphere-frustum fit
     if (position.y < cameraMinY) {
       position.y = cameraMinY;
     }

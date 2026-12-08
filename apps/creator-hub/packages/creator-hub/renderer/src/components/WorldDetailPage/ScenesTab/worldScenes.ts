@@ -1,7 +1,6 @@
 import type { WorldScene } from '/@/lib/worlds';
 import type { LandScene } from '/@/modules/store/management/utils';
 
-/** The World's scenes as Scenes-tab rows. */
 export function toWorldScenes(scenes: WorldScene[]): LandScene[] {
   return scenes.map(scene => {
     const base = scene.entity?.metadata?.scene?.base || scene.parcels[0] || '';
@@ -22,6 +21,5 @@ export function scenesOnParcels(rows: LandScene[], allowed: 'all' | Set<string>)
   return rows.filter(row => row.parcels.some(parcel => allowed.has(parcel)));
 }
 
-/** The bytes the World's scenes take up. */
 export const usedBytes = (scenes: WorldScene[]) =>
   scenes.reduce((total, scene) => total + (Number(scene.size) || 0), 0);

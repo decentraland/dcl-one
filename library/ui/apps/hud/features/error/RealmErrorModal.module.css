@@ -17,7 +17,6 @@
   line-height: 1.45;
   color: var(--ink-7);
 }
-/* Footer button: centered by the shell (actionsAlign), kept comfortably wide. */
 .btn {
   min-width: 150px;
 }

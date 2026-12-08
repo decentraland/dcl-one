@@ -36,11 +36,9 @@ const PWSH_HEAD =
   '}\n';
 
 /**
- * Makes the launchers that let Windows shells start the program `from` under the name `to`:
- * `to.cmd` for cmd, `to.ps1` for PowerShell and `to` for a POSIX shell. Each one starts
- * `from` by its path relative to the launcher (or its absolute path when the two are on different
- * volumes, where no relative path exists) and passes all the arguments on. The files are
- * the ones that the npm `cmd-shim` package writes for a program that is not a script.
+ * Writes the launchers that let Windows shells start `from` under the name `to`: `to.cmd` (cmd), `to.ps1`
+ * (PowerShell) and `to` (POSIX). Each starts `from` by a path relative to itself, or absolute across volumes,
+ * and passes all arguments on. Same files as the npm cmd-shim package.
  */
 export async function writeCmdShim(from: string, to: string): Promise<void> {
   await fs.stat(from);

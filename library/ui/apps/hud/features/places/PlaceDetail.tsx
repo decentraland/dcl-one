@@ -1,5 +1,3 @@
-// The card's place lacks the player's own votes and favourite: a signed read on opening adds them
-// (`usePlaceActions`, which also holds the votes, favourite, home, share and JUMP IN).
 
 import { useMemo, useRef, useState, useSyncExternalStore, type CSSProperties } from 'react'
 import { Avatar, openPopup } from '../../design'
@@ -33,7 +31,6 @@ export type { DetailPlace }
 
 export interface PlaceDetailOptions {
   place: DetailPlace
-  /** Travels to the place; false when it could not, and the detail stays open. */
   onJumpIn: (place: DetailPlace) => boolean
 }
 

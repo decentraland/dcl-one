@@ -42,7 +42,6 @@ const intl = {
 
 const useIntl = () => intl
 
-/** The copy of a message, for analytics values. */
 const englishMessage = (id: string): string => messages[id] ?? id
 
 export { TranslationProvider, englishMessage, useIntl, useTranslation, type Translate, type TranslateRich }

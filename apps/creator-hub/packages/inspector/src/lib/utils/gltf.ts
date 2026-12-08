@@ -17,10 +17,7 @@ function readGlbJsonChunk(bytes: Uint8Array): string | null {
   return new TextDecoder().decode(bytes.subarray(start, end));
 }
 
-/**
- * How many bytes from the start of a GLB its header and JSON chunk span, read from its first
- * 20 bytes; null when `head` does not start like a GLB whose first chunk is JSON.
- */
+/** Byte length of a GLB header and JSON chunk, from its first 20 bytes; null when `head` is not a GLB starting with JSON. */
 export function getGlbJsonChunkEnd(head: Uint8Array): number | null {
   if (head.byteLength < GLB_HEADER_BYTES + GLB_CHUNK_HEADER_BYTES) return null;
   const view = new DataView(head.buffer, head.byteOffset, head.byteLength);
@@ -29,7 +26,6 @@ export function getGlbJsonChunkEnd(head: Uint8Array): number | null {
   return GLB_HEADER_BYTES + GLB_CHUNK_HEADER_BYTES + view.getUint32(GLB_HEADER_BYTES, true);
 }
 
-/** The JSON document of a GLB or glTF file; null when it is malformed. */
 export function parseGltfJson(bytes: Uint8Array): GltfJson | null {
   const text = readGlbJsonChunk(bytes) ?? new TextDecoder().decode(bytes);
   try {
@@ -40,10 +36,7 @@ export function parseGltfJson(bytes: Uint8Array): GltfJson | null {
   }
 }
 
-/**
- * Whether a glTF node or mesh name marks collision geometry: the scene renderer hides every mesh
- * whose name contains `collider`, in any case, and uses it for the invisible layer.
- */
+/** Whether a node or mesh name marks collision geometry (contains `collider`, any case); the renderer hides it. */
 export const isColliderName = (name: string) => name.toLowerCase().includes('collider');
 
 function decodeUri(uri: string) {

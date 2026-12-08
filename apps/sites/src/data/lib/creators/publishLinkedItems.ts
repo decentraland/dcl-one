@@ -1,8 +1,3 @@
-// The linked-collection publish sequence, ported from the legacy builder's thirdParty sagas
-// (handlePublishAndPushChangesThirdPartyItemRequest + Success): record the ToS, buy the missing item slots on the
-// ThirdPartyRegistry when needed (registering the third party on its first publish), then hand the signed slots
-// cheque to builder-server, which opens one item curation per item, and finally push changes of already-reviewed
-// items. Server and chain access is injected so the sequence runs against fakes in tests.
 import { numberToHex, toHex } from 'viem'
 import type {
   ContractCall,
@@ -37,7 +32,6 @@ import { isWalletRejection, isWalletStateError } from './walletErrors'
 export type LinkedPublishStep =
   'check' | 'tos' | 'kind' | 'allowance' | 'register' | 'buy_slots' | 'wait_tx' | 'delete_virtual' | 'publish' | 'push'
 
-/** The few phases the creator sees while the run goes through its steps. */
 export type LinkedPublishPhase = 'prepare' | 'pay' | 'submit'
 
 const PHASE_OF_STEP: Record<LinkedPublishStep, LinkedPublishPhase> = {
@@ -57,10 +51,6 @@ export function getLinkedPublishPhase(step: LinkedPublishStep): LinkedPublishPha
   return PHASE_OF_STEP[step]
 }
 
-/**
- * The phases to show for a run: paying only when something is bought or an earlier payment is resumed, so a publish
- * that charges nothing never shows a payment step. A run that turns out to pay anyway gains it as it gets there.
- */
 export function getLinkedPublishPhases(pays: boolean, current?: LinkedPublishStep): LinkedPublishPhase[] {
   return pays || (current && PHASE_OF_STEP[current] === 'pay') ? ['prepare', 'pay', 'submit'] : ['prepare', 'submit']
 }
@@ -77,26 +67,18 @@ export type LinkedPublishFailureReason =
   | 'push_failed'
   | 'generic'
 
-/** A registration or slot purchase this run sent. */
 export type LinkedPayment = {
   txHash: string
   /** Who sent it and with which nonce, when known: tells a replaced payment apart once the node forgets it. */
   sender?: TransactionSender
-  /** `addThirdParties`: the virtual third party must still be removed once the chain has it. */
   registration: boolean
 }
 
 export class LinkedPublishError extends Error {
   step: LinkedPublishStep
   reason: LinkedPublishFailureReason
-  /** The underlying failure, when this one wraps it. */
   cause?: unknown
-  /**
-   * The registration or slot purchase this run sent: the one that reverted for 'reverted', otherwise a payment that
-   * may already be on chain, which a retry must resume from instead of paying again.
-   */
   txHash?: string
-  /** The payment this run sent, when it got that far: a retry resumes from it instead of paying again. */
   payment?: LinkedPayment
 
   constructor(
@@ -137,7 +119,6 @@ export function isPendingReviewError(error: unknown): boolean {
   return hasStatus(error, CONFLICT_STATUS) && PENDING_REVIEW_PATTERN.test(error.message)
 }
 
-/** Maps any failure of the sequence to the reason the UI shows copy for, keeping the step it happened at. */
 export function toLinkedPublishError(
   error: unknown,
   step: LinkedPublishStep,
@@ -171,9 +152,7 @@ export function getResumablePayment(error: LinkedPublishError): LinkedPayment | 
 }
 
 export type LinkedSlots = {
-  /** Free slots after Builder reservations and on-chain consumption, including recently bought slots. */
   available: number
-  /** Whether the registry has the third party, even if builder-server still reads it as virtual. */
   registered: boolean
 }
 
@@ -268,7 +247,6 @@ export type SignChequeDeps = {
   randomSalt?: () => string
 }
 
-/** Signs a cheque for `qty` slots; the wizard asks for it before the paid steps so the wallet prompt comes first. */
 export async function signSlotsCheque(
   deps: SignChequeDeps,
   chainId: number,
@@ -285,7 +263,6 @@ export type SlotsToBuyParams = {
   itemsToPublish: number
   availableSlots: number
   isProgrammatic: boolean
-  /** Whether the third party is already on chain. */
   isPublished: boolean
   programmaticMinSlots: number
 }
@@ -304,7 +281,6 @@ export function getSlotsToBuy(params: SlotsToBuyParams): number {
 export type LinkedPublishFee = {
   usdWei: bigint
   manaWei: bigint
-  /** The cap handed to the registry: the MANA price plus the legacy 0.5% pad for oracle drift between quote and tx. */
   maxManaWei: bigint
 }
 
@@ -313,14 +289,9 @@ const MAX_PRICE_PAD_DENOMINATOR = 1000n
 
 export type LinkedFeeKind = {
   isProgrammatic: boolean
-  /** Whether the third party is already on chain. */
   isPublished: boolean
 }
 
-/**
- * What the registry charges for `slotsToBuy`: every slot for a standard third party; only the base pack when a
- * programmatic one registers, whatever extra slots it registers with; nothing once a programmatic one is on chain.
- */
 export function getLinkedPublishFee(
   slotsToBuy: number,
   price: ThirdPartyPrice,
@@ -337,7 +308,6 @@ export function getLinkedPublishFee(
 
 export type LinkedPublishQuote = { slotsToBuy: number; fee: LinkedPublishFee }
 
-/** The slots a publish of `itemCount` items buys given `slots`, and what they cost. */
 export function getLinkedPublishQuote(
   itemCount: number,
   slots: LinkedSlots,
@@ -397,24 +367,16 @@ export type PublishLinkedParams = {
   thirdParty: ThirdParty
   itemsToPublish: Item[]
   itemsToPush: Item[]
-  /** Signed by the wizard before this runs; null when nothing is published. */
   cheque: SlotsCheque | null
   email: string
   isProgrammatic: boolean
   slots: LinkedSlots
   price: ThirdPartyPrice
-  /** The most the creator agreed to pay: a purchase that would cost more stops with `fee_changed` instead. */
   maxFeeManaWei?: bigint
-  /**
-   * A registration or slot purchase an earlier attempt already sent: the run waits for it to settle and reads the
-   * slots again, so only what is still missing is bought.
-   */
   paidTx?: LinkedPayment
 }
 
-/** The server and chain calls the sequence needs, so it can run against fakes in tests. */
 export type PublishLinkedDeps = {
-  /** The latest curation of every item of the collection, as builder-server holds them now. */
   fetchCurations: () => Promise<Map<string, ItemCuration>>
   saveTOS: (collection: Collection, email: string, hashes: string[]) => Promise<void>
   setThirdPartyKind: (thirdPartyId: string, isProgrammatic: boolean) => Promise<void>
@@ -425,7 +387,6 @@ export type PublishLinkedDeps = {
     sender?: TransactionSender,
     onSeen?: (sender: TransactionSender) => void
   ) => Promise<TransactionSettlement>
-  /** The sender and nonce of a transaction just sent, recorded with the payment. */
   readSender?: (txHash: string) => Promise<TransactionSender | undefined>
   fetchSlots: () => Promise<LinkedSlots>
   deleteVirtualThirdParty: (thirdPartyId: string) => Promise<void>
@@ -434,7 +395,6 @@ export type PublishLinkedDeps = {
     itemIds: string[],
     cheque: SlotsCheque
   ) => Promise<PublishLinkedItemsResult>
-  /** `curations` is read right before pushing: a pending request is refreshed, an approved item gets a new one. */
   pushChanges: (items: Item[], curations: Map<string, ItemCuration>) => Promise<PushLinkedResult>
   onStep?: (step: LinkedPublishStep) => void
   /**
@@ -442,12 +402,10 @@ export type PublishLinkedDeps = {
    * reverts or is no longer needed. Persisting it here survives a reload mid-run, which a caller's error handler can't.
    */
   onPayment?: (payment: LinkedPayment | undefined) => void
-  /** Injected so specs run the retry loops instantly. */
   sleep?: (ms: number) => Promise<void>
 }
 
 export type PublishLinkedResult = {
-  /** The collection as the publish answered it; undefined when nothing was published. */
   collection?: Collection
   items: Item[]
   itemCurations: ItemCuration[]
@@ -536,11 +494,6 @@ async function publishWithRetry(
   }
 }
 
-/**
- * Runs the whole sequence in the legacy order: ToS, third-party kind, MANA allowance, registration or slot
- * purchase, the virtual third party's removal once the chain has it, the publish, then the pushes. Every failure
- * is a LinkedPublishError carrying the step it happened at.
- */
 export async function publishLinkedItems(
   params: PublishLinkedParams,
   deps: PublishLinkedDeps

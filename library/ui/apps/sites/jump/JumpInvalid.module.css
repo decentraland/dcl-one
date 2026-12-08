@@ -1,8 +1,3 @@
-/*
- * decentraland.org's invalid-link notice: a phone reads
- * the second message, loses Jump into Decentraland and gets the fixed Go to Homepage bar (ui2 breakpoints: xs 768,
- * sm 991). The page around it (JumpPage, `invalid`) carries the frame's padding.
- */
 .root {
   box-sizing: border-box;
   display: flex;
@@ -16,7 +11,7 @@
 
 .title {
   margin: 0 0 var(--dcl-space-24);
-  font-size: 48px; /* the reference's 3rem at every width; --dcl-font-size-heading-lg is 32px below 768px */
+  font-size: 48px;
   font-weight: 600;
   letter-spacing: normal;
   line-height: 1.167;
@@ -34,7 +29,6 @@
   width: 100%;
 }
 
-/* Each action is the shared Button (md) across the notice's width. */
 .action {
   width: 100%;
 }

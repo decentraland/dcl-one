@@ -13,9 +13,8 @@ const profile: ProfileState = fakeProfileState({
   data: { address: '0xme', name: 'Mojito', hasClaimedName: true, isGuest: false }
 })
 
-// Two photos in different months (unix seconds) → exercises month grouping.
-const FEB = '1707000000' // ~Feb 2024
-const JAN = '1704600000' // ~Jan 2024
+const FEB = '1707000000'
+const JAN = '1704600000'
 const photos: GalleryPhoto[] = [
   { id: 'p-feb', url: 'https://img/feb.jpg', thumbnailUrl: 'https://img/feb_t.jpg', dateTime: FEB, isPublic: false },
   { id: 'p-jan', url: 'https://img/jan.jpg', thumbnailUrl: 'https://img/jan_t.jpg', dateTime: JAN, isPublic: true }
@@ -52,7 +51,6 @@ function renderPage(g: GalleryState, props: Partial<Parameters<typeof GalleryPag
   )
 }
 
-// A thumbnail answers clicks and hover once its image has loaded.
 async function loadThumbnails(): Promise<HTMLElement[]> {
   const buttons = await screen.findAllByRole('button', { name: 'Open photo' })
   for (const b of buttons) {
@@ -93,7 +91,6 @@ describe('GalleryPage', () => {
     const reel = Array.from({ length: 230 }, (_, i): GalleryPhoto => ({ id: `r${i}`, url: `https://img/${i}.jpg`, dateTime: FEB }))
     const g = gallery(reel)
     renderPage(g)
-    // No layout in the test DOM, so every row counts as on screen: each page asks for the next.
     await waitFor(() => expect(g.fetchPage).toHaveBeenCalledTimes(3))
     expect(vi.mocked(g.fetchPage).mock.calls.map(([offset]) => offset)).toEqual([0, 100, 200])
     expect(await screen.findAllByRole('button', { name: 'Open photo' })).toHaveLength(230)
@@ -171,7 +168,6 @@ describe('GalleryPage', () => {
     await userEvent.click(screen.getByRole('button', { name: 'DELETE' }))
     await waitFor(() => expect(fetchPage).toHaveBeenCalledTimes(3))
     expect(fetchPage.mock.calls.map(([offset]) => offset)).toEqual([0, 100, 99])
-    // The stale page is dropped; the re-asked one lands.
     act(() => held[0]({ ok: true, photos: reel.slice(101, 201), total: 229, max: 500 }))
     act(() => held[1]({ ok: true, photos: reel.slice(100, 200), total: 229, max: 500 }))
     await waitFor(() => expect(screen.getAllByRole('button', { name: 'Open photo' })).toHaveLength(199))
@@ -209,7 +205,6 @@ describe('GalleryPage', () => {
       const [first] = await loadThumbnails()
       expect(g.fetchPage).toHaveBeenCalledTimes(1)
       await userEvent.click(first)
-      // Photo 89 leaves 11 loaded past it, under the 12-photo threshold.
       for (let i = 0; i < 89; i++) fireEvent.keyDown(window, { key: 'ArrowRight' })
       await waitFor(() => expect(g.fetchPage).toHaveBeenCalledWith(100, 100))
     })
@@ -339,7 +334,6 @@ describe('GalleryPage', () => {
       renderPage(gallery(photos))
       await openMenu(0)
       expect(screen.getByRole('menuitemcheckbox', { name: 'Set as Public' })).toHaveAttribute('aria-checked', 'false')
-      // A keyboard activation is a click with no mousedown, so the open menu isn't closed first.
       fireEvent.click(screen.getAllByRole('button', { name: 'Photo options' })[1])
       expect(screen.getByRole('menuitemcheckbox', { name: 'Set as Public' })).toHaveAttribute('aria-checked', 'true')
     })

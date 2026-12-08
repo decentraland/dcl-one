@@ -154,7 +154,6 @@ function alignmentCoordinates(version: number): number[] {
   return coordinates;
 }
 
-/** Appends to `data` the rest of its division by `divisor`, a polynomial of the given degree. */
 function withCheckBits(data: number, divisor: number, degree: number): number {
   let rest = data << degree;
   for (let top = 31 - Math.clz32(rest); top >= degree; top = 31 - Math.clz32(rest)) {
@@ -200,7 +199,6 @@ function penalty(modules: Uint8Array, size: number): number {
   return points + Math.abs(Math.ceil((dark * 100) / modules.length / 5) - 10) * 10;
 }
 
-/** Encodes `text` (as UTF-8) and gives the modules row by row: 1 is a dark module. */
 export function encodeQrCode(text: string): QrCode {
   const bytes = new TextEncoder().encode(text);
   const version = pickVersion(bytes.length);
@@ -310,7 +308,6 @@ export function encodeQrCode(text: string): QrCode {
   return { size, modules };
 }
 
-/** Draws the QR code of `text` as an SVG image and gives it as a data URL for an `<img>`. */
 export function qrCodeDataUrl(text: string): string {
   const { size, modules } = encodeQrCode(text);
   const side = size + 2 * QUIET_ZONE;

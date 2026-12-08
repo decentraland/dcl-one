@@ -1,11 +1,6 @@
-// One progress value for the whole loader. Entering the world waits on several things in turn: the
-// realm, the scene's glTF models (the engine reports how many are still pending, and scenes spawn
-// them in batches, so the count can jump back up), the player spawn and the render settle. Each
-// stage has a floor, and the shown value only ever rises until the loader goes away or a new travel
-// starts. Until this loading has seen its scene, the realm connect and the player spawn move the bar
-// only a little, below the models: the player is already spawned in the lobby, and a value taken
-// before the scene shows would hold the bar above the whole model stage. A loading whose scene
-// never shows (it is already loaded) still moves, so its no-progress limit restarts at each step.
+// One progress value for the whole loader. Entering a world waits on the realm, the scene's glTF models (their pending count can jump back up as batches spawn), the player spawn and the render settle.
+// Each stage has a floor; the value only rises until the loader goes or a new travel starts. Before the scene shows, the realm connect and spawn move the bar only a little, so they don't hold it above the model stage.
+// A loading whose scene is already loaded still moves, so its no-progress limit restarts at each step.
 
 import type { SceneLoadingState } from '../../engine/protocol'
 
@@ -29,9 +24,7 @@ const RENDER_SETTLE = 96
 export interface LoadingProgress {
   next: (i: LoadingInput) => number
   reset: () => void
-  /** How many times the loading has moved forward: a model loaded, or the next stage began. The
-   *  shown value can hold (it never falls, so it can sit above the stage that is still working);
-   *  this counts the work itself, for a limit on a loading that stopped moving. */
+  /** Count of forward moves (a model loaded, or a stage begun); the shown value can hold, so this counts the work for the no-progress limit. */
   advances: () => number
 }
 
@@ -70,7 +63,6 @@ export function createLoadingProgress(): LoadingProgress {
 
   return {
     next: (i) => {
-      // A new travel is a new destination: the bar starts over.
       if (i.travelling && !wasTravelling) reset()
       wasTravelling = i.travelling
       const now = stage(i)

@@ -81,7 +81,6 @@ async fn goal_credit(pool: &sqlx::PgPool, address: &str, wei: &str, consumed: &[
             .bind(&salt)
             .bind(wei)
             .bind(*part)
-            // One block per wallet, so two wallets' credits never share a log key.
             .bind(i64::from_str_radix(&address[2..9], 16).unwrap())
             .execute(pool)
             .await
@@ -101,9 +100,6 @@ fn ids(v: &Value) -> Vec<String> {
 
 #[tokio::test]
 async fn the_reports_answer_read_admins_in_the_old_row_shape() {
-    // The list reads whole tables and the fixture opens a season, so it gets
-    // its own database: in the shared one an open season changes what other
-    // tests' goal routes write.
     let Some(pool) = crate::db::scratch::isolated_pool(8).await else {
         return;
     };
@@ -130,14 +126,12 @@ async fn the_reports_answer_read_admins_in_the_old_row_shape() {
     let earner = scratch_wallet();
     let salt = goal_credit(&pool, &earner.address, "5000", &["700", "500"]).await;
 
-    // Neither the bearer nor an admin wallet: the old 401.
     let (status, _, _) = send(&app, "GET", "/credits/credits", HeaderMap::new(), None).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
     let headers = signed_headers(&outsider, "get", "/credits/credits").await;
     let (status, _, _) = send(&app, "GET", "/credits/credits", headers, None).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED, "a wallet off the list");
 
-    // An admin wallet, no filters: the operator's grants, as the old dashboard expects.
     let headers = signed_headers(&admin, "get", "/credits/credits").await;
     let (status, _, v) = send(&app, "GET", "/credits/credits", headers, None).await;
     assert_eq!(status, StatusCode::OK, "{v}");
@@ -159,7 +153,6 @@ async fn the_reports_answer_read_admins_in_the_old_row_shape() {
     );
     assert!(row["timestamp"].as_str().unwrap().parse::<i64>().unwrap() > 0);
 
-    // A source drops the goal default.
     let (status, _, v) = send(
         &app,
         "GET",
@@ -173,7 +166,6 @@ async fn the_reports_answer_read_admins_in_the_old_row_shape() {
     assert_eq!(v["data"][0]["userAddress"], buyer.address);
     assert_eq!(v["data"][0]["usdCents"], 100);
 
-    // A goal credit is a MANA row with its season, contract, signature, expiry and consumption.
     let (status, _, v) = send(
         &app,
         "GET",
@@ -198,7 +190,6 @@ async fn the_reports_answer_read_admins_in_the_old_row_shape() {
     assert_eq!(row["totalConsumed"], "1200");
     assert!(row["expiresAt"].as_str().unwrap().parse::<i64>().unwrap() > 0);
 
-    // An amount bound is MANA wei, so it never matches a USD row (as in the old server).
     let (_, _, v) = send(
         &app,
         "GET",
@@ -227,7 +218,6 @@ async fn the_reports_answer_read_admins_in_the_old_row_shape() {
     .await;
     assert_eq!(v["total"], 0, "{v}");
 
-    // The address filter, case-insensitively, and an empty page keeps the total.
     let upper = granted.address.to_uppercase().replace("0X", "0x");
     let (_, _, v) = send(
         &app,
@@ -240,7 +230,6 @@ async fn the_reports_answer_read_admins_in_the_old_row_shape() {
     assert_eq!(v["total"], 1, "{v}");
     assert!(v["data"].as_array().unwrap().is_empty());
 
-    // The grant reasons.
     let headers = signed_headers(&admin, "get", "/credits/credit-reasons").await;
     let (status, _, v) = send(&app, "GET", "/credits/credit-reasons", headers, None).await;
     assert_eq!(status, StatusCode::OK, "{v}");
@@ -331,17 +320,14 @@ async fn migrated_grants_filters_and_pages() {
     wallet_grant(&pool, &a.address, granter, "10", "alpha").await;
     wallet_grant(&pool, &b.address, granter, "20", "beta").await;
     wallet_grant(&pool, &c.address, "token:SOMETHING", "30", "gamma").await;
-    // A grant the migration loaded: kind grant, no audit row.
     sqlx::query("INSERT INTO credits.ledger (address, kind, amount, bucket, tx_ref) VALUES ($1, 'grant', 5, 'paid', 'credits-server:credit:x')")
         .bind(&a.address)
         .execute(&pool)
         .await
         .unwrap();
 
-    // The default view is the operator's grants: the migrated row is not one of them.
     let (_, _, v) = send(&app, "GET", "/credits/credits", bearer(), None).await;
     assert_eq!(v["total"], 3, "{v}");
-    // It is listed under its own source, without a goal, reason or granter.
     let (_, _, v) = send(
         &app,
         "GET",
@@ -355,7 +341,6 @@ async fn migrated_grants_filters_and_pages() {
     assert_eq!(v["data"][0]["reason"], Value::Null);
     assert_eq!(v["data"][0]["granterAddress"], Value::Null);
 
-    // A wallet granter is listed and filters; a bearer grant has none.
     let (_, _, v) = send(
         &app,
         "GET",
@@ -380,7 +365,6 @@ async fn migrated_grants_filters_and_pages() {
     assert_eq!(v["data"][0]["userAddress"], c.address);
     assert_eq!(v["data"][0]["granterAddress"], Value::Null);
 
-    // Ordering across pages is stable and covers every row once (amount is NULL on USD rows).
     let mut seen = Vec::new();
     for offset in 0..3 {
         let (_, _, v) = send(
@@ -411,7 +395,6 @@ async fn migrated_grants_filters_and_pages() {
         "uppercase ASC is ascending: {v}"
     );
 
-    // A season filter matches goal credits only.
     let earner = scratch_wallet();
     goal_credit(&pool, &earner.address, "9", &["1"]).await;
     let (_, _, v) = send(
@@ -432,7 +415,6 @@ async fn migrated_grants_filters_and_pages() {
     )
     .await;
     assert_eq!(v["total"], 0, "{v}");
-    // A completed goal that was never claimed is not a delivered credit.
     let unclaimed = scratch_wallet();
     goal_credit(&pool, &unclaimed.address, "9", &[]).await;
     sqlx::query("UPDATE credits.goal_grants SET claimed_at = NULL WHERE address = $1")
@@ -450,12 +432,10 @@ async fn migrated_grants_filters_and_pages() {
     .await;
     assert_eq!(v["total"], 1, "{v}");
 
-    // The old pagination: a non-numeric limit falls back, and the cap is 100.
     let (status, _, v) = send(&app, "GET", "/credits/credits?limit=abc", bearer(), None).await;
     assert_eq!(status, StatusCode::OK, "{v}");
     assert_eq!(v["data"].as_array().unwrap().len(), 3);
 
-    // Reasons past the first page.
     let (_, _, v) = send(
         &app,
         "GET",
@@ -484,7 +464,6 @@ async fn a_replayed_balance_signature_does_not_open_the_list() {
     let (status, _, _) = send(&app, "GET", "/credits/credits", headers, None).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
 
-    // The credits host's own rewrite: signed over `/credits`, forwarded with it.
     let mut headers = signed_headers(&admin, "get", "/credits").await;
     headers.insert("x-original-path", "/credits".parse().unwrap());
     let (status, _, v) = send(&app, "GET", "/credits/credits", headers, None).await;
@@ -623,7 +602,6 @@ async fn ledger_stats_add_up_the_ledger_orders_and_seasonal_credits() {
     let app = app(reports_state(pool.clone(), &admin.address));
     let (a, b) = (scratch_wallet(), scratch_wallet());
 
-    // Issued 95 credits, reversed 11, spent 20 (one checkout split over both buckets), refunded 5.
     ledger_row(&pool, &a.address, "grant", "paid", "40", None).await;
     ledger_row(&pool, &a.address, "purchase", "paid", "50", Some("pi_1")).await;
     ledger_row(&pool, &a.address, "claim", "earned", "5", None).await;
@@ -640,7 +618,6 @@ async fn ledger_stats_add_up_the_ledger_orders_and_seasonal_credits() {
     ledger_row(&pool, &a.address, "refund", "paid", "5", Some("checkout:1")).await;
     ledger_row(&pool, &a.address, "consume", "paid", "10", Some("revoke")).await;
     ledger_row(&pool, &a.address, "expire", "earned", "1", None).await;
-    // Pledged: 300 + 100 cents still count, a consumed one does not.
     authorization(
         &pool,
         &hash(1),
@@ -782,10 +759,8 @@ async fn ledger_stats_add_up_the_ledger_orders_and_seasonal_credits() {
     }
     let earner = scratch_wallet();
     goal_credit(&pool, &earner.address, "5000", &["700", "500"]).await;
-    // Fully spent: no remaining MANA, so not counted as expiring.
     let spent = scratch_wallet();
     goal_credit(&pool, &spent.address, "100", &["100"]).await;
-    // Completed but never claimed: not a delivered credit, so in none of the figures.
     let unclaimed = scratch_wallet();
     goal_credit(&pool, &unclaimed.address, "9000", &[]).await;
     sqlx::query("UPDATE credits.goal_grants SET claimed_at = NULL WHERE address = $1")
@@ -842,7 +817,6 @@ async fn ledger_stats_add_up_the_ledger_orders_and_seasonal_credits() {
     );
     let trends = &v["analytics"]["usdTrends"];
     assert_eq!(trends["windowDays"], 90);
-    // Summed over the days, so a run that crosses UTC midnight still adds up.
     let total = |key: &str| -> i64 {
         trends["daily"]
             .as_array()
@@ -903,8 +877,6 @@ async fn the_purchase_audit_reconciles_per_transaction() {
     let app = app(reports_state(pool.clone(), &admin.address));
     let (buyer, other) = (scratch_wallet(), scratch_wallet());
 
-    // One cart, two credits at $0.25/MANA (8 decimals): $8.80 charged and fully spent,
-    // $3.00 charged and $0.25 spent.
     authorization(
         &pool,
         &hash(1),
@@ -951,7 +923,6 @@ async fn the_purchase_audit_reconciles_per_transaction() {
         Some("30"),
     )
     .await;
-    // Another buyer, a rate at 18 decimals ($0.30/MANA): $1.00 charged, $0.09 spent.
     authorization(
         &pool,
         &hash(3),
@@ -975,14 +946,11 @@ async fn the_purchase_audit_reconciles_per_transaction() {
         Some("10"),
     )
     .await;
-    // What each credit bought. A single-item credit keeps its item on the authorization
-    // and has no lines (the cart's two), so it counts as one; the other credit has one line.
     sqlx::query("INSERT INTO credits.authorization_lines (authorization_id, position, quoted_cents, charged_cents, sale_kind, asset_kind, asset_chain_id, asset_contract) VALUES ($1, 0, 100, 100, 'primary_mint', 'wearable', 137, '0x00000000000000000000000000000000000000c1')")
         .bind(hash(3))
         .execute(&pool)
         .await
         .unwrap();
-    // A credit nobody on this node signed is not a purchase here.
     used(
         &pool,
         &hash(0xc3),
@@ -1038,8 +1006,6 @@ async fn the_purchase_audit_reconciles_per_transaction() {
         let headers = signed_headers(&admin, "get", path).await;
         send(&app, "GET", &format!("{path}?{q}"), headers, None).await
     };
-    // Every sort against the database: the cart (2 items, $11.80 charged, $9.05 spent,
-    // $2.75 kept) against the single credit (1 item, $1.00, $0.09, $0.91).
     let cart_first_by_buyer = if buyer.address < other.address {
         hash(0xa1)
     } else {
@@ -1117,7 +1083,6 @@ async fn the_canonical_mount_serves_the_reports() {
         let (status, _, v) = send(&shop, "GET", path, headers, None).await;
         assert_eq!(status, StatusCode::OK, "{path}: {v}");
 
-        // Unsigned, a wallet off the list, and the admin's signature over another path.
         let (status, _, _) = send(&shop, "GET", path, HeaderMap::new(), None).await;
         assert_eq!(status, StatusCode::UNAUTHORIZED, "{path}");
         let headers = signed_headers(&outsider, "get", path).await;
@@ -1176,9 +1141,6 @@ async fn a_studio_grant_is_reported_on_proof_of_its_budget() {
     .fetch_all(&pool)
     .await
     .unwrap();
-    // In insertion order: the operator's grant, the imported studio grant,
-    // the imported Decentraland grant, the named admin grant, a migrated
-    // credit and a migrated studio grant its budget entry links.
     let [
         operator_grant,
         imported_studio,

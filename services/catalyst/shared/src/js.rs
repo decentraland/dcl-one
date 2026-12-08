@@ -13,8 +13,7 @@ pub fn number_to_string(n: f64) -> String {
     if n == 0.0 {
         return "0".to_string();
     }
-    // ECMAScript's shortest decimal uses ties-to-even; Rust's formatter
-    // can choose the other equally short decimal for the same float.
+    // ECMAScript's shortest decimal ties to even; Rust's formatter can pick the other equally short one.
     dragonbox_ecma::Buffer::new().format_finite(n).to_string()
 }
 
@@ -68,8 +67,6 @@ pub fn number_from_str(raw: &str) -> f64 {
 /// holds only valid digits of `radix`, a power of two.
 fn radix_integer_to_f64(digits: &str, radix: u32) -> f64 {
     let bits_per_digit = radix.trailing_zeros();
-    // The first 64 significant bits, how many significant bits there are in
-    // total, and whether any bit past the first 64 is set.
     let mut top: u64 = 0;
     let mut len: u64 = 0;
     let mut sticky = false;
@@ -225,13 +222,11 @@ mod tests {
 
     #[test]
     fn number_from_str_rounds_non_decimal_literals_once() {
-        // Expected strings are `String(Number(raw))` from Node.
         let f255 = format!("0x{}", "f".repeat(255));
         let one_then_zeros = format!("0x1{}", "0".repeat(255));
         let f256 = format!("0x{}", "f".repeat(256));
         for (raw, js) in [
             ("0x1fffffffffffff", "9007199254740991"),
-            // Above 2^53: ties go to even, anything past the tie rounds up.
             ("0x20000000000001", "9007199254740992"),
             ("0x20000000000003", "9007199254740996"),
             ("0x200000000000018", "144115188075855900"),
@@ -245,8 +240,6 @@ mod tests {
                 "0b1000000000000000000000000000000000000000000000000000011",
                 "18014398509481988",
             ),
-            // Past 64 and 128 bits, where a set bit far below the tie
-            // decides the rounding.
             ("0x20000000000002800001", "1.5111572745182868e+23"),
             (
                 "0xffffffffffffffffffffffffffffffffff",

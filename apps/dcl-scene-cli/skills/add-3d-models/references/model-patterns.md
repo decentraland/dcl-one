@@ -173,7 +173,8 @@ grep "^##" {baseDir}/references/model-catalog.md
 
 ### Download and use
 ```bash
-curl -o assets/Models/zombie-purple.glb "https://models.dclregenesislabs.xyz/blobs/bafybeiffc..."
+# BLOB = the second-to-last |-field of the catalog line; id() is the helper in the catalog header
+curl -o assets/Models/zombie-purple.glb "https://models.dclregenesislabs.xyz/blobs/$(id BLOB)"
 ```
 
 ```typescript

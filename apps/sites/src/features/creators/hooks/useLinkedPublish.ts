@@ -45,7 +45,6 @@ import { isWalletRejection } from '@/data/lib/creators/walletErrors'
 import { invalidateCollectionItems } from './usePublishCollection'
 import { thirdPartyKey, thirdPartySlotsKey } from './useLinkedCollection'
 
-/** The registry's slot price and the programmatic pack, with the oracle's MANA rate. */
 export function useThirdPartyPrice(enabled = true) {
   const chainId = getMaticChainId()
   return useQuery({
@@ -73,7 +72,6 @@ async function fetchLinkedSlots(address: string, chainId: number, thirdPartyId: 
   return getLinkedSlots(available, Number(indexed.maxItems) || 0, registry, chainCapacity)
 }
 
-/** The item slots the third party has free for the publish fee, read against the registry as well. */
 export function useLinkedSlots(address: string | undefined, thirdPartyId: string | undefined) {
   const chainId = getMaticChainId()
   return useQuery({
@@ -84,11 +82,9 @@ export function useLinkedSlots(address: string | undefined, thirdPartyId: string
   })
 }
 
-/** Signs the creator's EIP-712 slots cheque for `qty` items of the third party. */
 export function useSignSlotsCheque(session: Session) {
   const chainId = getMaticChainId()
   return useMutation({
-    // Dismissing the wallet prompt is the creator's choice; anything else blocks publishing.
     onError: error => {
       if (!isWalletRejection(error)) captureError(error, { flow: 'linked_publish', step: 'sign_cheque' })
     },
@@ -110,7 +106,6 @@ export type PublishLinkedVariables = Omit<PublishLinkedParams, 'address' | 'chai
   onPayment?: (payment: LinkedPayment | undefined) => void
 }
 
-/** Runs the whole linked publish for the connected wallet: ToS, kind, fee on chain, server publish, pushes. */
 export function usePublishLinkedItems(session: Session, collection: Collection) {
   const queryClient = useQueryClient()
   const chainId = getMaticChainId()
@@ -127,7 +122,6 @@ export function usePublishLinkedItems(session: Session, collection: Collection) 
     void queryClient.invalidateQueries({ queryKey: thirdPartySlotsKey(address, variables.thirdParty.id) })
     void queryClient.invalidateQueries(privateDomain('collections'))
     void queryClient.invalidateQueries({ queryKey: privateKey(address, 'mana-balance') })
-    // The site header's MANA balances, which a publish paid in MANA changes too.
     void queryClient.invalidateQueries({ queryKey: [MANA_BALANCE_QUERY_KEY] })
     invalidateCollectionItems(queryClient, collection.id)
   }
@@ -160,8 +154,7 @@ export function usePublishLinkedItems(session: Session, collection: Collection) 
     onError: (error, variables) => {
       const step = error instanceof LinkedPublishError ? error.step : 'unknown'
       track('bd_linked_items_publish_failed', { collection_id: collection.id, step, error: errorCode(error) })
-      // From the payment on, the creator may have paid: a failure there needs someone to look, a payment that never
-      // confirms included. A rejected wallet prompt or a reverted transaction charged nothing.
+      // Failures after the payment may have charged the creator and need a look; a rejected prompt or a revert charged nothing.
       if (
         error instanceof LinkedPublishError &&
         ['wait_tx', 'delete_virtual', 'publish', 'push'].includes(error.step) &&
@@ -175,9 +168,7 @@ export function usePublishLinkedItems(session: Session, collection: Collection) 
           txHash: error.txHash
         })
       }
-      // Only some changes failed to push: the publish itself went through.
       if (error instanceof LinkedPublishError && error.reason === 'push_failed') published(variables, error.txHash)
-      // Reads what the server managed to write before failing.
       invalidateCollectionItems(queryClient, collection.id)
       void queryClient.invalidateQueries({ queryKey: thirdPartyKey(address, variables.thirdParty.id) })
       void queryClient.invalidateQueries({ queryKey: thirdPartySlotsKey(address, variables.thirdParty.id) })
@@ -208,7 +199,6 @@ export type PushLinkedVariables = {
   onProgress?: (done: number, total: number) => void
 }
 
-/** Sends already-approved linked items' changes for review again: ToS record, then one request per item. */
 export function usePushLinkedChanges(session: Session, collection: Collection) {
   const queryClient = useQueryClient()
   const { address } = session
@@ -220,7 +210,6 @@ export function usePushLinkedChanges(session: Session, collection: Collection) {
         email,
         items.flatMap(item => (item.currentContentHash ? [item.currentContentHash] : []))
       )
-      // Read now, not when the dialog opened: a retry must neither resend what went through nor misread its state.
       const curations = await fetchItemCurations(address, collection.id)
       const toPush = items.filter(item => canPushLinkedItem(item, curations.get(item.id) ?? null))
       return pushChanges(address, toPush, curations, onProgress)

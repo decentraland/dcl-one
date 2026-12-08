@@ -1,5 +1,4 @@
-// Where a friend is, for Jump to Location (features/friends/friendLocation): Genesis City first,
-// then the World the friend is connected to, as unity-explorer's online-users provider reads them.
+// Genesis City first, then the connected World, as unity-explorer's online-users provider reads them.
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { locateFriend } from '../features/friends/friendLocation'
 import { fixMapPublicReads } from '../features/map/mapApi'

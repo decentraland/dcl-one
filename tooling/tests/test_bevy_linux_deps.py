@@ -57,8 +57,7 @@ class LinuxDependenciesTest(unittest.TestCase):
         self.assertEqual(path.read_text(), original)
 
     def test_hosted_runner_mirror_indirection_keeps_priorities_and_source_definitions(self):
-        # actions/runner-images c87f6f63 configure-apt-sources.sh uses this list
-        # from both Jammy's legacy source and Noble's deb822 source.
+        # actions/runner-images configure-apt-sources.sh uses this list from both Jammy's legacy and Noble's deb822 sources.
         mirrors = ('http://azure.archive.ubuntu.com/ubuntu/\tpriority:1\n'
                    'https://archive.ubuntu.com/ubuntu/\tpriority:2\n'
                    'https://security.ubuntu.com/ubuntu/\tpriority:3\n')

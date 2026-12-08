@@ -23,10 +23,8 @@ vi.mock('@/data/lib/creators/builder', async importOriginal => ({
   fetchItemContents: vi.fn()
 }))
 
-// Stored file sizes by content hash; anything else is a small file.
 const STORED_SIZES: Record<string, number> = { Qmmodel: 2_800_000, Qmthumb: 200_000, Qmimage: 40_000 }
 
-// The real editor renders a WearablePreview iframe; stand in with a button that hands back a fixed PNG.
 const NEW_THUMBNAIL = new Blob(['png'], { type: 'image/png' })
 vi.mock('../../ThumbnailModal', () => ({
   ThumbnailModal: ({
@@ -145,7 +143,6 @@ describe('ConfirmItemsStep', () => {
 
   it('refuses a row edit that would take the item over its limit, with the reason', async () => {
     vi.mocked(saveItem).mockImplementation(async (_address, item) => item)
-    // The new rarity image leaves no room: 2,800,000 + 200,000 + 200,000 bytes.
     vi.mocked(fetchContent).mockResolvedValue(new Blob([new Uint8Array(200_000)], { type: 'image/png' }))
     renderStep()
     const row = screen.getAllByTestId('publish-item-row')[0]
@@ -175,7 +172,6 @@ describe('ConfirmItemsStep', () => {
     await waitFor(() => expect(saveItem).toHaveBeenCalledTimes(1))
     const [, saved, blobs] = vi.mocked(saveItem).mock.calls[0]
     expect(saved).toMatchObject({ id: 'a', name: 'Captain Hat', rarity: 'epic' })
-    // A new rarity means a new catalyst image, rebuilt from the stored thumbnail.
     expect(fetchContent).toHaveBeenCalledWith('Qmthumb')
     expect(Object.keys(blobs ?? {})).toEqual(['image.png'])
     await waitFor(() => expect(within(row).queryByTestId('publish-item-name-input')).not.toBeInTheDocument())
@@ -187,7 +183,6 @@ describe('ConfirmItemsStep', () => {
     await userEvent.click(within(row).getByTestId('publish-item-edit'))
     await userEvent.clear(within(row).getByTestId('publish-item-name-input'))
     expect(within(row).getByTestId('publish-item-save')).toBeDisabled()
-    // Other rows are locked while one is being edited.
     expect(within(screen.getAllByTestId('publish-item-row')[0]).getByTestId('publish-item-edit')).toBeDisabled()
     expect(screen.getByTestId('publish-items-confirm')).toBeDisabled()
 
@@ -257,7 +252,6 @@ describe('ConfirmItemsStep thumbnail editing', () => {
     const [, saved, blobs] = vi.mocked(saveItem).mock.calls[0]
     expect(saved.thumbnail).toBe('thumbnail.png')
     expect(saved.contents['thumbnail.png']).toMatch(/^baf/)
-    // The catalyst image is regenerated alongside a new thumbnail.
     expect(Object.keys(blobs).sort()).toEqual(['image.png', 'thumbnail.png'])
     expect(blobs['thumbnail.png']).toBe(NEW_THUMBNAIL)
   })

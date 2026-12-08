@@ -231,7 +231,6 @@ pub fn collect() -> Sample {
         let count = entries
             .try_fold(0usize, |count, entry| entry.map(|_| count + 1))
             .ok();
-        // Exclude the directory descriptor used by read_dir itself.
         result.open_fds = count
             .and_then(|n| n.checked_sub(1))
             .map(|n| crate::metric_value(n as u64));

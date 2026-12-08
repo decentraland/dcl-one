@@ -4,16 +4,13 @@
 
 import { SHOP_ROUTES, type ShopPageId } from "@shop/route-pages";
 
-/** A primed answer for the page's own query cache: its key, the data, when the server read it. */
 export type PrimedQuery = [key: readonly unknown[], data: unknown, at: number];
 
 export type ShopSeo = {
   title: string;
   description: string;
   image?: string;
-  /** The image is a wide picture (a LAND map), shown as a large card rather than a thumbnail's small one. */
   largeImage?: boolean;
-  /** Absolute URL of the page without its query (the canonical identity of the asset or list). */
   canonical?: string;
   noindex: boolean;
 };
@@ -22,11 +19,8 @@ export type ShopPageData = {
   page: ShopPageId;
   seo: ShopSeo;
   queries: PrimedQuery[];
-  /** decentraland.org's `dapps` rollout flags the server rendered with, primed in the browser before it hydrates. */
   featureFlags?: Readonly<Record<string, boolean>>;
-  /** Their variants' payloads (My Store's address list), when any; primed with them. */
   featureFlagVariants?: Readonly<Record<string, string>>;
-  /** The session id the page's own telemetry is tagged with (set by the route loader). */
   sid?: string;
 };
 
@@ -40,7 +34,6 @@ const DESCRIPTIONS: Partial<Record<ShopPageId, string>> = {
   credits: "Get Decentraland credits and use them on eligible wearables, emotes and NAMEs.",
 };
 
-/** Pages about the visitor's own account, wallet or an in-progress purchase: never indexed. */
 const PRIVATE: ReadonlySet<ShopPageId> = new Set<ShopPageId>([
   "myItems",
   "myStore",
@@ -83,7 +76,6 @@ export function isMarketplaceShopPage(page: ShopPageId): boolean {
   return MARKETPLACE.has(page);
 }
 
-/** The head for `page` when the loader found nothing more specific. */
 export function defaultShopSeo(page: ShopPageId, canonical?: string): ShopSeo {
   return {
     title: page === "overview" ? "Shop" : shopPageTitle(page),

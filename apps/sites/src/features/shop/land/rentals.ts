@@ -55,8 +55,6 @@ export function generateECDSASignatureWithValidV(signature: string): string {
   return last === 27 || last === 28 ? signature : signature.slice(0, -2) + (last + 27).toString(16);
 }
 
-// ---- the signatures server, through the one Shop client ----
-
 export async function refreshRentalListing(id: string, opts: { client?: ShopClient } = {}): Promise<RentalListing> {
   const client = opts.client ?? shopClient();
   return unwrapRentalResponse<RentalListing>(await client.rentals.update<unknown>(id, undefined));
@@ -65,7 +63,6 @@ export async function refreshRentalListing(id: string, opts: { client?: ShopClie
 export type RentalListingCreation = {
   network: "ETHEREUM";
   chainId: number;
-  /** Epoch ms. */
   expiration: number;
   contractAddress: string;
   tokenId: string;
@@ -75,8 +72,6 @@ export type RentalListingCreation = {
   signature: string;
   target: string;
 };
-
-// ---- chain reads ----
 
 /** [contract, signer, asset] nonces the listing signs over (upstream `getNonces`). */
 export async function readRentalNonces(reader: ChainReader, asset: { contractAddress: string; tokenId: string }, signer: string): Promise<[string, string, string]> {
@@ -130,8 +125,6 @@ export function rentalTypedData(
   };
 }
 
-// ---- actions ----
-
 export type RentalAssetRef = { chainId: number; contractAddress: string; tokenId: string; openRentalId?: string | null };
 
 export type UpsertRentalInput = {
@@ -141,7 +134,6 @@ export type UpsertRentalInput = {
   /** MANA per day as typed, e.g. "12.5". */
   pricePerDay: string;
   periods: readonly PeriodOption[];
-  /** Epoch ms. */
   expiresAt: number;
   client?: ShopClient;
   reader?: ChainReader;
@@ -252,7 +244,6 @@ async function send(input: TxInput, data: Hex): Promise<string> {
   return hash;
 }
 
-/** CLAIM_ASSET_REQUEST: take the LAND back from the Rentals contract. */
 export async function claimAsset(input: TxInput & { rental: RentalListing }): Promise<{ txHash: string; rental: RentalListing }> {
   const { asset } = input;
   const hash = await send(input, encodeCall(rentalsAbi, "claim", [[asset.contractAddress], [BigInt(asset.tokenId)]]));
@@ -298,10 +289,9 @@ export function listingTuple(rental: RentalListing) {
 }
 
 /**
- * ACCEPT_RENTAL_LISTING_REQUEST: rent a LAND or an estate for one of its periods, paying MANA on
- * Ethereum. Asks for a MANA allowance to the Rentals contract only when the current one is short,
- * binds an estate rental to the registry's current fingerprint, and waits for the index to show the
- * rental as executed.
+ * ACCEPT_RENTAL_LISTING_REQUEST: rent a LAND or an estate for one period, paying MANA on Ethereum.
+ * Asks for a MANA allowance only when the current one is short, binds an estate rental to the registry's
+ * current fingerprint, and waits for the index to show the rental as executed.
  */
 export async function acceptRentalListing(input: AcceptRentalInput): Promise<{ txHash: string; rental: RentalListing }> {
   const { provider, asset, rental } = input;

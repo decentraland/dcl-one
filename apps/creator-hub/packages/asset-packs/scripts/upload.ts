@@ -20,7 +20,6 @@ const concurrency = parseInt(process.env.S3_UPLOAD_CONCURRENCY || '');
 const storageUrl = process.env.AWS_STORAGE_URL;
 
 async function main() {
-  // validate env vars
   if (!accessKeyId) {
     throw new Error('Missing AWS_ACCESS_KEY_ID env var');
   }
@@ -61,24 +60,20 @@ async function main() {
 
   console.log('\n');
 
-  // s3 auth client
   const client = new S3(config);
 
-  // upload queue
   const queue = new Queue(Math.max(concurrency, 1));
 
   const local = new LocalFileSystem('./packs');
 
   async function upload(key: string, pathToFile: string) {
     try {
-      // if head object returns successfully, this file has already been uploaded, it can be skipped
       const head = new HeadObjectCommand({
         Bucket: bucketName,
         Key: key,
       });
       await client.send(head);
     } catch (error) {
-      // if head object does not exist, this file needs to be uploaded
       const mimeType = contentType(pathToFile);
       const uploadKey = local.isAdminToolkitAsset(pathToFile)
         ? pathToFile.replace(/^.*\/admin_toolkit\/assets\//, 'admin_toolkit/assets/')
@@ -102,13 +97,11 @@ async function main() {
 
   for (const assetPack of catalog.assetPacks) {
     console.log(`Starting upload of "${assetPack.name}"...`);
-    // upload thumbnail
     const assetPackPath = local.getAssetPackPath(assetPack.name);
     queue.add(() =>
       upload(`contents/${assetPack.thumbnail}`, resolve(assetPackPath, 'thumbnail.png')),
     );
 
-    // upload assets
     const assetsPath = local.getAssetsPath(assetPack.name);
     const assets = await local.getAssets(assetsPath);
     for (const asset of assets) {
@@ -119,12 +112,10 @@ async function main() {
       }
     }
 
-    // wait for upload queue to finish
     await queue.onIdle();
     console.log(`Upload of "${assetPack.name}" is complete ✅`);
   }
 
-  // Upload catalog.json as both a versioned immutable copy and the mutable latest pointer.
   const catalogContent = readFileSync('./catalog.json');
 
   const versionedUpload = new Upload({

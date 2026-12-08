@@ -1,5 +1,3 @@
-/* The edit form sits where the About card does, so it borrows that card's surface and section
-   headings rather than restating them — the passport's gradient panel is what they're tuned to. */
 .form {
   display: flex;
   flex-direction: column;
@@ -33,8 +31,6 @@
   flex-direction: column;
   gap: 0.25rem;
 }
-/* A compound field (three controls) is two columns wide: it sits alongside the field before it and
-   spreads across the rest of that row, rather than taking a row to itself. */
 .fieldWide {
   grid-column: span 2;
 }
@@ -44,7 +40,6 @@
   flex-direction: column;
   gap: 0.5rem;
 }
-/* Title is fixed-width (15 chars), the URL takes the rest, then the remove button. */
 .linkRow {
   display: grid;
   grid-template-columns: minmax(90px, 0.35fr) 1fr auto;

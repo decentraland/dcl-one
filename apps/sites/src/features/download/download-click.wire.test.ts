@@ -9,11 +9,8 @@ import { trackDownloadClick as trackInThisDocument, type DownloadClick, type Dow
 
 type Session = Omit<LegacySession, "scope">;
 
-/** A scope standing for the mounted control, as a component's `useLegacyTrackScope` would give it. */
 const trackDownloadClick = (click: DownloadClick, session: Session, options?: DownloadClickOptions) =>
   trackInThisDocument(click, { ...session, scope: createLegacyTrackScope() }, options);
-
-// The serialized Segment body a download Click leaves the browser with, through the real transport.
 
 const BROWSER_UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 const UA_DATA = { brands: [{ brand: "Chromium", version: "131" }], mobile: false, platform: "Windows", architecture: "x86" };
@@ -80,8 +77,6 @@ it("leaves userAgentData out where the browser has none", async () => {
   trackDownloadClick(CLICK, { sid: "sid-1" });
   expect((await body()).context).not.toHaveProperty("userAgentData");
 });
-
-// track_deferred through the real gates: each test loads a fresh document, whose readiness is its first page view.
 
 const BOT_UA = "Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)";
 

@@ -38,11 +38,9 @@ pub const GATEKEEPER_SCENE_ROOM_PREFIX: &str = "scene:";
 /// and SQL tells a world scene room by binding it (`starts_with(room_id, $n)`).
 pub const SCENE_ROOM_PREFIX: &str = "w1:";
 
-// Part of the w1 wire format: never reorder, renumber or derive this table
-// from the toolchain's Unicode version. These valid scene scalars contract
-// from three UTF-8 bytes to two on lowercase. Space and slash are forbidden
-// in source SceneIds, so the escapes are injective without restricting keys.
-// Kelvin (three bytes to one) has the separate one-byte '/' escape.
+// Part of the w1 wire format: never reorder, renumber or derive this table from the Unicode version.
+// Valid scene scalars contract from three UTF-8 bytes to two on lowercase. Space and slash are forbidden
+// in source SceneIds, so the escapes stay injective; Kelvin (three bytes to one) has the one-byte '/' escape.
 const SCENE_CONTRACTIONS_V1: [char; 23] = [
     '\u{1e9e}', '\u{2126}', '\u{212b}', '\u{2c62}', '\u{2c64}', '\u{2c6d}', '\u{2c6e}', '\u{2c6f}',
     '\u{2c70}', '\u{2c7e}', '\u{2c7f}', '\u{a78d}', '\u{a7aa}', '\u{a7ab}', '\u{a7ac}', '\u{a7ad}',
@@ -140,8 +138,6 @@ pub fn decode_world_scene_room(room: &str) -> Option<(WorldName, SceneId)> {
 pub fn gatekeeper_scene_room(realm: &str, scene: &str) -> String {
     format!("{GATEKEEPER_SCENE_ROOM_PREFIX}{realm}:{scene}")
 }
-
-// ── voice and island rooms ──
 
 pub const PRIVATE_VOICE_CHAT_ROOM_PREFIX: &str = "voice-chat-private-";
 pub const COMMUNITY_VOICE_CHAT_ROOM_PREFIX: &str = "voice-chat-community-";
@@ -664,9 +660,7 @@ mod tests {
         assert_eq!(s.scene_id.unwrap().as_str(), "abc");
     }
 
-    // The names rooms-change-1 moved here from `shared::livekit` (or whose
-    // duplicates there it deleted), each pinned to the string that module
-    // produced for the same input.
+    // Names rooms-change-1 moved here from `shared::livekit` (or deleted there), each pinned to the string that module produced for the same input.
 
     const CALL: &str = "6f1c2a7e-3b4d-4e5f-8a9b-0c1d2e3f4a5b";
 
@@ -907,7 +901,6 @@ mod ban_key_tests {
             key(Err(unknown)).await,
             Err(ResolveError::UnresolvedRoom(_))
         ));
-        // A local preview has no deployment here: its entity id.
         let Some(ParsedRoom::Local(preview)) = parse_room("scene:preview:bafyP") else {
             panic!("preview")
         };
@@ -918,7 +911,6 @@ mod ban_key_tests {
             .unwrap()
             .unwrap();
         assert_eq!(preview_key.as_str(), "bafyP");
-        // Without `ALLOW_LOCAL_PREVIEW` a preview room is refused like any other.
         assert!(matches!(
             preview.resolve_ban_key(&scenes, false).await,
             Err(ResolveError::UnresolvedRoom(_))

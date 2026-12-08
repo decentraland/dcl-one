@@ -29,7 +29,6 @@ async fn upstream_community_edits_import_after_a_ranking_pass() {
         name: &str,
         updated_at: &str,
     ) {
-        // The migration runner stages the extracted upstream row before applying this load.
         let mut tx = pool.begin().await.unwrap();
         sqlx::query(
             "CREATE TEMP TABLE stage ON COMMIT DROP AS
@@ -89,7 +88,6 @@ async fn upstream_community_edits_import_after_a_ranking_pass() {
             .await
             .unwrap()
     );
-    // This edit predates the ranking pass but arrives in the next import.
     load_community(
         &rig.pool,
         id,
@@ -158,7 +156,6 @@ async fn ranking_event_handlers_preserve_clamps_receipts_fanout_and_atomic_retri
         .unwrap();
     rolled_back.rollback().await.unwrap();
     assert_eq!(counters(&rig, a).await.1, 0);
-    // a photo's place in another case still matches the stored lowercase id
     for _ in 0..2 {
         let mut tx = rig.pool.begin().await.unwrap();
         ranking::record_photo(&mut tx, &key, &place.to_uppercase(), now)

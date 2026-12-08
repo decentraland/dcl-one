@@ -208,15 +208,12 @@ describe('when text holds nothing secret', () => {
     '"src": "{assetPath}/DocksModuleStairs_01/DocksModuleStairs_01.glb"',
     'https://cdn.example.com/ccea595a-b910-4de6-b160-092819db021d/playlist.m3u8',
     'eleven bip words: abandon ability able about above absent absorb abstract absurd abuse access',
-    // Eleven list words and a word that is no typo of any: not a phrase.
     'abandon ability able about above absent absorb abstract absurd abuse access xylophonic',
-    // Two typos in twelve words: too far from a phrase to be one.
     SEED.replace('absorb', 'absorv').replace('access', 'acess'),
     'md5 is 5 characters, and a short hex like a1b2c3d4 stays',
     'a 31-digit hex 0123456789abcdef0123456789abcde stays',
     'only letters: abcdefabcdefabcdefabcdefabcdefab stays',
     'postgres://localhost:5432/app has no password',
-    // A tag list bridged by a near miss (`tags` for `tag`), with words repeated: no phrase.
     '"category": "media", "tags": ["video", "screen", "video screen", "video player", "video player screen", "cube"]',
     'see /users/jane on the site',
   ];
@@ -225,8 +222,6 @@ describe('when text holds nothing secret', () => {
     expect(redactText(input)).toEqual({ text: input, redactions: {} });
   });
 
-  // Real scene code: every smart item in the asset packs. A redactor that rewrites any of it
-  // would make the shared data useless, so the only thing allowed through is a real token.
   it('should leave the asset-pack smart items unchanged', () => {
     const packs = path.resolve(__dirname, '../../../asset-packs/packs');
     const changed: string[] = [];
@@ -235,7 +230,6 @@ describe('when text holds nothing secret', () => {
       const source = fs.readFileSync(path.join(packs, file), 'utf8');
       const { redactions } = redactText(source);
       const kinds = Object.keys(redactions);
-      // The audio_stream sample URL carries a real stream token (`rj-tok=…`), correctly caught.
       if (kinds.length > 0 && !(file.includes('audio_stream') && kinds.join() === 'secret')) {
         changed.push(`${file}: ${kinds.join(', ')}`);
       }

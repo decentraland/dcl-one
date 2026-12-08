@@ -10,7 +10,6 @@ import type { EmoteControlsProps } from './types'
 // The slider counts hundredths of a second.
 const STEPS_PER_SECOND = 100
 
-/** Play/pause, a seek bar, the current second and a mute button for the emote a preview is playing. */
 export function EmoteControls({ previewId, controller: shared, className, hideFrameInput, hideSoundButton }: EmoteControlsProps) {
   const { t } = useTranslation()
   const { controller, isReady } = usePreviewController(previewId, shared)
@@ -19,7 +18,6 @@ export function EmoteControls({ previewId, controller: shared, className, hideFr
   const [length, setLength] = useState<number>()
   const [isSoundEnabled, setIsSoundEnabled] = useState(true)
   const [hasSound, setHasSound] = useState<boolean>()
-  // While the creator drags the seek bar the emote is paused; it resumes on release if it was playing.
   const seeking = useRef({ active: false, resume: false })
   const lengthRef = useRef(length)
   lengthRef.current = length

@@ -125,7 +125,6 @@ async fn selected_realm_ownership_tracks_native_without_ws_and_borrows_external_
     lease.commit(document.clone()).await.unwrap();
     let before: (i64,i64,chrono::NaiveDateTime) = sqlx::query_as("SELECT owner_epoch, assignment_revision, updated_at FROM social.archipelago_v4_assignments WHERE deployment_audience=$1 AND owner_address=$2 AND lane_key='realm'")
         .bind(AUDIENCE).bind(WALLET).fetch_one(&fixture.pool).await.unwrap();
-    // A restarted reader has no proof it owns this still-fresh row.
     let restarted = fixture.fence().await;
     let borrowed = restarted.lock_selected(&selected).await.unwrap();
     assert!(borrowed.read_only());
@@ -161,7 +160,6 @@ async fn selected_realm_ownership_tracks_native_without_ws_and_borrows_external_
     assert!(second.owner_epoch > first.owner_epoch);
     assert!(second.fencing_token > first.fencing_token);
     drop(successor);
-    // Native priority changes authority through the known exact predecessor, without /ws.
     selected.session = SESSION.into();
     selected.selected_origin = 1;
     selected.selected_identity = Some(2);
@@ -170,7 +168,6 @@ async fn selected_realm_ownership_tracks_native_without_ws_and_borrows_external_
     assert!(native.token_fence().owner_epoch > second.owner_epoch);
     assert_eq!(native.token_fence().owner_session, SESSION);
     drop(native);
-    // A fresh foreign owner cannot be replaced from a different coordinator.
     selected.session = "0xcccccccccccccccccccccccccccccccccccccccc".into();
     assert!(matches!(
         restarted.lock_selected(&selected).await,

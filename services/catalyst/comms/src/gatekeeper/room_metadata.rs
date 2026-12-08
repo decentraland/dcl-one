@@ -614,7 +614,6 @@ pub(super) async fn remove_matching(
     if !identities.is_empty() {
         sqlx::query("UPDATE social.room_presenters SET enabled=false WHERE room_name=$1 AND room_sid=$2 AND identity=ANY($3::text[])")
             .bind(room).bind(&sid).bind(&identities).execute(&mut *tx).await?;
-        // Manual tombstones keep their causal boundary; only automatic rows retire.
         sqlx::query("DELETE FROM social.room_presenters WHERE room_name=$1 AND room_sid=$2 AND identity=ANY($3::text[]) AND NOT enabled AND manual_revision=0")
             .bind(room).bind(&sid).bind(&identities).execute(&mut *tx).await?;
     }
@@ -690,7 +689,6 @@ async fn project_inner(
         tokio::time::sleep(Duration::from_millis(250)).await;
     };
     let result = async {
-        // Refresh after a possible claim wait so roles are not the pre-wait snapshot.
         let mut fields = super::moderation::maintenance::owned_fields(state, room)
             .await?
             .unwrap_or_default();

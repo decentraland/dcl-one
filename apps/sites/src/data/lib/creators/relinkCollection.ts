@@ -12,7 +12,6 @@ export type RelinkStep = 'collection' | 'signing' | 'pending' | 'items'
 
 export type RelinkDeps = {
   saveCollection: (collection: Collection) => Promise<Collection>
-  /** What the registry lists right now; only read once the third party is on chain. */
   fetchRegisteredContracts: () => Promise<LinkedContract[]>
   sendTransaction: (call: ContractCall) => Promise<string>
   settleTransaction: (txHash: string) => Promise<TransactionSettlement>
@@ -23,7 +22,6 @@ export type RelinkDeps = {
   isCancelled?: () => boolean
 }
 
-/** The user backed out while the wallet prompt was open; whatever was signed afterwards goes through on its own. */
 export class RelinkCancelledError extends Error {
   constructor() {
     super('Contract change cancelled by the user')
@@ -35,14 +33,12 @@ export type RelinkParams = {
   chainId: number
   collection: Collection
   thirdParty: ThirdParty
-  /** The contract the collection had when the change was started, kept across retries. */
   from: LinkedContract | null
   to: LinkedContract
 }
 
 const FROM_KEY_PREFIX = 'linked-collection.relink-from.'
 
-/** The contract a relink started from, kept across reloads so a later run still knows what to drop from the registry. */
 export function loadRelinkFrom(collectionId: string): LinkedContract | null {
   try {
     const raw = localStorage.getItem(FROM_KEY_PREFIX + collectionId)
@@ -63,7 +59,6 @@ export function storeRelinkFrom(collectionId: string, from: LinkedContract | nul
 }
 
 export type RelinkResult = {
-  /** Items that point to the new contract once the run ends, those moved by an earlier run included. */
   linked: number
 }
 

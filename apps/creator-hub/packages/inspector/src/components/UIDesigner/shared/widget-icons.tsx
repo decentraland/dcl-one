@@ -12,7 +12,6 @@ const base = {
   'aria-hidden': true,
 };
 
-/** The shared rounded-square frame the field-like widgets are built on. */
 const SQUIRCLE = { x: 4, y: 4, width: 16, height: 16, rx: 5 } as const;
 
 /** MobileHUD: a HUD frame with a centred plus, from the HUD Revamp Figma. */
@@ -30,7 +29,6 @@ export const MobileHudIcon: React.FC = () => (
   </svg>
 );
 
-/** A GUI root: a uniform 2×2 grid of panels. */
 export const GuiGridIcon: React.FC = () => (
   <svg {...base}>
     <rect
@@ -64,14 +62,12 @@ export const GuiGridIcon: React.FC = () => (
   </svg>
 );
 
-/** Container: an empty rounded square. */
 export const ContainerIcon: React.FC = () => (
   <svg {...base}>
     <rect {...SQUIRCLE} />
   </svg>
 );
 
-/** Image: a framed picture with a sun and a mountain. */
 export const ImageIcon: React.FC = () => (
   <svg {...base}>
     <rect {...SQUIRCLE} />
@@ -85,7 +81,6 @@ export const ImageIcon: React.FC = () => (
   </svg>
 );
 
-/** Button: a bare pill/circle, outside any frame. */
 export const ButtonIcon: React.FC = () => (
   <svg {...base}>
     <circle
@@ -96,7 +91,6 @@ export const ButtonIcon: React.FC = () => (
   </svg>
 );
 
-/** Label: an "Aa" text field. */
 export const LabelFieldIcon: React.FC = () => (
   <svg
     {...base}
@@ -110,7 +104,6 @@ export const LabelFieldIcon: React.FC = () => (
   </svg>
 );
 
-/** Input: an editable field (framed box with a pencil). */
 export const InputFieldIcon: React.FC = () => (
   <svg {...base}>
     <path d="M14 4 H9 A5 5 0 0 0 4 9 V15 A5 5 0 0 0 9 20 H15 A5 5 0 0 0 20 15 V10" />
@@ -118,7 +111,6 @@ export const InputFieldIcon: React.FC = () => (
   </svg>
 );
 
-/** Dropdown: a select field (framed box with a chevron). */
 export const DropdownFieldIcon: React.FC = () => (
   <svg {...base}>
     <rect {...SQUIRCLE} />

@@ -44,7 +44,6 @@ pub(super) async fn resolve<'e>(
     let invalid = || ApiError::bad_request("Upload the image through the poster endpoint");
     let input =
         node_assets::event_poster_input(image, settings, expected_kind).ok_or_else(invalid)?;
-    // Retain the legacy policy for another spelling of an existing local poster.
     if let PosterWrite::Replace(Some(stored)) = write
         && matches!(input, PosterInput::Local(_) | PosterInput::Default)
         && node_assets::event_poster_input(stored, settings, expected_kind) == Some(input)

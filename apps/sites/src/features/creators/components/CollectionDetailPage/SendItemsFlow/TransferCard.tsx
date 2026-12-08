@@ -26,13 +26,11 @@ type Props = {
   items: Item[]
   friends: Friend[] | undefined
   isLoadingFriends: boolean
-  /** The signed-in wallet, offered first in the recipient list. */
   self: string
   onChange: (transfer: Transfer) => void
   onRemove?: () => void
 }
 
-/** One transfer: its recipients, and how many copies of each item every one of them gets. */
 export function TransferCard({
   collectionId,
   index,
@@ -48,13 +46,11 @@ export function TransferCard({
   const showToast = useNotifications(state => state.showToast)
   const transfer = transfers[index]
   const [adding, setAdding] = useState(false)
-  // Every recipient gets at least one copy, so a transfer at the send cap takes no more.
   const full = transfer.recipients.length >= MAX_ITEMS_PER_SEND
   const showInput = !full && (transfer.recipients.length === 0 || adding)
   const testId = `transfer-${index + 1}`
 
   function setRecipients(recipients: string[]) {
-    // More recipients may leave the amounts over the stock: bring them back within it.
     const scaled = { ...transfers[index], recipients }
     const next = transfers.map((current, i) => (i === index ? scaled : current))
     const amounts = Object.fromEntries(
@@ -65,13 +61,11 @@ export function TransferCard({
     onChange({ recipients, amounts })
   }
 
-  /** A pasted list: every new address joins the transfer, and a toast says how many did (or why none could). */
   function addRecipients(text: string): string | null {
     const { added, invalid, repeated, cut } = parseRecipientList(text, transfer.recipients)
     track('bd_recipients_pasted', { collection_id: collectionId, added: added.length, invalid, repeated, cut })
     if (added.length === 0) {
       if (invalid > 0) return t('sell_item_modal.beneficiary.invalid')
-      // Only repeats, dropped like a typed one: the field clears and a toast says why.
       showToast(t('send_items_modal.duplicate_recipient'), { type: 'info' })
       return null
     }
@@ -262,9 +256,7 @@ type AmountProps = {
   onChange: (amount: number) => void
 }
 
-/** The stepper's count, typed directly: digits only, clamped to the cap; emptied and left, it drops to 0. */
 function AmountInput({ amount, max, disabled, label, testId, onChange }: AmountProps) {
-  // Stays empty while cleared mid-edit, so the creator can retype without fighting the clamp.
   const [cleared, setCleared] = useState(false)
 
   function handleChange(value: string) {

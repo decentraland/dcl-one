@@ -6,14 +6,12 @@ import { PlaceCardSlot } from './cards/PlaceCardSlot'
 import type { PlaceCardData, PlaceCardHandlers, PlaceCardLabels } from './cards/types'
 import styles from './LiveNow.module.css'
 
-/** Sub-pixel slack, so a rail scrolled to its end does not keep claiming there is more. */
 const EDGE_TOLERANCE_PX = 2
 const REDUCED_MOTION = '(prefers-reduced-motion: reduce)'
 
 type LiveNowLabels = {
   previous: string
   next: string
-  /** Names a dot after the card it scrolls to. */
   goTo: (index: number, title: string) => string
 }
 
@@ -24,7 +22,6 @@ type LiveNowProps = {
   cardLabels: PlaceCardLabels
 } & PlaceCardHandlers
 
-/** Source's heading glyph: a dot between two pairs of broadcast arcs, wider than it is tall. */
 function LiveHeadingGlyph({ className }: { className?: string }) {
   return (
     <svg className={className} viewBox="0 0 34.7077 26.4477" fill="none" aria-hidden="true">
@@ -58,11 +55,7 @@ function scrollBehavior(): ScrollBehavior {
   return window.matchMedia?.(REDUCED_MOTION).matches ? 'auto' : 'smooth'
 }
 
-/**
- * Whether a horizontally overflowing rail has content left on either side, and which card is
- * centred. Re-measured on scroll, resize and when the card count changes (a rail that grows from
- * three cards to four grows its scroll width while its own box keeps its size).
- */
+/** Whether a rail overflows to either side, and which card is centred; re-measured on scroll, resize and card count change. */
 function useRailEdges(count: number) {
   const rail = useRef<HTMLUListElement>(null)
   const [edges, setEdges] = useState({ left: false, right: false })

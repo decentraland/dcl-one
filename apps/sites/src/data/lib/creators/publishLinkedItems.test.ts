@@ -71,7 +71,6 @@ const thirdParty: ThirdParty = {
   published: false
 }
 
-// 100 USD per slot at 0.5 USD per MANA: 200 MANA per slot; programmatic pack of 200 slots.
 const price: ThirdPartyPrice = {
   itemSlotUsdWei: 100n * ETHER,
   itemSlotManaWei: 200n * ETHER,
@@ -145,7 +144,6 @@ type Deps = { [K in keyof Required<PublishLinkedDeps>]: ReturnType<typeof vi.fn>
 function makeDeps(overrides: Partial<PublishLinkedDeps> = {}): Deps {
   let txCount = 0
   return {
-    // The item to push is approved with older content, as the list showed it.
     fetchCurations: vi.fn(
       async () =>
         new Map<string, ItemCuration>([
@@ -969,7 +967,6 @@ describe('publishLinkedItems', () => {
     const approved = (item: Item) => ({ ...pendingCuration(item), status: CurationStatus.APPROVED, contentHash: 'old' })
     const fresh = new Map<string, ItemCuration>([
       ...itemsToPublish.map(item => [item.id, pendingCuration(item)] as const),
-      // X went through on the first attempt; Y did not.
       ['x', pendingCuration(x)],
       ['y', approved(y)]
     ])
@@ -1047,7 +1044,6 @@ describe('publishLinkedItems', () => {
               ] as const
             ])
       ),
-      // The curations were written, then the forum post failed; the retry trips the slot check first.
       publishLinkedItems: vi.fn(async () => {
         throw ++attempts === 1 ? serverError(500, 'Discourse down') : INSUFFICIENT_SLOTS
       })
@@ -1168,7 +1164,6 @@ describe('getLinkedSlots', () => {
   it('adds the slots the registry sold that builder-server has not indexed yet', () => {
     expect(getLinkedSlots(2, 5, { registered: true, maxItems: 8 })).toEqual({ available: 5, registered: true })
     expect(getLinkedSlots(2, 5, { registered: true, maxItems: 5 })).toEqual({ available: 2, registered: true })
-    // A registration the server still reads as virtual.
     expect(getLinkedSlots(0, 0, { registered: true, maxItems: 3 })).toEqual({ available: 3, registered: true })
   })
 

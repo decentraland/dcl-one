@@ -12,7 +12,6 @@ import { PARCEL_SIZE } from '../../utils/scene';
 
 const ROOT = 0 as Entity;
 
-/** A raw ECS-change subscriber (see {@link BevySceneContext.onChange}). */
 export type EcsChangeHandler = (
   entity: Entity,
   op: CrdtMessageType,
@@ -158,7 +157,6 @@ export class BevySceneContext {
     for (const h of [...this.#changeHandlers]) h(entity, op, component, value);
   }
 
-  /** Subscribe to raw ECS changes. Returns an unsubscribe fn. */
   onChange(handler: EcsChangeHandler): () => void {
     this.#changeHandlers.add(handler);
     return () => this.#changeHandlers.delete(handler);
@@ -188,13 +186,11 @@ export class BevySceneContext {
     );
   }
 
-  /** Resolve an entity's world position by walking its Transform.parent chain. */
   #resolveWorldPosition(entity: Entity): Vector3 {
     let x = 0;
     let y = 0;
     let z = 0;
     let current: Entity | undefined = entity;
-    // Bound the walk so a malformed cyclic parent chain can't spin forever.
     let guard = 0;
     while (current !== undefined && current !== ROOT && guard++ < 1024) {
       const t = this.Transform.getOrNull(current) as TransformType | null;
@@ -216,10 +212,8 @@ export class BevySceneContext {
    * its handles to the entity's rotation.
    */
   getEntityWorldRotation(entity: Entity): Quaternion | null {
-    // Collect local rotations from the entity up to the root…
     const locals: Quaternion[] = [];
     let current: Entity | undefined = entity;
-    // Bound the walk so a malformed cyclic parent chain can't spin forever.
     let guard = 0;
     while (current !== undefined && current !== ROOT && guard++ < 1024) {
       const t = this.Transform.getOrNull(current) as TransformType | null;
@@ -228,7 +222,6 @@ export class BevySceneContext {
       current = t.parent as Entity | undefined;
     }
     if (locals.length === 0) return null;
-    // …then compose top-down: world = R(topmost ancestor) ⊗ … ⊗ R(entity).
     let world = DclQuaternion.Identity();
     for (let i = locals.length - 1; i >= 0; i--) {
       const q = locals[i];
@@ -284,9 +277,7 @@ export class BevySceneContext {
     return () => this.#frameHandlers.delete(cb);
   }
 
-  /** Signal a frame to onFrame subscribers (driven by the camera-pose stream). */
   tick(): void {
-    // Iterate a copy: a handler may unsubscribe (mutating the Set) mid-iteration.
     for (const h of [...this.#frameHandlers]) h();
   }
 

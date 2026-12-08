@@ -1,4 +1,3 @@
-// The report form: one form with decentraland.org's fields, copy and order; the submission goes through the node (data/lib/catalyst/landings/report.ts).
 import { useEffect, useEffectEvent, useMemo, useRef, useState, type ChangeEvent } from "react";
 import { useLocation, useNavigate, useSearchParams } from "react-router";
 
@@ -46,13 +45,8 @@ const REASONS: { value: ReportReason; label: string }[] = [
 const MAX_FILE_BYTES = REPORT_LIMITS.maxFileSizeMb * 1024 * 1024;
 const ACCEPTED_TYPES = REPORT_EVIDENCE_TYPES;
 const SUBMIT_FAILED = "We couldn't submit your report. Please try again.";
-// The failures the visitor can act on show their own message; the others show the general one.
 const SHOWN_STEPS: readonly string[] = ["not_connected", "missing_bytes", "upload"];
 
-/**
- * A field's numbered label, with its required mark or "(Optional)". The number and the mark are left out of the
- * field's name, which is the label text alone.
- */
 function ReportLabel({ number, text, optional }: { number: number; text: string; optional?: boolean }) {
   return (
     <span className={styles.label}>
@@ -271,7 +265,6 @@ export default function ReportForm({ trackCtx }: { trackCtx: TrackContext }) {
     additionalComments: comments,
     confirmAccuracy: confirmed,
   };
-  // The report builder's own checks, under the names the form's fields and its telemetry use.
   const checked = validateDraft(draft);
   const errors = {
     player: validateAddress(wallet),

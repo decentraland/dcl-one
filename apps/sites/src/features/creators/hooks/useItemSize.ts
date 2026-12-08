@@ -1,5 +1,3 @@
-// Item sizes on screen (lib/itemSize): stored files measured by content hash through the query cache, and the item
-// a save would send measured before it is sent, so what the editor shows is what the save enforces.
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useQueries, useQueryClient, type QueryClient, type UseQueryResult } from '@tanstack/react-query'
 import { fetchContent, fetchContentSize } from '@/data/lib/creators/builder'
@@ -21,16 +19,8 @@ import { captureError } from '@/data/lib/creators/monitoring'
 const CONTENT_SIZE = 'content-size'
 const contentSizeKey = (hash: string) => [CONTENT_SIZE, hash] as const
 
-// One queue for every measurement in the app, so a whole collection's sizes never open dozens of requests together.
 const limited = createLimiter(MAX_CONCURRENT_MEASUREMENTS)
 
-/**
- * Measuring for the app: a content hash names bytes that never change, so each file's size is read once (or taken from
- * the upload or render that produced it) and kept for the session; a standard item saved without image.png gets the one
- * the approval flow would render for it at deploy.
- * Requests wait their turn in one queue and each gets `timeoutMs` once it starts: a stalled one fails (and blocks
- * nothing) instead of staying pending.
- */
 export function itemSizeDeps(
   queryClient: QueryClient,
   { timeoutMs = MEASUREMENT_TIMEOUT_MS }: { timeoutMs?: number } = {}
@@ -60,12 +50,6 @@ export function useItemSizeDeps(): MeasureDeps {
 const sameInputs = (a: readonly unknown[], b: readonly unknown[]) =>
   a.length === b.length && a.every((value, index) => Object.is(value, b[index]))
 
-/**
- * The bytes of the item `build` resolves to, counted as the catalyst counts them: what a save would send, measured
- * before it is sent; null while unknown. It measures again when one of `inputs` changes, compared by reference, so
- * they list the very objects the files come from. A build that can't be made yet (an ItemFileError) is null; a
- * measurement that fails is reported and null. Nothing is blocked on it: the save checks again.
- */
 export function useMeasuredBytes(
   build: (() => Promise<MeasurableItem | null>) | null,
   inputs: readonly unknown[],
@@ -102,7 +86,6 @@ export function useMeasuredBytes(
   return enabled && result?.inputs === current ? result.bytes : null
 }
 
-/** A saved item's size key: its stored files plus what decides its limit and a missing rarity image. */
 const itemSizeKey = (item: Item) =>
   [
     'item-size',
@@ -115,19 +98,12 @@ const itemSizeKey = (item: Item) =>
   ] as const
 
 export type ItemSizes = {
-  /** By item id; an item in neither this nor `unknown` is still being measured. */
   sizes: Map<string, ItemSize>
-  /** The ids of the items whose size could not be measured. */
   unknown: Set<string>
   isMeasuring: boolean
-  /** Measures the item again: a failed measurement is not retried on its own. */
   remeasure: (item: Item) => Promise<void>
 }
 
-/**
- * The saved items' sizes as the catalyst counts them, measured once `enabled`. A measurement that fails is reported
- * and leaves the item in `unknown`, never at a made-up size.
- */
 export function useCatalystItemSizes(items: Item[], { enabled = true }: { enabled?: boolean } = {}): ItemSizes {
   const queryClient = useQueryClient()
   const deps = useItemSizeDeps()
@@ -146,7 +122,6 @@ export function useCatalystItemSizes(items: Item[], { enabled = true }: { enable
       })),
     [items, deps, enabled]
   )
-  // Stable, so the combined result keeps its identity until a size actually changes.
   const remeasure = useCallback(
     (item: Item) => queryClient.refetchQueries({ queryKey: itemSizeKey(item), exact: true }),
     [queryClient]

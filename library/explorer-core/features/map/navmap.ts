@@ -1,8 +1,5 @@
-// The full-screen map's panel: what the search bar, the results list, the place and event
-// panels and the result markers show, and the history the back button walks.
-//
-// A search, a place and an event are each one entry of that history. Opening one of the same
-// kind as the entry on top replaces it, so back always returns to the previous kind of screen.
+// The full-screen map's panel: search, results, place and event panels, result markers, and the back button's history.
+// A search, a place and an event are each one history entry; opening one of the kind on top replaces it, so back returns to the previous kind of screen.
 
 import {
   SEARCH_PAGE_SIZE,
@@ -25,7 +22,6 @@ export type CategoryKey = 'all' | 'favorites' | 'social' | 'music' | 'art' | 'ga
 
 export interface Category {
   key: CategoryKey
-  /** The chip's label and the text the search bar shows while it is selected. */
   name: string
 }
 
@@ -57,13 +53,9 @@ interface SearchParams {
 
 export interface PlaceView {
   place: DiscoverPlace
-  /** The parcel the player picked, where the place was reached through one. */
   origin: Vec2 | null
-  /** Jump In lands on `origin` rather than the place's base parcel. */
   landOnOrigin: boolean
-  /** The place's first live event, once read. */
   liveEvent: EventData | null
-  /** Steps each time the panel opens on a place, so the view starts over. */
   visit: number
 }
 
@@ -74,43 +66,32 @@ export interface EventView {
 }
 
 export interface NavmapSnapshot {
-  /** Which of the panel's three views is in it. */
   section: PanelSection
   expanded: boolean
-  /** The handle on the panel's edge. */
   handle: 'collapse' | 'expand' | null
   input: {
     text: string
     interactable: boolean
-    /** The back button stands in for the search icon. */
     back: boolean
     clear: boolean
-    /** The category whose icon the field shows. */
     category: CategoryKey | null
   }
-  /** The chip that reads as selected. */
   chip: CategoryKey | null
   sort: MapSort
   results: {
-    /** False once back has dismissed the list. */
     shown: boolean
     loading: boolean
     places: DiscoverPlace[]
-    /** Base parcels of the listed places with a live event. */
     live: ReadonlySet<string>
     page: number
     total: number
   }
   place: PlaceView | null
   event: EventView | null
-  /** Markers of a text search. */
   searchMarkers: PlaceMarker[]
-  /** Markers of a category search, and the category whose pin they wear. */
   categoryMarkers: PlaceMarker[]
   markerCategory: CategoryKey | null
-  /** The Category layer is on (it stays on after a search clears its chip). */
   categoryLayer: boolean
-  /** Base parcel of the result the list is pointing at, and whether it was clicked. */
   resultHover: string | null
   resultSelected: string | null
 }
@@ -121,7 +102,6 @@ type Entry =
   | { type: 'event'; event: EventData; place: DiscoverPlace | null }
 
 export interface NavmapEffects {
-  /** Bring a parcel to the centre of the map over `seconds`. */
   moveCamera: (parcel: Vec2, seconds: number) => void
 }
 
@@ -199,7 +179,6 @@ export class Navmap {
     this.set({ expanded: true, handle: 'collapse' })
   }
 
-  /** The player closing the panel: it slides away and leaves a handle to bring it back. */
   collapse(): void {
     this.set({ expanded: false, handle: 'expand', input: { ...this.state.input, back: false, category: null } })
   }
@@ -246,7 +225,6 @@ export class Navmap {
     void this.search({ text: this.searchText, category: this.category, favorites: this.favorites, sort, page: 0 })
   }
 
-  /** A category chip turned on, or (`null`) the selected one turned off. */
   selectCategory(key: CategoryKey | null): void {
     if (this.state.chip != null && key != null && key !== this.state.chip) this.selectCategory(null)
     this.updateFilterAndSorting(key === 'favorites', this.state.sort)
@@ -272,7 +250,6 @@ export class Navmap {
     await this.showSearch({ type: 'search', params, result: null, live: null }, true)
   }
 
-  /** A `fresh` search enters the history once its places are listed, so a place opened from the list has it to go back to. */
   private async showSearch(entry: Extract<Entry, { type: 'search' }>, fresh = false): Promise<void> {
     const run = ++this.viewRun
     const { params } = entry
@@ -326,13 +303,11 @@ export class Navmap {
     else this.set({ searchMarkers: markers, categoryMarkers: [] })
   }
 
-  /** A search still on its way no longer lands over what is being opened; one already listed stays. */
   private supersedeSearch(): void {
     this.viewRun++
     if (this.state.results.loading) this.set({ results: NO_RESULTS })
   }
 
-  /** The pointer entering or leaving a result. Worlds have no place on the map. */
   hoverResult(place: DiscoverPlace, hovered: boolean): void {
     if (isWorldPlace(place)) return
     this.set({ resultHover: hovered ? place.base_position : null })
@@ -343,7 +318,6 @@ export class Navmap {
     void this.selectPlace(place, { fromSearch: true })
   }
 
-  /** Resolves to false when something newer was opened before the place was shown. */
   async selectPlace(place: DiscoverPlace, options: { fromSearch?: boolean; origin?: Vec2 | null; landOnOrigin?: boolean } = {}): Promise<boolean> {
     const { fromSearch = false, origin = null, landOnOrigin = false } = options
     this.supersedeSearch()
@@ -358,7 +332,6 @@ export class Navmap {
     return this.showPlace(entry, { fromSearch, origin, landOnOrigin })
   }
 
-  /** A parcel picked on the map: its place, or an empty one. */
   async selectParcel(parcel: Vec2, fromSearch: boolean): Promise<boolean> {
     const run = ++this.viewRun
     let place: DiscoverPlace | null = null
@@ -371,7 +344,6 @@ export class Navmap {
     return this.selectPlace(place ?? emptyPlace(parcel), { fromSearch, origin: parcel })
   }
 
-  /** Open the home parcel's place; Jump In from it lands on that parcel. */
   async selectParcelAsHome(parcel: Vec2): Promise<boolean> {
     const run = ++this.viewRun
     let place: DiscoverPlace | null = null
@@ -415,7 +387,6 @@ export class Navmap {
     return true
   }
 
-  /** Replace the open place's data after a like, a favourite or a vote changed it. */
   updatePlace(place: DiscoverPlace): void {
     const view = this.state.place
     if (view == null || view.place.id !== place.id) return
@@ -450,7 +421,6 @@ export class Navmap {
     return true
   }
 
-  /** Replace the open event's data after the player's interest changed it. */
   updateEvent(event: EventData): void {
     const view = this.state.event
     if (view == null || view.event.id !== event.id) return
@@ -492,7 +462,6 @@ function toSearch(params: SearchParams): MapSearch {
   }
 }
 
-/** Whether the list offers paging, and which way it can turn. */
 export function pagination(total: number, page: number): { shown: boolean; next: boolean; prev: boolean } {
   return { shown: total >= SEARCH_PAGE_SIZE, next: (page + 1) * SEARCH_PAGE_SIZE < total, prev: page > 0 }
 }

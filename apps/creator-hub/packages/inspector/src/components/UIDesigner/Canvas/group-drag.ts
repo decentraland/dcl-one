@@ -32,7 +32,6 @@ export function moveGroupDrag(dx: number, dy: number): void {
   emit();
 }
 
-/** End the live drag and hand each participant its dropped position to hold. */
 export function commitGroupDrag(commit: Map<number, GroupMove>): void {
   state = { active: false, dx: 0, dy: 0, entities: state.entities, commit };
   emit();

@@ -104,7 +104,6 @@ describe('[UNDO] Inspector<->DataLayer<->Babylon', () => {
     await dataLayer.redo({});
     await tick();
 
-    // Nothing done
     expect(getTransform(inspectorEngine).get(cachedEntity).position.x).toBe(8);
   });
   it('should create an entity with multiple components', async () => {
@@ -162,7 +161,6 @@ describe('[UNDO] Inspector<->DataLayer<->Babylon', () => {
 
     await dataLayer.undo({});
     await tick();
-    // A single undo removes ALL of them — the whole burst is one entry, nothing dropped.
     expect(bulkEntities.some(e => getTransform(dataLayerEngine).has(e))).toBe(false);
   });
 });

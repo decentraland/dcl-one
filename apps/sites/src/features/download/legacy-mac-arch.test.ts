@@ -5,8 +5,6 @@ import { macChipFromRenderer } from "@/data/lib/download/mac-chip";
 
 import { legacyMacArch, legacyMacArchFromRenderer, resetLegacyMacArch } from "./legacy-mac-arch";
 
-// Renderer strings with the value decentraland/sites `macArchHint.ts` sent as `mac_arch`, and what installer
-// selection (`macChipFromRenderer`) makes of the same string. The rows where they differ are why the two stay separate.
 const RENDERERS: Array<[renderer: string, legacy: string, installer: string]> = [
   ["ANGLE (Apple, ANGLE Metal Renderer: Apple M4 Pro, Unspecified Version)", "apple_silicon", "apple_silicon"],
   ["Apple M1", "apple_silicon", "apple_silicon"],

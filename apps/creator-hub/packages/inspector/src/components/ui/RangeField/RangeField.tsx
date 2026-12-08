@@ -46,7 +46,6 @@ const RangeField = React.forwardRef<HTMLInputElement, Props>((props, ref) => {
 
   const completionPercentage = useMemo(() => {
     if (isMixedValue(inputValue)) {
-      // Show slider at 50% for mixed values
       return 50;
     }
     const parsedValue = parseFloat(inputValue.toString()) || 0;
@@ -58,14 +57,12 @@ const RangeField = React.forwardRef<HTMLInputElement, Props>((props, ref) => {
     return ((normalizedValue - parsedMin) / (parsedMax - parsedMin)) * 100 || 0;
   }, [inputValue, min, max]);
 
-  // Create inline styles for the track with the completion color
   const trackStyle = {
     '--completionPercentage': `${completionPercentage}%`,
   } as any;
 
   const isValid = useCallback(
     (value: Props['value']) => {
-      // Mixed value is always valid (it's a placeholder state)
       if (isMixedValue(value)) {
         return true;
       }
@@ -74,7 +71,6 @@ const RangeField = React.forwardRef<HTMLInputElement, Props>((props, ref) => {
         return isValidValue(value);
       }
 
-      // Default validation: value >= min && value <= max
       const parsedValue = parseFloat(value?.toString() || '0');
       const parsedMin = parseFloat(min?.toString() || '0');
       const parsedMax = parseFloat(max?.toString() || '100');
@@ -165,7 +161,6 @@ const RangeField = React.forwardRef<HTMLInputElement, Props>((props, ref) => {
     return null;
   }, [errorMessage, info]);
 
-  // Calculate a middle value for mixed state slider
   const sliderValue = useMemo(() => {
     if (isMixedValue(inputValue)) {
       const parsedMin = parseFloat(min.toString()) || 0;

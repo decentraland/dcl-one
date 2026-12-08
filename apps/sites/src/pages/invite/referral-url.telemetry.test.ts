@@ -4,8 +4,6 @@ import { page } from "@/core/lib/telemetry/track";
 
 import { referralUrl } from "./referral-url";
 
-// The sign-in an invite opens carries the inviter's wallet twice (`referrer`, and inside `redirectTo`), and the invite
-// page it comes from has it in its path. The auth source must send none of it.
 const INVITER = "0x9f2c4a2502fdf71e93ed8ed6ca9ddbd891d6f2aa";
 const VISITOR = "0x4e9c4a2502fdf71e93ed8ed6ca9ddbd891d6f295";
 

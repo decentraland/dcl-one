@@ -3,17 +3,14 @@ import { forwardRef } from 'react';
 import './button.css';
 import styles from './Button.module.css';
 
-// The primary, secondary and ghost looks are the classes of button.css. The text and outline looks, the
-// neutral tone, the icon slots and the block width are classes of Button.module.css: a button that does not
-// ask for them has the markup and the looks of button.css alone.
+// Primary, secondary and ghost looks come from button.css; text and outline looks, neutral tone, icon slots and block
+// width come from Button.module.css.
 type ButtonLook = {
   variant?: 'primary' | 'secondary' | 'ghost' | 'text' | 'outline';
   size?: 'sm' | 'md' | 'lg';
   tone?: 'danger' | 'success' | 'warning' | 'neutral';
-  /** Decorative icons before and after the label, hidden from assistive technology. */
   startIcon?: ReactNode;
   endIcon?: ReactNode;
-  /** The button fills the width of its container. */
   fullWidth?: boolean;
 };
 

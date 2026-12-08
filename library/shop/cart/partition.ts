@@ -38,11 +38,8 @@ export type PricedLine = { line: CartLine; offer: PurchaseOffer | null };
 export type CartGroup = {
   keyId: string;
   key: SettlementGroupKey;
-  /** Cart line ids, in cart order. */
   lineIds: string[];
-  /** Each line's unit quote, aligned with lineIds. */
   quotes: Quote[];
-  /** Units the group settles (a mint line of quantity 3 is three). */
   units: number;
   total: GroupTotal;
   /** A credits group whose every line also offers MANA (a web3 wallet) may top up with MANA. */
@@ -64,7 +61,6 @@ export type LineRefusal = {
   index: number;
   code: LineRefusalCode;
   method: PaymentMethod | null;
-  /** The methods the line does offer, so the UI can ask the buyer to choose. */
   allowed: PaymentMethod[];
   missing?: MissingFact | null;
 };
@@ -72,7 +68,6 @@ export type LineRefusal = {
 export type CartPartition = {
   groups: CartGroup[];
   refused: LineRefusal[];
-  /** Separate totals: never a sum across currencies. */
   totals: CartTotals;
   /** How much the credits groups' charge exceeds `creditsBalance`: an explicit top-up, never a switch. */
   creditsShort: UsdCents | null;

@@ -114,7 +114,6 @@ export class RemoteRenderer implements IRenderer {
   }
 
   #applySnapshot(partial: Partial<RendererSnapshot>) {
-    // Warn once on protocol-version skew between inspector and renderer.
     if (
       partial.version !== undefined &&
       partial.version !== PROTOCOL_VERSION &&
@@ -134,7 +133,6 @@ export class RemoteRenderer implements IRenderer {
       this.#entityPositionMap = new Map(partial.entityPositions);
     }
 
-    // Fire the mirror's own change subscriptions when the relevant slice moved.
     if (partial.entityPositions || partial.camera || partial.groundPlanes) {
       for (const h of this.#frameHandlers) h();
     }
@@ -260,7 +258,6 @@ export class RemoteRenderer implements IRenderer {
 
   #createDebug(): RendererDebug {
     return {
-      // No mirrored visibility state is needed by callers today; toggle is a command.
       isVisible: () => false,
       toggle: () => this.transport.sendCommand({ kind: 'debug.toggle' }),
     };

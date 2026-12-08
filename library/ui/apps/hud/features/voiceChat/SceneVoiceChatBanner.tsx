@@ -1,5 +1,3 @@
-// "A stream is happening here": the live community stream whose places include the parcel or the
-// world the player stands in, with a Join button.
 import { Avatar } from '../../design'
 import joinStreamIcon from '../../assets/voice/join-stream.png'
 import streamIcon from '../../assets/voice/stream-small.png'
@@ -14,7 +12,6 @@ export function SceneVoiceChatBanner(): React.JSX.Element | null {
   const { voiceChat } = useSession()
   const chat = voiceChat.scene
   const state = voiceChat.state
-  // the panel shows it once joined; another call (or its error) keeps the panel's dock
   const shown = chat != null && !voiceChat.guest && !inCommunityStream(state, chat.communityId) && !voiceActive(state) && (state == null || state.status === 'disconnected')
   const dock = useVoiceDock(shown ? VOICE_PANEL_SIZE.scene : null)
   if (chat == null || !shown) return null

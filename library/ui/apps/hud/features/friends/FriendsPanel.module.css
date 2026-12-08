@@ -1,5 +1,3 @@
-/* Friends panel — Explorer 2.0. Left-docked next to the rail, fixed height, scaled
-   with the HUD. Tabs (ruby underline) · collapsible sections · hover actions. */
 .root {
   position: fixed;
   left: calc(var(--rail-panel-left) * var(--ui-scale));
@@ -12,7 +10,6 @@
   flex-direction: column;
   width: min(400px, calc(100vw / var(--ui-scale) - var(--rail-panel-left) - 14px));
   height: min(638px, calc(100vh / var(--ui-scale) - 20px));
-  /* the alphas of the panel's layers over the world */
   --friends-rule: rgba(122, 122, 122, 0.527);
   background: rgba(0, 0, 0, 0.651);
   border-radius: var(--r-md);
@@ -23,13 +20,11 @@
   overflow: hidden;
 }
 
-/* Tabs row = the header (FRIENDS / REQUESTS / BLOCKED + close). */
 .head {
   display: flex;
   align-items: center;
   height: 46px;
   padding: 0 8px 0 0;
-  /* over the panel's own tint this comes to a 0.78 band */
   background: rgba(0, 0, 0, 0.37);
   flex: none;
 }
@@ -51,7 +46,6 @@
   scrollbar-color: var(--divider-strong) transparent;
 }
 
-/* Collapsible section header. */
 .sectionHead {
   display: flex;
   align-items: center;
@@ -174,8 +168,6 @@
   color: var(--text-dim);
 }
 
-/* Tab placeholders (guest / no friends / no blocked): a 72px badge, the title, the text; the block
-   sits above the body's middle. */
 .placeholder {
   display: flex;
   flex-direction: column;
@@ -189,7 +181,6 @@
 .phFriends {
   padding-bottom: 62px;
 }
-/* The glyph draws its 72px frame inside an 84px box. */
 .phIcon {
   margin: -6px 0 4px;
   color: var(--text);

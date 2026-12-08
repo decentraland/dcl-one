@@ -18,7 +18,6 @@ const LOG_TAIL_BYTES = 1024 * 1024;
 const DELIVERY_TIMEOUT_MS = 30_000;
 const CONTACT_MAX_LENGTH = 254;
 const SENTRY_EVENT_ID = /^[0-9a-f]{32}$/i;
-// A sign-in deeplink (`?signin=…&authRequestId=…`) or a URL carrying a token.
 const SECRET_QUERY_VALUE = /([?&](?:signin|authRequestId|token|access_token|code)=)[^&\s"'<>]+/gi;
 const USER_FOLDER =
   /(?:(?<!\w)[a-z]:|(?<![\w.~\\/-]))[\\/]+(?:users|home)[\\/]+[^\\/\r\n"'<>:|?*]+/gi;
@@ -51,7 +50,6 @@ function redactLog(text: string) {
   return redactSecrets(withoutHome).replace(SECRET_QUERY_VALUE, '$1<redacted>');
 }
 
-/** The redacted log tail, or nothing when the log can't be read: the report goes without it. */
 async function logAttachment() {
   try {
     const data = redactLog(await readLogTail(log.transports.file.getFile().path));
@@ -99,7 +97,6 @@ function captureAndAwaitDelivery(capture: () => string): Promise<FeedbackDeliver
     const stop = client.on('afterSendEvent', (event, { statusCode }) => {
       if (event.event_id !== eventId) return;
       if (statusCode === undefined) {
-        // Queued for a retry after a network error, dropped by a rate limit or a full buffer.
         log.warn('[Feedback] Sentry gave no status for the report');
         settle(() => resolve(unconfirmed()));
       } else if (statusCode >= 200 && statusCode < 300) settle(() => resolve('sent'));
@@ -124,8 +121,8 @@ function captureAndAwaitDelivery(capture: () => string): Promise<FeedbackDeliver
 
 /**
  * Sends a user report to Sentry User Feedback, with the app log's tail when asked.
- * @returns `sent` when Sentry answers 2xx. With no answer or no status within 30 s: `queued`
- * when offline, so the transport stores it, and `unknown` when online.
+ * @returns `sent` on a 2xx answer; `queued` when there is no answer within 30 s and offline (the transport stores it);
+ * `unknown` when online.
  * @throws when the report is malformed, capture fails or Sentry answers with an error status.
  */
 export async function send(report: FeedbackReport): Promise<FeedbackDelivery> {

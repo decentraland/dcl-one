@@ -7,20 +7,16 @@ import { PreviewMessageType, type PreviewOptions } from '@dcl/schemas'
 export const PREVIEW_UPDATE_DEBOUNCE_MS = 300
 
 export type PreviewBridge = {
-  /** Queues the full option set; coalesced and posted once the iframe is ready. */
   update(options: PreviewOptions): void
-  /** How many times the iframe has announced itself ready. */
   readonly boots: number
   dispose(): void
 }
 
 type BridgeParams = {
   iframe: HTMLIFrameElement
-  /** Called right before each post. */
   onPost?: (options: PreviewOptions) => void
   onBoot?: (boots: number) => void
   debounceMs?: number
-  /** The window that receives the iframe's messages (tests pass a fake). */
   host?: Window
 }
 

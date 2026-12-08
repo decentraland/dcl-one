@@ -1,5 +1,3 @@
-// The cards an event shows as: small and big in a calendar column, big in a day's grid, the
-// banner in the highlighted carousel, and the empty slot that offers to create one.
 
 import { Button, CardActionButton, MaskIcon, Skeleton, Tooltip } from '@dcl/one-ui'
 import { useState, type CSSProperties } from 'react'
@@ -40,8 +38,6 @@ export interface EventCardProps {
   onOpen: () => void
 }
 
-
-/** The event's picture over a loading sweep; the place art when it has none or it fails. */
 export function EventImage({ src, className = '' }: { src: string | null; className?: string }): React.JSX.Element {
   const [state, setState] = useState<'loading' | 'loaded' | 'failed'>('loading')
   const [shown, setShown] = useState(src)
@@ -77,7 +73,6 @@ function OnlineCounter({ event }: { event: EventData }): React.JSX.Element | nul
   )
 }
 
-/** Friends' faces, overlapped: the first three, then how many more. `tip` is the side a face's name shows on. */
 export function FriendFaces({ friends, tip = 'top' }: { friends: Friend[]; tip?: 'top' | 'bottom' }): React.JSX.Element {
   return (
     <span className={styles.friends}>
@@ -119,7 +114,6 @@ function TimePill({ event }: { event: EventData }): React.JSX.Element {
   )
 }
 
-/** The Share button's menu, beside `anchor`. The card (an `article`) it is in keeps its hovered look while the menu is open. */
 export function openShareMenu(anchor: HTMLElement, event: EventLinkSource, actions: Pick<EventActions, 'shareOnX' | 'copyLink'>): void {
   const rect = anchor.getBoundingClientRect()
   // the menu's layer takes the pointer from the card: the card keeps its hovered look meanwhile
@@ -168,7 +162,6 @@ export function EventActionButtons({
   actions: EventActions
   size: ActionsSize
   remindLabel?: boolean
-  /** `detail` sits over the detail's picture: its own fill, and a reminder of a set width. */
   variant?: 'card' | 'detail'
   className?: string
 }): React.JSX.Element {
@@ -234,9 +227,6 @@ function OpenButton({ event, onOpen }: { event: EventData; onOpen: () => void })
   return <button type="button" className={styles.open} aria-label={`Event: ${event.name}`} onClick={onOpen} />
 }
 
-
-// A small card's title is sized to its width: 20px while it fits, down to 16px
-// before it is cut. Without measuring: by its length.
 function fitName(name: string): number {
   return name.length <= 16 ? 20 : name.length === 17 ? 18 : 16
 }

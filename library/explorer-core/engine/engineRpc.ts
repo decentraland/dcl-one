@@ -5,7 +5,6 @@
 // this document (EngineHost "Approach A", no iframe), so the target is just `window`;
 // which window to point at is kept behind here so callers don't care.
 
-/** Options the host decides for one launch (delivery `host` in the web param table, never a link's). */
 export type LaunchHostOptions = { holdWorld?: boolean; sessionId?: string; campaignAnonUserId?: string }
 
 type EngineWindow = Window & {
@@ -27,17 +26,14 @@ export class EngineRpc {
     this.win = win as EngineWindow | null
   }
 
-  /** True once the WASM is compiled + GPU cache warm (manualParams mode) — ready to be launched. */
   readyToLaunch(): boolean {
     return this.win?.__bevyReadyToLaunch === true
   }
 
-  /** Overall weighted boot progress (0–100) from the engine loader; 0 if the engine isn't ready yet. */
   loadProgress(): number {
     return this.win?.__bevyLoadProgress ?? 0
   }
 
-  /** Current boot step id ('download'|'compile'|'init'|'workers'|'gpu') or null. */
   loadStep(): string | null {
     return this.win?.__bevyLoadStep ?? null
   }
@@ -60,21 +56,14 @@ export class EngineRpc {
     this.win?.__rearmCrashWatchdog?.()
   }
 
-  /** Boot the bevy app at a realm/position (only valid in manualParams mode, after readyToLaunch). */
   launch(realm?: string, position?: string, host?: LaunchHostOptions): void {
     this.win?.__bevyLaunch?.(realm, position, host)
   }
 
-  /** The home that applies at startup: the pinned realm (null = none pinned; the caller uses
-   *  its own default realm), the "x,y" parcel and whether a home is pinned. Available alongside readyToLaunch — i.e. BEFORE
-   *  launch, which is what lets the places picker's Skip target home. Null until the engine
-   *  module is up. */
   homeScene(): { realm: string | null; parcel: string; pinned: boolean } | null {
     return this.win?.__bevyHomeScene?.() ?? null
   }
 
-  /** Whether the persisted config has accepted the terms, BEFORE launch (alongside readyToLaunch).
-   *  Null when unknown. */
   termsAccepted(): boolean | null {
     return this.win?.__bevyTermsAccepted?.() ?? null
   }
@@ -93,15 +82,11 @@ export class EngineRpc {
     }
   }
 
-  /** Run a console command line (e.g. "/login_guest") and return its reply. */
   async command(line: string): Promise<string> {
     await this.waitReady()
     return this.win!.engine_console_command!(line)
   }
 
-  /** True while the engine is still compiling shaders for the current scene — i.e. revealing the
-   *  world now would show black/untextured models. Read from the engine doc's `#shader-compiling`
-   *  indicator (same document). Best-effort: false when the window/element isn't reachable. */
   renderBusy(): boolean {
     try {
       const w = this.win as (Window & typeof globalThis) | null

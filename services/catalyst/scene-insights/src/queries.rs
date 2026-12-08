@@ -733,7 +733,6 @@ SETTINGS read_in_order_use_buffering = 0"
             assert_eq!(q.sql.contains(" SETTINGS "), limit_by, "{}", q.sql);
             deduplicated += usize::from(limit_by);
         }
-        // Two pages and the replay.
         assert_eq!(deduplicated, 3);
     }
 

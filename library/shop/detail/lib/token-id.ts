@@ -21,7 +21,6 @@ export function encodeTokenId(itemId: string | bigint, issuedId: string | bigint
   return ((item << ISSUED_ID_BITS) | issued).toString();
 }
 
-/** The item a token is a copy of, or null for a malformed value. */
 export function itemIdFromTokenId(tokenId: string | null | undefined): string | null {
   if (!tokenId) return null;
   try {

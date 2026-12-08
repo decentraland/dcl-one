@@ -35,7 +35,6 @@ pub struct LeaseSample {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct JobSample {
-    // Older publishers wrote the details and heartbeat together.
     #[serde(skip_serializing_if = "Option::is_none")]
     detail_sampled_at: Option<NaiveDateTime>,
     pub name: String,
@@ -323,7 +322,6 @@ pub async fn read(pool: &PgPool) -> sqlx::Result<FleetReport> {
             Some(row) => row.observed_at,
             None => sqlx::query_scalar("SELECT timezone('UTC', clock_timestamp())").fetch_one(pool).await?,
         };
-        // Processes with no jobs still carry retention and truncation metadata.
         let process_truncated: bool = sqlx::query_scalar(
             "SELECT count(*) > 128 OR COALESCE(bool_or(truncated), false) \
              FROM (SELECT truncated FROM ops.process_jobs \
@@ -396,7 +394,6 @@ mod tests {
         assert_eq!(refresh.job.passes, 1);
         assert_eq!(refresh.detail_sampled_at, refresh.heartbeat_at);
 
-        // Only a JSON write carrying the new error violates this constraint.
         sqlx::query("ALTER TABLE ops.process_jobs ADD CONSTRAINT test_refuse_error CHECK (jobs->0->>'lastError' IS NULL)")
             .execute(&pool).await.unwrap();
         ctx.error("upstream refused");
@@ -446,7 +443,6 @@ mod tests {
             Some("upstream refused")
         );
 
-        // A live process heartbeat cannot make a stale detail sample recent.
         sqlx::query("UPDATE ops.process_jobs SET jobs=jsonb_set(jobs,'{0,detailSampledAt}', to_jsonb(timezone('UTC',clock_timestamp()) - interval '91 seconds')) WHERE process_id=$1")
             .bind(id).execute(&pool).await.unwrap();
         publisher
@@ -648,7 +644,6 @@ mod tests {
             "not-held"
         );
         publish(&pool, &a, first, "same-label").await.unwrap();
-        // Wait for exit: the zero-timeout form only confirms delivery of the signal.
         let terminated: bool = sqlx::query_scalar("SELECT pg_terminate_backend($1, 3000)")
             .bind(pid)
             .fetch_one(&other)

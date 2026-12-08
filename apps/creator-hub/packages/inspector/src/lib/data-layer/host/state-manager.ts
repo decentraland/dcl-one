@@ -73,9 +73,7 @@ export class StateManager {
   private pendingTransaction: Transaction | null = null;
   private transactionQueue: Transaction[] = [];
   private processing = false;
-  // Resolved when `processing` goes back to false, so an explicit transaction can wait its turn.
   private idleWaiters: Array<() => void> = [];
-  // Tail of the explicit-transaction chain: each executeTransaction runs after the previous one.
   private explicitTail: Promise<unknown> = Promise.resolve();
   // Engine changes are ignored only while an explicit transaction (undo/redo/import) mutates
   // the engine itself: those are persisted by their caller and must not be re-captured. They
@@ -290,7 +288,6 @@ export class StateManager {
       }
     }
 
-    // complete transactions sequentially to maintain consistency
     for (const provider of providers) {
       try {
         await provider.onTransactionComplete(transaction);

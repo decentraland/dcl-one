@@ -22,18 +22,14 @@ type Props = {
   item: Item
   collection: Collection
   address: string
-  /** The item's latest curation; null when it has none, undefined while unknown. */
   curation: ItemCuration | null | undefined
-  /** Whether the collection takes edits: a locked one refuses URN changes and deletes. */
   canEdit: boolean
-  /** Saves the item through the view's per-item queue, so this never undoes a mapping save still in flight. */
   saveItemPatch: SaveItemPatch
   onDeleted?: () => void
 }
 
 type Dialog = 'urn' | 'delete' | null
 
-/** The ⋯ menu of a linked item row: open in the editor, copy or edit its URN, delete it while unpublished. */
 export function LinkedItemActionsMenu({
   item,
   collection,
@@ -49,7 +45,6 @@ export function LinkedItemActionsMenu({
   const [urnSave, setUrnSave] = useState<'idle' | 'saving' | 'failed'>('idle')
   const deleteItem = useDeleteItem(address)
   const [dialog, setDialog] = useState<Dialog>(null)
-  // Small screens are a viewer: only copying the URN stays available there.
   const compact = useMediaQuery(media.noActions)
 
   // Until its curation is known the item is treated as published: a locked action is better than a 409.

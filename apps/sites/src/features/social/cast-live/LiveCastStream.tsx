@@ -30,15 +30,12 @@ import {
 const REJOIN_RETRIES = 4;
 const REJOIN_RETRY_MS = 5_000;
 
-/** The name a streamer who typed none is shown with. */
 const DEFAULT_STREAMER_NAME = "Speaker";
 
-/** A session's change feed as a binding: `onChange(session)` on every room event. */
 function bindSession(session: CastSession | null, onChange: (s: CastSession) => void): () => void {
   return session ? session.subscribe(() => onChange(session)) : () => {};
 }
 
-/** `/cast/s/{streamingKey}`: publishes the camera, microphone and screen into the scene room. */
 export default function LiveCastStream({
   trackCtx,
   streamingKey,
@@ -72,7 +69,6 @@ export default function LiveCastStream({
     [],
   );
 
-  /** Each device on its own: either one, or neither with a screen share, is enough to cast. */
   const requestPermissions = useCallback<RequestPermissionsFn>(async () => {
     devices.current = await probeDevices();
     // Devices chosen again: the next join is a first join, not a rejoin.

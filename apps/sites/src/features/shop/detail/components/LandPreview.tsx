@@ -29,8 +29,7 @@ export default function LandPreview({ tiles, parcels, estateId, chainId, name, c
   const [zoom, setZoom] = useState(0);
   // A new key draws the map again on the LAND: "back to the LAND" after a drag.
   const [home, setHome] = useState(0);
-  // Known after hydration: a browser without element full screen (iPhone Safari), or a frame that forbids it, gets no
-  // full-screen button.
+  // Known after hydration: browsers without element full screen (iPhone Safari), or frames that forbid it, get no full-screen button.
   const [canFullScreen, setCanFullScreen] = useState(false);
   useEffect(() => setCanFullScreen(!!document.fullscreenEnabled && typeof frame.current?.requestFullscreen === "function"), []);
 

@@ -32,12 +32,7 @@ export enum ReviewStage {
   APPROVED = 'approved'
 }
 
-/**
- * Where the review stands, from the latest request and the newest stage-defining timeline event (the frozen
- * curation contract's table). `events` newest first; `null` while the timeline is unavailable (feature off,
- * not loaded, or a server without it), which keeps every surface on the legacy curation state. Never claims
- * more than the chain does: an approved request on a collection that is not approved on chain is disabled.
- */
+/** Where the review stands, from the latest request and the newest stage-defining timeline event. `null` while the timeline is unavailable, which keeps the legacy curation state. Never claims more than the chain: an approved request on a collection not approved on chain is disabled. */
 export function getReviewStage(
   collection: Collection,
   curation: CollectionCuration | null,
@@ -92,11 +87,7 @@ export enum CurationState {
   DISABLED = 'disabled'
 }
 
-/**
- * Disabled by the committee, as builder-server's collection status reads it: not approved on chain, with an approved
- * latest request, or with none but reviewed before (approved before requests existed). A rejected request wins, as it
- * does for the creator; `reviewedAt` alone isn't proof, since the rescue step stamps it on a first approval too.
- */
+/** Disabled by the committee, as builder-server's collection status reads it. A rejected request wins, as it does for the creator; `reviewedAt` alone is no proof, since the rescue step stamps it on a first approval too. */
 function isDisabled(collection: Collection, curation: CollectionCuration | null): boolean {
   if (collection.isApproved) return false
   return curation ? curation.status === 'approved' : hasBeenApproved(collection)
@@ -148,11 +139,7 @@ export function getReviewActions(
   return curation?.status === 'rejected' ? [ReviewAction.APPROVE] : [ReviewAction.APPROVE, ReviewAction.REJECT]
 }
 
-/**
- * The pencil on an assignee: gone once the collection is published (approved on chain with an approved request or
- * none at all), and on a disabled collection with no request. Assigning there would open a request, putting it back
- * under review, and Enable never opens one.
- */
+/** The pencil on an assignee: gone once the collection is published, or disabled with no request. Assigning there would reopen a review, and Enable never opens one. */
 export function canEditAssignee(collection: Collection, curation: CollectionCuration | null): boolean {
   if (!curation) return !collection.isApproved && !hasBeenApproved(collection)
   return !(collection.isApproved && curation.status === 'approved')
@@ -226,11 +213,7 @@ export type CurationFilters = {
   type: CurationTypeFilter
 }
 
-/**
- * The page's filters as they live in the URL; unknown values fall back to the defaults. A missing `status` or
- * `assignee` means the defaults (to review, unassigned and the signed-in curator), while `all` means the filter
- * was cleared on purpose.
- */
+/** The page's filters as they live in the URL; unknown values fall back to the defaults. A missing `status` or `assignee` means the defaults, while `all` means cleared on purpose. */
 export function parseCurationFilters(params: URLSearchParams, address?: string): CurationFilters {
   const sort = params.get('sort') as CurationSort
   const reviewType = params.get('review_type') as ReviewType
@@ -276,12 +259,7 @@ export function orderCurators(members: string[], address: string | undefined): s
   return self && lower.includes(self) ? [self, ...lower.filter(member => member !== self)] : lower
 }
 
-/**
- * Owners and collaborators may ask the committee for another look: an approved collection once its items
- * are unsynced, or one that isn't approved on chain and reads as rejected (a rejected first review, or a
- * collection disabled after its changes were rejected); its items always read as under review, so there is
- * no sync signal to wait for.
- */
+/** Owners and collaborators may ask the committee for another look: an approved collection whose items are unsynced, or one that reads as rejected. Its items always read as under review, so there is no sync signal to wait for. */
 export function canPushChanges(
   collection: Collection,
   curation: CollectionCuration | null,

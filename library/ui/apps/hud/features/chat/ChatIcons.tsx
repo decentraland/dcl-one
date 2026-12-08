@@ -1,6 +1,4 @@
-// The chat's own glyphs, drawn for it: the title bar's kebab and the heart beside the input.
 
-/** Three round dots in a column: the conversation options tab. */
 export function KebabDots(): React.JSX.Element {
   return (
     <svg viewBox="0 0 6 20" width="6" height="20" aria-hidden="true" fill="currentColor">
@@ -11,7 +9,6 @@ export function KebabDots(): React.JSX.Element {
   )
 }
 
-/** Wider than tall: about 19x17 drawn. */
 export function HeartIcon(): React.JSX.Element {
   return (
     <svg viewBox="0 0 24 22" width="22" height="19" preserveAspectRatio="none" aria-hidden="true">

@@ -20,10 +20,6 @@ function actionFieldsOf(fields: Record<string, ScriptParamUnion>, key: string): 
     .map(([name]) => name);
 }
 
-// Renders a nested object param as a collapsible group of sub-fields. Each sub-field edits one
-// key and bubbles a FUNCTIONAL update up, merging into the freshest object rather than a stale
-// render-closure snapshot (see update.ts). `fields` is the schema (fresh from the parse); `value`
-// holds the data, with the field's own default as a fallback when a key is absent.
 export function ObjectField({ name, param, getError, onUpdate }: Props) {
   const { value, fields } = param;
   return (

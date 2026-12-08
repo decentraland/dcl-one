@@ -62,7 +62,6 @@ describe('WebSocket Connection Saga', () => {
       .next(channel)
       .take(channel as any)
 
-      // OPEN event. Connect data layer
       .next({ type: 'WS_OPENED' })
       .call(WebSocketTransport, ws)
       .next(clientTransport)
@@ -76,22 +75,16 @@ describe('WebSocket Connection Saga', () => {
       // Error event. console.error (TODO: handle this)
       .next({ type: 'WS_ERROR', error: 'some - error' })
 
-      // Break  the connection. Should reconnect
       .finish()
       .put(reconnect())
       .next()
       .isDone();
 
-    // Error logic
     expect(consoleSpy).toBeCalledWith('some - error');
   });
 
-  // The Bevy renderer takes the WS branch (the realm's data layer) but the host
-  // still sets dataLayerRpcParentUrl, because the scene file storage and the code
-  // parser ride the parent-window bridge, not the data layer. Without this the UI
-  // Designer reads '' and drops every write. We also stand up a parent-backed
-  // data-layer host to serve the shared custom-asset library the realm can't see
-  // (#1554), before opening the socket.
+  // Bevy takes the WS branch, but the host still sets dataLayerRpcParentUrl: scene storage and the code parser use the parent bridge.
+  // Without it the UI Designer reads '' and drops writes. The parent-backed host also serves the custom-asset library (#1554).
   describe('when the parent-window bridge is available alongside the ws data layer', () => {
     it('should wire the parent bridge + custom-asset host before opening the socket', () => {
       const url = 'ws://boedo.com';
@@ -114,8 +107,6 @@ describe('WebSocket Connection Saga', () => {
     });
   });
 });
-
-// Mock WebSocket
 
 class MockWebSocket {
   listeners: { [key: string]: Function[] } = {};

@@ -17,7 +17,6 @@ const WORLD_OPEN_KEY = PREF.minimapWorldOpen
 const STYLES: MinimapStyle[] = ['parcel', 'satellite', 'imposters']
 const ROTATIONS: MinimapRotation[] = ['camera', 'north']
 
-/** Map extent across the circle, in metres. Smaller = closer in. */
 export const DEFAULT_VISIBLE_METERS = 256
 export const MIN_VISIBLE_METERS = 64
 export const MAX_VISIBLE_METERS = 768

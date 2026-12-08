@@ -34,16 +34,10 @@ registerProcessor('pcm-capture', PcmCapture);
 `;
 
 export type Microphone = {
-  // The device the OS gave us, e.g. "MacBook Pro Microphone" — shown so the user knows which.
   label: string;
   stop: () => void;
 };
 
-/**
- * Opens the default input device and streams 16 kHz mono PCM to `onChunk`.
- *
- * @param onEnded Called when the device itself ends the track (unplugged, taken by the OS).
- */
 export async function startMicrophone(
   onChunk: (pcm: Uint8Array, firstSampleAt?: number) => void,
   onEnded?: () => void,

@@ -42,7 +42,6 @@ interface EntityData {
 export interface Entity {
   pointers?: string[];
   content?: { file: string; hash: string }[];
-  /** A wearable's files are under `data`; an emote's (ADR-74) under `emoteDataADR74`. */
   metadata?: { data?: EntityData; emoteDataADR74?: { representations?: Representation[]; loop?: boolean } };
 }
 
@@ -80,14 +79,11 @@ export interface ResolvedOutfit {
   bodyShape: string;
   wearables: string[];
   colors: AvatarColors;
-  /** The categories the profile keeps showing whatever hides them; an outfit or a URN list names none. */
   forceRender?: string[];
 }
 
 export interface HidingRules {
-  /** The categories hidden by a wearable that is itself shown. */
   hidden: Set<string>;
-  /** The categories of the wearables that are shown. */
   equippedCats: Set<string>;
   skinEquipped: boolean;
 }
@@ -126,8 +122,8 @@ async function getJSON<T>(url: string, opts?: RequestInit): Promise<T> {
 }
 
 /**
- * The page's entities by `${base}|${pointer}`, oldest first: at most ENTITY_CACHE_MAX of them. A pointer with no
- * active entity is not kept, so an item indexed since shows on its next read.
+ * The page's entities by `${base}|${pointer}`, oldest first, at most ENTITY_CACHE_MAX. A pointer with no active entity
+ * is not kept, so an item indexed since shows on its next read.
  */
 const entityCache = new Map<string, Promise<Entity | null>>();
 const ENTITY_CACHE_MAX = 512;
@@ -221,8 +217,8 @@ export function representationContents(entity: Entity, bodyShape: string): strin
 }
 
 /**
- * The content hashes of the files this body's representation lists (else of its main file), each once. Another model
- * file is left out: the main model never loads one, and some representations list the other body's model.
+ * Content hashes of the files this body's representation lists (else its main file), each once. Another body's model
+ * file is left out, since the main model never loads it.
  */
 export function representationHashes(entity: Entity, bodyShape: string): string[] {
   const rep = representationFor(entity, bodyShape);
@@ -294,8 +290,8 @@ export async function resolveOutfit(base: string, src: OutfitSource): Promise<Re
 }
 
 /**
- * What an outfit hides on `bodyShape`, by the rules the Explorer HUD uses (`avatarHides`): each item's hides, then
- * category priority, where an item that is hidden hides nothing itself.
+ * What an outfit hides on `bodyShape`, by the Explorer HUD's `avatarHides` rules: each item's hides, then category
+ * priority. A hidden item hides nothing itself.
  */
 export function computeHiding(
   wearables: string[],

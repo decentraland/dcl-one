@@ -18,7 +18,6 @@ import { resetServerClock } from './serverClock'
 
 const OTHER = '0x0000000000000000000000000000000000000000'
 
-/** Signs the visitor in as a fresh account, the way Sites keeps a session. */
 async function signIn(opts?: { expirationMs?: number }): Promise<string> {
   const identity = await createIdentityFromPrivateKey(generatePrivateKey(), opts)
   setIdentity(identity)
@@ -53,7 +52,6 @@ describe('auth', () => {
     const headers = await createAuthHeaders(address, 'GET', `/v1/${address}/collections`)
     const chain = parseAuthChain(headers)
     expect(chain.length).toBeGreaterThanOrEqual(2)
-    // The last link carries the signed payload the server rebuilds from method, path and these headers.
     expect(chain[chain.length - 1].payload).toBe(
       `get:/v1/${address}/collections:${headers['x-identity-timestamp']}:${headers['x-identity-metadata']}`
     )
@@ -192,7 +190,6 @@ describe('auth', () => {
           }
           signedRequests++
           if (url.endsWith('/slow') && signedRequests <= 2) {
-            // The first request's refusal arrives only after the other request already corrected the clock.
             return new Promise(resolve => {
               releaseSlowRequest = () => resolve({ ok: false, status: 401 })
             })

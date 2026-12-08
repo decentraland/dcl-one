@@ -24,7 +24,6 @@ import type { BevySceneContext } from './BevySceneContext';
  * the parcel coords and the base and reboot only when THEY change.
  */
 
-/** Match the forward-edit bridge's load-burst window so both arm together. */
 const ARM_DELAY_MS = 3000;
 
 type Coords = { x: number; y: number };
@@ -41,7 +40,6 @@ export interface LayoutReloadBridgeOptions {
    * rebooted engine is ready.
    */
   reboot: () => Promise<void>;
-  /** Test seam: how long to coalesce a burst of parcel edits before rebooting. */
   debounceMs?: number;
   /**
    * Test seam: gate that turns true once the initial CRDT load burst is over.
@@ -58,7 +56,6 @@ export interface LayoutReloadBridgeOptions {
   onReloaded?: () => void;
 }
 
-/** A stable, order-independent key for a parcel set (so [0,0][1,0] == [1,0][0,0]). */
 function parcelsKey(parcels: Coords[] | undefined): string {
   if (!parcels || parcels.length === 0) return '';
   return parcels
@@ -67,7 +64,6 @@ function parcelsKey(parcels: Coords[] | undefined): string {
     .join(' ');
 }
 
-/** The part of a layout the engine reads at boot: its parcel set and its base. */
 function layoutKey(layout: { base?: Coords; parcels?: Coords[] } | undefined): string {
   const base = layout?.base ? `${layout.base.x},${layout.base.y}` : '';
   return `${parcelsKey(layout?.parcels)}|${base}`;
@@ -100,19 +96,18 @@ export function createLayoutReloadBridge(options: LayoutReloadBridgeOptions): ()
     ? null
     : setTimeout(() => {
         armed = true;
-        lastLayout = readLayoutKey(); // snapshot the loaded layout as baseline
+        lastLayout = readLayoutKey();
       }, ARM_DELAY_MS);
   const shouldReload = options.shouldReload ?? (() => armed);
 
   const maybeReboot = () => {
     timer = null;
     if (!shouldReload()) {
-      // Still loading — treat as baseline, don't reboot.
       lastLayout = readLayoutKey();
       return;
     }
     const current = readLayoutKey();
-    if (current === lastLayout) return; // parcels and base unchanged — nothing to reboot
+    if (current === lastLayout) return;
     lastLayout = current;
     void reboot()
       .then(() => options.onReloaded?.())

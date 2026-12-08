@@ -13,32 +13,16 @@ const shortAddress = (value: string) =>
   value.length > 12 ? `${value.slice(0, 6)}…${value.slice(-4)}` : value
 
 export type PermissionsModalProps = {
-  /** The account being edited; none to add one by its wallet address. */
   user?: { address: string; name?: string; avatarUrl?: string }
-  /** The account's current grants. Grants this dialog does not show are kept as they are. */
   permissions: readonly string[]
-  /**
-   * The grants of a listed account, by wallet. A typed address that names one turns Add into Edit of
-   * that account, with its grants, because a save replaces the account's whole set.
-   */
   existing?: (address: string) => readonly string[] | undefined
-  /** The signed-in account: it may not take its own user administration away. */
   self?: string
   busy: boolean
   feedback?: ReactNode
   onClose: () => void
-  /**
-   * `permissions` are the chosen grants and `initial` the grants the switches started from (the edited
-   * account's, a typed listed account's, or none for a fresh Add). Their difference is the change to apply
-   * to the account's current set, which may have moved since the list was read.
-   */
   onSubmit: (payload: { address: string; permissions: string[]; initial: string[] }) => void
 }
 
-/**
- * decentraland.org's AdminPermissionsModal: Add User asks for a wallet address, Edit User shows the
- * account; a switch per grant, Cancel and Save Changes (enabled for a valid address).
- */
 export function PermissionsModal({
   user,
   permissions: initial,
@@ -52,8 +36,6 @@ export function PermissionsModal({
   const descriptionPrefix = useId()
   const [address, setAddress] = useState(user?.address ?? '')
   const [permissions, setPermissions] = useState<string[]>([...initial])
-  // The choices made before the typed address named a listed account, restored when it no longer does,
-  // and that account's grants, which the switches then started from.
   const [beforeMatch, setBeforeMatch] = useState<string[] | null>(null)
   const [matched, setMatched] = useState<readonly string[] | null>(null)
   const start = matched ?? initial
@@ -75,7 +57,6 @@ export function PermissionsModal({
       setMatched(null)
     }
   }
-  // The signed-in account keeps its own user administration, whatever the dialog started from.
   const submitted =
     selfEdit && !permissions.includes(SELF_LOCKED) ? [...permissions, SELF_LOCKED] : permissions
   return (

@@ -23,11 +23,9 @@ import styles from './CollectionActivityModal.module.css'
 type Props = {
   event: CollectionEvent
   items: Item[]
-  /** Committee members read the validator's own failure text. */
   isCurator: boolean
 }
 
-/** Types whose line reads as "{actor} did X"; the rest are system sentences without a subject. */
 const ACTOR_LED = new Set([
   'collection.published',
   'review.appeal_requested',
@@ -98,7 +96,6 @@ export function EventRow({ event, items, isCurator }: Props) {
     }
   }
 
-  // Every decision on the collection, automated or a curator's, leads with the same pass/fail mark.
   const outcome = OUTCOMES[event.type]
   const actor =
     event.actorAddress && (event.actor === 'creator' || event.actor === 'curator') ? (

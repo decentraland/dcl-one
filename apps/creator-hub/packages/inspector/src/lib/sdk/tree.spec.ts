@@ -38,11 +38,6 @@ describe('getTreeFromEngine', () => {
     });
     it('should return a tree with entities A and B as children of ROOT', () => {
       const tree = getTreeFromEngine(engine, Nodes);
-      /**
-       * ROOT
-       * ├─> A
-       * └─> B
-       */
       expect(tree.get(ROOT)).toEqual(new Set([A, B]));
     });
   });
@@ -55,11 +50,6 @@ describe('getTreeFromEngine', () => {
     });
     it('should return a tree with entity A as children of ROOT, and B as children of A', () => {
       const tree = getTreeFromEngine(engine, Nodes);
-      /**
-       * ROOT
-       * ├─> A
-       *     └─> B
-       */
       expect(tree.get(ROOT)).toEqual(new Set([A]));
       expect(tree.get(A)).toEqual(new Set([B]));
       expect(getTreeEntitiesList(A)).toEqual(expect.arrayContaining([A, B]));
@@ -71,12 +61,6 @@ describe('getTreeFromEngine', () => {
       });
       it('should return a tree with entities A and C as children of ROOT, and B as child of A', () => {
         const tree = getTreeFromEngine(engine, Nodes);
-        /**
-         * ROOT
-         * ├─> A
-         * │   └─> B
-         * └─> C
-         */
         expect(tree.get(ROOT)).toEqual(new Set([A, C]));
         expect(tree.get(A)).toEqual(new Set([B]));
       });
@@ -88,12 +72,6 @@ describe('getTreeFromEngine', () => {
           const tree = getTreeFromEngine(engine, Nodes);
           console.log(Nodes.get(ROOT).value);
           console.log(tree);
-          /**
-           * ROOT
-           * └─> A
-           *     ├─> B
-           *     └─> C
-           */
           expect(tree.get(ROOT)).toEqual(new Set([A]));
           expect(tree.get(A)).toEqual(new Set([B, C]));
           expect(getTreeEntitiesList(A)).toEqual(expect.arrayContaining([A, B, C]));
@@ -105,12 +83,6 @@ describe('getTreeFromEngine', () => {
         });
         it('should return a tree with entity A as children of ROOT, entity B as children of A, and entity C as children of B', () => {
           const tree = getTreeFromEngine(engine, Nodes);
-          /**
-           * ROOT
-           * └─> A
-           *     └─> B
-           *         └─> C
-           */
           expect(tree.get(ROOT)).toEqual(new Set([A]));
           expect(tree.get(A)).toEqual(new Set([B]));
           expect(tree.get(B)).toEqual(new Set([C]));
@@ -121,10 +93,6 @@ describe('getTreeFromEngine', () => {
           });
           it('should return a empty tree since A was the parent of all the other entities', () => {
             const tree = getTreeFromEngine(engine, Nodes);
-            /**
-             * ROOT
-             * └─> ?
-             */
             expect(tree.get(ROOT)).toEqual(new Set([]));
             expect(tree.get(A)).not.toBeDefined();
             expect(tree.get(B)).not.toBeDefined();
@@ -138,10 +106,6 @@ describe('getTreeFromEngine', () => {
             });
             it('should return a tree with entity D as children of ROOT', () => {
               const tree = getTreeFromEngine(engine, Nodes);
-              /**
-               * ROOT
-               * └─> D
-               */
               expect(tree.get(ROOT)).toEqual(new Set([D]));
             });
             describe('and then reparenting B as children of D', () => {
@@ -150,11 +114,6 @@ describe('getTreeFromEngine', () => {
               });
               it('should return a tree with entity B as children of D, and entity D as children of ROOT', () => {
                 const tree = getTreeFromEngine(engine, Nodes);
-                /**
-                 * ROOT
-                 * └─> D
-                 *     └─> B
-                 */
                 expect(tree.get(ROOT)).toEqual(new Set([D]));
                 expect(tree.get(D)).toEqual(new Set([B]));
               });
@@ -181,10 +140,6 @@ describe('getTreeFromEngine', () => {
     });
     it('should return a tree with entity A with an Action component as children of ROOT', () => {
       const tree = getTreeFromEngine(engine, Nodes);
-      /**
-       * ROOT
-       * └─> A
-       */
       expect(tree.get(ROOT)).toEqual(new Set([A]));
     });
   });
@@ -218,10 +173,6 @@ describe('getTreeFromEngine', () => {
     });
     it('should return a tree with entity A with an Trigger component as children of ROOT', () => {
       const tree = getTreeFromEngine(engine, Nodes);
-      /**
-       * ROOT
-       * └─> A
-       */
       expect(tree.get(ROOT)).toEqual(new Set([A]));
     });
   });

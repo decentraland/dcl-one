@@ -1,5 +1,3 @@
-// Emoji picker — eight section toggles, a search field, and every
-// section in one scroll. Clicking an emoji inserts its glyph and keeps the panel open.
 
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { SearchField } from '../../design'
@@ -16,8 +14,6 @@ import { isCancelKey } from '../../lib/bindingLabels'
 import styles from './EmojiPicker.module.css'
 import { MaskIcon } from '@dcl/one-ui'
 
-/** Closes an open emoji panel on a press outside it; its own emoji button (`toggle`) toggles the
- *  panel itself, and another composer's emoji button is outside like anything else. */
 export function useCloseEmojiPanelOnOutsidePress(open: boolean, panel: React.RefObject<HTMLElement | null>, toggle: React.RefObject<HTMLElement | null>, close: () => void): void {
   const closeRef = useRef(close)
   closeRef.current = close
@@ -33,7 +29,6 @@ export function useCloseEmojiPanelOnOutsidePress(open: boolean, panel: React.Ref
   }, [open, panel, toggle])
 }
 
-// Toggle order differs from the scroll order: smileys + people share one, activities comes before places.
 const TOGGLES: { icon: string; label: string; section: string }[] = [
   { icon: smileysIcon, label: 'Smileys and people', section: 'Smileys & Emotion' },
   { icon: animalsIcon, label: 'Animals and nature', section: 'Animals & Nature' },
@@ -60,14 +55,10 @@ function Grid({ emojis, onPick }: { emojis: Emoji[]; onPick: (e: Emoji) => void 
 const COLS = 8
 const CELL = 36
 const GAP = 2
-// The scrollbar's thumb: it starts 10px down the scroll area (the CSS's top), stops 3px short of
-// its end and is never shorter than 33px.
 const THUMB_PAD = 13
 const THUMB_MIN = 33
 const CHUNK_ROWS = 10
 
-/** A block of rows that mounts its buttons only once it nears the visible area; until then it
- *  holds its exact height, so section offsets (and jumping to a section) stay correct. */
 function LazyRows({ emojis, onPick, root, eager }: { emojis: Emoji[]; onPick: (e: Emoji) => void; root: React.RefObject<HTMLDivElement | null>; eager: boolean }): React.JSX.Element {
   const ref = useRef<HTMLDivElement>(null)
   const [shown, setShown] = useState(eager || typeof IntersectionObserver === 'undefined')
@@ -119,7 +110,6 @@ export function EmojiPicker({ onPick, onClose }: { onPick: (glyph: string) => vo
     })
   }
 
-  // The thumb's height and place follow the scroll area; `travel` is how far it can move.
   const thumbRef = useRef<HTMLDivElement>(null)
   const travel = useRef(0)
   const placeThumb = (): void => {
@@ -145,12 +135,10 @@ export function EmojiPicker({ onPick, onClose }: { onPick: (glyph: string) => vo
   const onThumbMove = (e: React.PointerEvent<HTMLDivElement>): void => {
     const body = bodyRef.current
     if (!drag.current || !body || travel.current <= 0) return
-    // the panel is scaled with the HUD: the thumb's drawn width over its 8px gives the scale
     const scale = e.currentTarget.getBoundingClientRect().width / 8 || 1
     body.scrollTop = drag.current.top + ((e.clientY - drag.current.y) / scale) * ((body.scrollHeight - body.clientHeight) / travel.current)
   }
 
-  // The toggle follows the section at the top of the scroll (read once per frame).
   const scrollFrame = useRef(0)
   const onScroll = (): void => {
     if (scrollFrame.current !== 0) return

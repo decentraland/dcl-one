@@ -10,10 +10,6 @@ import {
   type TextureOptions,
 } from '/shared/types/optimizer';
 
-// Texture classification + compression, adapted from decentraland/SceneOptimizer
-// (utils.js + compress.js). Everything goes through sharp: resizing, denoising, the
-// 16-bit → 8-bit depth reduction, the lossless PNG re-encode, and the JPEG/WebP quality slider.
-
 export const CATEGORY_PRIORITY: Record<TextureCategory, number> = {
   baseColor: 5,
   normal: 4,
@@ -55,12 +51,10 @@ const FORMAT_TO_MIME: Record<TextureFormat, string> = {
   webp: 'image/webp',
 };
 
-// Lossless, and where the PNG gain actually is. sharp's defaults (compressionLevel 6, adaptive
-// filtering off) are roughly what an exporter writes, so leaving them alone means re-encoding for
-// nothing. Measured over real 1024²/1920² scene textures: 11.70 MB → 6.85 MB (41% off) at these
-// settings, against 8.72 MB (25%) for the `@wasm-codecs/oxipng` pass they replaced, in under half
-// the time. NOTE: do NOT add `effort` here — sharp turns that into `palette: true`, which
-// quantises to 256 colours and is lossy.
+// Lossless, where the PNG gain is. sharp's defaults (compressionLevel 6, adaptive filtering off) are what exporters write,
+// so leaving them re-encodes for nothing. Measured on 1024²/1920² scene textures: 11.70 MB → 6.85 MB (41%), against 8.72 MB
+// (25%) for the @wasm-codecs/oxipng pass, in half the time. Do NOT add `effort`: sharp turns it into `palette: true`,
+// which quantises to 256 colours and is lossy.
 const PNG_ENCODE = { compressionLevel: 9, adaptiveFiltering: true } as const;
 
 const DENOISE_SETTINGS: Record<
@@ -85,24 +79,19 @@ export function extensionForFormat(format: TextureFormat): string {
   return FORMAT_TO_EXT[format];
 }
 
-// The glTF writer copies `images[].mimeType` straight through, so a texture pointed at a sidecar
-// must carry that file's type: a loader trusting mimeType over the extension would otherwise
-// decode a `.webp` as the PNG the source claimed to be. Null when the extension says nothing —
-// keep whatever the texture already had.
+// The glTF writer copies images[].mimeType through, so a sidecar texture must carry the file's type: a loader trusting
+// mimeType over the extension would decode a .webp as the PNG the source claimed. Null when the extension says nothing.
 export function mimeForPath(filePath: string): string | null {
   return EXT_TO_MIME[path.extname(filePath).toLowerCase()] ?? null;
 }
 
-// A sidecar name ends up verbatim in a glTF URI, which loaders treat as a URL: besides the
-// filesystem-hostile set, drop the URL-reserved characters (`#` fragment, `%` escape, `&`, `+`,
-// `;`, `=`) rather than percent-encode them, since not every explorer decodes consistently.
+// Sidecar names go verbatim into glTF URIs, which loaders read as URLs: drop the URL-reserved characters (# % & + ; =)
+// rather than percent-encode them, since not every explorer decodes consistently.
 export function sanitizeFilename(name: string): string {
   // oxlint-disable-next-line no-control-regex -- control chars are intentionally stripped from filenames
   return name.replace(/[<>:"/\\|?*#%&+;=\x00-\x1f]/g, '_').replace(/\s+/g, '_');
 }
 
-// SHA-256 of the decoded (raw) pixels, so two textures with identical content but different
-// encodings/names still dedup. Returns null when sharp can't decode (e.g. KTX2/Basis).
 export async function pixelHash(input: Buffer): Promise<string | null> {
   try {
     const raw = await sharp(input).raw().toBuffer();
@@ -112,16 +101,11 @@ export async function pixelHash(input: Buffer): Promise<string | null> {
   }
 }
 
-// `transformed`: the pixels changed (resize, denoise, 16→8-bit), as opposed to a re-encode of
-// the same image. A byte-count comparison alone cannot tell the two apart, and a resize that
-// happens not to shrink the file is still the size the creator asked for.
+// `transformed`: the pixels changed (resize, denoise, 16→8-bit), not just re-encoded. Byte counts cannot tell the two apart.
 export type CompressResult = { data: Buffer; ext: string; mime: string; transformed: boolean };
 
 type SharpPipeline = ReturnType<typeof sharp>;
 
-// Resize/re-encode a single texture. When `options.compress` is false the bytes are passed
-// through unchanged (keeping their original extension) — callers still use this to get a
-// consistent { data, ext, mime } shape.
 export async function compressImage(
   input: Buffer,
   category: TextureCategory,
@@ -138,10 +122,8 @@ export async function compressImage(
   }
 
   const format = options.format;
-  // A size of 0 (or a negative one) reaches sharp as `resize(null, 0)`, which throws for EVERY
-  // texture — one empty field in the UI would fail an entire run. Floor it here too, so no
-  // caller can turn a bad number into a scene-wide failure. A missing size (an options object
-  // from an older app) would make that floor NaN, so it falls back to the default instead.
+  // A size of 0 or below reaches sharp as resize(null, 0), which throws for every texture. Floor it here so no caller turns a
+  // bad number into a failed run. A missing size (an options object from an older app) falls back to the default.
   const maxHeight = Math.max(
     1,
     options.sizes?.[category] ??
@@ -154,7 +136,6 @@ export async function compressImage(
   try {
     metadata = await sharp(input).metadata();
   } catch {
-    // Undecodable by sharp — leave it untouched.
     return {
       data: input,
       ext: mimeToExtension(sourceMime),
@@ -164,9 +145,8 @@ export async function compressImage(
   }
 
   const needsResize = (metadata.height ?? 0) > maxHeight;
-  // 16-bit PNGs are dead weight for a GPU texture (every DCL runtime uploads 8-bit): on Genesis
-  // Plaza 19 such files held 36 MB that the sharp re-encode below (which writes 8-bit) cuts to
-  // ~8 MB. Counted as a transform so the re-encode is always kept for them.
+  // 16-bit PNGs are dead weight for DCL's 8-bit GPU uploads (Genesis Plaza: 19 files, 36 MB, re-encoded to ~8 MB). Counted as
+  // a transform, so the re-encode is always kept for them.
   const needsDepthReduction = metadata.depth === 'ushort';
   const needsTransform = needsResize || !!denoise || needsDepthReduction;
 
@@ -181,12 +161,9 @@ export async function compressImage(
   };
 
   if (format === 'png') {
-    // Re-encoded even when there is nothing to resize: PNG_ENCODE is the whole optimization for
-    // a texture that is already the right size.
     const encoded = await applyTransforms(sharp(input)).png(PNG_ENCODE).toBuffer();
-    // Handing back a re-encode that gained nothing is strictly worse than the bytes we were
-    // given, and `recompressEmbedded` writes back whatever it receives. Only safe to keep the
-    // original when it IS a PNG already and nothing had to be applied to it.
+    // A re-encode that gained nothing is worse than its input, and recompressEmbedded writes back whatever it receives. Keep
+    // the original unless it IS a PNG already and nothing was applied to it.
     const worthIt = needsTransform || metadata.format !== 'png' || encoded.length < input.length;
     return {
       data: worthIt ? encoded : input,

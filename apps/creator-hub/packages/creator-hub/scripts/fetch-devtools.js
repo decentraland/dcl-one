@@ -2,19 +2,12 @@
  * Fetches the Chrome DevTools frontend the Hub opens against Unity's CDP server
  * (main/src/modules/devtools.ts) into `devtools-frontend/`.
  *
- * It used to be a git submodule. A submodule ties the build to being the root of its own git
- * checkout and to an SSH clone URL, so the pin lives here instead: a commit of the public
- * decentraland/devtools-frontend repo. Git verifies the objects against that hash, so the
- * commit id is the integrity check.
+ * Pinned by commit in this repo rather than a git submodule: git verifies the objects against that
+ * hash. Runs from `make install-creator-hub` and from the `beforePack` hook, so packaging has it even
+ * when node_modules came from cache.
  *
- * Runs from `make install-creator-hub` and again from the electron-builder `beforePack` hook,
- * so packaging has it even when CI restored node_modules from cache and skipped the install.
- *
- * The performance panel's trace fixtures (~130 MB of test recordings) are left out; the
- * frontend never loads them. Also left out, because nothing that `devtools_app.html` imports
- * reaches them: the Lighthouse panel, worker and bundle (its `-meta.js` import is commented out
- * in the fork), the legacy test runner, the TypeScript build configs, and every UI locale but
- * `en-US`. `en-US` is the default language and the fallback when another locale is missing.
+ * Trace fixtures and the Lighthouse, legacy test-runner and TypeScript build parts are left out:
+ * `devtools_app.html` never reaches them. Only `en-US` is kept, as the locale and the fallback.
  */
 import path from 'path';
 import fs from 'fs';
@@ -61,7 +54,6 @@ function isCurrent() {
   }
 }
 
-/** A copy fetched before the exclusion list grew has the right commit and the extra files. */
 function prune(dir = target) {
   for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
     const full = path.join(dir, entry.name);

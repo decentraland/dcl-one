@@ -320,7 +320,6 @@ pub async fn run_once(
         },
         pinned_xmin: None,
     };
-    // A cursor or source-table failure must not strand already committed work.
     let intake = async {
         for _ in 0..MAX_BATCHES_PER_PASS {
             let pending: i64 = sqlx::query_scalar("SELECT count(*) FROM social.first_wear_outbox")
@@ -627,7 +626,6 @@ async fn pending_wears(pool: &PgPool, limit: i64) -> sqlx::Result<Vec<FirstWear>
         .bind(limit).fetch_all(pool).await
 }
 
-// Short completion transactions serialize recipient gates, never external IO.
 async fn complete_wear(
     pool: &PgPool,
     wear: &FirstWear,
@@ -1133,7 +1131,6 @@ mod pg_tests {
         let Some(pool) = private_pool("ffw_chains").await else {
             return;
         };
-        // Polygon's catalogue cannot answer; Ethereum's knows no such item.
         let items = Stub(|urn| {
             if urn.contains(":ethereum:") {
                 Ok(None)
@@ -1181,7 +1178,6 @@ mod pg_tests {
             return;
         };
         let wear = queued_wear(&pool, "urn:decentraland:matic:collections-v2:0xeee:1").await;
-        // A friend the experiment notifies (not bucketed into its `off` arm).
         let friend = std::iter::repeat_with(fresh_address)
             .find(|f| FfwExperiment::default().rule_for(f.as_str()) != FfwRule::Off)
             .unwrap();
@@ -1486,7 +1482,6 @@ mod pg_tests {
             )
             .await;
         }
-        // A source that refuses every lookup.
         let items = Stub(|_| Err(ItemLookupError::Invalid("refused".into())));
         assert_eq!(
             run_once(&pool, Some(&items), &settings).await.unwrap(),

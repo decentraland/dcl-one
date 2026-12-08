@@ -931,8 +931,7 @@ mod tests {
 
     #[test]
     fn custom_schema_with_duplicate_keys_preserves_js_property_order_and_bytes() {
-        // Duplicate property "a" keeps its first position ("a" before "b") with
-        // its last schema definition (int32 instead of utf8-string), matching JS.
+        // Duplicate property "a" keeps its first position ("a" before "b") with its last schema definition (int32 instead of utf8-string), matching JS.
         let raw = r#"{
             "version": 1,
             "components": [{
@@ -983,8 +982,7 @@ mod tests {
             }]
         })
         .to_string();
-        // Second composite declares a conflicting/absent schema for the same name;
-        // the first composite's schema must still govern encoding.
+        // Second composite declares a conflicting/absent schema for the same name; the first composite's schema must still govern encoding.
         let second = json!({
             "version": 1,
             "components": [{

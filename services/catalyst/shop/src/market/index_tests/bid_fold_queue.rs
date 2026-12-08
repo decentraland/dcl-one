@@ -346,26 +346,19 @@ async fn the_queued_bid_fold_writes_what_the_full_scan_writes() {
     let pool = &db.pool;
     walk_to(pool, "matic", 1_000).await;
     walk_to(pool, "ethereum", 1_000).await;
-    // Owned since its mint: BOB's bid names ALICE.
     transfer(pool, "matic", C1, 1, ZERO, ALICE, 100, 0).await;
     created(pool, C1, 1, BOB, 0x01, 200).await;
-    // CARL and EVE bid on token 2; an acceptance later drops EVE's.
     transfer(pool, "matic", C1, 2, ZERO, ALICE, 101, 0).await;
     created(pool, C1, 2, CARL, 0x02, 300).await;
     created(pool, C1, 2, EVE, 0x03, 320).await;
-    // DAVE bids past the walk: no seller yet.
     created(pool, C1, 3, DAVE, 0x04, 1_200).await;
-    // A bid on a token the walk has no transfer for.
     created(pool, C1, 5, BOB, 0x05, 250).await;
-    // C2: walked from 500, owed a backfill from 100; one transfer walked.
     late_contract(pool, C2, 500, 100, None).await;
     transfer(pool, "matic", C2, 4, ZERO, CARL, 550, 0).await;
     created(pool, C2, 4, DAVE, 0x06, 600).await;
-    // C3: walked from 900, owed a backfill read up to 300, one transfer read.
     late_contract(pool, C3, 900, 100, Some(300)).await;
     transfer(pool, "matic", C3, 6, ZERO, EVE, 200, 0).await;
     created(pool, C3, 6, BOB, 0x07, 400).await;
-    // Ethereum's own rows: a Polygon fold leaves them and their queue.
     transfer(pool, "ethereum", C1, 9, ZERO, ALICE, 10, 0).await;
 
     let owner = chain_walk::test_owner(pool, &POLYGON_SALES, &IndexSettings::default()).await;
@@ -381,7 +374,6 @@ async fn the_queued_bid_fold_writes_what_the_full_scan_writes() {
 
     assert_eq!(fold_both(pool, &owner, Some(since)).await, 0, "idle");
 
-    // ALICE accepts CARL's bid: EVE's is dropped.
     sale(
         pool,
         "matic",
@@ -398,19 +390,15 @@ async fn the_queued_bid_fold_writes_what_the_full_scan_writes() {
     assert_eq!(fold_both(pool, &owner, Some(since)).await, 2);
     since = 1_300;
 
-    // The walk passes DAVE's bid: its window writes the transfer before it
-    // advances, as `commit_window` does.
     transfer(pool, "matic", C1, 3, ZERO, CARL, 1_100, 0).await;
     walk_to(pool, "matic", 1_500).await;
     assert_eq!(fold_both(pool, &owner, Some(since)).await, 1);
     assert_eq!(seller(pool, C1, 3, DAVE).await.as_deref(), Some(CARL));
 
-    // A repair writes token 5's transfer far below the walk.
     transfer(pool, "matic", C1, 5, ZERO, EVE, 120, 0).await;
     assert_eq!(fold_both(pool, &owner, Some(since)).await, 1);
     assert_eq!(seller(pool, C1, 5, BOB).await.as_deref(), Some(EVE));
 
-    // C2's backfill reads its history, then completes.
     transfer(pool, "matic", C2, 4, ALICE, DAVE, 150, 0).await;
     sqlx::query(
         "UPDATE shop.nft_contract SET backfilled_to_block = 300 WHERE contract_address = $1",
@@ -434,9 +422,6 @@ async fn the_queued_bid_fold_writes_what_the_full_scan_writes() {
     );
     assert_eq!(seller(pool, C2, 4, DAVE).await.as_deref(), Some(CARL));
 
-    // The nft walk rewinds to 800, as `NftIndex::rewind` does: its log and
-    // the contracts it took past the point go, C3 with them (still owed),
-    // and the bids created past the point are rechecked.
     for sql in [
         "DELETE FROM shop.nft_event WHERE network = 'matic' AND block_number > 800",
         "DELETE FROM shop.nft_contract WHERE network = 'matic' AND walked_from_block > 800",
@@ -453,13 +438,11 @@ async fn the_queued_bid_fold_writes_what_the_full_scan_writes() {
         "no longer owed: the transfer read before the rewind names the owner"
     );
 
-    // The walk passes DAVE's bid again.
     transfer(pool, "matic", C1, 3, ZERO, CARL, 1_100, 0).await;
     walk_to(pool, "matic", 1_600).await;
     assert_eq!(fold_both(pool, &owner, Some(since)).await, 1);
     assert_eq!(seller(pool, C1, 3, DAVE).await.as_deref(), Some(CARL));
 
-    // The walk goes out of service (quarantined) and back.
     created(pool, C1, 7, CARL, 0x08, 1_400).await;
     transfer(pool, "matic", C1, 7, ZERO, BOB, 130, 0).await;
     sqlx::query("UPDATE shop.chain_cursor SET quarantined_at = timezone('UTC', now()), quarantine_reason = 'test' \
@@ -467,8 +450,6 @@ async fn the_queued_bid_fold_writes_what_the_full_scan_writes() {
         .execute(pool)
         .await
         .unwrap();
-    // Neither fold can read a seller while the walk is out; this one marks
-    // the walk at -1.
     let mut tx = pool.begin().await.unwrap();
     let main_rows = sqlx::query(MAIN_FOLD_BIDS_SQL)
         .bind("matic")
@@ -516,8 +497,6 @@ async fn the_queued_bid_fold_writes_what_the_full_scan_writes() {
     since = 1_450;
     assert_eq!(fold_both(pool, &owner, Some(since)).await, 0, "idle");
 
-    // A repair writes an acceptance below the fold's cursor: the accepted
-    // bid and the other open one created before it change.
     created(pool, C1, 8, DAVE, 0x09, 1_460).await;
     created(pool, C1, 8, EVE, 0x0a, 1_462).await;
     assert_eq!(fold_both(pool, &owner, Some(since)).await, 2);
@@ -541,9 +520,6 @@ async fn the_queued_bid_fold_writes_what_the_full_scan_writes() {
     assert_eq!(status(pool, C1, 8, DAVE).await, "accepted");
     assert_eq!(status(pool, C1, 8, EVE).await, "invalidated");
 
-    // This binary folds, the nft walk rewinds, an earlier binary folds and
-    // reads the rewind, the walk writes a replacement transfer below this
-    // fold's mark, and this binary folds again.
     transfer(pool, "matic", C1, 9, ZERO, ALICE, 1_520, 0).await;
     created(pool, C1, 9, BOB, 0x0b, 1_550).await;
     sales_walk_to(pool, 1_600).await;
@@ -606,7 +582,6 @@ async fn the_triggers_queue_what_can_change_a_missing_seller() {
         .await
         .unwrap()
     };
-    // No nft walk on the network: nothing to compare with, nothing queued.
     transfer(pool, "matic", C1, 1, ZERO, ALICE, 10, 0).await;
     assert_eq!(queued().await, vec![]);
     walk_to(pool, "matic", 1_000).await;
@@ -633,8 +608,6 @@ async fn the_triggers_queue_what_can_change_a_missing_seller() {
         ],
         "at or below the walk, once per token and statement; the row past it is the forward walk's"
     );
-    // A fold's mark above the walk (it read past a rewind): a transfer
-    // between them queues.
     sqlx::query("INSERT INTO shop.bid_fold_mark (network, nft_indexed) VALUES ('matic', 1500)")
         .execute(pool)
         .await
@@ -653,7 +626,6 @@ async fn the_triggers_queue_what_can_change_a_missing_seller() {
         "below the mark; past both, nothing; a token already queued gets a row of its own"
     );
 
-    // Acceptances below the sales walk queue; the forward walk's do not.
     sqlx::query(
         "INSERT INTO shop.chain_cursor (indexer, network, chain_id, start_block, last_block, full_history) \
          VALUES ('sales', 'matic', 137, 1, 1000, true)",
@@ -756,7 +728,6 @@ async fn a_change_queued_while_a_fold_drains_its_key_is_kept() {
     };
     let pool = &db.pool;
     walk_to(pool, "matic", 1_000).await;
-    // Token 1: a bid with no transfer before it; C2: owed a backfill.
     created(pool, C1, 1, BOB, 0x01, 500).await;
     late_contract(pool, C2, 500, 100, Some(200)).await;
     transfer(pool, "matic", C2, 4, ZERO, CARL, 300, 0).await;
@@ -766,14 +737,12 @@ async fn a_change_queued_while_a_fold_drains_its_key_is_kept() {
     assert_eq!(seller(pool, C1, 1, BOB).await, None);
     assert_eq!(seller(pool, C2, 4, DAVE).await, None, "owed");
 
-    // Each key queued once already, by an earlier writer.
     transfer(pool, "matic", C1, 1, BOB, EVE, 600, 0).await;
     sqlx::query("INSERT INTO shop.bid_seller_recheck_contract (network, contract_address) VALUES ('matic', $1)")
         .bind(C2)
         .execute(pool)
         .await
         .unwrap();
-    // The writers: a transfer before BOB's bid, and C2's backfill done.
     let mut writer = pool.begin().await.unwrap();
     sqlx::query(
         "INSERT INTO shop.nft_event (network, block_number, log_index, block_time, kind, emitter, \
@@ -823,11 +792,8 @@ async fn the_handoff_and_a_rewind_another_fold_read_leave_no_bid_behind() {
     created(pool, C1, 1, DAVE, 0x01, 200).await;
     created(pool, C1, 1, EVE, 0x02, 210).await;
     created(pool, C1, 3, CARL, 0x0c, 150).await;
-    // The last fold of an earlier binary, before this schema's objects.
     assert_eq!(old_fold(pool, &owner, -1).await, 3);
     assert_eq!(seller(pool, C1, 1, DAVE).await.as_deref(), Some(ALICE));
-    // A repair writes an acceptance below the cursor before the queue
-    // existed: nothing queued it, and no fold of this schema has run.
     sale(
         pool,
         "matic",
@@ -841,7 +807,6 @@ async fn the_handoff_and_a_rewind_another_fold_read_leave_no_bid_behind() {
         0,
     )
     .await;
-    // A repair writes the transfer before CARL's seller-less bid, too.
     transfer(pool, "matic", C1, 3, ZERO, BOB, 120, 0).await;
     for sql in [
         "DELETE FROM shop.bid_acceptance_queue",
@@ -850,8 +815,6 @@ async fn the_handoff_and_a_rewind_another_fold_read_leave_no_bid_behind() {
     ] {
         sqlx::query(sql).execute(pool).await.unwrap();
     }
-    // The nft walk rewinds to 900 and walks back before this schema's first
-    // fold: the rewind writes the mark's row, which no fold committed yet.
     walk_to(pool, "matic", 900).await;
     walk_to(pool, "matic", 1_000).await;
     assert_eq!(fold_both(pool, &owner, Some(1_000)).await, 3, "the handoff");
@@ -860,16 +823,12 @@ async fn the_handoff_and_a_rewind_another_fold_read_leave_no_bid_behind() {
     assert_eq!(status(pool, C1, 1, EVE).await, "invalidated");
     assert_eq!(fold_both(pool, &owner, Some(1_000)).await, 0, "once");
 
-    // BOB's bid on token 2 names the owner from a transfer at 1050.
     walk_to(pool, "matic", 2_000).await;
     transfer(pool, "matic", C1, 2, ZERO, CARL, 1_050, 0).await;
     created(pool, C1, 2, BOB, 0x03, 1_200).await;
     sales_walk_to(pool, 1_200).await;
     assert_eq!(fold_both(pool, &owner, Some(1_000)).await, 1);
     assert_eq!(seller(pool, C1, 2, BOB).await.as_deref(), Some(CARL));
-    // The nft walk rewinds to 1100, keeping the transfer; an earlier
-    // binary's fold reads the rewind and unsets the seller (the bid is past
-    // the walk); the walk then passes the bid with no new transfer.
     for sql in [
         "DELETE FROM shop.nft_event WHERE network = 'matic' AND block_number > 1100",
         "INSERT INTO shop.bid_seller_recheck (network, from_block) VALUES ('matic', 1100)",
@@ -906,8 +865,6 @@ async fn a_rewind_during_a_fold_keeps_the_mark_it_lowered() {
     created(pool, C1, 1, BOB, 0x01, 200).await;
     assert_eq!(fold_both(pool, &owner, None).await, 1);
     walk_to(pool, "matic", 1_500).await;
-    // The rewind holds the mark's row first, so the fold's write of the mark
-    // waits until the rewind commits.
     let mut rewind = pool.begin().await.unwrap();
     sqlx::query("SELECT 1 FROM shop.bid_fold_mark WHERE network = 'matic' FOR UPDATE")
         .execute(&mut *rewind)
@@ -991,8 +948,6 @@ async fn the_walk_leaving_service_lowers_the_mark() {
     };
     set("diverged_at = timezone('UTC', now())").await;
     assert_eq!(mark().await, (-1, 1), "out of service: the folds read -1");
-    // An earlier binary's fold, while the walk is out: no seller for the
-    // new bid. Then the walk recovers at the same height.
     created(pool, C1, 1, BOB, 0x01, 985).await;
     assert_eq!(old_fold(pool, &owner, 950).await, 1);
     assert_eq!(seller(pool, C1, 1, BOB).await, None);
@@ -1001,7 +956,6 @@ async fn the_walk_leaving_service_lowers_the_mark() {
     assert_eq!(fold_both(pool, &owner, Some(1_000)).await, 1);
     assert_eq!(seller(pool, C1, 1, BOB).await.as_deref(), Some(ALICE));
     assert_eq!(mark().await, (1_000, 1));
-    // Quarantine and a change of chain lower it as well.
     set("quarantined_at = timezone('UTC', now()), quarantine_reason = 'test'").await;
     assert_eq!(mark().await, (-1, 2));
     set("quarantined_at = NULL, quarantine_reason = NULL").await;
@@ -1136,11 +1090,8 @@ async fn an_idle_bid_fold_reads_a_bounded_number_of_buffers() {
         assert!(!reads.is_empty(), "{plan}");
         reads
     };
-    // An idle pass touches no key, so under any plan it never reads a
-    // creation, and no read of `sale_event` returns more than a few rows.
-    // The custom plan reads a few buffers; the others' remaining arms follow
-    // the planner's costs (on this small fixture a generic plan's `past` is
-    // a sequential scan of `sale_event` that returns nothing).
+    // An idle pass touches no key, so no read of `sale_event` returns more than a few rows.
+    // The custom plan reads a few buffers; the generic plan's `past` scan returns nothing on this small fixture.
     let plans = [FoldPlan::Custom, FoldPlan::Generic, FoldPlan::NoNestedLoop];
     for kind in plans {
         let plan = explain_fold(pool, since, kind).await;

@@ -1,23 +1,14 @@
-// COOP/COEP escape hatch. The hosting site (decentraland.zone/
-// bevy-web) serves `COEP: require-corp`, which blocks plain <img> loads from catalysts (they
-// send no CORP header). The shared service worker at the PACKAGE ROOT (deploy/web/
-// service_worker.js) rewrites same-origin navigations to `COEP: credentialless`, which allows
-// credential-less no-CORP images while keeping crossOriginIsolated for the engine.
-//
-// vite serves the same worker at /service_worker.js in dev.
+// COOP/COEP escape hatch. The hosting site serves `COEP: require-corp`, which blocks catalyst <img> loads (no CORP header).
+// The shared service worker at the package root rewrites navigations to `COEP: credentialless`, keeping crossOriginIsolated. Vite serves the same worker at /service_worker.js in dev.
 import { PAGE_DIR } from '@hud-host'
 
-// One-shot reload guard. Deliberately NOT the engine's `sw_reloaded` — the engine boot shares this
-// origin's sessionStorage and runs its own copy of the dance (engine/main.js).
+// One-shot reload guard, separate from the engine's `sw_reloaded`, which shares this origin's sessionStorage.
 const FLAG = 'coi_sw_reloaded'
 
 export function registerCoiServiceWorker(): void {
   if (!('serviceWorker' in navigator)) return
 
-  // The SW scope is the package DIRECTORY (…/bevy-web/), but a hosted entry URL has no
-  // trailing slash (…/bevy-web) — OUTSIDE that scope, so this page load is never controlled and
-  // keeps the host's require-corp COEP. Canonicalize the URL to the directory form (keeps
-  // query/hash); the one-shot reload below then navigates in scope and gets the rewrite.
+  // The SW scope is the package directory, but a hosted entry URL without a trailing slash lies outside it. Canonicalize to the directory form; the reload below then gets the rewrite.
   if (!location.pathname.endsWith('/') && !location.pathname.endsWith('.html')) {
     history.replaceState(history.state, '', `${location.pathname}/${location.search}${location.hash}`)
   }
@@ -29,11 +20,8 @@ export function registerCoiServiceWorker(): void {
         sessionStorage.removeItem(FLAG)
         return
       }
-      // Uncontrolled — a first visit or a hard reload (both bypass the SW for the navigation).
-      // Reload ONCE when the worker is active so the navigation goes through it; the flag stops
-      // a broken worker from reload-looping. NOTE: navigator.serviceWorker.ready is useless here
-      // — it matches the client's CREATION url (the no-slash entry, outside the scope) and never
-      // resolves, so watch the registration instead.
+      // Uncontrolled (first visit or hard reload): reload ONCE when the worker is active; the flag stops a broken worker reload-looping.
+      // serviceWorker.ready never resolves here (it matches the no-slash creation URL), so watch the registration.
       const reloadOnce = (): void => {
         if (sessionStorage.getItem(FLAG)) {
           sessionStorage.removeItem(FLAG)

@@ -537,7 +537,6 @@ async fn crowd_discovery(ctx: Ctx) -> Result<()> {
                 "{ROOM_PLAYERS_VARIABLE} asks for {count} players in the room, and the stack file names no LiveKit client (`[livekit] client` or `livekit_client`) to join it with"
             );
         }
-        // as the joins of the connection scenarios: the room is left out, and the report says so
         ctx.note(
             "room",
             "not done: the stack file names no LiveKit client (`[livekit] client` or \
@@ -560,13 +559,10 @@ async fn crowd_discovery(ctx: Ctx) -> Result<()> {
     ctx.note("transport", format!("{:?}", ctx.transport()));
     ctx.note("place", here);
 
-    // 1. the adapter, from the realm description
     let started = Instant::now();
     let adapter = discover(&ctx, players).await?;
     ctx.note("discovery_ms", crate::casts::millis(started.elapsed()));
 
-    // 2. Pulse: everyone at once; then Pulse is watched, its deadline counting from here, while
-    // the archipelago sockets open
     let bots = enter_crowd(&ctx, &identities, &realm, &spots).await?;
     let moved = bots
         .iter()
@@ -604,7 +600,6 @@ async fn crowd_discovery(ctx: Ctx) -> Result<()> {
     let (_, joins) = note_joins(&ctx, &wallets, &realm);
     let held = note_sightings(&ctx, &sightings);
 
-    // 3. the island each client was given
     wait_for_one_island(&sockets, &spots, started + ISLAND_DEADLINE).await;
     let island_at: Vec<Option<u64>> = sockets
         .iter()
@@ -612,7 +607,6 @@ async fn crowd_discovery(ctx: Ctx) -> Result<()> {
         .collect();
     ctx.note("island_assigned_ms_by_player", &island_at);
 
-    // 4. the island's room
     let rooms = match (&client, room_count) {
         (Some(client), count) if count > 0 => {
             match join_rooms(&ctx, client, &sockets, &identities, count).await {
@@ -636,7 +630,6 @@ async fn crowd_discovery(ctx: Ctx) -> Result<()> {
         ctx.note("room_met_everyone_ms_by_player", &met);
     }
 
-    // what each client was told, layer by layer
     let held_by_player: Vec<usize> = sightings.seen.clone();
     let views: Vec<ClientView> = (0..players)
         .map(|index| {
@@ -680,7 +673,6 @@ async fn crowd_discovery(ctx: Ctx) -> Result<()> {
             .map(|view| view.room_participants.len())
             .collect::<Vec<_>>(),
     );
-    // per room client, the crowd players it was told joined, by index
     ctx.note(
         "room_joins_by_player",
         views
@@ -696,7 +688,6 @@ async fn crowd_discovery(ctx: Ctx) -> Result<()> {
     );
     let outsiders = strangers(&views);
     ctx.note("others_outside_the_crowd", outsiders.len());
-    // the gatekeeper may send island assignments without their peers: then nothing was checked
     ctx.note("island_peers_sent", island_peers_sent(&views));
 
     let island = island_verdict(&views);
@@ -710,7 +701,6 @@ async fn crowd_discovery(ctx: Ctx) -> Result<()> {
     };
     let left = leave_everything(&ctx, rooms, sockets, bots).await;
 
-    // the join events first: they are the direct evidence; then the rest in layer order
     let verdict = (|| {
         if let Err(joins) = joins {
             bail!("join events: {joins}");

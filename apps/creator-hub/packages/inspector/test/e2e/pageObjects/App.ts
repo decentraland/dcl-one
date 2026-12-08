@@ -1,8 +1,4 @@
-/**
- * When `.App.is-ready` never becomes visible, dump the DOM state (visibility,
- * boxes, canvas count, engine flag), captured console/page errors, and a
- * screenshot — so the timeout reports *why* the app didn't paint.
- */
+/** On a timeout waiting for `.App.is-ready`, dumps DOM state, console and page errors, and a screenshot. */
 async function dumpReadyDiagnostics() {
   try {
     const diag = await page.evaluate(() => {
@@ -53,7 +49,6 @@ class AppPageObject {
 
   async waitUntilReady() {
     try {
-      // Cold boot (bundle parse + Babylon init) is the slowest wait in the suite.
       await page.waitForSelector('.App.is-ready', { timeout: 90_000 });
     } catch (error) {
       await dumpReadyDiagnostics();

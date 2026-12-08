@@ -338,8 +338,6 @@ export function listControls(role?: string): { role: string; name: string }[] {
     .filter((control) => control.name !== '')
 }
 
-// --- waiting ---
-
 export const WAIT_STATES = ['visible', 'hidden', 'enabled', 'actionable', 'ready'] as const
 export type WaitState = (typeof WAIT_STATES)[number]
 
@@ -409,8 +407,6 @@ export function waitForControl(options: CommandSelector): Promise<Description> {
   })
 }
 
-// --- trusted input: the browser's own, delivered by a test runner ---
-
 /** How a command's input reached the page: from a test runner (`trusted`: the browser's own
  *  events, `isTrusted` true) or dispatched by this page as DOM events (`synthetic`). */
 export type InputKind = 'trusted' | 'synthetic'
@@ -472,8 +468,6 @@ function requestTrustedInput(request: TrustedInputRequest): Promise<void> {
   })
 }
 
-// --- the web's input: trusted from a test runner, else DOM events as close to a user's as a page can make them ---
-
 function clickable(selector: Selector): { el: Element; control: Control } {
   const picked = pick(selector, true)
   if (!('el' in picked)) throw new Error(picked.error ?? 'no HUD control matches')
@@ -527,7 +521,6 @@ export async function clickControl(selector: Selector): Promise<Control & { inpu
   return { ...control, input: 'synthetic' }
 }
 
-// The input types that take typed text.
 const TEXT_INPUT_TYPES = new Set(['text', 'search', 'email', 'url', 'tel', 'password', 'number'])
 
 /** Why a control cannot be filled (a checkbox, a button, a read-only field), or null when it can. */
@@ -544,7 +537,6 @@ export function fillProblem(el: Element): string | null {
   return readOnly ? 'the field is read-only' : null
 }
 
-// Select everything a field holds, so typing replaces it.
 function selectContents(el: Element): void {
   if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) {
     el.select()
@@ -675,8 +667,6 @@ export async function clickAt(x: number, y: number, button: MouseButtonName = 'l
   dispatchClick(target, x, y, button)
   return 'synthetic'
 }
-
-// --- signing in through the HUD ---
 
 /**
  * What `/hud_login` asks of the session: sign in with this identity as the page's stored sign-in,
@@ -827,8 +817,6 @@ export function logoutThroughHud(): string {
   hudLogout()
   return 'signed out'
 }
-
-// --- the commands ---
 
 /** The text after a `/hud_*` command: a JSON selector object, or just an accessible name, bare or
  *  as a JSON string (what `window.engine.hudClick('Backpack')` sends). */

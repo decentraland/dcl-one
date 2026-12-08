@@ -11,8 +11,7 @@ import subprocess
 
 WEB = 'rendering/bevy-explorer/source/react-web/'
 MANIFEST = WEB + 'shared-inputs.json'
-# The bindings generated from the engine's Rust types: an engine output, not a HUD input
-# (shared-inputs.mjs BINDINGS).
+# Bindings generated from the engine's Rust types: an engine output, not a HUD input.
 BINDINGS = 'library/explorer-core/engine/generated'
 REGENERATE_COMMAND = 'pnpm --dir ' + WEB.rstrip('/') + ' run gen:shared-inputs'
 DOMAINS = ('library/ui/', 'library/shop/', 'library/catalyst-api/', 'library/explorer-core/', 'library/web-core/')
@@ -21,20 +20,16 @@ CONTROLS = tuple(WEB + name for name in ('package.json', 'pnpm-lock.yaml', 'tsco
                                        'vite.config.ts', 'vitest.config.ts', 'vite.shared.ts',
                                        'scripts/shared-inputs.mjs')) + ('library/ui/package.json', 'library/ui/foundations/typography/font-source.json')
 
-
 class ManifestError(ValueError):
     pass
-
 
 class StaleManifestError(ManifestError):
     def __init__(self, message, native_content_paths=None):
         super().__init__(message)
         self.native_content_paths = native_content_paths
 
-
 class MissingManifest(ManifestError):
     pass
-
 
 def validation_message(error):
     message = str(error)
@@ -42,21 +37,17 @@ def validation_message(error):
         return message
     return message + '; repair invalid inputs, then run ' + REGENERATE_COMMAND + ' from the repository root'
 
-
 def safe_integer(value):
     if type(value) is int:
         return 0 <= value <= 9007199254740991
     return (type(value) is float and 0 <= value <= 9007199254740991
             and math.isfinite(value) and value == math.floor(value))
 
-
 def reject_json_constant(value):
     raise ManifestError('Invalid HUD JSON numeric constant: ' + value)
 
-
 def sha(data):
     return hashlib.sha256(data).hexdigest()
-
 
 def safe_path(value):
     if (not isinstance(value, str) or not value or '\\' in value or any(ord(c) < 32 for c in value)
@@ -65,7 +56,6 @@ def safe_path(value):
             or any(0xD800 <= ord(c) <= 0xDFFF for c in value)):
         raise ManifestError('Unsafe HUD input path: ' + repr(value))
     return value
-
 
 class Tree:
     def __init__(self, root, revision=None):
@@ -152,12 +142,10 @@ class Tree:
             return self.blobs[name] if name in self.blobs else self.command('cat-file', 'blob', self.entries[name][2])
         return (self.root / name).read_bytes()
 
-
 def root_paths(names):
     return sorted(name for name in names if
                   name.startswith(WEB + 'src/')
                   or name in (WEB + 'app.html', WEB + 'index.html'))
-
 
 def resolver_controls(names, inputs):
     found = set()
@@ -169,10 +157,8 @@ def resolver_controls(names, inputs):
                     found.add(candidate)
     return found
 
-
 def namespace_excluded(name, kind):
     return (kind == 'regular' and name == '.DS_Store') or name in ('node_modules', '.git', '.agent-work') or (kind == 'directory' and name.startswith(('.consumer-foundations-', '.consumer-ssr-')))
-
 
 def resolution_directory_paths(files):
     directories = set()
@@ -190,7 +176,6 @@ def resolution_directory_paths(files):
             directory = directory.parent
     return sorted(directories)
 
-
 def indexed_namespace(tree, directory):
     entries = {}
     for name, entry in tree.entries.items():
@@ -205,7 +190,6 @@ def indexed_namespace(tree, directory):
             raise ManifestError('Unsafe resolution namespace mode: ' + name)
         entries[part] = 'directory' if '/' in tail else 'regular'
     return [{'name': name, 'kind': entries[name]} for name in sorted(entries)]
-
 
 def physical_namespace(tree, directory):
     safe_path(directory)
@@ -226,10 +210,8 @@ def physical_namespace(tree, directory):
         entries.append({'name': path.name, 'kind': 'directory' if stat.S_ISDIR(mode) else 'regular'})
     return sorted(entries, key=lambda entry: entry['name'])
 
-
 def namespace_subset(actual, expected):
     return all(entry in expected for entry in actual)
-
 
 def validate_resolution_directories(tree, manifest, stale):
     directories = manifest['resolutionDirectories']
@@ -263,7 +245,6 @@ def validate_resolution_directories(tree, manifest, stale):
                     stale.append('Missing HUD resolution namespace entry: ' + row['path'])
         elif not namespace_subset(physical_namespace(tree, row['path']), entries):
             raise ManifestError('Unexpected filtered HUD resolution namespace entry: ' + row['path'])
-
 
 def read_manifest(root, revision=None):
     tree = Tree(root, revision)
@@ -299,7 +280,6 @@ def read_manifest(root, revision=None):
     declared = {row['path'] for group in ('controls', 'files') for row in manifest[group]
                 if isinstance(row, dict) and isinstance(row.get('path'), str)}
     tree.prefetch(candidates | declared)
-    # A cache miss may rebuild only after every newly discovered input is safe.
     missing_owned = set()
     owned_roots = {name for name in roots if PurePosixPath(name).name not in RESOLVER_FILES}
     for name in sorted(candidates | owned_roots):
@@ -381,11 +361,9 @@ def read_manifest(root, revision=None):
         raise StaleManifestError(validation_message(stale[0]), content_paths)
     return manifest
 
-
 def input_hashes(root, revision=None):
     manifest = read_manifest(root, revision)
     return {row['path']: row['sha256'] for group in ('controls', 'files') for row in manifest[group]}
-
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
@@ -416,7 +394,6 @@ def main():
         parser.exit(1, validation_message(error) + '\n')
     except (ManifestError, OSError, subprocess.SubprocessError) as error:
         parser.exit(2 if args.newer_than else 1, validation_message(error) + '\n')
-
 
 if __name__ == '__main__':
     main()

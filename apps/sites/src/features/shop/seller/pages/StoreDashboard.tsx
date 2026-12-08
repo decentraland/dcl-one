@@ -111,12 +111,10 @@ function storedTab(raw: string | null): StoreTab {
   return (STORE_TABS as readonly string[]).includes(raw ?? "") ? (raw as StoreTab) : "overview";
 }
 
-/** The router's link, for the sections' in-app links. */
 const RouterLink = forwardRef<HTMLAnchorElement, StoreLinkProps>(function RouterLink({ href, ...rest }, ref) {
   return <Link ref={ref} to={href} {...rest} />;
 });
 
-/** A plain anchor, for an in-page jump. */
 function AnchorLink(props: StoreLinkProps) {
   return <a {...props} />;
 }

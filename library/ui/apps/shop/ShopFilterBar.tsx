@@ -37,7 +37,6 @@ export function ShopFilterBar({
   onOpenFilters?: () => void
   chips?: ShopFilterChip[]
   onClearChips?: () => void
-  /** A page-scoped search field before Sort by: the design's show-search, 240px wide on desktop. */
   search?: ReactNode
 }) {
   const selectedSort = sortOptions.find((option) => option.key === sort)?.key ?? sortOptions[0]?.key

@@ -1,6 +1,3 @@
-// DOMAIN: the integrated-GPU guide (features/gate/IntegratedGpuGuide.tsx) — the dialog a Windows
-// player on an Intel adapter gets once signed in, with the browser flag that moves it to the
-// dedicated GPU, and the two ways out of it (lib/integratedGpu.ts decides when it opens).
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, render, screen } from '@testing-library/react'
@@ -9,7 +6,6 @@ import { PopupHost, closeTopPopup, resetPopups } from '../design'
 import { openIntegratedGpuGuide } from '../features/gate/IntegratedGpuGuide'
 import { isInputLocked } from '@explorer-core/lib/inputLock'
 
-// One host per test: a second `render(<PopupHost />)` would show every popup twice.
 beforeEach(() => {
   render(<PopupHost />)
 })

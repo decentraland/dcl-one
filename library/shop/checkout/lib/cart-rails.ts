@@ -12,9 +12,7 @@ import type { PaymentPresentation } from "../../payment/present";
 export type { CartRail } from "./cart-rail";
 
 export type CartRails = {
-  /** Payable rails, credits first. Empty when nothing covers the cart: the credits fallback then opens a top-up. */
   rails: CartRail[];
-  /** MANA the buyer holds that cannot pay for the cart: the disabled MANA button. */
   manaShortfall: { manaWei: ManaWei; chainId: number } | null;
 };
 
@@ -22,7 +20,6 @@ const NONE: CartRails = { rails: [], manaShortfall: null };
 
 type Priced = { line: CartLine; view: PaymentPresentation };
 
-/** The cart's credits charge (each line's whole-credit charge times its units), or null when a line cannot take credits. */
 function creditsCharge(priced: Priced[]): UsdCents | null {
   let sum = 0 as UsdCents;
   for (const { line, view } of priced) {
@@ -37,21 +34,15 @@ function creditsCharge(priced: Priced[]): UsdCents | null {
 }
 
 /**
- * Credits pay the cart when every line can be paid with credits and the balance covers the sum of their
- * whole-credit charges. MANA pays it when every line has a MANA quote on the chain the wallet's MANA was read
- * on, and that MANA covers their sum. A line the rule restricts to MANA takes the credits rail away; a line
- * without a MANA quote, or one paid on another chain, takes the MANA rail away.
+ * Credits pay when every line is payable in credits and the balance covers their whole-credit charges. MANA pays when every line has a
+ * MANA quote on the wallet's chain and the MANA covers their sum. A MANA-only line removes the credits rail; a line without MANA removes the MANA rail.
  */
 export function cartRails(input: {
   lines: readonly CartLine[];
   views: Readonly<Record<string, PaymentPresentation | null>>;
-  /** The spendable credits balance in cents; null while unknown (no credits rail then). */
   creditsBalance: UsdCents | null;
-  /** The wallet's MANA on `manaChain`; null while unknown or without a wallet. */
   manaBalance: ManaWei | null;
-  /** The chain `manaBalance` was read on (the settlement chain). */
   manaChain: number;
-  /** The chain a line's MANA is paid on (its offer's, else its asset's). */
   manaChainOf(line: CartLine): number;
 }): CartRails {
   const { lines, views } = input;

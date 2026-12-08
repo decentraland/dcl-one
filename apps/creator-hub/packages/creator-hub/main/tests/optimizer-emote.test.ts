@@ -15,8 +15,7 @@ import {
   writeEmbeddedGlb,
 } from './helpers/optimizer-fixtures';
 
-// The mesh pass would tree-shake an emote's skin — the rig is declared by a `skin` that no mesh
-// references, since the avatar supplies the mesh at runtime — so emotes are skipped outright.
+// The mesh pass would tree-shake an emote's skin (no mesh references its rig; the avatar supplies one), so emotes are skipped outright.
 
 describe('isEmoteGlb', () => {
   const rig = {
@@ -63,8 +62,6 @@ describe('when a scene holds an emote', () => {
   let dir: string;
   let pool: CompressPool;
 
-  // Untextured on purpose: the point here is which files the mesh pass touches, and keeping
-  // sharp out of it makes the case run on the toolchain alone.
   beforeEach(async () => {
     dir = await fs.mkdtemp(path.join(os.tmpdir(), 'optimizer-emote-'));
     pool = createInlinePool();

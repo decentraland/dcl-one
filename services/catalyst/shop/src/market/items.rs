@@ -1456,7 +1456,6 @@ fn row_to_item(r: &sqlx::postgres::PgRow) -> Item {
     let contract: String = r.get("contract_address");
     let item_id: String = r.get("item_id");
     let (network, _) = super::wire::network_and_chain(&r.get::<String, _>("network"));
-    // The row's own chain, which the served predicate bound to this node's.
     let chain_id = super::wire::wire_chain(r.get("chain_id"), network);
     let body_shapes: Vec<String> = r.get("body_shapes");
     let description: String = r
@@ -1548,7 +1547,6 @@ async fn run_items(
     rate: Option<&str>,
     catalog: Option<&CatalogItemsParams>,
 ) -> Result<(Vec<sqlx::postgres::PgRow>, i64), ApiError> {
-    // The read's clock: the trades check decided on the same instant.
     let now = read.now.naive_utc();
     let since = super::trades::mirrored_since(&state.settings, now);
     let served = ServedItems::of(state, read);
@@ -2096,7 +2094,6 @@ pub async fn get_trendings(
     if size <= 0 {
         return (cache_control, Json(json!({ "data": [] }))).into_response();
     }
-    // The native signal, on the rows' own snapshot.
     let (published, sales) = match fetched {
         Some(sales) => (None, sales),
         None => {
@@ -2132,7 +2129,6 @@ pub async fn get_trendings(
     };
     let data = select_trending(&order, &counts, fetched, size);
     let _ = int_of;
-    // The page answers only while the sales it ranked are still published.
     if let Err(envelope) = super::trending_sales::ensure_fresh(published.as_ref()) {
         return envelope;
     }
@@ -2484,7 +2480,6 @@ mod tests {
         }
         let err = parse_filters(&pairs(&[("minPrice", "abc")])).unwrap_err();
         assert_eq!(err.message(), "Invalid minPrice value: abc");
-        // Past 78 digits of wei (beyond uint256) a bound is a 400, not a failed read.
         let at_cap = "9".repeat(60);
         assert!(parse_filters(&pairs(&[("maxPrice", &at_cap)])).is_ok());
         let past = "9".repeat(61);
@@ -2890,7 +2885,6 @@ mod tests {
         };
         let winners = ItemWinners(std::array::from_fn(|_| Vec::new()));
         let setting = "SELECT current_setting('enable_nestloop') AS setting";
-        // The transaction's own value, whichever it is, holds after each.
         for own in ["on", "off"] {
             let mut tx = pool.begin().await.unwrap();
             sqlx::query("SELECT set_config('enable_nestloop', $1, true)")
@@ -3126,7 +3120,6 @@ mod tests {
         let any_form =
             "items.contract_address = ANY($3) AND items.item_id = ANY($4::text[]::numeric[])";
         let pair_form = "(items.contract_address, items.item_id) IN (SELECT k.c, k.i::numeric FROM unnest($3::text[], $4::text[]) AS k(c, i))";
-        // The `ids` filter before this change, its array bind as a literal.
         let old_ids = |list: &[String]| {
             format!(
                 "(items.contract_address || '-' || items.item_id::text) = ANY('{{{}}}'::text[])",
@@ -3136,7 +3129,6 @@ mod tests {
         let one_contract = [id(7, 0), id(7, 1)];
         let pair = [id(7, 0), id(4242, 1)];
         let ten: Vec<String> = (1..=10).map(|n| id(577 * n, n % 2)).collect();
-        // (case, filters, the emitted filter, the filter before, items found)
         let cases = [
             (
                 "contractAddress and itemId",
@@ -3234,7 +3226,6 @@ mod tests {
             .await
             .unwrap()
         }
-        // Whether the plan seeks the item in `index`.
         let seeks_item = |plan: &[String], index: &str| {
             plan.windows(2).any(|w| {
                 w[0].contains(index) && w[1].contains("Index Cond") && w[1].contains("item_id")
@@ -3260,7 +3251,6 @@ mod tests {
                 explain(&mut conn, statement(f, new, Some(old))).await;
             let (plan, plain_buffers, plain_indexes) =
                 explain(&mut conn, statement(f, new, None)).await;
-            // The old statement's buffers over `new`, in tenths.
             let ratio = |new: u64| {
                 let tenths = (old_buffers * 10 + new / 2) / new.max(1);
                 format!("{}.{}", tenths / 10, tenths % 10)

@@ -11,7 +11,6 @@
  * implementation.
  */
 
-// The contract every renderer implements.
 export type {
   IRenderer,
   RendererCamera,
@@ -30,7 +29,6 @@ export type {
   Unsubscribe,
 } from './types';
 
-// Open registration API.
 export {
   registerRenderer,
   getRegisteredRenderers,
@@ -40,7 +38,6 @@ export {
 export type { RendererPlugin, RendererMountContext, MountedRenderer } from './plugin';
 export type { ReverseChannelTarget } from './reverse-channel';
 
-// Conformance kit — verify an IRenderer implementation against the contract.
 export { createRendererConformanceSuite } from './conformance';
 export type {
   RendererConformanceOptions,

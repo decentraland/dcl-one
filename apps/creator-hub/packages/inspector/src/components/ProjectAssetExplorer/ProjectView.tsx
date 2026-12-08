@@ -257,10 +257,6 @@ function ProjectView({ folders, thumbnails }: Props) {
     [selection, selectionSet],
   );
 
-  /**
-   * Selection
-   */
-
   const selectOnly = useCallback((path: string) => {
     setSelection(path ? [path] : []);
     setFocusItem(path);
@@ -300,10 +296,6 @@ function ProjectView({ folders, thumbnails }: Props) {
       selectPreview(undefined);
     }
   }, [focusItem, tree, selectPreview]);
-
-  /**
-   * Callbacks
-   */
 
   const onSetOpen = useCallback(
     (value: string, isOpen: boolean) => {
@@ -517,10 +509,6 @@ function ProjectView({ folders, thumbnails }: Props) {
   const handleFilterClick = useCallback((type: Filter) => {
     setActiveFilter(type);
   }, []);
-
-  /**
-   * File operations (rename, duplicate, move, copy, new folder)
-   */
 
   /** Keeps the selection, the open folders and the empty folders pointing at a renamed path. */
   const followRename = useCallback(
@@ -883,10 +871,6 @@ function ProjectView({ folders, thumbnails }: Props) {
   const handleThumbnailProcessed = useCallback((path: string) => {
     setProcessedThumbnails(current => new Set(current).add(path));
   }, []);
-
-  /**
-   * Toolbar, breadcrumb and folder tree chrome
-   */
 
   const resultCount = tiles.filter(node => node.type === 'asset').length;
   const crumbs = getBreadcrumbs(lastSelected);

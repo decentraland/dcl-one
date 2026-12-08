@@ -74,7 +74,6 @@ const MARKDOWN_OPTIONS: MarkdownToJSX.Options = {
   overrides: { a: { props: { target: '_blank', rel: 'noopener noreferrer' } } },
 };
 
-// Compact "last used" label for a session in the history menu.
 function formatWhen(ts: number): string {
   const min = Math.floor((Date.now() - ts) / 60_000);
   if (min < 1) return t('editor.ai.history.now');
@@ -136,7 +135,6 @@ async function fileToAttachment(file: File): Promise<AiAttachment | null> {
   return dataUrl === null ? null : { name, kind, mimeType, dataUrl };
 }
 
-// Whether a drag carries files (not a text/selection drag within the composer).
 function isFileDrag(e: React.DragEvent): boolean {
   return Array.from(e.dataTransfer.types).includes('Files');
 }
@@ -286,23 +284,16 @@ export interface ChatViewProps extends SharingProps {
   busy: boolean;
   detecting: boolean;
   selection: { id: number; name: string }[];
-  // Local asset paths mentioned for the next prompt (double-clicked in the Local Assets panel).
   assetMentions: AiAssetMention[];
-  /** A finished session recording that goes out with the next message. */
   recording: AiPendingRecording | null;
-  /** The Record button's state; with `onToggleRecording` it is shown in the composer. */
   recorder?: AiRecorderState;
   onToggleRecording?: () => void;
-  /** Discard the running recording; the bar asks for confirmation first. */
   onCancelRecording?: () => void;
-  /** Stop the running recording and send it once transcribed. */
   onSendRecording?: () => void;
   // The user dismissed the billing hint for this scene (#1505) — hide it.
   billingDismissed: boolean;
-  // The scene's saved conversations (newest first) and which one is active, for the history menu.
   sessions: AiSessionMeta[];
   currentSessionId: string;
-  // Shown after the title in the header (the open project) — the detached window uses it.
   title?: string;
   // Inline panel width in px (the user-draggable size). Ignored when detached (fills the window).
   width?: number;
@@ -314,25 +305,16 @@ export interface ChatViewProps extends SharingProps {
   onNewChat: () => void;
   onProviderChange: (provider: AiProvider) => void;
   onRevertTurn: (id: string, count: number) => void;
-  // Thumbs up or down on a shared reply (null clears it). Shown only on shared replies.
   onRateTurn?: (id: string, rating: 'up' | 'down' | null) => void;
-  // Answer an interactive `ask_user` prompt (unblocks the agent's waiting tool call).
   onAnswerPrompt: (id: string, answer: string) => void;
   onRecheck: () => void;
-  // Dismiss the billing hint for this scene (persisted per-project).
   onDismissBilling: () => void;
-  // Open a past session from the history / delete one.
   onSwitchSession: (id: string) => void;
   onDeleteSession: (id: string) => void;
-  // Deselect all entities (clears the selection chips).
   onClearSelection: () => void;
-  // Drop one mentioned asset from the next prompt.
   onRemoveAssetMention: (mention: AiAssetMention) => void;
-  /** Discard the pending recording instead of sending it. */
   onRemoveRecording: () => void;
-  // Open the detached window (inline only — omitted/no-op in the detached window).
   onPopOut?: () => void;
-  // Inline: hide the panel. Detached: dock the chat back inline (close the window).
   onClose: () => void;
   // A prompt seeded from the inspector (Trigger Area "describe a reaction"). When its nonce
   // changes the composer copies `text` into its input and calls onDraftConsumed. Inline only.
@@ -340,7 +322,6 @@ export interface ChatViewProps extends SharingProps {
   onDraftConsumed?: () => void;
 }
 
-/** What the composer's chip says about everything the next message will carry. */
 function recordingChipLabel(recording: AiPendingRecording): string {
   const values = {
     count: recording.sessions.length,

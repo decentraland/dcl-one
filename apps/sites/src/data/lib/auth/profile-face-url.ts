@@ -3,10 +3,8 @@ import { siteBase } from "../catalyst/bases";
 const PROFILE_IMAGE_HOST = /^(?:profile-images\.decentraland\.org|profile-images-bucket-[a-z0-9]+\.s3\.[a-z0-9-]+\.amazonaws\.com)$/;
 
 /**
- * A profile snapshot (`face.png` or `body.png`) through the local image cache, instead of the
- * upstream cookie-setting redirect; a bare content hash resolves to the node's content store.
- * The URL is for a browser, so it is built on this site's public base, never on the address the
- * server reads the catalyst at.
+ * A profile snapshot through the local image cache, not the upstream redirect. The URL is for a
+ * browser, so it uses this site's public base.
  */
 export function profileSnapshotUrl(
   value: string | undefined,
@@ -32,7 +30,6 @@ export function profileSnapshotUrl(
   return `${base}/content/contents/${value}`;
 }
 
-/** Use the local image cache instead of the upstream cookie-setting redirect. */
 export function profileFaceUrl(face: string | undefined, base = siteBase()): string {
   return profileSnapshotUrl(face, "face.png", base);
 }

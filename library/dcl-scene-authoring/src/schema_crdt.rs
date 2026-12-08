@@ -294,8 +294,7 @@ pub fn encode(
             }
         },
         Schema::Optional(inner) => {
-            // `value !== undefined && value !== null` (#1582): the value's own
-            // truthiness no longer decides, so 0, "" and false round-trip
+            // `value !== undefined && value !== null` (#1582): the value's own truthiness no longer decides, so 0, "" and false round-trip.
             if value.is_some_and(|v| !v.is_null()) {
                 out.push(1);
                 encode(inner, value, out)?;
@@ -304,8 +303,7 @@ pub fn encode(
             }
         }
         Schema::OneOf(specs) => {
-            // `serialize({ $case, value })`: destructuring null/undefined throws;
-            // any other value with no `$case` writes NO_CASE = 0 (#1570)
+            // `serialize({ $case, value })`: destructuring null/undefined throws; any other value with no `$case` writes NO_CASE = 0 (#1570).
             let value = value.filter(|v| !v.is_null()).ok_or_else(|| {
                 SchemaError::Invalid(format!("expected a one-of object, got {}", describe(value)))
             })?;
@@ -702,7 +700,6 @@ mod tests {
             "items": { "type": "integer", "serializationType": "int32" },
             "serializationType": "array"
         }));
-        // falsy values are values (#1582); only null and a missing key are absent
         assert_eq!(enc(&int, &json!(0)), vec![1, 0, 0, 0, 0]);
         assert_eq!(enc(&string, &json!("")), vec![1, 0, 0, 0, 0]);
         assert_eq!(enc(&boolean, &json!(false)), vec![1, 0]);
@@ -733,7 +730,6 @@ mod tests {
             enc(&s, &json!({ "$case": "single", "value": 85 })),
             vec![1, 0, 0, 0xaa, 0x42]
         );
-        // no case selected (#1570): index 0 alone, whatever shape carried it
         assert_eq!(enc(&s, &json!({})), vec![0]);
         assert_eq!(enc(&s, &json!({ "value": 85 })), vec![0]);
         assert_eq!(enc(&s, &json!(0)), vec![0]);

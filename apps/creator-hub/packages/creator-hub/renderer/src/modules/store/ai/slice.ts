@@ -64,8 +64,7 @@ const initialState: AiState = {
   draftNonce: 0,
 };
 
-// A session's title is its first user prompt (trimmed/clipped); empty until it has one, so
-// a brand-new session renders as "New chat". Exported for tests.
+// Title: the first user prompt, clipped; empty until then, so a new session shows "New chat".
 export function sessionTitle(messages: AiMessage[]): string {
   const firstUser = messages.find(m => m.role === 'user');
   const firstText = firstUser?.parts.find(p => p.kind === 'text');
@@ -74,14 +73,12 @@ export function sessionTitle(messages: AiMessage[]): string {
   return t.length > 48 ? `${t.slice(0, 48)}…` : t;
 }
 
-// The saved (non-empty) sessions from an in-memory list: everything but the current
-// not-yet-used session (the only one with an empty title). Newest first is preserved.
+// Saved sessions only: skips the current empty one, which has no title.
 function savedSessions(sessions: AiSessionMeta[]): AiSessionMeta[] {
   return sessions.filter(s => s.title !== '');
 }
 
-// Ask main which CLIs are installed/runnable. Cheap scan first, login-shell probe only
-// if something's missing — that cost lives in main.
+// Ask main which CLIs run; main probes the login shell only when one is missing.
 export const fetchProviders = createAsyncThunk('ai/fetchProviders', (_: void, { getState }) =>
   ai.detectProviders(getState().workspace.settings?.useApiKeyFromEnv ?? false),
 );
@@ -95,10 +92,8 @@ export const recheckAfterTurn = createAsyncThunk(
   },
 );
 
-// Run one turn. Reads the selected provider/model and the open project's path from
-// state; the assistant bubble is created when the `started` event arrives on the stream
-// (the panel subscribes to it). The turn streams asynchronously — this resolves as soon
-// as main has spawned the child.
+// Run one turn. The assistant bubble appears on the stream's `started` event; this resolves once main
+// has spawned the child.
 export const send = createAsyncThunk<
   void,
   { text: string; attachments?: AiAttachment[]; recordingLabel?: string }
@@ -191,9 +186,8 @@ async function recordingTimelines(recording: AiPendingRecording | null): Promise
   }
 }
 
-// The wallet to share this turn for, or null. Loaded on use: the sharing slice imports the app
-// config module, which initialises from the preload `env` when imported, and this slice's tests
-// stub that preload. If it can't load, the turn is simply not shared.
+// The wallet to share this turn for, or null. Loaded on use, since importing the sharing slice reads
+// the app config from the preload env. A load failure just means the turn is not shared.
 async function shareThisTurn(state: AppState): Promise<string | null> {
   try {
     const { currentWallet, shouldShareTurn } = await import('/@/modules/store/aiSharing/slice');
@@ -203,8 +197,8 @@ async function shareThisTurn(state: AppState): Promise<string | null> {
   }
 }
 
-// One line naming what the user has selected, or undefined when nothing is. Kept terse —
-// the assistant can call get_selection / scene_state for the full picture. Exported for tests.
+// One line naming the user's selection, or undefined. Kept terse; the assistant can call get_selection
+// for the full picture. Exported for tests.
 export function selectionContext(selection: AiState['selection']): string | undefined {
   if (selection.length === 0) return undefined;
   const names = selection.map(s => `${s.name || 'Entity'} (id ${s.id})`).join(', ');
@@ -260,16 +254,14 @@ export const discardRecording = createAsyncThunk(
   },
 );
 
-// Kill the in-flight turn. Main ends it with a `done` event marked `cancelled`; `stopped` also
-// finalizes the bubble here, so the UI settles even if that event is missed (the editor was
-// left mid-turn).
+// Kill the in-flight turn. `stopped` finalizes the bubble here, so the UI settles even if main's
+// `done` (cancelled) is missed.
 export const stop = createAsyncThunk('ai/stop', async (_: void, { dispatch }) => {
   await ai.stop();
   dispatch(actions.stopped());
 });
 
-// The user answered an `ask_user` prompt: record it in the transcript and unblock the agent's
-// waiting tool call (main resolves the pending MCP request, so the turn resumes).
+// The user answered an `ask_user` prompt: record it and unblock the waiting tool call.
 export const answerPrompt = createAsyncThunk(
   'ai/answerPrompt',
   ({ id, answer }: { id: string; answer: string }, { dispatch }) => {
@@ -278,10 +270,8 @@ export const answerPrompt = createAsyncThunk(
   },
 );
 
-// Start a fresh conversation, keeping the scene's past sessions in the history. Just a new
-// in-memory session with an empty transcript — a fresh sessionId has no resume id in main,
-// so the next turn starts a new CLI conversation on its own (no reset needed). The previous
-// session stays saved; a not-yet-used one is dropped (only one empty session at a time).
+// Start a fresh conversation, keeping past sessions in history. A fresh sessionId has no resume id in
+// main, so the next turn starts a new CLI conversation. A not-yet-used session is dropped.
 export const newChat = createAsyncThunk('ai/newChat', (_: void, { getState, dispatch }) => {
   const id = crypto.randomUUID();
   const kept = savedSessions(getState().ai.sessions);
@@ -294,9 +284,8 @@ export const newChat = createAsyncThunk('ai/newChat', (_: void, { getState, disp
   );
 });
 
-// Load a scene's saved sessions into the panel (called when the panel opens / the project
-// changes). Restores the last-active session's transcript, or starts a fresh session if the
-// scene has none. Skips while a turn is running so it can't clobber an in-flight conversation.
+// Load a scene's saved sessions into the panel. Restores the last-active transcript, or starts fresh.
+// Skips while a turn runs, so it cannot clobber it.
 export const loadConversation = createAsyncThunk<void, string>(
   'ai/loadConversation',
   (path, { getState, dispatch }) => {
@@ -325,8 +314,7 @@ export const loadConversation = createAsyncThunk<void, string>(
   },
 );
 
-// Open a past session from the history: load its transcript and make the next turn resume
-// its CLI thread. Drops the not-yet-used session (if any) — only one empty session at a time.
+// Open a past session: load its transcript; the next turn resumes its CLI thread.
 export const switchSession = createAsyncThunk<void, string>(
   'ai/switchSession',
   (id, { getState, dispatch }) => {
@@ -343,8 +331,8 @@ export const switchSession = createAsyncThunk<void, string>(
   },
 );
 
-// Delete a session from the scene's history: its transcript, its meta, and its resume ids in
-// main. If it was the active one, fall back to the newest remaining session (or a fresh one).
+// Delete a session from the scene's history, with its transcript and resume ids in main. If it was
+// active, fall back to another.
 export const deleteSession = createAsyncThunk<void, string>(
   'ai/deleteSession',
   async (id, { getState, dispatch }) => {
@@ -375,8 +363,7 @@ export const deleteSession = createAsyncThunk<void, string>(
   },
 );
 
-// The sharing chip's per-conversation switch. Saved with the scene's session index, so the
-// choice holds when the conversation is reopened.
+// The sharing chip's per-conversation switch, saved with the session index.
 export const setConversationShared = createAsyncThunk<void, boolean>(
   'ai/setConversationShared',
   (shared, { getState, dispatch }) => {
@@ -403,8 +390,7 @@ export const setConversationShared = createAsyncThunk<void, boolean>(
   },
 );
 
-// A thumbs up or down (or `null`, neither) on a shared reply. Saved with the conversation, and
-// sent to the sharing service; a reply that wasn't shared has nothing to rate.
+// Thumbs up or down (or `null`) on a shared reply, saved with the conversation and sent to the sharing service.
 export const rateTurn = createAsyncThunk<void, { id: string; rating: AiRating | null }>(
   'ai/rateTurn',
   ({ id, rating }, { getState, dispatch }) => {
@@ -417,7 +403,6 @@ export const rateTurn = createAsyncThunk<void, { id: string; rating: AiRating | 
   },
 );
 
-// The sharing slice, loaded on use for the reason `shareThisTurn` gives.
 async function withSharingSlice(use: (sharing: typeof SharingSlice) => unknown): Promise<void> {
   try {
     await use(await import('/@/modules/store/aiSharing/slice'));
@@ -426,8 +411,7 @@ async function withSharingSlice(use: (sharing: typeof SharingSlice) => unknown):
   }
 }
 
-// Dismiss the "runs on your own account" billing hint for the open scene (#1505), and
-// remember it per-project so it stays gone across restarts.
+// Dismiss the billing hint for the open scene (#1505) and remember it per project, so it stays gone.
 export const dismissBilling = createAsyncThunk(
   'ai/dismissBilling',
   (_: void, { getState, dispatch }) => {
@@ -437,9 +421,7 @@ export const dismissBilling = createAsyncThunk(
   },
 );
 
-// Save the active session's transcript (called when a turn completes) so it survives a
-// restart, and update the scene's index: title from the first prompt, moved to the front,
-// capped history. Reflects the new title/order back into the store for the history picker.
+// Persist the active transcript so it survives a restart, and update the scene's index.
 export const persistConversation = createAsyncThunk(
   'ai/persistConversation',
   (_: void, { getState, dispatch }) => {
@@ -461,10 +443,8 @@ export const persistConversation = createAsyncThunk(
   },
 );
 
-// Revert the scene-graph changes an assistant turn made (undo its `mutations` steps).
-// Mark reverted BEFORE awaiting: the detached window's mirror lags a hop, so a fast
-// double-click can fire two reverts — the second would undo the user's own edits off the
-// shared stack. Marking synchronously makes the second dispatch a no-op.
+// Revert the scene-graph changes an assistant turn made. Marks reverted before awaiting, so a fast
+// double-click cannot undo the user's own edits twice.
 export const revertTurn = createAsyncThunk<
   void,
   { id: string; count: number },
@@ -476,8 +456,8 @@ export const revertTurn = createAsyncThunk<
   // Any other failure leaves it marked: some steps may have been undone, and a retry could
   // then undo the user's own edits.
   if ((await ai.revertTurn(count)) === 'blocked') {
-    // An outside agent edited the scene since the turn started, so the turn's undo steps are
-    // no longer on top. Nothing was undone (the snackbar says why).
+    // An outside agent edited the scene since the turn started, so its undo steps are no longer on top.
+    // Nothing is undone.
     dispatch(actions.unmarkReverted(id));
     return rejectWithValue('blocked');
   }
@@ -488,8 +468,7 @@ const slice = createSlice({
   initialState,
   reducers: {
     setProvider: (state, { payload }: PayloadAction<AiProvider>) => {
-      // Pin even on a no-op re-pick: choosing the current provider is still an explicit
-      // choice that should survive the next detection pass.
+      // Pin even on a no-op re-pick: an explicit choice that survives the next detection pass.
       state.providerPinned = true;
       if (payload === state.provider) return;
       state.provider = payload;
@@ -539,9 +518,8 @@ const slice = createSlice({
     setRecorderState: (state, { payload }: PayloadAction<AiRecorderState>) => {
       state.recorder = payload;
     },
-    // Seed the composer from elsewhere in the editor (the Trigger Area "describe a reaction"
-    // buttons). Bumps a nonce so clicking the same button twice re-seeds. EditorPage opens the
-    // panel on this; ChatView copies `text` into the composer and calls consumeDraftPrompt.
+    // Seed the composer from elsewhere in the editor (the Trigger Area buttons). A nonce re-fires on the
+    // same button.
     setDraftPrompt: (
       state,
       { payload }: PayloadAction<{ text: string; mode: DraftPromptMode; send?: boolean }>,
@@ -565,8 +543,7 @@ const slice = createSlice({
       { payload }: PayloadAction<{ text: string; attachments?: AiAttachmentMeta[] }>,
     ) => {
       const msg: AiMessage = {
-        // A UUID (not a module-level counter) so ids can't collide with the persisted
-        // transcript after an HMR reload resets module state but the store survives.
+        // A UUID, not a module counter, so ids cannot collide with the persisted transcript after an HMR reload.
         id: `u-${crypto.randomUUID()}`,
         role: 'user',
         parts: [{ kind: 'text', text: payload.text }],
@@ -578,7 +555,6 @@ const slice = createSlice({
       };
       state.messages.push(msg);
     },
-    // Fold one streamed turn event into the transcript.
     applyEvent: (state, { payload }: PayloadAction<AiEvent>) => {
       const find = () => state.messages.find(m => m.id === payload.turnId);
       switch (payload.kind) {
@@ -592,9 +568,8 @@ const slice = createSlice({
         case 'text': {
           const msg = find();
           if (msg !== undefined) {
-            // Extend the trailing text run in place so streamed tokens coalesce, but a tool
-            // chip / image / prompt that arrived since starts a new text part after it —
-            // keeping the parts in true chronological order (#1573).
+            // Extend the trailing text run in place so streamed tokens coalesce; a tool chip, image or prompt
+            // starts a new text part.
             const last = msg.parts[msg.parts.length - 1];
             if (last?.kind === 'text') last.text += payload.text;
             else msg.parts.push({ kind: 'text', text: payload.text });
@@ -644,12 +619,11 @@ const slice = createSlice({
       if (payload.rating === null) delete msg.rating;
       else msg.rating = payload.rating;
     },
-    // Finalize on an intentional stop. Main also sends `done` (cancelled), which may arrive
-    // before or after this; both paths leave the same state.
+    // Finalize on an intentional stop. Main's `done` (cancelled) may arrive before or after; both leave
+    // the same state.
     stopped: state => {
       state.busy = false;
-      // A pending prompt can't be answered once the turn is dead (main already resolved its
-      // tool call as dismissed) — mark it so the UI disables it instead of looking answerable.
+      // A pending prompt cannot be answered once the turn is dead: mark it so the UI disables it.
       for (const msg of state.messages) {
         for (const part of msg.parts) {
           if (part.kind === 'prompt' && part.prompt.answer === undefined)
@@ -733,7 +707,6 @@ const slice = createSlice({
         }
       }
     },
-    // The user answered a prompt: record it so the block shows the choice and the turn resumes.
     resolvePrompt: (state, { payload }: PayloadAction<{ id: string; answer: string }>) => {
       for (const msg of state.messages) {
         const part = msg.parts.find(p => p.kind === 'prompt' && p.prompt.id === payload.id);
@@ -769,10 +742,8 @@ const slice = createSlice({
       .addCase(fetchProviders.rejected, state => {
         state.detecting = false;
       })
-      // A send that main rejected (e.g. CLI vanished mid-session, or no scene open): drop
-      // the optimistic busy flag and surface the error. If there's an in-progress assistant
-      // bubble, attach it there; otherwise (rejected before/without one — last is a user
-      // bubble, or none) push a bubble to carry it, so the error is never silently dropped.
+      // A send that main rejected (CLI vanished, or no scene open): drop the busy flag and surface the error
+      // in the transcript, never silently.
       .addCase(send.rejected, (state, action) => {
         state.busy = false;
         const message = action.error.message ?? 'The assistant failed to start.';

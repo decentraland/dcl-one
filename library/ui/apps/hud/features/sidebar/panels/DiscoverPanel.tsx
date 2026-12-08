@@ -1,7 +1,4 @@
-// DiscoverPanel — the panel the Discover button opens: the three pages that list what there is to
-// do, each with the key that opens it. Events carries the count of live events and Communities the
-// count of the player's communities streaming voice now. The bar places it and closes it; every
-// action and every key comes in by props.
+// The Discover panel: the three pages that list what there is to do, each with its key. Events shows the live count and Communities the count streaming voice now. Actions and keys come in by props.
 
 import { CountBadge, MenuList, MenuPanel, MenuRow } from '@dcl/one-ui'
 import eventsIcon from '../../../assets/sidebar-rail/discover-events.svg?no-inline'
@@ -9,24 +6,17 @@ import placesIcon from '../../../assets/sidebar-rail/discover-places.svg?no-inli
 import communitiesIcon from '../../../assets/sidebar-rail/discover-communities.svg?no-inline'
 
 export interface DiscoverPanelProps {
-  /** The key bound to the Events page, drawn as "[X]" after the label. */
   eventsKey?: string
-  /** The key bound to the Places page. */
   placesKey?: string
-  /** The key bound to the Communities page. */
   communitiesKey?: string
-  /** Events live right now; no count at 0. */
   liveEvents?: number
-  /** Communities the player belongs to that are streaming voice now; no count at 0. */
   liveCommunities?: number
   onEvents: () => void
   onPlaces: () => void
   onCommunities: () => void
-  /** Called after a row's action, so the bar closes the panel. */
   onClose: () => void
 }
 
-// Each picture is the design's icon centred in the row's 28px box.
 const art = (src: string): React.JSX.Element => <img src={src} alt="" width={28} height={28} draggable={false} />
 
 export function DiscoverPanel({

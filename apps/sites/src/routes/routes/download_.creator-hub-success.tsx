@@ -23,8 +23,6 @@ export function meta({ matches }: Route.MetaArgs) {
   return staticPageMeta("/download/creator-hub-success", publicBase(matches));
 }
 
-// The steps follow `?os=` (macOS unless it
-// says Windows), and the retry link is that system's installer.
 export async function loader({ request, context }: Route.LoaderArgs) {
   const url = new URL(request.url);
   const os = url.searchParams.get("os")?.toLowerCase() === "windows" ? "windows" : "macos";
@@ -58,7 +56,6 @@ export default function CreatorHubDownloadSuccessRoute({ loaderData }: Route.Com
             link: {
               label: "Download Decentraland Creator Hub",
               href: retryUrl || CREATOR_HUB_RELEASES,
-              // The legacy footer reported only a retry of a known installer, through `useTrackClick`.
               onClick: retryUrl
                 ? () => trackCreatorHubClick("success-footer", { sid, userId, scope }, os === "windows" ? "Windows" : "macOS")
                 : undefined,

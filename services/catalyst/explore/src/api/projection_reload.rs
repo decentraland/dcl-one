@@ -81,7 +81,6 @@ impl Heads {
 
 #[derive(Default)]
 struct Batch {
-    // A failed combined read also gets shared. Each follower then probes its own tables.
     last: Mutex<Option<(Instant, Option<Arc<Heads>>)>>,
 }
 
@@ -93,8 +92,7 @@ impl Batch {
         {
             return heads.clone();
         }
-        // Leave most of the per-job deadline available for an independent query if a
-        // table referenced by the shared statement is locked.
+        // Leave most of the per-job deadline for an independent query, if a table the shared statement references is locked.
         let was_failing = matches!(last.as_ref(), Some((_, None)));
         let heads = match tokio::time::timeout(Duration::from_millis(500), Heads::read(pool)).await
         {
@@ -129,8 +127,7 @@ impl Batch {
         {
             return Ok(());
         }
-        // Hints can predate an admin or mirror publication. Load the current authority
-        // under the domain's own lock rather than installing data or a stamp from the hint.
+        // Hints can predate an admin or mirror publication: load the current authority under the domain's lock, never install data or a stamp from the hint.
         match projection {
             Projection::Flags => Ok(feature_flags::reload(
                 &state.flags,
@@ -161,7 +158,6 @@ pub(super) fn spawn(state: &Shared, jobs: &Jobs, every: Duration, timeout: Durat
         Instant::now() + every
     };
     let batch = Arc::new(Batch::default());
-    // Share closely scheduled probes, without reusing a result for another full polling cycle.
     let window = Duration::from_millis(250).min(every / 2);
     for (projection, name) in [
         (Projection::Flags, "explorer-flags-reload"),
@@ -221,8 +217,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(checkouts.load(Ordering::Relaxed) - before, 1);
-        // A refresh after the observation can supersede it. A stale hint never installs
-        // an older revision or restamps the newer snapshot.
+        // A refresh after the observation can supersede it; a stale hint never installs an older revision or restamps the newer snapshot.
         denylist::set_local(&db.pool, "0xupdated", true)
             .await
             .unwrap();

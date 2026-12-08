@@ -189,9 +189,7 @@ mod tests {
             ready_types: vec!["profile".into()],
         });
         let before = chrono::Utc::now().timestamp_millis();
-        // The suite shares one database and other tests beat `sync_heartbeat`
-        // and move `sync_frontier` too: retry until one publish/pull pair
-        // sees only its own writes.
+        // The suite shares one database and other tests move `sync_heartbeat` and `sync_frontier`: retry until one publish/pull pair sees only its own writes.
         let follower = SyncStatus::default();
         let mut agreed = false;
         for _ in 0..50 {

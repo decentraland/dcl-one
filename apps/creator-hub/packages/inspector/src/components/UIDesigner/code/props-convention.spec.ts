@@ -65,8 +65,6 @@ describe('addPropsProperty', () => {
   });
 
   it('declares every added prop optional so consumers may omit it', () => {
-    // A component whose only prop is editor-declared must accept `<Card />` with
-    // no attributes — i.e. the prop is `?`-optional, not required.
     const seeded = applyEdits(
       NO_PROPS,
       addPropsProperty(program(NO_PROPS), NO_PROPS, 'Card', 'title', 'string'),
@@ -114,10 +112,8 @@ describe('callback-typed props', () => {
   });
 
   it('reads props from the signature even when the body has no single JSX root', () => {
-    // codeToUINodes returns null for an empty `return;` (or a fragment), but a
-    // nested instance must still see the declared props — incl. callbacks — since
-    // they live on the signature, not the body. resolveComponentTree relies on
-    // this to expose inputs of empty/opaque-body components.
+    // codeToUINodes returns null for an empty body; nested instances still need the
+    // props, callbacks included, from the signature. resolveComponentTree relies on it.
     const emptyBody = `export function Card(props: { onSave: (value?: string | number) => void }) {
   return
 }`;

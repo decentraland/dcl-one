@@ -21,7 +21,6 @@ export function ShopIndexNotice({
   what: string
   onRetry?: () => void
   now?: number
-  /** Also say, quietly, when a fresh index last completed a pass. */
   stamp?: boolean
 }) {
   if (!freshness) return null

@@ -3,18 +3,15 @@ import { privateKeyToAccount } from "viem/accounts";
 import type { Hex } from "viem";
 
 const sdk = vi.hoisted(() => {
-  // The relayer's events, which a test fires by hand (`relayer_connect` when the relay comes back).
   const listeners = new Map<string, Array<() => void>>();
   return {
     init: vi.fn(),
     connect: vi.fn(),
     request: vi.fn(),
     disconnect: vi.fn(),
-    // The SDK's local session store: a topic stays in it until a disconnect reaches the wallet.
     session: { keys: [] as string[] },
     core: {
       relayer: {
-        // Whether the relay connection is open (@walletconnect/core's `relayer.connected`).
         connected: true,
         once: vi.fn((event: string, listener: () => void) => {
           listeners.set(event, [...(listeners.get(event) ?? []), listener]);
@@ -199,7 +196,6 @@ it("pairs an approval for the one method it sends, and forwards it to the paired
     chainId: "eip155:1",
     request: { method: "eth_signTypedData_v4", params: [account.address.toLowerCase(), "{}"] },
   });
-  // The session stays open while the approval is still running, and closes once it settles.
   expect(sdk.disconnect).not.toHaveBeenCalled();
   finish();
   await expect(session.connected).resolves.toEqual({ address: account.address.toLowerCase(), result: "0xsigned" });
@@ -225,7 +221,6 @@ it("refuses an approval from a wallet that names no Ethereum mainnet account", a
   expect(run).not.toHaveBeenCalled();
 });
 
-/** An approval whose `run` sends one request and then holds the session, as the approval page does until it is done. */
 async function approveHolding(opts: { signal?: AbortSignal; chainId?: number } = {}) {
   const reply = deferred<unknown>();
   sdk.request.mockReturnValue(reply.promise);
@@ -251,7 +246,6 @@ it("ends an approval's session at once when the page aborts with a request pendi
   const { session, reply, sent } = await approveHolding({ signal: controller.signal });
   expect(sdk.disconnect).not.toHaveBeenCalled();
   controller.abort();
-  // Before the wallet answers: the session is ended, and the pending request fails.
   expect(sdk.disconnect).toHaveBeenCalledTimes(1);
   expect(sdk.disconnect).toHaveBeenCalledWith(expect.objectContaining({ topic: "session-topic" }));
   await expect(sent).rejects.toThrow("cancelled");
@@ -294,7 +288,6 @@ it("pairs and sends an approval on the chain it names, and needs the wallet's ac
   await expect(polygon.connected).resolves.toBe("0xsigned");
   expect(sdk.request).toHaveBeenCalledWith(expect.objectContaining({ topic: "session-topic", chainId: "eip155:137" }));
 
-  // A wallet that approves only a mainnet account for a Polygon approval is refused.
   approval = deferred<typeof approved>();
   sdk.connect.mockResolvedValue({ uri, approval: () => approval.promise });
   const mainnetOnly = await startWalletConnectApproval(["eth_signTypedData_v4"], run, { chainId: 137 });
@@ -304,7 +297,6 @@ it("pairs and sends an approval on the chain it names, and needs the wallet's ac
   expect(run).toHaveBeenCalledTimes(1);
 });
 
-/** A relay that is gone for the first disconnect, and back for the next: the topic leaves the store only then. */
 function relayLostAtFirstClose() {
   sdk.session.keys = ["session-topic"];
   sdk.disconnect.mockRejectedValueOnce(new Error("No internet connection detected")).mockImplementation(async () => {
@@ -317,7 +309,6 @@ it("keeps closing an aborted approval's session until the relay is back, without
   const controller = new AbortController();
   const { session, reply, sent } = await approveHolding({ signal: controller.signal });
   controller.abort();
-  // The approval is settled at once, whatever the relay does.
   await expect(sent).rejects.toThrow("cancelled");
   await expect(session.connected).resolves.toBeNull();
   await vi.waitFor(() => expect(sdk.core.relayer.once).toHaveBeenCalledWith("relayer_connect", expect.any(Function)));
@@ -378,7 +369,6 @@ it("counts a session the wallet already ended as closed", async () => {
 it("retries a close that failed on an open relay connection, backing off up to a minute between attempts", async () => {
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   try {
-    // A publish that times out while the relay stays connected: no reconnect event will come to retry it.
     sdk.session.keys = ["session-topic"];
     sdk.disconnect.mockRejectedValue(new Error("Failed to publish payload, please try again."));
     const controller = new AbortController();
@@ -387,7 +377,6 @@ it("retries a close that failed on an open relay connection, backing off up to a
     await expect(session.connected).resolves.toBeNull();
     await vi.advanceTimersByTimeAsync(0);
     expect(sdk.disconnect).toHaveBeenCalledTimes(1);
-    // 2s, 4s, 8s, 16s, 32s, then a minute at most.
     const waits = [[2_000, 2], [4_000, 3], [8_000, 4], [16_000, 5], [32_000, 6], [60_000, 7], [60_000, 8]] as const;
     for (const [wait, calls] of waits) {
       await vi.advanceTimersByTimeAsync(wait - 1);
@@ -395,7 +384,6 @@ it("retries a close that failed on an open relay connection, backing off up to a
       await vi.advanceTimersByTimeAsync(1);
       expect(sdk.disconnect).toHaveBeenCalledTimes(calls);
     }
-    // Once an attempt succeeds, nothing more is tried.
     sdk.disconnect.mockImplementation(async () => {
       sdk.session.keys = [];
     });
@@ -431,7 +419,6 @@ it("waits for the relay to come back before retrying a close, rather than retryi
   }
 });
 
-/** A client as SignClient.init restores it in a new page: its stored sessions are back, and nothing else is. */
 function restoredClient(keys: string[]) {
   const client = {
     connect: vi.fn(),
@@ -445,11 +432,9 @@ function restoredClient(keys: string[]) {
   return client;
 }
 
-// The reload tests run on fake timers: dropping them with the test drops the first page's pending retry with it.
 it("closes, in the next page, a session whose close failed before the page was left", async () => {
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   try {
-    // The relay is unreachable for as long as the first page lives.
     sdk.session.keys = ["session-topic"];
     sdk.disconnect.mockRejectedValue(new Error("No internet connection detected"));
     const controller = new AbortController();
@@ -458,7 +443,6 @@ it("closes, in the next page, a session whose close failed before the page was l
     await expect(session.connected).resolves.toBeNull();
     await vi.waitFor(() => expect(sdk.disconnect).toHaveBeenCalledTimes(1));
 
-    // The page is reloaded: its client and the retry it scheduled are gone; SignClient restores the stored session.
     vi.resetModules();
     const next = restoredClient(["session-topic", "kept-topic"]);
     sdk.init.mockResolvedValueOnce(next);
@@ -468,14 +452,12 @@ it("closes, in the next page, a session whose close failed before the page was l
     const pairing = await startWalletConnectApproval(["personal_sign"], async () => true);
     cancel.push(pairing.cancel);
 
-    // The leftover session is closed as soon as the client is up, and only it: no request is sent over it.
     await vi.waitFor(() => expect(next.session.keys).toEqual(["kept-topic"]));
     expect(next.disconnect).toHaveBeenCalledTimes(1);
     expect(next.disconnect).toHaveBeenCalledWith(expect.objectContaining({ topic: "session-topic" }));
     expect(next.request).not.toHaveBeenCalled();
     expect(sdk.disconnect).toHaveBeenCalledTimes(1);
 
-    // Closed, it is forgotten: a third page has nothing left to close.
     vi.resetModules();
     const third = restoredClient(["kept-topic"]);
     sdk.init.mockResolvedValueOnce(third);
@@ -501,7 +483,6 @@ it("forgets a session to close that the next page's client no longer holds", asy
     await expect(session.connected).resolves.toBeNull();
     await vi.waitFor(() => expect(sdk.disconnect).toHaveBeenCalledTimes(1));
 
-    // The session expired, or the wallet ended it, before the next page: nothing to close there, and nothing later.
     for (const page of [1, 2]) {
       vi.resetModules();
       const next = restoredClient([]);
@@ -518,7 +499,6 @@ it("forgets a session to close that the next page's client no longer holds", asy
   }
 });
 
-/** A new page's client, restored with `keys`, started by a pairing that waits: what its start-up closes is the test. */
 async function nextPage(keys: string[]) {
   vi.resetModules();
   const next = restoredClient(keys);
@@ -531,7 +511,6 @@ async function nextPage(keys: string[]) {
   return next;
 }
 
-/** An approval on `topic` whose request waits on the wallet, as a tab does while the phone shows its prompt. */
 async function holdTopic(topic: string) {
   approval = deferred<typeof approved>();
   sdk.connect.mockResolvedValue({ uri, approval: () => approval.promise });
@@ -555,7 +534,6 @@ it("closes, from a later page, a session whose page vanished while the phone sho
     await holdTopic("session-topic");
     expect(sdk.disconnect).not.toHaveBeenCalled();
 
-    // The tab is discarded: no abort, no close, nothing more from it. Its approval would have ended long since.
     vi.setSystemTime(Date.now() + 10 * 60_000);
     const next = await nextPage(["session-topic"]);
     expect(next.disconnect).toHaveBeenCalledTimes(1);
@@ -571,7 +549,6 @@ it("leaves alone a session another tab is still using", async () => {
   try {
     sdk.session.keys = ["session-topic"];
     await holdTopic("session-topic");
-    // Its tab keeps saying it is there.
     await vi.advanceTimersByTimeAsync(4 * 60_000);
     const other = await nextPage(["session-topic"]);
     expect(other.disconnect).not.toHaveBeenCalled();
@@ -599,12 +576,10 @@ it("keeps each tab's sessions in records of their own, so one tab's close never 
   const removes = vi.spyOn(Storage.prototype, "removeItem");
   try {
     sdk.session.keys = ["topic-a", "topic-b"];
-    // Tab A and tab B, each with its own module and its own approval.
     const tabA = await holdTopic("topic-a");
     vi.resetModules();
     await holdTopic("topic-b");
 
-    // Tab A's approval ends and its session closes: only its own record is written or removed.
     writes.mockClear();
     removes.mockClear();
     sdk.disconnect.mockImplementation(async ({ topic }: { topic: string }) => {
@@ -617,7 +592,6 @@ it("keeps each tab's sessions in records of their own, so one tab's close never 
     expect(keys.length).toBeGreaterThan(0);
     expect(keys.every((key) => key.includes("topic-a")), keys.join(", ")).toBe(true);
 
-    // Tab B is then lost mid-prompt; a later page still finds its session and closes it.
     vi.setSystemTime(Date.now() + 10 * 60_000);
     const next = await nextPage(["topic-b"]);
     expect(next.disconnect).toHaveBeenCalledTimes(1);
@@ -633,13 +607,10 @@ it("closes a session a dead page left, from a client that saw it while it was st
   vi.useFakeTimers(FAKE_CLOCK as never);
   try {
     sdk.session.keys = ["session-topic"];
-    // The owner's own close never lands: it dies with the approval still open.
     sdk.disconnect.mockReturnValue(new Promise(() => {}));
     await holdTopic("session-topic");
-    // Another tab comes up while the approval is live, and leaves it alone.
     const observer = await nextPage(["session-topic"]);
     expect(observer.disconnect).not.toHaveBeenCalled();
-    // The owner is gone; once the approval's five minutes are up, the observer closes what it left.
     await vi.advanceTimersByTimeAsync(5 * 60_000 + 5_000);
     expect(observer.disconnect).toHaveBeenCalledWith(expect.objectContaining({ topic: "session-topic" }));
   } finally {
@@ -652,7 +623,6 @@ it("leaves a live approval alone while its page is frozen past a minute, until i
   try {
     sdk.session.keys = ["session-topic"];
     await holdTopic("session-topic");
-    // The browser freezes the tab while the reader is in the wallet app: no timer runs for a minute and a half.
     vi.setSystemTime(Date.now() + 90_000);
     const other = await nextPage(["session-topic"]);
     expect(other.disconnect).not.toHaveBeenCalled();
@@ -665,7 +635,6 @@ it("drops a wallet answer that comes after the approval's deadline, even when it
   vi.useFakeTimers(FAKE_CLOCK as never);
   try {
     const { session, reply, sent } = await approveHolding();
-    // A frozen tab resumes past the deadline: the answer is there before the timeout timer runs.
     vi.setSystemTime(Date.now() + 5 * 60_000 + 1_000);
     reply.resolve("0xlate");
     await expect(sent).rejects.toThrow("didn't answer within five minutes");

@@ -249,9 +249,6 @@ pub(super) async fn friendship_requests(
             });
         }
     };
-    // Upstream `parseFriendshipRequestsToFriendshipRequestResponses`: a
-    // request whose counterparty has no profile is left out (the total
-    // stays the row count), and an absent message reads `''`.
     let addrs: Vec<String> = rows.iter().map(|r| r.address.clone()).collect();
     let map = match context
         .server_context

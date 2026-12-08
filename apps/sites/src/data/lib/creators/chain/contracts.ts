@@ -3,17 +3,14 @@
 import { encodeFunctionData, parseAbi, type Abi } from 'viem'
 import { configuredCreditsManager } from '@web-core/shop-chain-env'
 
-/** How a contract's `executeMetaTransaction` takes the call: r/s/v split, or one signature blob. */
 export type MetaTransactionStyle = 'functionSignature' | 'functionData'
 
 export type ContractData<TAbi extends Abi = Abi> = {
   address: string
-  /** EIP-712 domain name. */
   name: string
   version: string
   chainId: number
   abi: TAbi
-  /** How a meta-transaction to it encodes the call; absent is sent as `functionSignature`, as the package did. */
   metaTransaction?: MetaTransactionStyle
 }
 
@@ -23,7 +20,6 @@ export type ContractCall = {
   args: unknown[]
 }
 
-/** ABI-encoded calldata for a contract call. */
 export function encodeContractCall({ contract, method, args }: ContractCall): string {
   return encodeFunctionData({ abi: contract.abi, functionName: method, args })
 }
@@ -103,7 +99,6 @@ const COUPON_MANAGER_ABI = parseAbi([
   'function cancelSignature(Coupon[] _coupons)'
 ])
 
-// Contracts this app only needs the address of.
 const NO_ABI = [] as const
 
 type Deployment = { address: string; name: string; version: string; metaTransaction?: MetaTransactionStyle }
@@ -352,9 +347,7 @@ export type ContractAbi<N extends ContractName> = (typeof REGISTRY)[N]['abi']
 
 /**
  * @throws when the contract is not deployed on `chainId`
- * @returns for CreditsManager, the manager `VITE_SHOP_CREDITS_MANAGER` settles through where it names one for
- *   `chainId`, under the registry manager's EIP-712 domain, which the same contract hashes; the registry
- *   deployment otherwise
+ * @returns for CreditsManager, the manager `VITE_SHOP_CREDITS_MANAGER` settles through for `chainId` when set (under the registry manager's EIP-712 domain), else the registry deployment
  */
 export function getContract<N extends ContractName>(name: N, chainId: number): ContractData<ContractAbi<N>> {
   const deployment = (REGISTRY[name].on as Partial<Record<number, Deployment>>)[chainId]
@@ -377,7 +370,6 @@ export function replacedCreditsManager(chainId: number): string | null {
 const COLLECTION = { name: 'Decentraland Collection', version: '2', metaTransaction: 'functionSignature' } as const
 const COLLECTION_CHAINS = new Set([POLYGON, AMOY])
 
-/** A collection's own ERC721CollectionV2 contract: every collection shares its domain name and version. */
 export function getCollectionContract(chainId: number, address: string): ContractData<typeof COLLECTION_ABI> {
   if (!COLLECTION_CHAINS.has(chainId)) throw new Error(`Collections do not exist on chain ${chainId}`)
   return { ...COLLECTION, address, chainId, abi: COLLECTION_ABI }
@@ -386,7 +378,6 @@ export function getCollectionContract(chainId: number, address: string): Contrac
 export const MARKETPLACES = ['OffChainMarketplace', 'OffChainMarketplaceV2', 'OffChainMarketplaceV3'] as const
 export type MarketplaceName = (typeof MARKETPLACES)[number]
 
-/** The off-chain marketplace generation deployed at `address` on any chain, if any. */
 export function getMarketplaceName(address: string): MarketplaceName | undefined {
   const wanted = address.toLowerCase()
   return MARKETPLACES.find(name =>
@@ -399,7 +390,6 @@ const COUPON_MANAGER_OF: Partial<Record<MarketplaceName, 'CouponManagerV2' | 'Co
   OffChainMarketplaceV3: 'CouponManagerV3'
 }
 
-/** The coupon manager a marketplace generation redeems coupons through; throws where it pairs with none. */
 export function getCouponManager(marketplace: MarketplaceName, chainId: number) {
   const manager = COUPON_MANAGER_OF[marketplace]
   if (!manager) throw new Error(`No coupon manager is paired with ${marketplace}`)

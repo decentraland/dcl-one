@@ -238,7 +238,6 @@ pub enum PublicationHold {
 pub async fn hold_index_publication(
     conn: &mut sqlx::PgConnection,
 ) -> Result<PublicationHold, sqlx::Error> {
-    // `pg_settings` gives the session's current bound in milliseconds (0: none).
     let (previous, current_ms): (String, i64) = sqlx::query_as(
         "SELECT current_setting('statement_timeout'), \
                 (SELECT setting::bigint FROM pg_settings WHERE name = 'statement_timeout')",
@@ -256,8 +255,6 @@ pub async fn hold_index_publication(
     .await;
     let held = match held {
         Ok(held) => held,
-        // The bound ran out waiting for the fold (query_canceled), or a
-        // shorter lock wait the session set did (lock_not_available).
         Err(e)
             if matches!(
                 e.as_database_error().and_then(|d| d.code()).as_deref(),

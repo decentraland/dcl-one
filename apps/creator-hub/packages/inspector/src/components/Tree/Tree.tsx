@@ -279,7 +279,6 @@ export function Tree<T>() {
           canDrag: enableDrag,
           item: () => {
             const selectedItems = getSelectedItems ? getSelectedItems() : [];
-            // if this item is selected and there are multiple selections, drag all selected items
             const isPartOfSelection =
               selectedItems.length > 1 && selectedItems.some(item => getId(item) === getId(value));
             const items = isPartOfSelection ? selectedItems : [value];
@@ -415,7 +414,6 @@ interface DisclosureWidgetProps {
   onOpen: (e: React.MouseEvent) => void;
 }
 
-// fun naming? https://en.wikipedia.org/wiki/Disclosure_widget
 function DisclosureWidget({ enabled, isOpen, onOpen }: DisclosureWidgetProps) {
   if (!enabled) {
     return <span style={{ marginLeft: '12px' }}></span>;

@@ -14,7 +14,6 @@ const C = "0xabc0000000000000000000000000000000000001";
 
 type Route = { path: string; status?: number; body: unknown };
 
-/** A node that answers the given paths (query ignored) and records every URL asked for. */
 function node(routes: Route[]) {
   const asked: string[] = [];
   const fetchImpl = (async (input: RequestInfo | URL) => {
@@ -91,10 +90,8 @@ describe("the item page's SSR data", () => {
       ["collection-meta", C],
     ]);
     expect(data.queries.find(([key]) => key[0] === "item-meta")?.[1]).toMatchObject({ description: "A hat for pirates." });
-    // The description comes with the item's metadata: no catalogue read for it.
     expect(asked.some((u) => u.startsWith("/shop-api/v2/catalog"))).toBe(false);
     expect(data.queries.every(([, , at]) => at === now())).toBe(true);
-    // The creator's sale only: a resale is the Marketplace's, decided on the client for a web3 session.
     const unified = asked.filter((u) => u.startsWith("/shop-api/v3/catalog/unified"));
     expect(unified.length).toBeGreaterThan(0);
     expect(unified.every((u) => new URLSearchParams(u.split("?")[1]).get("listingType") === "primary")).toBe(true);
@@ -152,7 +149,6 @@ describe("the page's flags, read by the server", () => {
   });
 
   it("starts the item reads with the flags read, and maps an answer that arrives first with the page's flags", async () => {
-    // Creator sales off from an earlier page: an answer mapped before this page's flags would lose its sale price.
     await loadShopPage("cart", { request: request("/shop/cart"), params: {}, client: node([]).client, now, env: {}, flags: {} });
     resetDappsFlags();
     const onSale = { listingType: "primary", contractAddress: C, itemId: "7", name: "Pirate Hat", priceCredits: 5, compareAtCredits: 7 };
@@ -188,7 +184,6 @@ describe("the page's flags, read by the server", () => {
   });
 
   it("reads each answer's body under its own deadline before it waits for the flags", async () => {
-    // Every read's deadline, run out by the test while the flags are still unanswered.
     const deadlines: AbortController[] = [];
     const timeout = vi.spyOn(AbortSignal, "timeout").mockImplementation(() => {
       const controller = new AbortController();
@@ -205,7 +200,6 @@ describe("the page's flags, read by the server", () => {
       asked.push(url.pathname);
       const hit = ITEM_ROUTES.find((r) => r.path === url.pathname);
       const text = JSON.stringify(hit?.body ?? {});
-      // As a real fetch's: a body not read yet fails once the request's signal aborts.
       let read = false;
       const body = new ReadableStream<Uint8Array>({
         start(controller) {
@@ -237,7 +231,6 @@ describe("the page's flags, read by the server", () => {
 describe("the item and collection documents' shared reads", () => {
   afterEach(() => vi.unstubAllGlobals());
 
-  /** The server's own client (only it shares reads) against a node whose answers wait while `hold` is on. */
   function sharedNode(routes: Route[]) {
     const { asked, fetchImpl } = node(routes);
     let gate = Promise.resolve();
@@ -279,7 +272,6 @@ describe("the item and collection documents' shared reads", () => {
     await vi.waitFor(async () => expect(readAt(await load())).toEqual([t0 + SHOP_SSR_SHARE_MS]));
     expect(remote.asked).toHaveLength(6);
 
-    // Past the stale window too: the document waits for a new read.
     t = t0 + 2 * SHOP_SSR_SHARE_MS + SHOP_SSR_STALE_MS;
     expect(readAt(await load())).toEqual([t]);
     expect(remote.asked).toHaveLength(9);
@@ -319,7 +311,6 @@ describe("the item and collection documents' shared reads", () => {
     const load = (itemId = "7") => loadShopPage("itemDetail", { request: request(`/shop/item/${item}/${itemId}`), params: { contractAddress: item, itemId }, now: () => t, env, flags: {} });
     expect((await load()).status).toBe(404);
 
-    // Indexed since: past the share, the next document reads again instead of serving the miss.
     routes[0]!.body = { data: [{ name: "Pirate Hat", thumbnail: "https://img.test/hat.png", category: "wearable", chainId: 137, network: "MATIC", data: {} }], total: 1 };
     t = t0 + SHOP_SSR_SHARE_MS;
     const found = await load();
@@ -355,12 +346,10 @@ describe("the other pages", () => {
     const overview = await loadShopPage("overview", { request: request("/shop/overview"), params: {}, client, now, env: {}, flags });
     expect(overview.data.queries.map(([key]) => key)).toEqual([["overview-listings"], ["overview-trending", "primary"], ["overview-deals"]]);
     expect(asked.some((u) => u.includes("discounted=true"))).toBe(true);
-    // The browser primes the same answer before it hydrates.
     expect(overview.data.featureFlags).toEqual(flags);
 
     const off = await loadShopPage("overview", { request: request("/shop/overview"), params: {}, client, now, env: {}, flags: {} });
     expect(off.data.queries.map(([key]) => key)).toEqual([["overview-listings"], ["overview-trending", "primary"]]);
-    // No variants, no field: the page data stays as it was.
     expect("featureFlagVariants" in overview.data).toBe(false);
   });
 
@@ -395,7 +384,6 @@ describe("the other pages", () => {
   });
 
   it("the Marketplace's public pages (LAND, an account, the rankings) read nothing and are never indexed", async () => {
-    // Drawn only for a web3 session with the rollout on (src/features/shop/market/access.tsx), which the server can't know.
     const { asked, client } = node([{ path: "/shop-api/v1/nfts", body: { data: [], total: 0 } }]);
     for (const [page, path] of [["lands", "/shop/lands"], ["account", "/shop/accounts/0x1"], ["rankings", "/shop/rankings"]] as const) {
       const res = await loadShopPage(page, { request: request(path), params: { address: "0x1" }, client, now, env: {} });

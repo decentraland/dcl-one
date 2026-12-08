@@ -31,14 +31,14 @@ const IA_NAME: Record<number, string> = {
   14: 'IaModifier'
 }
 const KEY_LABEL: Record<number, string> = {
-  1: 'E', // IA_PRIMARY
-  2: 'F', // IA_SECONDARY
+  1: 'E',
+  2: 'F',
   4: 'W',
   5: 'S',
   6: 'D',
   7: 'A',
-  8: 'Space', // IA_JUMP
-  10: '1', // IA_ACTION_3
+  8: 'Space',
+  10: '1',
   11: '2',
   12: '3',
   13: '4'
@@ -76,13 +76,13 @@ const H = 14 // horizontal gap from the cursor
 const V = 34 // vertical spacing between rows
 interface Slot { x: number; y: number; side: 'r' | 'l' | 't' }
 const HOVER_SLOTS: Slot[] = [
-  { x: H, y: 0, side: 'r' }, // right-middle
-  { x: -H, y: 0, side: 'l' }, // left-middle
-  { x: 0, y: -2 * V, side: 't' }, // top-centre
-  { x: H, y: V, side: 'r' }, // right-lower
-  { x: -H, y: V, side: 'l' }, // left-lower
-  { x: H, y: -V, side: 'r' }, // right-upper
-  { x: -H, y: -V, side: 'l' } // left-upper
+  { x: H, y: 0, side: 'r' },
+  { x: -H, y: 0, side: 'l' },
+  { x: 0, y: -2 * V, side: 't' },
+  { x: H, y: V, side: 'r' },
+  { x: -H, y: V, side: 'l' },
+  { x: H, y: -V, side: 'r' },
+  { x: -H, y: -V, side: 'l' }
 ]
 function slotStyle(s: Slot): React.CSSProperties {
   if (s.side === 't') return { position: 'absolute', left: s.x, top: s.y, transform: 'translate(-50%, -50%)' }
@@ -156,14 +156,12 @@ export function Pointer({
       {showReticle && <div data-testid="reticle" className={`${styles.reticle}${active ? ` ${styles.reticleActive}` : ''}`} />}
       {active &&
         (showReticle ? (
-          // Pointer-locked: stack the prompts just below the centre reticle.
           <div className={styles.hints}>
             {hover.map((a, i) => (
               <Hint key={i} action={a} />
             ))}
           </div>
         ) : (
-          // Free cursor: spread the prompts radially around the pointer (up to 7 slots).
           <div className={styles.hintsRadial} style={{ left: cursorPos.x, top: cursorPos.y }}>
             {hover.slice(0, HOVER_SLOTS.length).map((a, i) => (
               <Hint key={i} action={a} slot={HOVER_SLOTS[i]} />

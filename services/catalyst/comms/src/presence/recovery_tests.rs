@@ -209,7 +209,6 @@ async fn real_worker_source_down_keeps_http_healthy_expires_then_recovers_and_cl
         axum::http::StatusCode::SERVICE_UNAVAILABLE
     );
 
-    // The error retry doubles to its 5 s cap (plus up to 1 s of jitter).
     for pass in 4..8 {
         elapse(Duration::from_secs(6)).await;
         wait_pass(&jobs, pass).await;
@@ -413,7 +412,6 @@ async fn island_and_voice_events_leave_occupancy_reads_valid_but_an_unseen_world
     for room in ["island-fixture", "voice-chat-private-fixture"] {
         *source.dirty_room.lock() = Some(room.into());
         state.presence.recover_complete(&state).await.unwrap();
-        // An unseen world room's event sends the next admission read to LiveKit.
         state.presence.invalidate_room("world-unseen.dcl.eth");
         assert_eq!(state.presence.admission_count(&lobby), None);
         assert_eq!(
@@ -585,7 +583,6 @@ impl crate::interfaces::SceneIdentity for Catalogue {
                 room: room.into(),
             }));
         }
-        // Explicit test catalogue: lobby existence is not inferred from syntax.
         let world = match room {
             "world-foo.dcl.eth" => Some("foo.dcl.eth"),
             "world-bar.dcl.eth" => Some("bar.dcl.eth"),
@@ -1047,9 +1044,8 @@ async fn classifier_store_error_among_valid_rooms_is_not_empty_or_successful_obs
     assert!(Arc::ptr_eq(&state.presence.complete(), &published));
     assert_eq!(state.presence.last_updated(), observed);
     assert_eq!(state.presence.world_participant_count("foo.dcl.eth"), 1);
-    // A scoped read classifies only the rooms that could hold its
-    // participants: the outage keeps bar undetermined, not foo. An unseen
-    // world room's event sends both reads to LiveKit.
+    // A scoped read classifies only rooms that could hold its participants: the outage keeps bar undetermined,
+    // not foo. An unseen world room's event sends both reads to LiveKit.
     state.presence.invalidate_room("world-unseen.dcl.eth");
     assert!(matches!(
         state
@@ -1361,9 +1357,8 @@ async fn aggregate_exact_16_mebibytes_publish_but_one_more_decoded_byte_retains_
             .collect::<Vec<_>>();
         rooms.push((room, sid, participants));
     }
-    // All identity/SID fields are <=512 and remain nonempty. Subtract the
-    // actual room/world/SID headers so the production decoded-byte sum lands
-    // exactly on 16MiB, independently of the per-response JSON byte ceiling.
+    // Identity and SID fields are <=512 bytes and nonempty. Subtract the actual room, world and SID headers so the
+    // decoded-byte sum lands exactly on 16MiB, independent of the JSON byte ceiling.
     let mut remaining = header_bytes;
     for (_, _, members) in &mut rooms {
         for (identity, _) in members {
@@ -1704,7 +1699,6 @@ async fn world_events_reach_every_replica_at_once_and_complete_reads_correct_dri
         "World rooms only: Genesis comes from Pulse, servers never count"
     );
 
-    // One replica's webhook; both replicas apply it before any read.
     let app = crate::gatekeeper::router(replicas[0].clone());
     webhook(&app, "EV_join", "participant_joined", "PA_1").await;
     assert!(
@@ -1724,7 +1718,6 @@ async fn world_events_reach_every_replica_at_once_and_complete_reads_correct_dri
         "no read was needed"
     );
 
-    // A join whose leave never arrives: the next complete read ends it.
     source.rooms.lock()[0].2 = vec![(WORLD_WALLET.into(), "PA_2".into())];
     webhook(&app, "EV_join_2", "participant_joined", "PA_2").await;
     source.rooms.lock()[0].2.clear();
@@ -1737,7 +1730,6 @@ async fn world_events_reach_every_replica_at_once_and_complete_reads_correct_dri
             .all(|t| !t.snapshot().is_online(WORLD_WALLET))
     );
 
-    // A restarted replica missed every event and recovers on its first read.
     source.rooms.lock()[0].2 = vec![(WORLD_WALLET.into(), "PA_3".into())];
     let restarted = replica(&first.livekit.api_url, bus.clone());
     let fresh = Arc::new(crate::topology::Topology::default());
@@ -1748,7 +1740,6 @@ async fn world_events_reach_every_replica_at_once_and_complete_reads_correct_dri
     wait_pass(&restarted_jobs, 1).await;
     assert!(fresh.snapshot().is_online(WORLD_WALLET));
 
-    // LiveKit unreachable: an unconfirmed session ages out instead of staying online.
     source.fail.store(true, Ordering::SeqCst);
     elapse(crate::topology::WORLD_OCCUPANCY_TTL + Duration::from_secs(1)).await;
     assert!(!fresh.snapshot().is_online(WORLD_WALLET));
@@ -1781,9 +1772,7 @@ async fn a_read_that_fails_after_listing_confirms_and_ends_nothing() {
     source.rooms.lock()[0].2 = vec![(WORLD_WALLET.into(), "PA_listed".into())];
     let topology = Arc::new(crate::topology::Topology::default());
     state.presence.attach_topology(topology.clone());
-    // Announced by an event, absent from LiveKit's listing.
     topology.apply_world_event("PA_unlisted", GENESIS_WALLET, true);
-    // The inventory changes between enumerations: the read fails after its rosters.
     source.sid_changed.store(true, Ordering::SeqCst);
     assert!(matches!(
         state.presence.recover_complete(&state).await,
@@ -1795,7 +1784,6 @@ async fn a_read_that_fails_after_listing_confirms_and_ends_nothing() {
         view.is_online(GENESIS_WALLET),
         "unlisted: not ended by a failed read"
     );
-    // LiveKit itself down: nothing is confirmed.
     source.sid_changed.store(false, Ordering::SeqCst);
     source.fail.store(true, Ordering::SeqCst);
     assert!(matches!(

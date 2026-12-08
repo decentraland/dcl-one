@@ -23,7 +23,6 @@ const isTest = (file: string) => file.endsWith(".test.ts");
 const modules = all.filter((file) => file.endsWith(".ts") && !isTest(file) && !CONFIG.has(file));
 const tests = all.filter((file) => isTest(file) && file !== "boundary.test.ts");
 
-// Every way a file can name another, read from the raw source (a commented-out import counts).
 function specifiers(file: string): string[] {
   const source = readFileSync(join(ROOT, file), "utf8");
   return [

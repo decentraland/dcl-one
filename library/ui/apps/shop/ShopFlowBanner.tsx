@@ -1,7 +1,3 @@
-// from: v2 ui3/src/marketplace/components/MkFlowBanner.tsx
-// One banner for the Shop's flow notices: an outage explained (the price stays, the method stays,
-// nothing moves to another method), a payment-rule explanation, a test-mode note, an error. Errors and
-// outages are alerts; everything else is a polite status.
 
 import type { ReactNode } from 'react'
 

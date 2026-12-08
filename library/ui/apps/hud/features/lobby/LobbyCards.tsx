@@ -35,7 +35,6 @@ function Thumb({ src, fallback, className }: { src: string | null | undefined; f
   )
 }
 
-/** Hidden at 0. */
 function OnlineBadge({ count, className }: { count: number | null | undefined; className?: string }): React.JSX.Element | null {
   if (count == null || count <= 0) return null
   return (
@@ -47,9 +46,6 @@ function OnlineBadge({ count, className }: { count: number | null | undefined; c
   )
 }
 
-/** A profile picture in the lobby, on the name colour and framed a fifth of the way to white: the default thumbnail
- *  when there is no picture, and the initial while the picture fails to load, retried as the HUD's Avatar does. The
- *  name is always shown beside it, so assistive tech skips it. */
 export function LobbyPicture({
   name,
   color,
@@ -148,7 +144,6 @@ export function LandingCard({
   image: string | null
   online: number | null
   friends: ConnectedFriend[]
-  /** The place is known (not an offline stand-in): the card opens it. */
   canOpen: boolean
   disabled: boolean
   onOpen: () => void
@@ -337,7 +332,6 @@ export function UpcomingEventCard({
 
 export type FriendPresence = 'online' | 'away' | 'offline'
 
-// The presence modifiers have their own names: the card shares this sheet with the online-count badge.
 const PRESENCE_CLASS: Record<FriendPresence, string | undefined> = { online: styles.presenceOnline, away: styles.presenceAway, offline: undefined }
 
 export function FriendCard({

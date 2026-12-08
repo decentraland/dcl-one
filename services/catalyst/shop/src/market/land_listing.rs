@@ -751,7 +751,6 @@ pub(crate) async fn refresh_at(
     } else if stamp.1.is_some_and(|s| newest > s) && cursor.1.is_some_and(|f| newest <= f) {
         "land"
     } else {
-        // Nothing owed: this version's state stays, and records the pass.
         sqlx::query(
             "UPDATE shop.land_listing_state SET refreshed_at = timezone('UTC', clock_timestamp()) \
              WHERE network = 'ethereum' AND version = $1",

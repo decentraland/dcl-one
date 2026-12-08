@@ -8,11 +8,6 @@ import { type Props } from './types';
 
 import './ColorPicker.css';
 
-/**
- * A colour field: the swatch and hex value, opening the Creator Hub colour panel beside it.
- * `onChange` gets an input-like event whose `target.value` is the colour as `#RRGGBB`, so it drops
- * in where a text field's handler went.
- */
 const ColorPicker: React.FC<Props> = ({
   className,
   label,
@@ -22,12 +17,10 @@ const ColorPicker: React.FC<Props> = ({
   onChange,
 }) => {
   const [open, setOpen] = useState(false);
-  // While the panel is open the field shows the colour being picked, so a lagging engine
-  // round-trip can't snap it back mid-drag; closed, it shows `value` again (undo, another entity).
+  // Shows the colour being picked while open, so a lagging engine round-trip cannot snap it back mid-drag.
   const [picked, setPicked] = useState<string | null>(null);
   const anchorRef = useRef<HTMLDivElement>(null);
-  // Several entities with different colours give `--`, and a clearable colour can be empty: the
-  // field shows them as they are, and the panel starts from white without writing it.
+  // Mixed (`--`) or empty colours show as they are; the panel starts from white without writing.
   const color = (open && picked) || normalizeHex(value.toString());
 
   const handlePick = useCallback(

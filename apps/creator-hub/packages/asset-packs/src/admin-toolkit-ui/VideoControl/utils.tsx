@@ -113,9 +113,6 @@ export function useSelectedVideoPlayer(
 
 export const CAST_SRC_PREFIX = 'livekit-video://';
 
-// Index of the first video player currently showing the DCL Cast stream, or
-// undefined if none. Used to point the panel at the screen that is actually
-// casting when auto-opening on a presentation start.
 export function findActiveCastScreenIndex(engine: IEngine): number | undefined {
   const { VideoPlayer } = getExplorerComponents(engine);
   const videoPlayers = getVideoPlayers(engine);

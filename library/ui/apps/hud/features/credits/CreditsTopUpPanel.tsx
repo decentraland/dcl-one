@@ -15,17 +15,11 @@ import { packPrice, type CreditsTopUpHandlers, type CreditsTopUpView, type TopUp
 import styles from './CreditsTopUpPanel.module.css'
 
 const TITLE = 'Choose your Credits Pack'
-/** The packs' pictures, smallest pack first, growing with the pack as the web Shop's Buy Credits page draws them. */
 const PACK_ART = [packStack1, packStack2, packStack3, packChest]
 /** A pack card's width and the space between cards (Figma credits-card, size md). */
 const CARD = 176
 const GAP = 16
 
-/**
- * Each pack's picture: the catalogue's own, else the one for its place among the packs by size, counted from the largest,
- * which always gets the chest (with fewer packs than pictures, the smallest ones are left out; with more, the largest
- * share the chest).
- */
 function packArt(packs: readonly TopUpPack[]): Map<string, string> {
   const bySize = [...packs].sort((a, b) => a.credits - b.credits)
   const shift = Math.max(0, PACK_ART.length - packs.length)

@@ -29,7 +29,6 @@ OLD = 1_700_000_000 * 10**9
 SRI = "sha256-" + "A" * 43 + "="
 IDENT = "patched-sources <patched-sources@invalid> 0 +0000"
 
-
 def git(directory, *arguments, stdin=None, index=None):
     environment = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
     environment.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull)
@@ -39,16 +38,13 @@ def git(directory, *arguments, stdin=None, index=None):
                "-c", "commit.gpgsign=false", *arguments]
     return subprocess.run(command, cwd=directory, input=stdin, stdout=subprocess.PIPE, check=True, env=environment).stdout
 
-
 def commit_bytes(name, tree):
     """The commit a source is published as, written out: one tree, no parent, one author at time 0."""
     return (f"tree {tree}\nauthor {IDENT}\ncommitter {IDENT}\n\npatched source {name}\n").encode()
 
-
 def rev_of(name, tree):
     data = commit_bytes(name, tree)
     return hashlib.sha1(b"commit %d\0" % len(data) + data).hexdigest()
-
 
 class Upstream:
     """A repository served over file://: an upstream and, as later commits, its fork."""
@@ -132,7 +128,6 @@ class Upstream:
             if mode == "100755" and POSIX:
                 file.chmod(0o755)
 
-
 class Remote(Upstream):
     """A bare repository that publish pushes to."""
 
@@ -144,7 +139,6 @@ class Remote(Upstream):
     def refs(self):
         listing = git(self.path, "for-each-ref", "--format=%(refname) %(objectname)").decode()
         return dict(line.split() for line in listing.splitlines())
-
 
 class PatchedSourcesCase(unittest.TestCase):
     def setUp(self):
@@ -160,7 +154,6 @@ class PatchedSourcesCase(unittest.TestCase):
         self.patch(mock.patch.dict(os.environ, {
             "DCL_PATCHED_SOURCES_CACHE": str(self.cache), "HOME": str(self.home),
             "XDG_CONFIG_HOME": str(self.home / ".config"), "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}))
-        # The upstreams of the tests are local repositories, and no test waits before a second fetch.
         self.patch(mock.patch.object(tool, "URL_SCHEMES", ("https://", "file://")))
         self.patch(mock.patch.object(tool, "FETCH_PAUSE", 0))
         self.up = Upstream(self.work / "upstream")
@@ -179,7 +172,6 @@ class PatchedSourcesCase(unittest.TestCase):
         self.up.write("crates/a/src/new.rs", b"pub fn added() {}\n")
         self.up.remove("examples/demo.rs")
         self.second = self.up.commit("Replace the logo")
-        # The base is then no branch tip: it is fetched by its id alone.
         self.up.write("unrelated.txt", b"later upstream work\n")
         self.up.commit("later upstream work")
 
@@ -277,7 +269,6 @@ class PatchedSourcesCase(unittest.TestCase):
         """The names beside a dest: a lock or a temporary file that a run left would be one of them."""
         return sorted(path.name for path in (dest or self.dest()).parent.iterdir())
 
-
 class MaterialiseTest(PatchedSourcesCase):
     def test_the_dest_is_the_fork_tree_byte_for_byte(self):
         self.add_source()
@@ -359,7 +350,6 @@ class MaterialiseTest(PatchedSourcesCase):
         kept = self.up.top_tree(base, drop={".github"})
         self.add_source(commits=[], base=base, extra='exclude = [".github"]\n', base_tree=kept, tree=kept)
         self.assert_verifies()
-        # A patch that adds one fails as well: exclude applies to the base, before the series.
         self.up.write(".github/workflows/added.yml", b"on: push\n")
         added = self.up.commit("add a workflow")
         self.add_source(commits=[added], base=base, extra='exclude = [".github"]\n', base_tree=kept)
@@ -598,7 +588,6 @@ class MaterialiseTest(PatchedSourcesCase):
                          [["--object-format=sha1", str(self.cache / "winit.git")]])
         self.assertEqual(git(self.cache / "winit.git", "rev-parse", "--show-object-format"), b"sha1\n")
 
-
 class PythonVersionTest(unittest.TestCase):
     def test_a_python_without_the_toml_reader_gets_one_line(self):
         source = Path(tool.__file__).read_text(encoding="utf-8")
@@ -606,7 +595,6 @@ class PythonVersionTest(unittest.TestCase):
                 self.assertRaises(SystemExit) as stopped:
             exec(compile(source, tool.__file__, "exec"), {"__name__": "patched_sources"})
         self.assertEqual(stopped.exception.code, "patched-sources: Python 3.11 or newer is needed, and this is Python 3.10")
-
 
 class CarryEditsTest(PatchedSourcesCase):
     """A dest that was edited while its series changed keeps the edits, merged into the new tree."""
@@ -747,7 +735,6 @@ class CarryEditsTest(PatchedSourcesCase):
         self.assertIn(b"+line nine\n", patch.read_bytes())
         self.assert_holds(self.dest(), self.expected(self.fourth))
 
-
 class LockTest(PatchedSourcesCase):
     def setUp(self):
         super().setUp()
@@ -802,7 +789,6 @@ class LockTest(PatchedSourcesCase):
         self.assertEqual((self.dest() / tool.STAMP).read_bytes(), before)
         self.assertEqual(self.beside(), ["winit"])
         self.assertEqual(sorted(self.on_disk(self.dest())), sorted(self.up.files(self.second)))
-
 
 class FetchTest(PatchedSourcesCase):
     def fetches(self, failures):
@@ -864,7 +850,6 @@ class FetchTest(PatchedSourcesCase):
         self.assertEqual(self.fails("status"), "patched-sources: winit: source.toml: [[submodule]] url must be a URL that "
                                                "starts with https://\n")
 
-
 class BinaryPatchTest(PatchedSourcesCase):
     def test_a_patch_with_a_binary_hunk_must_be_listed(self):
         self.add_source(binary=[])
@@ -900,7 +885,6 @@ class BinaryPatchTest(PatchedSourcesCase):
         self.assertRegex(source.read_text(), r'\nbinary     = \["0002-new-logo.patch", "0003-newer-logo.patch"\]\nbase_tree = ')
         self.assert_status("current")
         self.assert_verifies()
-
 
 class VerifyAndStatusTest(PatchedSourcesCase):
     def test_verify_fails_on_a_wrong_tree(self):
@@ -989,7 +973,6 @@ class VerifyAndStatusTest(PatchedSourcesCase):
             with self.subTest(arguments), self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
                 tool.main(arguments, root=self.root)
 
-
 class RevTest(PatchedSourcesCase):
     """The rev of a source is the id of one commit, which follows from the files of the dest alone."""
 
@@ -1001,7 +984,6 @@ class RevTest(PatchedSourcesCase):
         self.assertEqual((tool.commit_of("winit", tree), tool.rev_of("winit", tree), rev_of("winit", tree)), (data, rev, rev))
         self.assertEqual(self.add_source(), rev)
         self.assert_verifies()
-        # The name is in the commit: two sources with one tree have two revs.
         self.assertNotEqual(self.add_source("opener"), rev)
         self.assertEqual(self.ok("verify"), "opener: ok\nwinit: ok\n")
 
@@ -1029,7 +1011,6 @@ class RevTest(PatchedSourcesCase):
         self.assertEqual(self.run_tool("verify"), (1, "", f"patched-sources: winit: rev is {rev}, source.toml has {wrong}\n"))
         self.add_source(rev="")
         self.assertEqual(self.run_tool("verify"), (1, "", f"patched-sources: winit: rev is {rev}, source.toml has none\n"))
-        # A tree that does not reproduce is the one message: no rev is built from it.
         self.add_source(tree=first)
         self.assertEqual(self.fails("verify"), f"patched-sources: winit: tree is {second}, source.toml has {first}\n")
         self.assertFalse(self.dest().exists())
@@ -1044,7 +1025,6 @@ class RevTest(PatchedSourcesCase):
         self.assertEqual(self.run_tool("materialise"), (1, "", problem))
         self.assertEqual(self.times(self.dest()), written)
         self.assert_status("stale")
-        # An exported base is held to the rev too, and leaves no dest.
         self.up.export(self.base, self.work / "bases/winit")
         out_root = self.work / "out"
         self.assertEqual(self.fails("materialise", "--offline", "--base-dir", self.work / "bases", "--dest-root", out_root), problem)
@@ -1069,7 +1049,6 @@ class RevTest(PatchedSourcesCase):
         self.assertIn(f'\ntree = "{tree}"\nrev        = "{rev_of("winit", tree)}"\nnix_hash = ', source)
         self.assertEqual(out, f"winit: {tool.PATCHES}/winit/series/0003-exit-cleanly.patch, tree {tree}, rev {rev_of('winit', tree)}\n")
         self.assert_verifies()
-
 
 class SourceFileTest(PatchedSourcesCase):
     def test_the_dest_is_not_a_key(self):
@@ -1143,7 +1122,6 @@ class SourceFileTest(PatchedSourcesCase):
         self.add_source(extra=table + 'branch = "main"\n')
         self.assertEqual(self.fails("status"), "patched-sources: winit: source.toml: [[submodule]] unknown keys: branch\n")
 
-
 class TrackedSourcesTest(unittest.TestCase):
     """The source.toml files of this repository."""
     KEYS = ["name", "upstream", "commit", "ref", "origin", "origin_rev", "license", "paths", "exclude", "binary",
@@ -1163,11 +1141,9 @@ class TrackedSourcesTest(unittest.TestCase):
                     lines = [line for line in text.splitlines() if re.match(r"[a-z_]+\s*=", line)]
                     keys = [line.split("=")[0].strip() for line in lines]
                     self.assertEqual(keys, [key for key in order if key in keys])
-                    # The values start in one column: the longest key of the table, a space, the sign, a space.
                     width = max(map(len, order))
                     for line in lines:
                         self.assertRegex(line, rf"^[a-z_ ]{{{width}}} = \S", line)
-
 
 class ExportTest(PatchedSourcesCase):
     def edit(self):
@@ -1308,7 +1284,6 @@ class ExportTest(PatchedSourcesCase):
                          "patched-sources: winit: the series is full at patch 9999: fold patches into one before the next export\n")
         self.assertEqual(self.series(), ["0001-fork-1.patch", "9999-fork-2.patch"])
 
-
 class LinkAndSubmoduleTest(PatchedSourcesCase):
     def setUp(self):
         super().setUp()
@@ -1394,7 +1369,6 @@ class LinkAndSubmoduleTest(PatchedSourcesCase):
         self.ok("export", "winit", "-m", "Resolver three")
         patch = (self.directory("winit") / "series/0002-resolver-three.patch").read_bytes()
         self.assertEqual(patch.count(b"diff --git "), 1)
-        # The copies of the link follow the file it names, as a new materialise writes them.
         self.assertEqual((dest / "crates/a/AGAIN.toml").read_bytes(), b"[workspace]\nresolver = \"3\"\n")
         self.assert_status("current")
 
@@ -1415,7 +1389,6 @@ class LinkAndSubmoduleTest(PatchedSourcesCase):
         self.assertEqual(self.run_tool("verify"), (0, "winit: ok\n", ""))
         self.up.export(self.linked, self.work / "bases/winit")
         self.sub.export(self.sub_commit, self.work / "bases/winit/libs/yuv")
-        # A checkout without submodules leaves an empty directory at each gitlink.
         (self.work / "bases/winit/tests/suite").mkdir(parents=True)
         self.set_key("winit", "upstream", "https://example.invalid/never-fetched")
         shutil.rmtree(self.cache)
@@ -1457,7 +1430,6 @@ class LinkAndSubmoduleTest(PatchedSourcesCase):
         self.assertEqual(remote.files(rev), files)
         git(remote.path, "fsck", "--strict", "--no-dangling", "--no-progress")
 
-
 class HashAndDivergenceTest(PatchedSourcesCase):
     def framed(self, files, new):
         digest = new()
@@ -1480,7 +1452,6 @@ class HashAndDivergenceTest(PatchedSourcesCase):
         self.add_source()
         self.assertEqual(self.ok("divergence"), "winit: 2 patches, 5 files, +3 -3\n"
                                                 "  crates/a: 3 files, +3 -2\n  .: 2 files, +0 -1\n")
-
 
 class PublishTest(PatchedSourcesCase):
     def setUp(self):
@@ -1642,12 +1613,10 @@ class PublishTest(PatchedSourcesCase):
                              "patched-sources: publish: https://example.invalid/x.git: fatal: unable to access "
                              "'https://example.invalid/x.git/': Could not resolve host: example.invalid\n")
 
-
 class CargoCase(PatchedSourcesCase):
     """Three sources and the two Cargo files of an Explorer that takes each at its rev or from its dest."""
     REGISTRY = "registry+https://github.com/rust-lang/crates.io-index"
     OTHER = "https://example.invalid/tracy"
-    # The crates of each source and where its tree holds them. No entry of Cargo.toml names bevy_macro_utils.
     CRATES = {"bevy": {"bevy": "", "bevy_ecs": "crates/bevy_ecs", "bevy_macro_utils": "crates/bevy_macro_utils"},
               "opener": {"opener": "opener"},
               "winit": {"winit": ""}}
@@ -1738,7 +1707,6 @@ class CargoCase(PatchedSourcesCase):
         self.assertEqual(sorted(path.name for path in self.cargo.iterdir()), ["Cargo.lock", "Cargo.toml"])
         self.assertEqual([name for name in self.beside(self.cargo) if name.startswith(".")], [])
 
-
 class PinsTest(CargoCase):
     PASS = "pins: 3 revs in Cargo.toml and Cargo.lock\n"
 
@@ -1751,7 +1719,6 @@ class PinsTest(CargoCase):
 
     def test_pins_pass_when_both_files_name_the_rev_of_every_source(self):
         self.assertEqual(self.run_tool("pins"), (0, self.PASS, ""))
-        # The two files and each source.toml are all that is read: no base is fetched, no dest is written.
         self.assertFalse(self.cache.exists())
         self.assertEqual(self.beside(self.cargo), ["patches", "source"])
 
@@ -1789,7 +1756,6 @@ class PinsTest(CargoCase):
         self.assertEqual(self.problems(manifest=manifest), absent[:1])
         self.assertEqual(self.problems(lock=lock), absent[1:])
         self.assertEqual(self.problems(manifest=manifest, lock=lock), absent)
-        # A lock file that holds the package without its source does not name the rev.
         self.assertEqual(self.problems(lock=self.lock({"opener"})), absent[1:])
 
     def test_a_path_into_a_dest_fails(self):
@@ -1799,7 +1765,6 @@ class PinsTest(CargoCase):
         self.assertEqual(self.problems(paths={"bevy", "opener"}), [
             f"bevy: Cargo.toml reads {self.DESTS['bevy']} by path (bevy, bevy_ecs): `edit --stop bevy` {again}",
             f"opener: Cargo.toml reads {self.DESTS['opener']} by path (launcher): `edit --stop opener` {again}"])
-        # Cargo.toml alone decides: one path entry beside the entries and the packages of the rev fails too.
         one = self.manifest().replace("\n[patch.crates-io]\n", 'winit_too = { package = "winit", path = "../forks/winit" }\n\n[patch.crates-io]\n')
         self.assertEqual(self.problems(manifest=one), [winit.replace("(winit)", "(winit_too)")])
         stray = self.manifest() + 'stray = { path = "../forks/absent/crate" }\n'
@@ -1817,7 +1782,6 @@ class PinsTest(CargoCase):
         end = f"and other entries take it from {tool.MIRROR}"
         manifest = self.manifest() + f'winit_fork = {{ package = "winit", git = "{self.OTHER}", rev = "{"7" * 40}" }}\n'
         self.assertEqual(self.problems(manifest=manifest), [f"Cargo.toml: winit_fork: winit comes from {self.OTHER}, {end}"])
-        # A crate that only the lock file names is a crate of the source too.
         source = f"git+{self.OTHER}?rev={'7' * 40}#{'7' * 40}"
         lock = self.lock() + f'\n[[package]]\nname = "bevy_macro_utils"\nversion = "0.9.0"\nsource = "{source}"\n'
         self.assertEqual(self.problems(lock=lock), [f"Cargo.lock: bevy_macro_utils 0.9.0: bevy_macro_utils comes from {source}, {end}"])
@@ -1851,7 +1815,6 @@ class PinsTest(CargoCase):
             with self.subTest(url):
                 self.assertEqual(self.problems(**self.moved(url, commit)), [
                     f"Cargo.toml: bevy_ecs: {url} {end}", f"Cargo.lock: bevy_ecs 1.0.0: git+{url}?rev={commit}#{commit} {end}"])
-        # The list decides, not the crate: a URL that has no crate of a source is refused in the same way.
         self.patch(mock.patch.object(tool, "OTHER_GIT", {}))
         self.assertEqual(self.problems(), [f"Cargo.toml: tracy: {self.OTHER} {end}",
                                            f"Cargo.lock: tracy 0.1.0: git+{self.OTHER}?rev={'5' * 40}#{'5' * 40} {end}"])
@@ -1877,7 +1840,6 @@ class PinsTest(CargoCase):
         self.assertEqual(self.fails("pins"), f"patched-sources: no {tool.WORKSPACE}/Cargo.lock\n")
         (self.cargo / "Cargo.toml").unlink()
         self.assertEqual(self.fails("pins"), f"patched-sources: no {tool.WORKSPACE}/Cargo.toml\n")
-
 
 class EditTest(CargoCase):
     def reads(self, name, already=""):
@@ -1946,7 +1908,6 @@ class EditTest(CargoCase):
         self.assert_cargo((), revs)
         self.assertEqual(self.ok("pins"), PinsTest.PASS)
         self.assertEqual(self.ok("status"), "bevy: current\nopener: missing\nwinit: current\n")
-        # The source can be edited again from the new rev, and back.
         self.assertEqual(self.ok("edit", "winit"), self.reads("winit"))
         self.assert_cargo({"winit"}, revs)
         self.assertEqual(self.ok("edit", "winit", "--stop"), self.names("winit", revs=revs))
@@ -2041,7 +2002,6 @@ class EditTest(CargoCase):
         self.assertEqual(len(list((self.directory("winit") / "series").iterdir())), 1)
         self.assert_cargo()
 
-
 class RepinTest(CargoCase):
     def setUp(self):
         super().setUp()
@@ -2097,11 +2057,9 @@ class RepinTest(CargoCase):
                 self.assertEqual(self.run_tool("repin", name), (0, line, ""))
                 self.assertEqual(tool.Source(self.root, name).tree, tree)
                 self.assert_pinned(revs)
-                # The dest is of the series before, and the next materialise writes the new one.
                 self.assertEqual(self.ok("status", name), f"{name}: stale\n")
                 self.assertRegex(self.ok("materialise", name), rf"^{name}: 1 written, 0 removed, tree {tree}\n$")
                 self.assertEqual((self.dest(name) / "NOTES").read_bytes(), b"a note of the fork\n")
-                # A second run writes no file.
                 files = [self.directory(name) / "source.toml", self.cargo / "Cargo.toml", self.cargo / "Cargo.lock"]
                 for file in files:
                     os.utime(file, ns=(OLD, OLD))
@@ -2173,7 +2131,6 @@ class RepinTest(CargoCase):
                                                      self.lock(paths, self.revs)))
                 self.ok(*repair, name)
                 self.assert_pinned(revs)
-                # The dest holds the edit, which is now the last patch of the series.
                 self.assertIn(f"{name}: src/lib.rs: edit already in the new series\n", self.ok("materialise", name))
                 self.assertEqual(self.ok("status", name), f"{name}: current\n")
 
@@ -2213,7 +2170,6 @@ class RepinTest(CargoCase):
             f'write it on one line: winit = {{ git = "{tool.MIRROR}", rev = "..." }}\n'))
         self.assertEqual((self.directory("winit") / "source.toml").read_bytes(), before)
         self.assertEqual(self.read_cargo(), (manifest, self.lock({"winit"})))
-
 
 if __name__ == "__main__":
     unittest.main()

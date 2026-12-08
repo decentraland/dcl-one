@@ -1,7 +1,5 @@
 // @vitest-environment jsdom
 import "../../test-setup";
-// The item page's creator and collection lines: where each links, the creator's name and initial
-// fallback, and how the collection collage splits its thumbnails into rows.
 
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";

@@ -37,7 +37,6 @@ export const getLayoutManager = memoize((scene: Scene) => {
 
   const layoutNode = new TransformNode('layout', scene);
 
-  // Create custom axis indicator with North arrow
   createAxisIndicator(scene, layoutNode);
 
   const grid = new GridMaterial('layout_grid', scene);
@@ -114,7 +113,6 @@ export const getLayoutManager = memoize((scene: Scene) => {
   }
 
   function getLayoutBoundingBox() {
-    // Combine all planes' bounding boxes into a single bounding box
     const combinedMin = new Vector3(Number.MAX_VALUE, Number.MAX_VALUE, Number.MAX_VALUE);
     const combinedMax = new Vector3(Number.MIN_VALUE, Number.MIN_VALUE, Number.MIN_VALUE);
 
@@ -169,19 +167,15 @@ export const getLayoutManager = memoize((scene: Scene) => {
       meshBoundingBox.maximumWorld,
     ];
 
-    // Check each corner against the layout bounding box
     for (const corner of boundingBoxCorners) {
-      // Ensure the corner is at least at y = 0
       const sanitizedVertex = new Vector3(corner.x, Math.max(0, corner.y), corner.z);
 
-      // Check if the sanitized corner intersects with the layout bounding box
       if (!layoutBoundingBox.intersectsPoint(sanitizedVertex)) {
-        return true; // Entity is partially or completely outside the layout bounding box
+        return true;
       }
     }
 
-    // If we reach here, all vertices are inside the layout bounding box
-    return false; // Entity is completely inside the layout bounding box
+    return false;
   }
 
   function isPositionInBounds(position: Vector3): boolean {

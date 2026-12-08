@@ -16,8 +16,6 @@ import { serviceUrl } from '@hud-host'
 
 export const PARCEL_METERS = 16
 
-// ---- satellite atlas -------------------------------------------------------
-
 export const TILE_BASE_URL = 'https://media.githubusercontent.com/media/genesis-city/parcels/new-client-images/maps/lod-0/3/'
 // The satellite map Genesis City realms advertise (`configurations.map.satelliteView` in their
 // `/about`). The tiles above are that map, so a realm is only treated as Genesis City — DOM map
@@ -42,12 +40,10 @@ export const ORIGIN_X = -153 // parcel x at the atlas left edge
 export const ORIGIN_Y = 152 // parcel y at the atlas top edge
 export const SIZE = 8 // px per parcel in the base (untransformed) atlas
 
-/** File {col}%2C{row}.jpg is the chunk at column `col` (left→right), row `row` (top→bottom). */
 export function tileUrl(col: number, row: number): string {
   return `${TILE_BASE_URL}${col}%2C${row}.jpg`
 }
 
-/** Position of a world-metres point in atlas px, at `size` px per parcel. */
 export function atlasPx(worldX: number, worldZ: number, size: number): { x: number; y: number } {
   return {
     x: (worldX / PARCEL_METERS - ORIGIN_X) * size,
@@ -60,12 +56,6 @@ export interface Chunk {
   row: number
 }
 
-/**
- * The satellite chunks overlapping an axis-aligned window of atlas px, clamped to the grid.
- * The minimap uses this so it renders the handful of chunks it can actually show instead of
- * all 64 — the window must be the *rotated* extent (a circle's bounding box), not the
- * viewport rect, or chunks pop in at the corners while turning.
- */
 export function chunksInRect(left: number, top: number, right: number, bottom: number, tilePx: number): Chunk[] {
   const lo = (v: number): number => Math.max(0, Math.min(GRID - 1, Math.floor(v / tilePx)))
   const c0 = lo(left)
@@ -79,8 +69,6 @@ export function chunksInRect(left: number, top: number, right: number, bottom: n
   return out
 }
 
-// ---- parcel atlas ----------------------------------------------------------
-
 // The API renders on demand, so we key each image to a 16-parcel chunk but request a wider
 // 48-parcel span around it. That margin means walking within a chunk never refetches, and the
 // image still covers the widest zoom (768 m = 48 parcels) without sampling past its edge.
@@ -90,15 +78,11 @@ const PARCEL_TILE_PX_PER_PARCEL = 16
 
 export interface ParcelTile {
   url: string
-  /** Centre of the image, in world metres. */
   centerX: number
   centerZ: number
-  /** Extent the image covers, in metres (square). */
   meters: number
 }
 
-/** The parcel-atlas image covering a world position. Stable while the player stays in the
- *  same 16-parcel chunk, so it can be used directly as an `<img src>` without thrashing. */
 export function parcelTileFor(worldX: number, worldZ: number): ParcelTile {
   const chunkX = Math.floor(worldX / PARCEL_METERS / PARCEL_TILE_CHUNK)
   const chunkY = Math.floor(worldZ / PARCEL_METERS / PARCEL_TILE_CHUNK)
@@ -113,25 +97,20 @@ export function parcelTileFor(worldX: number, worldZ: number): ParcelTile {
   }
 }
 
-// ---- parcels map ----
-
 // The full-screen map's Parcels type: the same on-demand images as above, laid out as a fixed
 // grid of square chunks, each centred on a parcel and 51 parcels wide.
 const PARCELS_CHUNK_PX = 1020
 const PARCELS_CHUNK_PARCEL_PX = 20
-/** Parcels across one chunk. */
 export const PARCELS_CHUNK_PARCELS = PARCELS_CHUNK_PX / PARCELS_CHUNK_PARCEL_PX
 const PARCELS_GRID_MIN = -150
 const PARCELS_GRID_MAX = 175
 
 export interface ParcelsChunk {
-  /** The parcel the image is centred on. */
   x: number
   y: number
   url: string
 }
 
-/** Every chunk of the parcels map, west to east then south to north. */
 export function parcelsChunks(): ParcelsChunk[] {
   const base = `${serviceUrl('mapApi')}/v1/map.png`
   const out: ParcelsChunk[] = []
@@ -143,15 +122,11 @@ export function parcelsChunks(): ParcelsChunk[] {
   return out
 }
 
-// ---- satellite chunks in map units ----
-
 /** Centre of satellite chunk (col, row) in parcels: the grid starts three parcels west and two
  *  north of the city's corner, where the imagery's border lies outside the world. */
 export function satelliteChunkCenter(col: number, row: number): { x: number; y: number } {
   return { x: -133 + col * PARCELS_PER_TILE, y: 132 - row * PARCELS_PER_TILE }
 }
-
-// ---- satellite detail pyramid ----------------------------------------------
 
 // Over the base chunks the same 8×8 grid has a pyramid of satellite tiles: level L splits it into
 // 2^L × 2^L tiles, `i` counting east and `j` south from the atlas's top-left corner. Level 3 covers
@@ -163,11 +138,8 @@ export function satelliteChunkCenter(col: number, row: number): { x: number; y: 
 export const DETAIL_BASE_LEVEL = 3
 export const DETAIL_MAX_LEVEL = 8
 export const DETAIL_TILE_PX = 1024
-/** Screen px per parcel at which a level-3 tile shows one image px per screen px. */
 export const BASE_PX_PER_PARCEL = DETAIL_TILE_PX / PARCELS_PER_TILE
-/** The most tiles a view may ask for; a finer level than this allows is stepped down from. */
 export const MAX_DETAIL_TILES = 64
-/** The most level-3 tiles a view may ask for, nearest its centre; the base chunks cover the rest. */
 export const MAX_BASE_LEVEL_TILES = 16
 
 export interface ParcelRect {
@@ -191,22 +163,16 @@ export interface TileRange {
   j1: number
 }
 
-/** The pyramid level whose tiles best match `screenPxPerParcel` device px per parcel, biased 0.4
- *  of a level toward sharper imagery. */
 export function levelFor(screenPxPerParcel: number): number {
   if (!(screenPxPerParcel > 0)) return DETAIL_BASE_LEVEL
   const level = DETAIL_BASE_LEVEL + Math.round(Math.log2(screenPxPerParcel / BASE_PX_PER_PARCEL) + 0.4)
   return Math.min(DETAIL_MAX_LEVEL, Math.max(DETAIL_BASE_LEVEL, level))
 }
 
-/** Tiles along one side of the grid at `level`. */
 export const tilesPerSide = (level: number): number => 2 ** level
 
-/** Parcels along one tile's side at `level`. */
 export const tileParcels = (level: number): number => SPAN / tilesPerSide(level)
 
-/** Indices lo..hi of the tiles of side `size` that overlap [min, max] measured from the grid edge,
- *  clamped to `count` tiles; null when the span lies wholly outside the grid. */
 function axisRange(min: number, max: number, size: number, count: number): [number, number] | null {
   const lo = Math.floor(min / size)
   const hi = Math.max(lo, Math.ceil(max / size) - 1)
@@ -214,8 +180,6 @@ function axisRange(min: number, max: number, size: number, count: number): [numb
   return [Math.max(0, lo), Math.min(count - 1, hi)]
 }
 
-/** The tiles of `level` overlapping a parcel-space rect, clamped to the grid; null when the rect
- *  lies outside it. */
 export function tileRange(rect: ParcelRect, level: number): TileRange | null {
   const size = tileParcels(level)
   const count = tilesPerSide(level)
@@ -256,7 +220,6 @@ export function planDetail(rect: ParcelRect, screenPxPerParcel: number): { level
   return { level, tiles: nearest.slice(0, MAX_BASE_LEVEL_TILES).map(({ t }) => t) }
 }
 
-/** A tile's parcel-space rect. */
 export function tileRect(tile: TileId): ParcelRect {
   const size = tileParcels(tile.level)
   const xMin = ORIGIN_X + tile.i * size
@@ -264,18 +227,15 @@ export function tileRect(tile: TileId): ParcelRect {
   return { xMin, yMin: yMax - size, xMax: xMin + size, yMax }
 }
 
-/** The tile one level up that contains `tile`. */
 export const tileParent = (tile: TileId): TileId => ({ level: tile.level - 1, i: tile.i >> 1, j: tile.j >> 1 })
 
 export const tileKey = (tile: TileId): string => `${tile.level}/${tile.i},${tile.j}`
 
-/** The manifest section (the base chunk's column and row) a tile belongs to. */
 export function tileSection(tile: TileId): { sx: number; sy: number } {
   const shift = tile.level - DETAIL_BASE_LEVEL
   return { sx: tile.i >> shift, sy: tile.j >> shift }
 }
 
-/** A rect grown by `share` of its own size on every side. */
 export function growRect(rect: ParcelRect, share: number): ParcelRect {
   const dx = (rect.xMax - rect.xMin) * share
   const dy = (rect.yMax - rect.yMin) * share
@@ -286,12 +246,10 @@ export function rectContains(outer: ParcelRect, inner: ParcelRect): boolean {
   return inner.xMin >= outer.xMin && inner.yMin >= outer.yMin && inner.xMax <= outer.xMax && inner.yMax <= outer.yMax
 }
 
-/** The detail tile versions, by section (`"sx,sy"`). A section it lacks has no tiles. */
 export type SatelliteManifest = ReadonlyMap<string, string>
 
 export const satelliteManifestUrl = (): string => `${serviceUrl('abgenCdn')}/SatelliteMaps/manifest.json`
 
-/** The manifest's `sections` as a map, or null when the document is not one. */
 export function parseSatelliteManifest(json: unknown): SatelliteManifest | null {
   if (typeof json !== 'object' || json === null) return null
   const sections = (json as { sections?: unknown }).sections
@@ -303,7 +261,6 @@ export function parseSatelliteManifest(json: unknown): SatelliteManifest | null 
   return out
 }
 
-/** The tile's path under the tile source, or null when its section has no tiles. */
 export function satelliteTilePath(manifest: SatelliteManifest, tile: TileId): string | null {
   const { sx, sy } = tileSection(tile)
   const version = manifest.get(`${sx},${sy}`)

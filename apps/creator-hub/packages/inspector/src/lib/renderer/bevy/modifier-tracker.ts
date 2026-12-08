@@ -15,7 +15,6 @@
  */
 
 export interface ModifierTracker {
-  /** True while a multi-select modifier (Shift / Ctrl / Cmd) is held down. */
   isMultiSelect(): boolean;
   /** True while Shift is held down IN THE VIEWPORT (engine-window key events
    * only). Used to toggle snap during a gizmo drag (Shift inverts the Snap panel:
@@ -36,9 +35,7 @@ export interface ModifierTracker {
 }
 
 export interface ModifierTrackerOptions {
-  /** The engine iframe's content window (same-origin — we read its key events). */
   engineWindow: Window;
-  /** The host window. Defaults to the real `window`. */
   hostWindow?: Window;
 }
 
@@ -101,7 +98,7 @@ export function createModifierTracker(options: ModifierTrackerOptions): Modifier
       if (nextEngineWindow === currentEngineWindow) return;
       detach(currentEngineWindow, syncEngine);
       currentEngineWindow = nextEngineWindow;
-      clear(); // a reboot drops any held keys
+      clear();
       attach(currentEngineWindow, syncEngine);
     },
     disconnect: () => {

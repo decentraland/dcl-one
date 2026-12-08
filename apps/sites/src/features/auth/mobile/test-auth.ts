@@ -9,7 +9,6 @@ import type { AuthIdentity, AuthLink } from "@/data/lib/auth/types";
 
 export type TestAuthConfig = { emailDomain: string; bffUrl: string };
 
-/** How long a BFF call may take before the email button or the code modal stops waiting for it. */
 const BFF_TIMEOUT_MS = 15_000;
 
 function bffDeadline(): AbortSignal | undefined {
@@ -22,7 +21,6 @@ export function isTestAuthEmail(email: string, config: TestAuthConfig | null): b
   return !!config?.emailDomain && email.trim().toLowerCase().endsWith(`@${config.emailDomain.toLowerCase()}`);
 }
 
-/** Asks the BFF for a code: true when it sent one, false when it refuses this address (403). */
 export async function sendTestAuthCode(email: string, config: TestAuthConfig): Promise<boolean> {
   const res = await fetch(`${config.bffUrl}/test-auth/send-code`, {
     method: "POST",
@@ -45,11 +43,6 @@ export async function sendTestAuthCode(email: string, config: TestAuthConfig): P
 const HEX_ADDRESS = /^0x[0-9a-fA-F]{40}$/;
 const HEX_KEY = /^0x[0-9a-fA-F]{64}$/;
 
-/**
- * The BFF's identity (the stored shape, `ephemeralIdentity`) as this site's, or null when it isn't one: for the address
- * it names, delegating to the ephemeral key it carries, and not yet expired. Its signatures are the auth server's to
- * check when it is posted.
- */
 export function identityFromTestAuth(data: unknown, now: number = Date.now()): AuthIdentity | null {
   const d = data as {
     identity?: { ephemeralIdentity?: { address?: unknown; privateKey?: unknown }; expiration?: unknown; authChain?: unknown };
@@ -85,7 +78,6 @@ export function identityFromTestAuth(data: unknown, now: number = Date.now()): A
   };
 }
 
-/** Answers the BFF's code: the identity it signed for the test account. */
 export async function verifyTestAuthCode(email: string, code: string, config: TestAuthConfig): Promise<AuthIdentity> {
   const res = await fetch(`${config.bffUrl}/test-auth/verify-code`, {
     method: "POST",

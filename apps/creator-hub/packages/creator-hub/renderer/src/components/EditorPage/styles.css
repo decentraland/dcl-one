@@ -4,9 +4,7 @@
   flex-direction: column;
   width: 100%;
   height: 100vh;
-  /* Pin the editor to the viewport so only inner panels (the chat transcript) scroll —
-     without this a long AI conversation grew the body past 100vh and scrolled the whole
-     inspector, canvas and asset-packs view included (#1501). */
+  /* Pins the editor to the viewport so only inner panels scroll; without it a long AI transcript scrolled the whole inspector (#1501). */
   overflow: hidden;
 }
 
@@ -74,8 +72,7 @@
   gap: 10px;
 }
 
-/* the hub-button sheet adds margin-left between adjacent buttons/groups; the title bar spaces
-   its controls with the flex gap above, so that margin would double up between two buttons */
+/* The hub-button sheet adds margin-left between groups; the title bar spaces controls with its flex gap, so the margin would double up. */
 .Editor .Header .actions .hub-button + .hub-button,
 .Editor .Header .actions .hub-button + .SplitButton,
 .Editor .Header .actions .SplitButton + .hub-button,
@@ -91,8 +88,7 @@
   height: 32px;
 }
 
-/* every title-bar control shares an 8px radius; a group rounds only its outer corners (the
-   hub-button sheet squares the inner edges where the main button meets its dropdown) */
+/* Every title-bar control shares an 8px radius; a group rounds only its outer corners. */
 .Editor .Header .actions .hub-button.btn:not(.SplitButton .hub-button) {
   border-radius: 8px;
 }
@@ -112,8 +108,7 @@
   display: inline-flex;
 }
 
-/* AI Assistant toggle: the sparkle mark sits first in the toolbar. White when the chat is
-   closed; the icon itself paints the brand gradient when open (via the `active` state). */
+/* AI Assistant toggle: the sparkle mark is first; white when the chat is closed, brand gradient when open (the `active` state). */
 .Editor .Header .actions .ai-toggle {
   width: 32px;
   height: 32px;
@@ -169,8 +164,7 @@
   background-color: var(--primary-hover) !important;
 }
 
-/* Title-bar design: Optimize / Code are square icon-only buttons whose label lives in the
-   tooltip. The icon is the content of the button (not a startIcon), so no icon gap is added. */
+/* Title-bar design: Optimize and Code are icon-only buttons; their labels live in the tooltip. */
 .Editor .Header .actions .hub-button.icon-only,
 .Editor .Header .actions .hub-button.SplitButton-menu {
   width: 32px;
@@ -184,10 +178,7 @@
   height: 20px;
 }
 
-/* Horizontal row holding the inspector iframe and (when open) the AI chat panel.
-   flex-shrink must stay 1: shrink 0 let the row grow to its content's height and
-   overflow the viewport when the chat transcript got long (#1501). position:relative
-   anchors the resize overlay below. */
+/* Horizontal row holding the inspector iframe and the AI chat panel. flex-shrink stays 1, so a long transcript can't grow the row past the viewport (#1501). position:relative anchors the resize overlay. */
 .Editor .EditorBody {
   display: flex;
   flex: 1 1 auto;

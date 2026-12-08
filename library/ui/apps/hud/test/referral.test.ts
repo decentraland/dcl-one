@@ -1,5 +1,4 @@
-// The referral notifications (notifications/summary's referralTarget) and the invite link the Me panel
-// copies (sidebar/inviteLink): who gets a link, and where each referral notification leads.
+// Referral notifications and the Me panel's invite link: who gets a link, and where each notification leads.
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 const passport = vi.hoisted(() => vi.fn())

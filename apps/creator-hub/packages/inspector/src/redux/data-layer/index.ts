@@ -174,7 +174,6 @@ export const dataLayer = createSlice({
   },
 });
 
-// Actions
 export const {
   connect,
   connected,
@@ -210,7 +209,6 @@ export const {
   setSceneInfoError,
 } = dataLayer.actions;
 
-// Selectors
 export const selectDataLayerError = (state: RootState) => state.dataLayer.error;
 export const selectDataLayerReconnectAttempts = (state: RootState) =>
   state.dataLayer.reconnectAttempts;
@@ -222,5 +220,4 @@ export const selectCanUndo = (state: RootState) => state.dataLayer.undoRedoState
 export const selectCanRedo = (state: RootState) => state.dataLayer.undoRedoState.canRedo;
 export const selectSceneInfo = (state: RootState) => state.dataLayer.sceneInfo;
 
-// Reducer
 export default dataLayer.reducer;

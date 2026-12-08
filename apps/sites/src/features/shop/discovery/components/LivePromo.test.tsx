@@ -1,7 +1,5 @@
 // @vitest-environment jsdom
 import "../../test-setup";
-// The home page's promo tile: a still picture, and over it the wearable-preview iframe's avatar while the tile is on
-// screen, as decentraland.org's Shop draws it.
 
 import { act, cleanup, render, screen } from "@testing-library/react";
 import { MemoryRouter } from "react-router";
@@ -18,7 +16,6 @@ vi.mock("@/features/shop/detail/lib/pickRenderer", () => ({
   pickRenderer: (measuredMbps: number | null = null) =>
     env.linkUndecided && measuredMbps === null ? { renderer: "full", reason: "optimistic-default" } : { renderer: env.device, reason: "connection-ok" },
 }));
-// A probe that never answers: the tile can only be told the link is undecided.
 vi.mock("@web-core/connection-speed", () => ({
   measureDownlinkMbps: () => {
     env.probes += 1;
@@ -82,7 +79,6 @@ beforeEach(() => {
   resetMeasuredLinkForTests();
   vi.stubGlobal("IntersectionObserver", FakeIO);
   vi.stubGlobal("matchMedia", () => ({ matches: false }));
-  // The tile draws with Babylon as upstream's does, whatever this flag says.
   primeRemoteFlags({ "dapps-unity-wearable-preview": true });
 });
 afterEach(() => {

@@ -184,8 +184,6 @@ async fn a_scene_signed_write_is_refused_on_every_write_route() {
     assert_eq!((status, resp), unauthorized(), "delete");
     assert_eq!(s.count(&owner).await, 1, "the row stays");
 
-    // A legacy-signed scene request replayed with a literal uppercased: the
-    // metadata no longer parses but the folded payload still verifies.
     let replayed = with_metadata(
         signed_as(
             &w,
@@ -209,7 +207,6 @@ async fn a_scene_signed_write_is_refused_on_every_write_route() {
     assert_eq!((status, resp), unauthorized(), "replayed legacy");
     assert_eq!(s.is_public(private.id).await, Some(false));
 
-    // Metadata that does not parse and names no scene is the user's.
     let headers = signed(&w, "patch", &vis, Some("not json"), 0).await;
     let (status, _, _) = send(
         s.app(),

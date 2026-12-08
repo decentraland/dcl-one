@@ -369,7 +369,6 @@ fn mirror_verdict(
         owned: owned_networks,
         asked,
     } = *scope;
-    // The network asked for, else the first no index owns.
     let missing_subgraph = |mirror: Mirror| {
         let missing = asked
             .into_iter()
@@ -402,7 +401,6 @@ fn mirror_verdict(
         }
         let mut required: Vec<Network> = served.to_vec();
         required.extend(returnable.iter().copied().filter(|n| !served.contains(n)));
-        // No subgraph, no index and no pass: nothing could ever serve a row.
         if required.is_empty()
             && owned_networks.is_empty()
             && rows.iter().all(|(_, at, _)| at.is_none())
@@ -420,7 +418,6 @@ fn mirror_verdict(
                 None if served.contains(&network) => {
                     return Err(mirrors::not_ready_reason(state, *mirror, true));
                 }
-                // No subgraph is configured for it: no pass can come.
                 None => {
                     return Err((
                         Source::CollectionsSubgraph(network),
@@ -809,7 +806,6 @@ fn admit(
                     .map_err(|(source, why)| refused(source, why))?;
             }
         }
-        // Polygon first, as a missing subgraph is named.
         let mut returnable: Vec<Network> = unowned
             .iter()
             .filter_map(|s| {
@@ -1321,7 +1317,6 @@ mod tests {
         assert_ne!(read.key(), held_key);
         assert_eq!(networks_read(&mut read).await, ["ethereum"]);
 
-        // Owned again, rewound: no publication, the projection cleared.
         sqlx::query(
             "UPDATE shop.collection_projection SET owned_at = timezone('UTC', now()), projected_through = NULL \
              WHERE network = 'matic'",
@@ -1490,7 +1485,6 @@ mod tests {
         let bind = |network: &'static str, chain: i64| {
             let pool = pool.clone();
             async move {
-                // A testnet items pass marks its item rows (`mirror_state_verified_item_rows`).
                 sqlx::query(
                     "UPDATE shop.mirror_state SET chain_id = $2, \
                             marks_item_rows = (mirror = 'items' AND $2 IN (11155111, 80002)) \

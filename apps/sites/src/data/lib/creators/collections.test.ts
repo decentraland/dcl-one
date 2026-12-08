@@ -180,7 +180,6 @@ describe('hasBeenApproved', () => {
   it('is false for drafts and for a first review', () => {
     expect(hasBeenApproved({ ...base, isPublished: false, isApproved: false })).toBe(false)
     expect(hasBeenApproved({ ...base, isPublished: true, isApproved: false, reviewedAt: undefined })).toBe(false)
-    // The contract stamps reviewedAt with createdAt on creation, before any review.
     expect(hasBeenApproved({ ...base, isPublished: true, isApproved: false, reviewedAt: base.createdAt })).toBe(false)
   })
 })
@@ -314,7 +313,6 @@ describe('withoutCollection', () => {
     expect(withoutCollection(page, 'deleted')).toStrictEqual({ ...page, results: [kept] })
   })
 
-  // The same object, not an equal copy, so react-query sees no change and re-renders nothing.
   it('returns the same page when it does not hold that collection', () => {
     expect(withoutCollection(page, 'other')).toBe(page)
   })

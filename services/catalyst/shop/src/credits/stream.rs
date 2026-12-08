@@ -262,7 +262,6 @@ fn ensure_listening(state: &SharedState) {
             () = listen(&state) => {}
             () = shutdown.cancelled() => {}
         }
-        // Ended: the next stream starts it again.
         state
             .balance_changes
             .listening
@@ -287,7 +286,6 @@ async fn listen(state: &SharedState) {
         .listener_at
         .clone()
         .unwrap_or_else(|| (*state.credits.pool.connect_options()).clone());
-    // How long the server has to answer a ping.
     let answer = changes.listener_idle.min(Duration::from_secs(10));
     let mut closing: Vec<sqlx::PgPool> = Vec::new();
     let mut waiting = false;
@@ -324,7 +322,6 @@ async fn listen(state: &SharedState) {
             loop {
                 match tokio::time::timeout(changes.listener_idle, listener.try_recv()).await {
                     Ok(Ok(Some(notification))) => changes.announce(notification.payload()),
-                    // Reconnected: what was announced meanwhile is lost.
                     Ok(Ok(None)) => changes.announce_everyone(),
                     Ok(Err(error)) => return Err(error),
                     Err(_) => {
@@ -451,7 +448,6 @@ pub async fn credits_stream(
     };
     let events = futures::stream::unfold(follow, Follow::next);
     Ok((
-        // nginx would otherwise buffer the stream.
         [("x-accel-buffering", "no")],
         Sse::new(events).keep_alive(KeepAlive::new().interval(HEARTBEAT).text("heartbeat")),
     )
@@ -528,7 +524,6 @@ impl Follow {
                 }
                 () = tokio::time::sleep_until(self.read_by) => {}
             }
-            // What this read covers: a change announced from now wakes it again.
             self.woken.changed.borrow_and_update();
             self.woken.everyone.borrow_and_update();
             // The node's shutdown ends the stream while it waits for a permit
@@ -637,7 +632,6 @@ mod tests {
             changes.announce("0xab");
             changes.announce_everyone();
         }
-        // The retry is about a second away (with jitter, at least 0.8 s).
         tokio::time::sleep(Duration::from_millis(700)).await;
         assert_eq!(
             reader.reads.load(Ordering::SeqCst),
@@ -701,7 +695,6 @@ mod tests {
         let changes = BalanceChanges::with_refresh(Duration::from_secs(60));
         let token = CancellationToken::new();
         changes.end_on(token.clone());
-        // Three permits held elsewhere; a stuck read takes the fourth.
         let others = changes
             .reads
             .clone()
@@ -715,7 +708,6 @@ mod tests {
             0,
             "the stuck read holds the last permit"
         );
-        // This stream now waits for a permit.
         let waiting = tokio::spawn(follow(&changes, "0xab", Arc::new(Counting::default())).next());
         changes.announce("0xab");
         tokio::time::sleep(Duration::from_millis(10)).await;

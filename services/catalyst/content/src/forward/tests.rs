@@ -92,8 +92,6 @@ async fn the_form_is_catalyst_clients_byte_for_byte() {
     assert_eq!(String::from_utf8(body.clone()).unwrap(), expected);
     assert_eq!(length, body.len() as u64);
 
-    // A stored file whose size moved fails the body instead of sending a
-    // length the bytes do not match.
     let wrong = Form::new(
         "B".into(),
         "bafyentity",
@@ -173,7 +171,6 @@ fn retries_double_to_the_cap_and_statuses_sort_into_outcomes() {
             "{status}"
         );
     }
-    // Past 599 (reqwest takes up to 999): not an HTTP status to store, retried.
     for status in [600, 999] {
         assert!(
             matches!(
@@ -183,7 +180,6 @@ fn retries_double_to_the_cap_and_statuses_sort_into_outcomes() {
             "{status}"
         );
     }
-    // The file probe retries only a busy or down upstream.
     assert!(transient(503) && transient(429) && !transient(404) && !transient(400));
     assert_eq!(capped("é".repeat(ERROR_TEXT_CAP)).len(), ERROR_TEXT_CAP);
     assert_eq!(
@@ -207,7 +203,6 @@ fn an_entity_is_sent_only_inside_the_upstreams_window() {
         .too_old(&at(now - 20 * 60_000 - 1), now)
         .unwrap();
     assert!(refusal.contains("(20 min"), "{refusal}");
-    // No timestamp is the upstream's to judge.
     assert_eq!(CONTENT_LANE.too_old(&json!({}), now), None);
 }
 
@@ -248,8 +243,6 @@ fn the_list_filter_names_a_status() {
     assert_eq!(q("").status(), Ok(None));
     assert!(q("bogus").status().is_err());
 }
-
-// ── DB-backed: a signed local deploy through the write deployer ────────────
 
 /// A signed scene by the Hardhat key: the entity bytes, id, chain and files.
 struct Signed {
@@ -467,7 +460,6 @@ impl Lab {
                 .await
                 .unwrap();
         }
-        // Overwritten deployments name their successor; clear the links first.
         sqlx::query(
             "UPDATE content.deployments SET deleter_deployment = NULL WHERE entity_id = ANY($1)",
         )
@@ -609,11 +601,9 @@ async fn a_local_deploy_is_forwarded_unchanged_and_accepted() {
         "the entity file byte for byte, then only the file the upstream lacks"
     );
 
-    // Nothing is due any more.
     assert_eq!(lab.pass().await.total(), 0);
     assert_eq!(lab.upstream.posts().len(), 1);
 
-    // The status routes, behind the content admin bearer.
     let app = lab.admin_app(true);
     let path = format!("/content/forwarding/{}", signed.entity_id);
     assert_eq!(
@@ -642,8 +632,6 @@ async fn a_local_deploy_is_forwarded_unchanged_and_accepted() {
         call(&app, "GET", bad, Some("forward-admin")).await.0,
         StatusCode::BAD_REQUEST
     );
-    // Paged from just past its row, the newest accepted record is this one,
-    // whatever other tests queue on the shared database meanwhile.
     let before = row_id(&lab.pool, &signed.entity_id).await + 1;
     let (status, page) = call(
         &app,
@@ -654,7 +642,6 @@ async fn a_local_deploy_is_forwarded_unchanged_and_accepted() {
     .await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(listed(&page), [signed.entity_id.as_str()], "{page}");
-    // An accepted record is not requeued.
     let (status, refusal) = call(
         &app,
         "POST",
@@ -722,13 +709,10 @@ async fn an_upstream_refusal_is_terminal_and_keeps_its_reason() {
         error.as_deref(),
         Some(r#"{"errors":["The entity is not allowed upstream"]}"#)
     );
-    // Terminal: even due, it is never claimed again.
     lab.make_due(&signed.entity_id).await;
     assert_eq!(lab.pass().await.total(), 0);
     assert_eq!(lab.upstream.posts().len(), 1);
 
-    // The operator requeues it, for the target configured now (the row's
-    // was since replaced), behind the content admin bearer.
     sqlx::query(
         "UPDATE content.forward_outbox SET target = 'https://old.example' WHERE entity_id = $1",
     )
@@ -895,7 +879,6 @@ async fn a_refused_file_probe_sends_every_file_and_a_failing_one_retries() {
 #[tokio::test]
 async fn an_unreachable_upstream_fails_after_its_attempts() {
     let Some(lab) = Lab::new(2).await else { return };
-    // A port nothing listens on any more.
     let closed = {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         format!("http://{}", listener.local_addr().unwrap())
@@ -929,8 +912,6 @@ async fn a_crash_between_commit_and_send_still_sends() {
     let Some(lab) = Lab::new(5).await else { return };
     let now = chrono::Utc::now().timestamp_millis();
 
-    // The process that accepted the deploy dies before its worker ran: the
-    // row committed with the deployment, and the next process's job sends it.
     let orphan = lab.scene("5,5", now, &[b"orphan"]).await;
     {
         let dead = forwarder(
@@ -945,14 +926,11 @@ async fn a_crash_between_commit_and_send_still_sends() {
             .await
             .unwrap();
     }
-    // A worker died mid-send: its claim's lease ran out.
     let stranded = lab.scene("6,6", now, &[b"stranded"]).await;
     stranded
         .deploy(&lab.pool, &lab.storage, Some(&lab.forwarder))
         .await
         .unwrap();
-    // A worker died mid-send on the row's last allowed attempt: it ends
-    // `failed` when its claim expires, never sent past the bound.
     let exhausted = lab.scene("14,14", now, &[b"exhausted"]).await;
     exhausted
         .deploy(&lab.pool, &lab.storage, Some(&lab.forwarder))
@@ -1027,7 +1005,6 @@ async fn a_locally_refused_deploy_is_never_queued() {
     assert!(matches!(err, DeployFailure::Rejected(_, _)), "{err:?}");
     assert!(lab.row(&refused.entity_id).await.is_none());
 
-    // An entity older than the pointer's current one.
     let newer = lab.scene("8,8", now, &[b"newer"]).await;
     let older = lab.scene("8,8", now - 60_000, &[b"older"]).await;
     newer.deploy(&lab.pool, &lab.storage, None).await.unwrap();
@@ -1048,8 +1025,6 @@ async fn a_locally_refused_deploy_is_never_queued() {
         "forwarding was off for it"
     );
 
-    // A deploy without a forwarder queues nothing; one of the same entity
-    // with it is "already deployed" and queues nothing either.
     let plain = lab.scene("9,9", now, &[b"plain"]).await;
     plain.deploy(&lab.pool, &lab.storage, None).await.unwrap();
     plain
@@ -1116,9 +1091,7 @@ async fn an_unpublished_scene_is_superseded_and_never_sent() {
         .unwrap();
     assert_eq!(lab.pass().await.retried, 1);
 
-    // The LAND holder takes the scene down while its send waits to retry:
-    // the tombstone leaves `deleter_deployment` alone, and the scene stays
-    // down upstream too.
+    // The LAND holder takes the scene down while its send waits to retry; the tombstone leaves `deleter_deployment` alone.
     crate::land_publish::unpublish_local_scene(&lab.pool, &lab.pointer("13,13"), &signed.entity_id)
         .await
         .unwrap();
@@ -1177,8 +1150,6 @@ async fn the_list_pages_newest_first_and_the_sweep_drops_old_terminal_rows() {
         .unwrap();
     assert_eq!(listed(&rejected), [ids[1].as_str()]);
 
-    // The sweep deletes terminal rows past the retention, never open ones,
-    // a backlog larger than one statement's batch in one call.
     sqlx::query(
         "UPDATE content.forward_outbox SET updated_at = timezone('UTC', now()) - interval '40 days'
          WHERE entity_id = ANY($1)",
@@ -1217,8 +1188,6 @@ async fn the_list_pages_newest_first_and_the_sweep_drops_old_terminal_rows() {
 
 #[tokio::test]
 async fn an_entity_past_the_upstreams_window_is_never_sent_nor_requeued() {
-    // The content lane with a one-minute window: an entity signed two
-    // minutes ago deploys here (its window is 20) and is past the upstream's.
     let lane = Lane {
         max_age_ms: 60_000,
         ..CONTENT_LANE
@@ -1260,7 +1229,6 @@ async fn an_entity_past_the_upstreams_window_is_never_sent_nor_requeued() {
         "nothing asked about the stale one"
     );
 
-    // No requeue can make it sendable.
     let app = lab.admin_app(true);
     let retry = format!("/content/forwarding/{}/retry", stale.entity_id);
     let (status, refusal) = call(&app, "POST", &retry, Some("forward-admin")).await;
@@ -1299,8 +1267,6 @@ async fn a_shutdown_mid_send_gives_the_claim_back_due_now() {
         .expect("the send never arrived");
     assert_eq!(lab.row(&signed.entity_id).await.unwrap().0, "sending");
 
-    // The shutdown does not wait for the upstream's answer, and the row is
-    // the next worker's at once, its cut-short attempt uncounted.
     cancel.cancel();
     let report = tokio::time::timeout(Duration::from_secs(5), pass)
         .await
@@ -1332,12 +1298,10 @@ async fn a_late_finish_never_overwrites_a_newer_claim() {
         .unwrap();
     let first = lab.forwarder.claim(None).await.unwrap().unwrap();
     assert_eq!(first.attempts, 1);
-    // Its lease runs out while it still sends, and another worker claims it.
     lab.make_due(&signed.entity_id).await;
     let second = lab.forwarder.claim(None).await.unwrap().unwrap();
     assert_eq!((second.id, second.attempts), (first.id, 2));
 
-    // The first worker's late outcome, or its release, is dropped.
     let late = Outcome::Rejected {
         status: 400,
         body: "late".into(),
@@ -1370,9 +1334,7 @@ async fn rows_of_another_upstream_close_once_no_upstream_takes_them() {
         .map(|name| format!("{}-foreign-{name}", lab.prefix))
         .collect();
     lab.entities.lock().extend(ids.iter().cloned());
-    // Queued for an upstream this node no longer names: created past the
-    // whole window (20 + 15 minutes), within it, and past it but held by a
-    // live claim of a worker that still names it.
+    // Queued for an upstream this node no longer names: past the whole window (20 + 15 minutes), or within it or held by a live claim of a worker still naming it.
     for (id, status, created, due) in [
         (&ids[0], "queued", "40 minutes", "- interval '1 second'"),
         (&ids[1], "queued", "1 minute", "- interval '1 second'"),
@@ -1389,7 +1351,6 @@ async fn rows_of_another_upstream_close_once_no_upstream_takes_them() {
         .await
         .unwrap();
     }
-    // (Another test's job may close the first row before this call does.)
     lab.forwarder
         .close_foreign(&CancellationToken::new())
         .await

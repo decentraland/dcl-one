@@ -393,7 +393,6 @@ impl Topology {
         if current.view.received_at.is_some_and(|at| at > received_at) {
             return Ok(());
         }
-        // Expiry is an effective transition even when the next frame repeats the set.
         self.settle(&mut current, false);
         current.view.islands = islands;
         current.view.received_at = Some(received_at);
@@ -718,7 +717,6 @@ mod tests {
         state.apply_world_event("PA_1", A, false);
         state.apply_world_event("PA_1", A, true);
         assert!(!online(&state, A), "a redelivered join after the leave");
-        // The leave arrives before its join.
         state.apply_world_event("PA_2", B, false);
         state.apply_world_event("PA_2", B, true);
         assert!(!online(&state, B));
@@ -745,7 +743,6 @@ mod tests {
         state.apply_world_event("PA_missed_leave", A, true);
         let started = Instant::now();
         tokio::time::advance(Duration::from_millis(10)).await;
-        // Events applied while the read was in flight.
         state.apply_world_event("PA_new", B, true);
         state.apply_world_event("PA_restarted", A, false);
         state.observe_world(
@@ -763,7 +760,6 @@ mod tests {
         );
         assert!(view.is_online(B), "a join newer than the read stays");
         assert!(view.is_online("0xcccccccccccccccccccccccccccccccccccccccc"));
-        // A later read without B, started after B's join, ends it.
         tokio::time::advance(Duration::from_millis(10)).await;
         state.observe_world(Instant::now(), [], true);
         assert!(!online(&state, B));
@@ -780,14 +776,12 @@ mod tests {
             state.snapshot().expires_at(),
             Some(Instant::now() + WORLD_OCCUPANCY_TTL / 2)
         );
-        // A quiet Pulse never drops World-only wallets.
         state.receive(&frame(&[])).unwrap();
         tokio::time::advance(TOPOLOGY_RECEIPT_TTL * 2).await;
         assert!(online(&state, A));
         tokio::time::advance(WORLD_OCCUPANCY_TTL / 2).await;
         assert!(!online(&state, A), "no read confirmed it for the whole TTL");
         assert!(online(&state, B), "B's own TTL has not passed");
-        // A read that lists it confirms it again.
         state.observe_world(Instant::now(), [("PA_2", B)], true);
         tokio::time::advance(WORLD_OCCUPANCY_TTL / 2 + Duration::from_secs(1)).await;
         assert!(online(&state, B));

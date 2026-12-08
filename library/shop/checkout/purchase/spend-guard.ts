@@ -11,10 +11,8 @@ export type SpendGuard = {
   submitFinished(creditId: string): void;
   broadcast(creditId: string, txHash: string): void;
   reverted(txHash: string): void;
-  /** A submit failed without a usable answer (no hash to key on): permanently unclearable. */
   unobservable(creditId: string): void;
   isInFlight(creditId: string): boolean;
-  /** True means the credits MAY be consumed, so they must NOT be released. */
   mayBeConsumed(creditId: string): boolean;
 };
 

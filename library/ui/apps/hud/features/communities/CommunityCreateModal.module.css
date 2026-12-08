@@ -1,9 +1,6 @@
-/* Create-a-Community modal — faithfully matches dcl-react-ui's CommunityCreate. Just the card: the
-   popup layer (PopupHost's ModalBackdrop) draws the scrim, DPI-scales it and animates it in. */
 .modal {
   display: flex;
   flex-direction: column;
-  /* shares of the canvas, which the popup layer scales: not of the window */
   width: clamp(440px, calc(38vw / var(--ui-scale)), 760px);
   max-height: min(820px, calc(100dvh / var(--ui-scale) - 48px));
   padding: 34px 40px 26px;
@@ -49,7 +46,6 @@
   color: rgba(252, 252, 252, 0.5);
 }
 
-/* Profile picture. */
 .pfp {
   position: relative;
   width: 80px;
@@ -87,7 +83,6 @@
   background: #3a1158;
 }
 
-/* White name input. */
 .input {
   width: 100%;
   box-sizing: border-box;
@@ -107,7 +102,6 @@
   color: rgba(0, 0, 0, 0.35);
 }
 
-/* Actions + policy. */
 .actions {
   display: flex;
   gap: 12px;
@@ -159,7 +153,6 @@
   color: rgba(252, 252, 252, 0.62);
 }
 
-/* A label with its character counter (shown while the field has focus, as in unity-explorer). */
 .labelRow {
   display: flex;
   align-items: baseline;
@@ -167,7 +160,6 @@
   gap: 8px;
 }
 
-/* An inline link that is a button (opens the site in the browser). */
 .link {
   padding: 0;
   border: none;
@@ -179,7 +171,6 @@
   cursor: pointer;
 }
 
-/* The content check running, and its findings. */
 .checking {
   display: flex;
   align-items: center;
@@ -206,7 +197,6 @@
   color: var(--text);
 }
 
-/* NAME gate. */
 .gate {
   width: min(440px, 100%);
   border-radius: var(--r-panel);
@@ -240,7 +230,6 @@
   gap: 10px;
 }
 
-/* The form while its places load (unity-explorer's loading panel). */
 .loading {
   display: flex;
   align-items: center;
@@ -248,7 +237,6 @@
   min-height: 240px;
 }
 
-/* Linked places: one tag per place, its label over its owner's name, and a remove box. */
 .placeTags {
   display: flex;
   flex-direction: column;

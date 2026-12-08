@@ -9,7 +9,6 @@ export { userNameColor }
 
 const ADDRESS_RE = /^0x[0-9a-fA-F]{6,}$/
 
-// DCL rarity name colors — stable per seed (address) so each player keeps a color.
 const RARITY = [
   '#73d3d3', '#acf8f8', '#ff8362', '#ff4bed', '#caff73', '#a14bf3',
   '#e8b9ff', '#fea217', '#81e1ff', '#ff7439', '#ffa25a', '#ffc95b',
@@ -53,8 +52,6 @@ export function nameColor(seed: string): string {
   return RARITY[hash(seed) % RARITY.length]
 }
 
-
-/** The colour a person's name and avatar are drawn in, everywhere in the HUD. */
 export function userColor(address: string, name: string, claimed?: boolean, custom?: Rgb | null): string {
   return resolveNameColor(name, address, claimed ?? looksClaimed(name), custom)
 }
@@ -67,12 +64,10 @@ export function shortAddr(s: string): string {
   return ADDRESS_RE.test(s) ? `${s.slice(0, 6)}…${s.slice(-4)}` : s
 }
 
-/** "0x10e...a7a92" */
 export function shortWallet(address: string): string {
   return address.length > 10 ? `${address.slice(0, 5)}...${address.slice(-5)}` : address
 }
 
-/** Split "Name#a1b2" into the colored base and a dimmer #tag. */
 export function splitName(label: string): { base: string; tag: string } {
   const i = label.indexOf('#')
   return i >= 0 ? { base: label.slice(0, i), tag: label.slice(i) } : { base: label, tag: '' }

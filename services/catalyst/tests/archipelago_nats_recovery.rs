@@ -313,10 +313,6 @@ async fn reconciliation_announces_current_sessions_after_a_real_broker_restart()
     );
     assert!(state.registry.peer_link(&address, &old_session).is_none());
     jobs.shutdown(Duration::from_secs(5)).await;
-    // The link is the gatekeeper's and outlives the connector's job: it closes with the last
-    // state that owns it. The stopped jobs have dropped the connector and the island subscriber;
-    // the gatekeeper state (and the outbox's clone of the link) live in the connector's state,
-    // and the link's supervisor and subscriptions hold no strong owner of it.
     let link = Arc::downgrade(&bus);
     drop(bus);
     drop(state);
@@ -698,7 +694,6 @@ async fn real_pulse_retained_recovery_reaches_signed_ws_with_lost_completion_and
     client.flush().await.unwrap();
     world.place(0, &address, &session_a);
     world.pass();
-    // This assignment hint predates the gatekeeper subscription and is deliberately lost.
     assert_eq!(
         PeerClusterChange::decode(next(&mut hints).await.payload)
             .unwrap()
@@ -717,7 +712,6 @@ async fn real_pulse_retained_recovery_reaches_signed_ws_with_lost_completion_and
     let first = actual_island(&mut a, "initial native recovery after lost hint").await;
     jwt_payload(&first, &session_a);
     let issued_at = chrono::Utc::now().timestamp();
-    // Registration refresh in the same room must deliver the complete new credential.
     wait_for(|| chrono::Utc::now().timestamp() > issued_at).await;
     world.lock().unwrap().place(0, &address, &session_a);
     let refreshed = actual_island(&mut a, "same-room native registration refresh").await;
@@ -748,7 +742,6 @@ async fn real_pulse_retained_recovery_reaches_signed_ws_with_lost_completion_and
     let plan = real_lookup(&client, &address, &session_c).await.unwrap();
     assert_eq!(plan.token_not_before, Some(completed.revoke_before));
     assert!(plan.pending_takeovers.is_empty());
-    // Duplicate/stale completion cannot spuriously advance the aggregate floor.
     client
         .publish(
             format!("peer.{address}.takeover_completed"),
@@ -772,8 +765,6 @@ async fn real_pulse_retained_recovery_reaches_signed_ws_with_lost_completion_and
     );
     no_island(&mut a).await;
     no_island(&mut b).await;
-    // Settled/no-in-flight gatekeeper restart loses local state while real Pulse remains live.
-    // C was admitted: the next successor requires its distinct retained cleanup.
     jobs.shutdown(Duration::from_secs(5)).await;
     let jobs = catalyst::jobs::Jobs::new();
     let state = real_state(fault.clone(), &jobs, &livekit, Some(db.pool.clone()), None).await;
@@ -859,7 +850,6 @@ async fn real_pulse_departed_pending_wallet_cleans_without_socket_and_unknown_di
     assert!(completions.len() >= 2);
     assert_eq!(completions[0], completions[1]);
     assert!(state.registry.peer_link(&address, &b).is_none());
-    // A separate operation gets an adapter-controlled unknown outcome and remains retained.
     let address2 = format!("0x{:040x}", 301);
     let c = format!("0x{:040x}", 302);
     let d = format!("0x{:040x}", 303);
@@ -936,8 +926,6 @@ async fn real_pulse_configured_legacy_owner_completes_durable_fenced_takeover() 
         &actual_island(&mut a, "configured initial selected assignment").await,
         &session_a,
     );
-    // External revision/JSON interference ends exact local ownership. The fresh
-    // same-session row is read-only, including when its admission stamp is missing.
     sqlx::query("UPDATE social.archipelago_v4_assignments SET assignment_json = assignment_json - 'pulseAdmission', assignment_revision = assignment_revision + 1 WHERE deployment_audience = $1 AND owner_address = $2 AND lane_key = 'realm'")
         .bind("retained-test").bind(&address).execute(&db.pool).await.unwrap();
     state.gatekeeper.announce_session(&address, &session_a);
@@ -963,8 +951,6 @@ async fn real_pulse_configured_legacy_owner_completes_durable_fenced_takeover() 
     );
     sqlx::query("UPDATE social.archipelago_v4_assignments SET updated_at=timezone('UTC',clock_timestamp())-interval '91 seconds' WHERE deployment_audience=$1 AND owner_address=$2 AND lane_key='realm'")
         .bind("retained-test").bind(&address).execute(&db.pool).await.unwrap();
-    // The actual started periodic replay can now acquire the safely lapsed row;
-    // no replacement Pulse hint, manual second claim or socket reconnect drives it.
     jwt_payload(
         &actual_island(
             &mut a,
@@ -1094,8 +1080,6 @@ async fn real_pulse_read_only_replica_refresh_and_unknown_restart_survive_ban_li
     });
     primary.gatekeeper.start_island_feed(&jobs, primary.clone());
     actual_island(&mut a, "replica fixture initial selected assignment").await;
-    // A separately constructed serve state starts no connector or destructive
-    // subscriber. It uses the production read-only verifier and shared pool.
     let replica = real_gatekeeper(db.pool.clone(), &livekit);
     let replica_bus = broker_link(broker.url());
     let replica = Arc::new(

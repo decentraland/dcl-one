@@ -9,18 +9,14 @@ import styles from './ProfileHeader.module.css'
 
 type ProfileHeaderProps = {
   address: string
-  /** The address as the app shortens it for display (`0x1234…abcd`); the copy button copies `address`. */
   addressLabel: string
   name: string
   nameColor: string
-  /** A claimed NAME shows the verified mark; an unclaimed one the `#1234` suffix. */
   hasClaimedName: boolean
   avatarUrl?: string
-  /** Buttons on the right: the owner's calls to action, or a member's. */
   actions?: ReactNode
 }
 
-/** Avatar, name and address on the left, actions on the right; stacked on narrow screens. */
 export function ProfileHeader({
   address,
   addressLabel,

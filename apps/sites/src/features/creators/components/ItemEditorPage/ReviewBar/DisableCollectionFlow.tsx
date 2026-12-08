@@ -18,19 +18,16 @@ type Props = {
 
 type Phase = 'confirm' | 'signing' | 'pending'
 
-/** Confirm, then the same wallet prompt and pending screens as the approval flow; success is a toast. */
 export function DisableCollectionFlow({ session, collection, onClose, onDisabled }: Props) {
   const { t } = useTranslation()
   const showToast = useNotifications(state => state.showToast)
   const disable = useDisableCollection(session)
   const [phase, setPhase] = useState<Phase>('confirm')
   useBeforeUnloadGuard(phase !== 'confirm' || disable.isPending)
-  // Backed out of the wallet prompt, with the request still open there.
   const awaitingWallet = disable.isPending && !isSocialLogin(session)
 
   function submit() {
     disable.reset()
-    // Custodial wallets sign without a prompt to wait on: the confirm button just spins.
     if (!isSocialLogin(session)) setPhase('signing')
     disable.mutate(
       { collection, onSigned: () => setPhase('pending') },
@@ -42,7 +39,6 @@ export function DisableCollectionFlow({ session, collection, onClose, onDisabled
         },
         onError: error => {
           setPhase('confirm')
-          // Dismissing the wallet prompt is the curator changing their mind, not a failure.
           if (isWalletRejection(error)) disable.reset()
         }
       }
@@ -54,7 +50,6 @@ export function DisableCollectionFlow({ session, collection, onClose, onDisabled
       <PendingModal
         title={t('approval_flow.signature_title')}
         label={t('item_editor.review.disable.signing')}
-        // Only hides the prompt: the request stays open in the wallet, and Disable shows it again.
         onCancel={() => setPhase('confirm')}
         testId="review-disable-signing"
       />

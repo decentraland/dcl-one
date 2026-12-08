@@ -9,7 +9,6 @@ const TIMEOUT_MS = 5_000
 
 export type Campaign = {
   name: string
-  /** The tag an item must carry to take part in the campaign. */
   mainTag: string
 }
 
@@ -41,10 +40,6 @@ function toCampaign(fields: Record<string, unknown> | undefined): Campaign | nul
   return { name, mainTag }
 }
 
-/**
- * The campaign the admin entry currently links to, or null when there is none (or the CMS is down:
- * a missing campaign is a hidden hint, never an error the creator sees).
- */
 export async function fetchCampaign(): Promise<Campaign | null> {
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), TIMEOUT_MS)

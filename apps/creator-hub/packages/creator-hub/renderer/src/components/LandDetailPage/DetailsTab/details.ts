@@ -8,7 +8,6 @@ export const DESCRIPTION_MAX = 140;
 
 export type FieldError = { key: TranslationPath; max?: number } | null;
 
-/** The Details form's errors: the name is required, and each field has a character limit. */
 export function validateDetails(
   name: string,
   description: string,
@@ -41,7 +40,6 @@ type DomainContext = {
   landNameById: Record<string, string>;
 };
 
-/** Which of the account's Decentraland NAMEs can link to this LAND, and which one already does. */
 export function getDomainState(names: ENS[], context: DomainContext): DomainState {
   const owned = names.filter(
     item =>
@@ -69,7 +67,6 @@ export function getDomainState(names: ENS[], context: DomainContext): DomainStat
   return current ? { kind: 'set', name: current, options } : { kind: 'none', options };
 }
 
-/** Each parcel's LAND id, an estate's parcels included, for reading which LAND a NAME jumps to. */
 export function toLandIdByParcel(lands: Land[]): Record<string, string> {
   return Object.fromEntries(
     lands.flatMap(land =>

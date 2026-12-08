@@ -24,10 +24,6 @@ export function nameGradient(name?: string): string {
   return `linear-gradient(135deg, ${g.c[0]} 0%, ${g.c[1]} 100%)`;
 }
 
-/**
- * A NAME's art: the gradient its length gives, the logomark, the name and DCL.ETH. `large` draws it in a page's
- * preview, where it stands for the image a NAME doesn't have and reads as `label` (decorative without one).
- */
 export function NameArt({ name, large = false, label }: { name: string; large?: boolean; label?: string }) {
   return (
     <span

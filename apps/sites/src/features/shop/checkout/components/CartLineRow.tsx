@@ -76,7 +76,6 @@ export type CartLineRowProps = {
   onRemove(): void;
   onRetry(): void;
   guidance?: Omit<ManaGuidanceProps, "guidance" | "required" | "reasons" | "item">;
-  /** A line on the first screen: its picture loads at once, ahead of the other images. */
   priority?: boolean;
 };
 
@@ -141,11 +140,9 @@ export default function CartLineRow({ line, offer, view, changes, refusal, disab
   const quantity = lineUnits(line);
   const isMint = line.asset.token.kind === "item";
   const max = offer?.available ?? null;
-  // The Creator tag tells a creator's sale from a resale: only drawn where resales show (market/access.tsx).
   const access = useMarketplaceAccess();
   const marketplace = access === "on";
-  // A resale saved before, while the Marketplace is off for this visitor: never priced, only removable (useCheckout).
-  // While access is pending the line waits, as "Checking the price…".
+  // A resale saved while the Marketplace is off for this visitor is never priced, only removable. Pending access shows the checking state.
   const offMarket = access === "off" && needsMarketplace(line);
   const manaChain = offer ? manaChainOf(offer) : line.asset.chainId;
   const manaQuote = view?.options.find((o) => o.method === "mana")?.quote;
@@ -173,17 +170,10 @@ export default function CartLineRow({ line, offer, view, changes, refusal, disab
     const total = mulMana(option.quote.amount, quantity);
     if (total !== null) price = <ShopManaAmount className="shop-cartline__mana" wei={total} chainId={manaChain} size={24} />;
   }
-  // One ready way to pay needs no chooser (upstream shows none). It stays for MANA-only lines (their reasons and
-  // guidance), for a real choice, for any option with something to say, and when the line's saved method is no
-  // longer offered (a MANA choice kept from a web3 session), so the buyer can pick again, or has no price to show.
-  // Upstream's cart line has no chooser: the summary's rail buttons pay the whole cart. A line the rule
-  // restricts to MANA keeps it, for its reasons and wallet guidance, as does a line with no price to show.
   const showChoice = !!view && (view.manaOnly || !option || !price);
   const choicePriced = !!view && view.options.length > 1;
   const favKey = favoriteKeyOf(line);
-  // As upstream's rarityTileStyle: a line without a rarity gets the neutral tile and its grey outline.
   const palette = rarityCardPalette(line.display.rarity);
-  // The flap names a wearable's or an emote's category; LAND, names and older saved lines have none to show.
   const flapItem = line.display.category ? { category: line.display.category, wearableCategory: line.display.wearableCategory, rarity: line.display.rarity ?? "" } : null;
   const href = line.display.href;
   const picture = line.display.thumbnail ? (

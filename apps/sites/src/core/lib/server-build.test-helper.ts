@@ -1,4 +1,3 @@
-// The request pipeline that the Sites server runs (`createRequestHandler`), over a test build of route modules.
 import { createRequestHandler, type ServerBuild } from "react-router";
 
 export type TestRoute = {
@@ -6,12 +5,10 @@ export type TestRoute = {
   parentId?: string;
   path?: string;
   module: object;
-  /** What the browser manifest says: a server loader (true by default) and a client loader (false by default). */
   loader?: boolean;
   clientLoader?: boolean;
 };
 
-/** The handler of a production build with `entry` as its server entry module and `routes` as its route tree. */
 export function testRequestHandler(entry: object, routes: TestRoute[]) {
   const build = {
     entry: { module: entry },

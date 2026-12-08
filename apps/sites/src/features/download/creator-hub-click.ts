@@ -14,18 +14,13 @@ import {
 
 export const CREATOR_HUB_DOWNLOAD_STORY: StoryId = "landings/creator-hub-download";
 
-// The steps page opens 3 s after the click, the delay decentraland.org uses: the visitor sees the browser start
-// the installer download before the page changes.
+// Opens the steps page 3 s after the click, as decentraland.org does, so the installer download starts first.
 const SUCCESS_DELAY_MS = 3000;
 
 export function successPath(os: OsKey, arch: string): string {
   return `/download/creator-hub-success?${new URLSearchParams({ os, arch }).toString()}`;
 }
 
-/**
- * Where a Creator Hub installer link is, for its legacy `Click`: the download page and its success page used
- * `useTrackClick` (no conversion), the /create hero `useDownloadClick` without the Explorer funnel's correlation.
- */
 export const CREATOR_HUB_CLICK_SURFACES = {
   "download-page": { place: "Download", options: { conversion: false, correlate: false } },
   "create-hero": { place: "Creators Hero", options: { correlate: false } },
@@ -34,7 +29,6 @@ export const CREATOR_HUB_CLICK_SURFACES = {
 
 export type CreatorHubClickSurface = keyof typeof CREATOR_HUB_CLICK_SURFACES;
 
-/** The legacy `Click` of a Creator Hub download link; `os` is the legacy option text ("macOS", "Windows"). */
 export function trackCreatorHubClick(
   surface: CreatorHubClickSurface,
   session: DownloadClickSession,
@@ -48,7 +42,6 @@ export function trackCreatorHubClick(
   );
 }
 
-/** The click handler of an installer link: reports the download, then opens the install steps for that build. */
 export function useCreatorHubDownloadClick(
   { sid, userId }: Omit<DownloadClickSession, "scope">,
   surface: CreatorHubClickSurface,
@@ -75,10 +68,8 @@ export function useCreatorHubDownloadClick(
         { os: option.osKey, arch: option.arch, file_name: option.fileName || null, kind },
         { sid, story: CREATOR_HUB_DOWNLOAD_STORY },
       );
-      // The legacy main button carried no `data-os`; each other build named its system.
       trackCreatorHubClick(surface, { sid, userId, scope }, kind === "secondary" ? osText(option) : undefined);
-      // A click that opens the file elsewhere (a new tab or window) leaves this page where it is. Before a release
-      // is read the link opens the releases page here, and nothing is downloading yet.
+      // A click opening the file in a new tab leaves this page. Before a release is read, the link opens the releases page here instead.
       if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || !option.fileName) return;
       if (timer.current !== null) clearTimeout(timer.current);
       timer.current = setTimeout(() => window.location.assign(successPath(option.osKey, option.arch)), SUCCESS_DELAY_MS);

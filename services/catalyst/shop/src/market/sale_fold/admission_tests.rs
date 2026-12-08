@@ -260,7 +260,6 @@ async fn the_kept_state_answers_as_the_old_statements_through_random_writes() {
             8 => format!(
                 "DELETE FROM shop.sale_covered_collection WHERE network = '{net}' AND contract_address = '{a}'"
             ),
-            // The pass's rewrite of the covered rows, its two statements.
             9 => format!(
                 "DELETE FROM shop.sale_covered_collection s WHERE network = '{net}' AND NOT EXISTS \
                    (SELECT FROM shop.nft_contract c WHERE c.network = s.network AND c.contract_address = s.contract_address \
@@ -358,7 +357,6 @@ async fn the_kept_state_answers_as_the_old_statements_through_random_writes() {
         seen[2] += usize::from(olds.iter().any(|o| o.3));
         seen[3] += usize::from(olds.iter().any(|o| o.0 > 0));
     }
-    // The walk reached each state the reads distinguish.
     assert!(seen.iter().all(|&n| n > 100), "{seen:?}");
 }
 
@@ -416,7 +414,6 @@ async fn directed_cases_answer_as_the_old_statements() {
     )
     .await;
     compare(&pool, "and a creation again", &at).await;
-    // The line moves to an issuer with no listing: x owes nothing.
     run(
         &pool,
         &format!("UPDATE shop.store_sale_line SET contract_address = '{y}'"),
@@ -424,7 +421,6 @@ async fn directed_cases_answer_as_the_old_statements() {
     .await;
     compare(&pool, "the line moved to another issuer", &at).await;
     assert!(owed(pool.clone()).await.is_empty());
-    // A catalogue row lists y from its time; a second line of y is earlier.
     run(&pool, &collection("matic", &y, 137, 450)).await;
     run(&pool, &line(45, 5, 450, 0, &y, None)).await;
     compare(&pool, "y listed by the catalogue", &at).await;
@@ -436,8 +432,6 @@ async fn directed_cases_answer_as_the_old_statements() {
     .await;
     compare(&pool, "y's creation time moved past its first line", &at).await;
     assert_eq!(owed(pool.clone()).await, vec![(y.clone(), 50)]);
-    // The late collections: covered as current, then one watch's backfill
-    // replaced by another's, the count unchanged.
     let (w1, w2) = (address(0x71), address(0x72));
     run(
         &pool,
@@ -575,7 +569,6 @@ async fn a_held_admission_fence_is_recognised() {
     assert!(!super::super::chain_walk::admission_fence_held(
         &anyhow::Error::new(other)
     ));
-    // The same words and code, without the fence's table, are not the fence.
     let words = sqlx::raw_sql(
         "DO $$ BEGIN RAISE EXCEPTION 'a row is held by another writer' USING ERRCODE = 'lock_not_available'; END $$",
     )

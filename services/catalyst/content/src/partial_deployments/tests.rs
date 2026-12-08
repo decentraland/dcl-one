@@ -111,10 +111,6 @@ struct Scene {
 }
 
 async fn make_scene(signer: &PrivateKeySigner, files: &[&[u8]], entity_type: &str) -> Scene {
-    // These fixtures share a database: random parcels can overwrite another
-    // test's scene while its upload is still pending. Reserve each parcel once.
-    // Keep y in -99..=-90, outside batch_deployer::tests::scene_at's
-    // -149..=-100 range in the same scratch database.
     static NEXT_PARCEL: AtomicUsize = AtomicUsize::new(0);
     let parcel = NEXT_PARCEL.fetch_add(1, Ordering::Relaxed);
     assert!(
@@ -258,8 +254,6 @@ fn batch_request(
             format!("multipart/form-data; boundary={boundary}"),
         )
         .header("x-real-ip", "203.0.113.7")
-        // Clients declare their length: an undeclared body takes a
-        // source's whole in-flight share.
         .header(header::CONTENT_LENGTH, body.len())
         .body(Body::from(body))
         .unwrap()
@@ -320,7 +314,6 @@ async fn a_scene_uploaded_in_batches_is_published_by_its_last_batch() {
     assert_eq!(status, StatusCode::ACCEPTED, "{body}");
     assert_eq!(body, json!({ "missing": [b.0.clone()] }));
 
-    // Reconstruct application state from pending receipts and the original stored entity.
     drop(router);
     let state = Arc::new(ContentState::new(
         node.state.pool.clone(),
@@ -611,7 +604,6 @@ async fn a_batch_is_refused_with_upstreams_messages() {
     let signer = PrivateKeySigner::random();
     let scene = make_scene(&signer, &[b"partial-r1", b"partial-r2"], "scene").await;
 
-    // A file whose field name is not its hash.
     let wrong = ("bafkreiaaaa".to_string(), Bytes::from_static(b"x"));
     let (status, _, body) = send(
         &router,
@@ -629,7 +621,6 @@ async fn a_batch_is_refused_with_upstreams_messages() {
         )
     );
 
-    // No entity file and no upload yet.
     let (status, _, body) = send(&router, &scene, &scene.chain, vec![scene.files[0].clone()]).await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert_eq!(
@@ -640,7 +631,6 @@ async fn a_batch_is_refused_with_upstreams_messages() {
         )
     );
 
-    // Started by the signer, joined by another account.
     let (status, _, _) = send(&router, &scene, &scene.chain, vec![entity_file(&scene)]).await;
     assert_eq!(status, StatusCode::ACCEPTED);
     let stranger = PrivateKeySigner::random();
@@ -664,7 +654,6 @@ async fn a_batch_is_refused_with_upstreams_messages() {
         "another signer must send the entity file"
     );
 
-    // A bad signature.
     let other = PrivateKeySigner::random();
     let mut forged = chain_for(&other, &scene.id).await;
     forged[0]["payload"] = json!(format!("{:#x}", signer.address()));
@@ -678,7 +667,6 @@ async fn a_batch_is_refused_with_upstreams_messages() {
         "{body}"
     );
 
-    // Only scenes.
     let profile = make_scene(&signer, &[], "profile").await;
     let (status, _, body) = send(
         &router,
@@ -877,8 +865,6 @@ async fn cleanup_keeps_staged_blobs_a_deployment_or_another_upload_names() {
     .await;
     assert_eq!(status, StatusCode::ACCEPTED, "{body}");
 
-    // A scene listing one staged blob is published; another upload listing
-    // a second one stays open.
     let published = make_scene_listing(&signer, &[], &[&expiring.files[1].0]).await;
     let (status, _, body) = send(
         &router,
@@ -1015,7 +1001,6 @@ async fn cleanup_reads_references_under_the_store_lock() {
     let _reclaim = RECLAIM.lock().await;
     expire(pool, &expiring.id).await;
 
-    // A deploy holds the shared side while another upload names a staged blob.
     let mut deploy = pool.begin().await.unwrap();
     gc::lock_store_shared(&mut deploy).await.unwrap();
     let naming = make_scene_listing(&signer, &[b"lock-missing"], &[&expiring.files[0].0]).await;
@@ -1315,7 +1300,6 @@ async fn a_superseded_upload_is_left_to_the_cleanup_job_and_refused_as_overtaken
 /// upload stays, and the next run reclaims them.
 #[tokio::test]
 async fn a_busy_store_lock_ends_the_cleanup_run() {
-    // A database of its own: only this run's waits are on its store lock.
     require_test_db!(Some(pool) = crate::db::scratch::isolated_pool(6).await);
     let recorder = crate::series::test_support::recorder();
     let _metrics = dcl_metrics::set_default_local_recorder(&recorder);
@@ -1325,7 +1309,6 @@ async fn a_busy_store_lock_ends_the_cleanup_run() {
     ));
     let storage = Storage::from_config(&tmp).await.unwrap();
     let tag = uuid::Uuid::new_v4().simple().to_string();
-    // More than one store lock hold's worth.
     let ids: Vec<String> = (0..=RECLAIM_BATCH)
         .map(|i| format!("deferred-{tag}-{i}"))
         .collect();
@@ -1353,7 +1336,6 @@ async fn a_busy_store_lock_ends_the_cleanup_run() {
             cleaned
         },
         async {
-            // Each attempt is a transaction of its own queued on the exclusive side.
             let mut seen = std::collections::HashSet::new();
             while !done.load(Ordering::SeqCst) {
                 seen.extend(store_lock_waiters(&pool, "ExclusiveLock").await);
@@ -1446,7 +1428,6 @@ async fn an_unreadable_content_list_ends_the_cleanup_run() {
         .collect();
     insert_expired(&pool, &first).await;
     insert_written(&pool, &storage, &first).await;
-    // Created after the first batch, so it is reclaimed in a later one, with no lock.
     let later = vec![format!("unreadable-{tag}-later")];
     insert_expired(&pool, &later).await;
     let world = format!("unreadable-{tag}.dcl.eth");
@@ -1506,7 +1487,6 @@ async fn an_unlink_failure_keeps_only_its_upload() {
     let ids = vec![format!("unlinks-{tag}"), format!("fails-{tag}")];
     insert_expired(&pool, &ids).await;
     let keys = insert_written(&pool, &storage, &ids).await;
-    // A directory where the second blob was: removing it as a file fails.
     let path = storage.file_path(&keys[1]).await.unwrap().expect("stored");
     std::fs::remove_file(&path).unwrap();
     std::fs::create_dir(&path).unwrap();
@@ -1627,7 +1607,6 @@ async fn cleanup_leaves_blobs_the_upload_did_not_write_and_the_collectors_fixed_
         assert!(storage.exist(kept).await.unwrap(), "{kept} is kept");
     }
 
-    // Defence in depth: a receipt claiming the global scene's blob as written.
     let scene = make_scene_listing(
         &signer,
         &[b"fixed-own-2", b"fixed-missing-2"],
@@ -1807,7 +1786,6 @@ async fn the_daily_quota_counts_partial_batches_as_upstream() {
         "the upload counts once, when created"
     );
 
-    // Spent: another upload is turned away, the signer's own goes on.
     let other = make_scene(&signer, &[b"quota-c"], "scene").await;
     let (status, headers, body) =
         send(&router, &other, &other.chain, vec![entity_file(&other)]).await;
@@ -2043,7 +2021,6 @@ async fn an_account_over_its_byte_budget_waits() {
     let signer = PrivateKeySigner::random();
     let first = make_scene(&signer, &[b"account-bytes-a"], "scene").await;
     let second = make_scene(&signer, &[b"account-bytes-b"], "scene").await;
-    // Each batch charges the entity file it sends.
     let budget = (first.bytes.len() + second.bytes.len() - 1) as i64;
     let limits = Limits {
         account_bytes: budget,
@@ -2078,7 +2055,6 @@ async fn a_full_server_turns_away_an_upload() {
         global_bytes: (first.bytes.len() + second.bytes.len() - 1) as i64,
         ..Limits::default()
     };
-    // The server total reads every upload: a database of its own.
     require_test_db!(Some(node) = Node::isolated("server-bytes", limits).await);
     let recorder = crate::series::test_support::recorder();
     let _metrics = dcl_metrics::set_default_local_recorder(&recorder);
@@ -2281,12 +2257,10 @@ fn pointer_quotas_name_the_full_parcels() {
 /// Upstream `secondsUntilCleanupFreesQuota`.
 #[test]
 fn quota_retry_waits_for_the_cleanup_after_the_oldest_upload_expires() {
-    // Before any run: from now, the first interval past the expiry.
     assert_eq!(
         seconds_until_cleanup_frees_quota(0, Some(0), 3_600_000, None, 300_000),
         3_600
     );
-    // Already expired: the next run.
     assert_eq!(
         seconds_until_cleanup_frees_quota(4_000_000, Some(0), 3_600_000, Some(3_900_000), 300_000),
         200
@@ -2399,7 +2373,6 @@ async fn finalization_retains_rate_limited_uploads_and_releases_superseded_ones(
         serde_json::from_slice::<Value>(&body).unwrap(),
         json!({"errors": [crate::write_deployer::newer_entity_message(&entity)]})
     );
-    // It staged its entity file, so the cleanup job reclaims it.
     let released: bool = sqlx::query_scalar(
         "SELECT created_at = 'epoch' FROM content.pending_deployments WHERE entity_id = $1",
     )

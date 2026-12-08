@@ -97,8 +97,6 @@ async fn two_serve_processes_enforce_one_budget() {
         let path = root.join(name);
         std::fs::create_dir_all(&path).unwrap();
         let (mut cmd, url) = serve_command(&db, &path);
-        // No broker: the limits reach both processes through the database
-        // alone. Both are API replicas (`FLEET_JOBS_ENABLED=false`).
         cmd.env("SERVE_STANDALONE", "true")
             .env("FLEET_API_PROCESSES", "2")
             .env("SOCIAL_WRITES_ENABLED", "true")
@@ -113,8 +111,6 @@ async fn two_serve_processes_enforce_one_budget() {
     wait_for(&mut second, &client, &format!("{second_url}/health"), None).await;
     let bases = [first_url.as_str(), second_url.as_str()];
 
-    // Social: direct message sends, 60 a minute per signer. An empty message
-    // is refused with 400 after the limit is spent.
     let wallet = PrivateKeySigner::random();
     let peer = format!("{:#x}", PrivateKeySigner::random().address());
     let path = format!("/v1/friends/{peer}/messages");
@@ -128,8 +124,6 @@ async fn two_serve_processes_enforce_one_budget() {
     let sends = admitted(&statuses, StatusCode::BAD_REQUEST, "direct messages");
     assert_budget("direct messages", sends, 60, started, 1.0);
 
-    // Shop: trade posts, 30 a minute per signer. A body that is no trade is
-    // refused with 400 after the limit is spent.
     let wallet = PrivateKeySigner::random();
     let metadata = r#"{"signer":"dcl:marketplace","intent":"dcl:create-trade"}"#;
     let mut statuses = Vec::new();
@@ -153,8 +147,6 @@ async fn two_serve_processes_enforce_one_budget() {
     let trades = admitted(&statuses, StatusCode::BAD_REQUEST, "trade posts");
     assert_budget("trade posts", trades, 30, started, 0.5);
 
-    // Player reports: 100 evidence slots a day per client address, whatever
-    // wallet signs. Both processes see this client at one address.
     let path = "/report-user/api/reports/players/presign";
     let file = json!({"filename": "shot.png", "contentType": "image/png", "fileSize": 1});
     let mut statuses = Vec::new();
@@ -191,7 +183,6 @@ async fn two_serve_processes_enforce_one_budget() {
             admitted(&statuses, StatusCode::NOT_FOUND, "charge lookups")
         }
     };
-    // Each process's share refills one lookup a second.
     let started = Instant::now();
     let alone = lookups(PrivateKeySigner::random(), &[0], 80).await;
     assert_budget("charge lookups on one process", alone, 60, started, 1.0);

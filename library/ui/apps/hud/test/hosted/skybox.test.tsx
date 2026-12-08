@@ -5,9 +5,7 @@ import { Sidebar } from '../../features/sidebar/Sidebar'
 import { SkyboxTime, formatHours } from '../../features/minimap/SkyboxTime'
 import { enterAsGuest, fakeSession, renderSession } from '../harness'
 
-// the bar's Shop opens the in-world Shop page where the host runs it, not a panel beside the bar
 vi.mock('@hud-host', async (original) => ({ ...(await original<object>()), IN_WORLD_SHOP: true }))
-// the Map button shows the minimap, which reads the map's layers and the place under the player
 vi.mock('@explorer-core/features/map/mapApi', async (original) => ({
   ...await original<typeof import('@explorer-core/features/map/mapApi')>(),
   fetchLiveEvents: vi.fn(async () => []),
@@ -115,11 +113,9 @@ describe('skybox', () => {
     expect(h.session().skybox.hours).toBe(22)
     expect(h.session().skybox.progressing).toBe(true)
 
-    // the player walks out with the clock stopped at six
     h.driver.emit({ kind: 'skyTime', state: { hours: 6, locked: false, speed: 0, followsClock: true } })
     expect(h.session().skybox.sceneLocked).toBe(false)
     expect(h.session().skybox.progressing).toBe(false)
-    // the sky skips there, and the slider with it
     expect(h.session().skybox.hours).toBe(6)
     h.driver.emit({ kind: 'skyTime', state: { hours: 6.5, locked: false, speed: 0, followsClock: true } })
     expect(h.session().skybox.hours).toBe(6.5)
@@ -134,11 +130,9 @@ describe('skybox', () => {
     expect(h.session().skybox.hours).toBe(6)
     act(() => h.session().skybox.setHours(9))
     await new Promise((r) => setTimeout(r, 350))
-    // the sky is still on its way to nine
     h.driver.emit({ kind: 'skyTime', state: { hours: 7.5, locked: false, speed: 0, followsClock: true } })
     expect(h.session().skybox.hours).toBe(9)
 
-    // a scene's time takes the sky, and after it the stopped clock is followed again
     h.driver.emit({ kind: 'skyTime', state: { hours: 22, locked: false, speed: 0, followsClock: false } })
     expect(h.session().skybox.hours).toBe(22)
     h.driver.emit({ kind: 'skyTime', state: { hours: 9, locked: false, speed: 0, followsClock: true } })
@@ -158,7 +152,6 @@ describe('skybox', () => {
     await enterAsGuest(h)
     act(() => void h.session().skybox.watch())
     h.driver.emit({ kind: 'skyTime', state: { hours: 10, locked: false, speed: 0, followsClock: true } })
-    // the player walks into a scene at 22:00: its time takes the sky and the menu stays usable
     h.driver.emit({ kind: 'skyTime', state: { hours: 22, locked: false, speed: 0, followsClock: false } })
     expect(h.session().skybox.hours).toBe(22)
     expect(h.session().skybox.sceneLocked).toBe(false)
@@ -170,7 +163,6 @@ describe('skybox', () => {
     act(() => void h.session().skybox.watch())
     h.driver.emit({ kind: 'skyTime', state: { hours: 10, locked: false, speed: 12, followsClock: true } })
     act(() => h.session().skybox.setProgressing(false))
-    // the clock as it was a moment before
     h.driver.emit({ kind: 'skyTime', state: { hours: 10, locked: false, speed: 12, followsClock: true } })
     expect(h.session().skybox.progressing).toBe(false)
     await new Promise((r) => setTimeout(r, 350))

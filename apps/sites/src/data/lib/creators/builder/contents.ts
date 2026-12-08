@@ -5,11 +5,7 @@ import { BuilderServerError, baseUrl } from './transport'
 
 export const getContentsStorageUrl = (hash = '') => `${baseUrl()}/storage/contents/${hash}`
 
-/**
- * Whether a stored file has to be read signed by the session.
- * @returns false on a Decentraland host, where builder-server serves every stored file to anyone and redirects to
- *   its bucket, which no identity header may reach; true elsewhere, where the node keeps a draft's files private
- */
+/** Whether a stored file must be read signed. False on a Decentraland host, where builder-server serves files to anyone and redirects to its bucket; true elsewhere, where a draft's files stay private. */
 export const storageNeedsSigning = (host = typeof window === 'undefined' ? '' : window.location.host) =>
   !isDecentralandHost(host)
 
@@ -23,12 +19,6 @@ const readStored = (hash: string, signal?: AbortSignal) => {
     : fetch(getContentsStorageUrl(hash), init)
 }
 
-/**
- * A stored file's size in bytes, read signed by the session so a draft's private file counts too. It reads the
- * headers of a GET and cancels it before the body downloads; a response that doesn't say its length is read to the
- * end instead, since item sizes are enforced with this and a 0 would let an item through. `signal` (a timeout)
- * cancels the request and the body read.
- */
 export async function fetchContentSize(hash: string, signal?: AbortSignal): Promise<number> {
   const controller = new AbortController()
   const cancel = () => controller.abort(signal?.reason)
@@ -45,7 +35,6 @@ export async function fetchContentSize(hash: string, signal?: AbortSignal): Prom
   }
 }
 
-/** One stored file by hash, read signed by the session so a draft's private file reads too; never HTTP-cached. */
 export async function fetchContent(hash: string, signal?: AbortSignal): Promise<Blob> {
   const response = await readStored(hash, signal)
   if (!response.ok) {
@@ -55,7 +44,6 @@ export async function fetchContent(hash: string, signal?: AbortSignal): Promise<
   return response.blob()
 }
 
-/** Downloads every file of a saved item from storage, keyed by path, for the local preview/editor. */
 export async function fetchItemContents(item: Item): Promise<Record<string, Blob>> {
   const entries = await Promise.all(
     Object.entries(item.contents).map(async ([path, hash]) => [path, await fetchContent(hash)] as const)

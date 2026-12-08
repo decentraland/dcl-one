@@ -1,6 +1,4 @@
-// Host-facing side effects (see CONVENTIONS.md): the one place the app opens URLs outside the SPA.
 
-/** Opens an external site in a new tab. */
 export function openExternal(url: string): void {
   window.open(url, '_blank', 'noopener,noreferrer')
 }
@@ -16,16 +14,12 @@ export function isWebUrl(url: string | undefined): url is string {
   }
 }
 
-/**
- * Leaves the app for an external page in the current tab (a hosted checkout that returns here). Only a
- * web URL qualifies: the address comes from a server response, and a `javascript:` one would run here.
- */
+/** Leaves the app for an external page in the current tab (a hosted checkout that returns here). Only a web URL qualifies: the address comes from a server, and `javascript:` would run here. */
 export function redirectExternal(url: string): void {
   if (!isWebUrl(url)) throw new Error('Refused to redirect to a non-web URL')
   window.location.assign(url)
 }
 
-/** Hands a custom-scheme URL (e.g. `decentraland://`) to the OS in the current tab. */
 export function openProtocolLink(url: string): void {
   window.location.assign(url)
 }
@@ -33,7 +27,6 @@ export function openProtocolLink(url: string): void {
 /** How long the blob URL outlives the click; some browsers start the download asynchronously. */
 const DOWNLOAD_URL_TTL_MS = 60_000
 
-/** Saves a blob to the user's downloads. */
 export function downloadBlob(blob: Blob, filename: string): void {
   const url = URL.createObjectURL(blob)
   const anchor = document.createElement('a')

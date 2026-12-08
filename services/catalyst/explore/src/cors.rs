@@ -109,7 +109,6 @@ impl OriginList {
                         "{p:?}: an origin pattern must start with ^ and end with $"
                     ));
                 }
-                // The wrap anchors every alternative, not only the outer ones.
                 Regex::new(&format!("^(?:{})$", ascii_digits(p))).map_err(|e| format!("{p:?}: {e}"))
             })
             .collect::<Result<Vec<_>, _>>()
@@ -384,7 +383,6 @@ mod tests {
             assert!(!policy.places_routes.allows(bad), "{bad}");
             assert!(!policy.events_app.allows(bad), "{bad}");
         }
-        // The router list is broader: dcl.gg, pages.dev, github.io, LAN hosts.
         for ok in [
             "https://foo.pages.dev",
             "https://decentraland.github.io",

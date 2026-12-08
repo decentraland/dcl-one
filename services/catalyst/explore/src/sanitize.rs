@@ -23,7 +23,6 @@ use crate::shared::markup::{
 pub fn sanitize_markup_description(description: &str) -> String {
     let mut current = description.to_owned();
     for _ in 0..MAX_SANITIZE_PASSES {
-        // Escapes are decoded in every pass: a strip can join a split one.
         let next = strip_pass(&decode_bracket_escapes(&current));
         if next == current {
             return current;
@@ -85,8 +84,6 @@ fn markup_tag_end(bytes: &[u8], lt: usize) -> Option<usize> {
         return None;
     }
     j += 1;
-    // The client ends a tag at the next `<` too; stopping there also keeps
-    // the scan linear.
     let rel = bytes[j..].iter().position(|b| matches!(b, b'<' | b'>'))?;
     (bytes[j + rel] == b'>').then_some(j + rel + 1)
 }
@@ -115,7 +112,6 @@ fn opens_link_word(bytes: &[u8], lt: usize) -> bool {
     if bytes.get(j) == Some(&b'/') {
         j += 1;
     }
-    // A name holding an escape may decode to `link` on the client.
     let name_end = bytes[j..]
         .iter()
         .position(|b| matches!(b, b' ' | b'=' | b'>' | b'<'))
@@ -293,7 +289,6 @@ fn parse_ipv4(host: &str) -> Option<u32> {
     }
 
     Some(
-        // At most three leading parts, the first in the top byte.
         leading
             .iter()
             .zip([24u32, 16, 8])

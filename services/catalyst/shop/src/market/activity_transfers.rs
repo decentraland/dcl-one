@@ -705,8 +705,6 @@ mod tests {
             .await;
         seed.transfer("matic", b + 5, 0, WEARABLES, "5", ME, ME, Some(tx(5)))
             .await;
-        // Public sales: an order, a bid, a single-asset trade, and a sale in
-        // the block of a transfer indexed without its hash.
         for (block, token, kind) in [(10, "6", "order"), (11, "7", "bid"), (12, "8", "trade")] {
             seed.transfer(
                 "matic",
@@ -724,9 +722,6 @@ mod tests {
         seed.transfer("matic", b + 13, 0, WEARABLES, "9", ME, OTHER, None)
             .await;
         seed.sale(b + 13, "order", &[("9", 5)], &tx(13)).await;
-        // Not public sales of the transfer: another block's sale of a token
-        // moved with an empty hash, a raw order log the ledger never
-        // counted, a bundle trade, an unpriced sale.
         seed.transfer(
             "matic",
             b + 14,
@@ -760,8 +755,6 @@ mod tests {
         seed.transfer("matic", b + 17, 0, WEARABLES, "14", ME, OTHER, Some(tx(17)))
             .await;
         seed.sale(b + 17, "order", &[("14", 0)], &tx(17)).await;
-        // Two moves in one transaction; an item another chain's catalogue
-        // holds; past the publication.
         seed.transfer("matic", b + 20, 1, EMOTES, "5", OTHER, ME, Some(tx(20)))
             .await;
         seed.transfer("matic", b + 20, 2, WEARABLES, "21", OTHER, ME, Some(tx(20)))
@@ -886,7 +879,6 @@ mod tests {
             )
         );
 
-        // Each side is capped on its own, across both networks.
         let capped = transfers_of_address(&state, ME, 1).await;
         assert_eq!(
             (ids(&capped.sent), ids(&capped.received)),
@@ -896,8 +888,6 @@ mod tests {
             )
         );
 
-        // Without Ethereum's publication only Polygon is read; a Polygon
-        // input whose history changed since its publication withdraws it.
         sqlx::query("DELETE FROM shop.sale_publication WHERE network = 'ethereum'")
             .execute(pool)
             .await
@@ -920,7 +910,6 @@ mod tests {
             (0, vec!["sales-index"])
         );
 
-        // A node without the sales index, and a failed read, are named.
         let legs = transfers_of_address(&*node(pool, false).await, ME, 500).await;
         assert_eq!(unavailable(&legs), vec!["sales-index"]);
         state.pool.close().await;
@@ -961,20 +950,16 @@ mod tests {
             .await;
         seed.land_transfer(b + 4, LAND, "102", ME, ME, Some(tx(104)))
             .await;
-        // Sold: the sale's transaction settles it; another block's sale of
-        // the same token does not.
         seed.land_transfer(b + 5, LAND, "200", ME, OTHER, Some(tx(105)))
             .await;
         seed.land_sale(b + 5, LAND, "200", 5, &tx(105)).await;
         seed.land_transfer(b + 6, ESTATE, "6", ME, OTHER, Some(tx(106)))
             .await;
         seed.land_sale(b + 1, ESTATE, "6", 5, &tx(61)).await;
-        // A registry the node is not configured with, and past the fold.
         seed.land_transfer(b + 7, V1, "7", OTHER, ME, Some(tx(107)))
             .await;
         seed.land_transfer(b + 60, LAND, "100", OTHER, ME, Some(tx(160)))
             .await;
-        // A collection transfer on Ethereum, served whatever LAND's state.
         seed.transfer("ethereum", b + 8, 1, V1, "41", OTHER, ME, Some(tx(108)))
             .await;
 
@@ -1015,7 +1000,6 @@ mod tests {
         );
         assert_eq!(legs.received[1].category.as_deref(), Some("estate"));
 
-        // The fold moves up to the publication: the later transfer shows.
         publish_land(pool, height(), 0).await;
         let legs = transfers_of_address(&state, ME, 500).await;
         assert_eq!(
@@ -1023,7 +1007,6 @@ mod tests {
             Some(at(b + 60))
         );
 
-        // A transfer still without its transaction leaves LAND out.
         seed.land_transfer(b + 9, LAND, "300", OTHER, CARL, None)
             .await;
         let legs = transfers_of_address(&state, ME, 500).await;
@@ -1043,8 +1026,6 @@ mod tests {
             Vec::<&str>::new()
         );
 
-        // A fold older than the readiness window, or an index of other
-        // registries, leaves LAND out too.
         publish_land(pool, height(), 31).await;
         let legs = transfers_of_address(&state, ME, 500).await;
         assert_eq!(

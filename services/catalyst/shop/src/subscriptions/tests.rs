@@ -291,7 +291,6 @@ async fn one_email_holds_a_bounded_number_of_pending_requests() {
         post_notify(&r, &first, &c, "0".into(), &email).await,
         StatusCode::CREATED
     );
-    // Concurrent requests from fresh wallets, each with its own +tag alias.
     let wallets: Vec<_> = (0..super::MAX_PENDING_PER_EMAIL + 4)
         .map(|_| scratch_wallet())
         .collect();
@@ -464,7 +463,6 @@ async fn the_signer_owns_the_subscription_and_the_wire_is_upstreams() {
     .await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
 
-    // The row is stored lowercase; a re-subscribe updates the email in place (one row).
     subscribe(&r, &r.buyer, &c, "7", "new@example.com").await;
     let rows: Vec<(String, String, String)> = sqlx::query_as("SELECT address, contract_address, email FROM shop.item_notify_requests WHERE contract_address = $1").bind(&c).fetch_all(&r.pool).await.unwrap();
     assert_eq!(
@@ -476,7 +474,6 @@ async fn the_signer_owns_the_subscription_and_the_wire_is_upstreams() {
         )]
     );
 
-    // Opt out: one of the two is ambiguous; one item; then all (idempotent, counts).
     subscribe(&r, &r.buyer, &c, "8", "new@example.com").await;
     let h = signed_headers(&r.buyer, "delete", "/shop-api/v1/notify-requests").await;
     let (status, _, _) = send(
@@ -576,19 +573,16 @@ async fn an_on_sale_signal_enqueues_once_and_the_worker_notifies_each_subscriber
     let msg: Option<String> = sqlx::query_scalar("SELECT provider_message_id FROM shop.item_notify_outbox WHERE contract_address = $1 AND status = 'sent' LIMIT 1").bind(&c).fetch_one(&r.pool).await.unwrap();
     assert!(msg.unwrap().starts_with("msg-"));
 
-    // Notified rows are never re-notified: a second signal finds no pending subscriber; a second pass sends nothing.
     assert_eq!(item_on_sale(&r.pool, &item, "test").await.unwrap(), 0);
     let summary = run_pass(&r.pool, r.mailer.as_ref(), BASE).await.unwrap();
     assert_eq!(summary.claimed, 0);
     assert_eq!(r.mailer.calls.load(Ordering::SeqCst), 2);
 
-    // A re-subscribe queues again, and the next signal reaches them once more.
     subscribe(&r, &r.buyer, &c, "1", "one@example.com").await;
     assert_eq!(item_on_sale(&r.pool, &item, "test").await.unwrap(), 1);
     let summary = run_pass(&r.pool, r.mailer.as_ref(), BASE).await.unwrap();
     assert_eq!(summary.sent, 1);
 
-    // An unsubscribe between enqueue and send skips the row without a send.
     subscribe(&r, &second, &c, "1", "two@example.com").await;
     assert_eq!(item_on_sale(&r.pool, &item, "test").await.unwrap(), 1);
     let h = signed_headers(&second, "delete", "/shop-api/v1/notify-requests").await;
@@ -616,7 +610,6 @@ async fn a_send_failure_retries_under_the_lease_and_a_dead_worker_never_loses_th
     };
     assert_eq!(item_on_sale(&r.pool, &item, "test").await.unwrap(), 1);
 
-    // Transient: the row backs off (30 s after the first attempt) and the request stays pending.
     r.mailer
         .fail_next
         .lock()
@@ -638,7 +631,6 @@ async fn a_send_failure_retries_under_the_lease_and_a_dead_worker_never_loses_th
     let summary = run_pass(&r.pool, r.mailer.as_ref(), BASE).await.unwrap();
     assert_eq!(summary.claimed, 0, "not due yet");
 
-    // The crash shape: a claim without an outcome leaves the row leased, due again after LEASE, still pending.
     sqlx::query("UPDATE shop.item_notify_outbox SET next_attempt_at = timezone('UTC', now()) WHERE contract_address = $1").bind(&c).execute(&r.pool).await.unwrap();
     let claimed = claim(&r.pool, chrono::Utc::now().naive_utc(), 10)
         .await
@@ -662,7 +654,6 @@ async fn a_send_failure_retries_under_the_lease_and_a_dead_worker_never_loses_th
         (290.0..=301.0).contains(&next_in),
         "the lease, got {next_in}"
     );
-    // After the lease the row is delivered once, with the generic item name.
     sqlx::query("UPDATE shop.item_notify_outbox SET next_attempt_at = timezone('UTC', now()) WHERE contract_address = $1").bind(&c).execute(&r.pool).await.unwrap();
     let summary = run_pass(&r.pool, r.mailer.as_ref(), BASE).await.unwrap();
     assert_eq!((summary.claimed, summary.sent), (1, 1));
@@ -672,7 +663,6 @@ async fn a_send_failure_retries_under_the_lease_and_a_dead_worker_never_loses_th
         vec![("sent".to_string(), 3)]
     );
 
-    // Permanent: failed at once. Transient past MAX_ATTEMPTS: failed.
     subscribe(&r, &r.buyer, &c, "1", "one@example.com").await;
     assert_eq!(item_on_sale(&r.pool, &item, "test").await.unwrap(), 1);
     r.mailer
@@ -918,12 +908,10 @@ async fn the_watcher_baselines_first_and_notifies_the_next_on_sale_transition() 
     let Some(r) = rig(true).await else { return };
     let c = contract();
     subscribe(&r, &r.buyer, &c, "5", "one@example.com").await;
-    // Not mirrored yet: nothing observed, nothing enqueued.
     let s = watch_pass(&r.pool).await.unwrap();
     assert!(s.items >= 1);
     assert_eq!(outbox_rows(&r.pool, &c).await, vec![]);
 
-    // First observation is the baseline, even when already on sale.
     seed_item(&r.pool, &c, "5", 3, true).await;
     watch_pass(&r.pool).await.unwrap();
     assert_eq!(
@@ -934,7 +922,6 @@ async fn the_watcher_baselines_first_and_notifies_the_next_on_sale_transition() 
     let on_sale: Option<bool> = sqlx::query_scalar("SELECT on_sale FROM shop.item_availability_watch WHERE contract_address = $1 AND item_id = '5'").bind(&c).fetch_one(&r.pool).await.unwrap();
     assert_eq!(on_sale, Some(true));
 
-    // Sold out, then restocked: the transition enqueues the waitlist once.
     seed_item(&r.pool, &c, "5", 0, true).await;
     watch_pass(&r.pool).await.unwrap();
     assert_eq!(outbox_rows(&r.pool, &c).await, vec![]);
@@ -959,8 +946,6 @@ async fn the_watcher_baselines_first_and_notifies_the_next_on_sale_transition() 
         "the mirror's name rides on the email"
     );
 
-    // A store minter that is switched off is not on sale, whatever the stock
-    // says. The watcher observes items with a pending subscriber only.
     subscribe(&r, &scratch_wallet(), &c, "5", "two@example.com").await;
     seed_item(&r.pool, &c, "5", 5, false).await;
     watch_pass(&r.pool).await.unwrap();
@@ -984,10 +969,6 @@ async fn watcher_reaches_item_501_after_unknown_prefix_and_resumes_its_sweep() {
     seed_item(&db.pool, c, "0501", 0, true).await;
     let first = watch_pass(&db.pool).await.unwrap();
     assert_eq!((first.items, first.observed), (500, 0));
-    // Each invocation reloads its durable cursor; a new process has no
-    // in-memory traversal state to restore. Unknown items stay pending.
-    // A new lexical key inside the current range is outside its identity
-    // cohort, so it cannot consume the final item's observation slot.
     sqlx::query("INSERT INTO shop.item_notify_requests (address, email, contract_address, item_id, chain_id) VALUES ($1, 'test@example.com', $1, '0500a', 137)")
         .bind(c).execute(&db.pool).await.unwrap();
     let tail = watch_pass(&db.pool).await.unwrap();

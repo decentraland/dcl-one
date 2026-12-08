@@ -4,16 +4,10 @@
 import type { ServiceDef } from '../engine/generated/index'
 
 export interface Gateway {
-  /** The base url, without a trailing slash. */
   prefix: string
-  /** A `gateway.` host: services under their host label, signatures over the forwarded path. */
   virtualHost: boolean
 }
 
-/**
- * An http(s) base url with a host and no credentials, query or fragment (`Gateway::parse`);
- * anything else is null.
- */
 export function parseGateway(raw: string | null): Gateway | null {
   if (raw == null) return null
   const trimmed = raw.trim()
@@ -29,7 +23,6 @@ export function parseGateway(raw: string | null): Gateway | null {
   return { prefix: url.href.replace(/\/+$/, ''), virtualHost: url.hostname.startsWith('gateway.') }
 }
 
-/** The base domains of Decentraland's own deployments. */
 export const DECENTRALAND_DOMAINS: readonly string[] = ['decentraland.org', 'decentraland.zone']
 
 /**
@@ -50,24 +43,18 @@ export function isTrustedGatewayPrefix(prefix: string, baseDomain: string, ownOr
   )
 }
 
-/** The untrusted-launch warning for `?gateway=`: one text for a parsed gateway, another for a refused value. */
 export function gatewayLaunchWarning(gateway: Gateway | null): string {
   return gateway != null
     ? 'Sends sign-in, profiles, comms admission and every other Decentraland API request through this server. Whoever runs it would see your signed requests and choose the answers.'
     : 'Is not an http(s) base url without credentials, query or fragment, so the Explorer ignores it and reaches every service directly. Check the link if you meant to use a gateway.'
 }
 
-/**
- * The `?gateway=` launch value: the parsed prefix, or the trimmed raw value `parseGateway`
- * refused; null when absent or empty.
- */
 export function gatewayLaunchValue(raw: string | null, gateway: Gateway | null): string | null {
   if (gateway != null) return gateway.prefix
   const trimmed = raw?.trim() ?? ''
   return trimmed === '' ? null : trimmed
 }
 
-/** Whether that value is a parsed gateway that `isTrustedGatewayPrefix` accepts. */
 export function isTrustedGatewayLaunchValue(
   value: string,
   gateway: Gateway | null,
@@ -104,7 +91,6 @@ export function profileImageUnder(base: string, raw: string, domain: string): st
   }
 }
 
-/** A backend-supplied profile image through the gateway's `/profile-images`, or null (`profileImageUnder`). */
 export function gatewayProfileImage(gateway: Gateway, raw: string, domain: string): string | null {
   return profileImageUnder(`${gateway.prefix}/profile-images`, raw, domain)
 }
@@ -138,14 +124,12 @@ export function gatewaySignedPath(gateway: Gateway, raw: string, serviceBases: I
   }
   if (!rawPath.startsWith(`${mount}/`)) return null
   const rest = rawPath.slice(mount.length + 1)
-  // a base at the mount itself has no service alias to strip
   const underService = [...serviceBases].some((base) => {
     if (!base.startsWith(`${gateway.prefix}/`)) return false
     const route = base.slice(gateway.prefix.length + 1)
     return route !== '' && rest.startsWith(route) && (rest.length === route.length || rest[route.length] === '/')
   })
   if (!underService) return null
-  // strip the first segment only, and only when a slash follows it
   const cut = rest.indexOf('/')
   return `/${cut < 0 ? rest : rest.slice(cut + 1)}`
 }

@@ -367,7 +367,6 @@ mod tests {
         assert_eq!(all.realm("other.dcl.eth"), Ok(()));
         assert_eq!(all.realm("dev"), Err(Refusal::Denied));
         assert_eq!(guards("").realm("main"), Err(Refusal::NotAllowed));
-        // `main` is Genesis City only, never the world `main.dcl.eth`.
         let genesis = guards("main");
         assert_eq!(genesis.realm("main"), Ok(()));
         assert_eq!(genesis.realm("main.dcl.eth"), Err(Refusal::NotAllowed));
@@ -417,13 +416,11 @@ mod tests {
         let g = guards("*");
         let t0 = Instant::now();
         g.failed("broken", t0, true);
-        // Steady fresh demand fills all but the last slot, which waits for the retry.
         for _ in 0..5 {
             g.take_start(t0, false).unwrap();
         }
         assert_eq!(g.take_start(t0, false), Err(Refusal::StartCap));
         assert_eq!(g.take_start(t0, true), Ok(()));
-        // Replaced: fresh joins get the whole window again.
         g.replaced("broken");
         let t1 = t0 + Duration::from_secs(60);
         for _ in 0..6 {

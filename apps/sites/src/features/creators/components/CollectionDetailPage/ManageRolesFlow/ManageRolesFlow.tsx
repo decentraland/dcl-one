@@ -23,12 +23,6 @@ type Props = {
   onClose: () => void
 }
 
-/**
- * Edit who may send the collection's items (senders) or change them (collaborators). The list is a draft
- * until SAVE CHANGES sends the diff in one transaction: web3 wallets get the whole-dialog "confirm in your
- * wallet" status, custodial ones just see the button spin. Removing a row only edits the draft, so it
- * doesn't ask; closing with unsaved changes does.
- */
 export function ManageRolesFlow({ collection, kind, session, onClose }: Props) {
   const { t } = useTranslation()
   const social = isSocialLogin(session)
@@ -39,7 +33,6 @@ export function ManageRolesFlow({ collection, kind, session, onClose }: Props) {
   const [phase, setPhase] = useState<Phase>('confirm')
   const [addresses, setAddresses] = useState(current)
   const [reason, setReason] = useState<SellFailureReason | null>(null)
-  // Bumped when the creator backs out of a wallet prompt, so that attempt's outcome is ignored.
   const attempt = useRef(0)
 
   const save = useSetCollectionRoles(session)
@@ -64,7 +57,6 @@ export function ManageRolesFlow({ collection, kind, session, onClose }: Props) {
         onError: cause => {
           if (attempt.current !== id) return
           const failure = toSellItemError(cause).reason
-          // Dismissing the wallet prompt is the creator changing their mind, not a failure to report.
           if (failure === 'rejected') return setView('form')
           setReason(failure)
           setView('error')

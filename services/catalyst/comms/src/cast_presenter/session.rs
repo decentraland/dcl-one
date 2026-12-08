@@ -577,7 +577,6 @@ impl Presenter {
     async fn earlier_stops(&self, room: &str) {
         let pending = self.stopping.lock().get(room).cloned().unwrap_or_default();
         for mut stop in pending {
-            // A stop whose task ended without announcing (cancelled) is done.
             let _ = stop.wait_for(|announced| *announced).await;
         }
     }
@@ -907,7 +906,6 @@ impl Presenter {
                     self.stop(&session.id).await;
                     break;
                 }
-                // Upstream ignores a claim with client composition off.
                 Command::Claim if session.public_url.is_some() => {
                     session.state.lock().await.presenter_identity = Some(identity);
                     session.broadcast_state().await;
@@ -962,7 +960,6 @@ impl Presenter {
     /// [`Self::stopping_now`] registered.
     async fn finish_stop(&self, session: &Session) {
         let id = &session.id;
-        // Released on drop, so a cancelled stop never keeps the token.
         let _seat = SeatRelease {
             seats: &self.seats,
             identity: &session.seat.identity,
@@ -1117,8 +1114,6 @@ impl Session {
                 }
             },
             Command::VideoPlay(video_index) => {
-                // The slide still lists its videos, so the play control is
-                // live in the clients: answer it instead of staying silent.
                 let scene_id = self.state.lock().await.scene_id.clone();
                 let packet =
                     wire::encode_packet(&wire::video_unavailable_message(video_index), &scene_id);
@@ -1129,7 +1124,6 @@ impl Session {
             Command::Unsupported(kind) => {
                 tracing::info!(presentation = %self.id, kind, "command not supported by this node");
             }
-            // Handled by the session loop.
             Command::Stop | Command::Overlay(_) | Command::Claim => {}
         }
         true

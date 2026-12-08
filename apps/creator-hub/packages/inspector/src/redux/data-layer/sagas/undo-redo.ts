@@ -20,11 +20,7 @@ import { notifySceneEdited } from '../../../lib/rpc/scene/scene-edit-notifier';
 
 const changesFiles = ({ type }: UndoRedoResponse) => type === 'file' || type === 'composite';
 
-/**
- * Tells the host an undo or redo is about to change the scene, so its title bar shows
- * "Saving..." until the write lands. Nothing to undo changes nothing, and with autosave
- * off (Babylon) no write follows.
- */
+/** Tells the host an undo or redo will change the scene, so its title shows Saving until the write lands. */
 function* notifyHistoryEdit(canApply: boolean): Generator<any, void, any> {
   const preferences = yield select(selectInspectorPreferences);
   if (canApply && preferences?.autosaveEnabled !== false) yield call(notifySceneEdited);

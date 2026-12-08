@@ -2,12 +2,10 @@
 import { describe, it, expect } from "vitest"
 import { decodeTokenId, encodeTokenId, itemIdFromTokenId } from "./token-id"
 
-// tokenId = (itemId << 216) | issuedId. 2^216 is the boundary between the two fields.
 const TWO_216 = 1n << 216n
 
 describe("decodeTokenId", () => {
   it("splits a packed tokenId into itemId + issuedId", () => {
-    // itemId 5, issuedId 42 → (5 << 216) | 42
     const tokenId = (5n * TWO_216 + 42n).toString()
     expect(decodeTokenId(tokenId)).toEqual({ itemId: "5", issuedId: "42" })
   })
@@ -28,7 +26,6 @@ describe("decodeTokenId", () => {
   })
 
   it("decodes a realistic large tokenId to its itemId", () => {
-    // itemId 1, issuedId 1: (1 << 216) | 1
     const tokenId = (TWO_216 + 1n).toString()
     expect(decodeTokenId(tokenId).itemId).toBe("1")
     expect(decodeTokenId(tokenId).issuedId).toBe("1")

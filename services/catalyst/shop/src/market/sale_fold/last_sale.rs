@@ -217,7 +217,6 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(rows(pool).await, vec![(11, 950, 95)]);
-        // The retried receipts name tokens 11 and 12.
         for (block, token) in [(90, 11), (91, 12)] {
             sqlx::query("UPDATE shop.sale_asset SET token_id = $2 WHERE network = 'matic' AND block_number = $1")
                 .bind(block)

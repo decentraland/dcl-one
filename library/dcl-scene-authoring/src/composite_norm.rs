@@ -387,13 +387,11 @@ mod tests {
             "core::TouchScreenControls",
             "core::UiInputBinding",
             "core::AvatarEmoteCommand",
-            // new on the auth-server line
             "core::AvatarNametag",
         ] {
             assert!(table.contains(name), "missing {name}");
         }
-        // CreatedBy is a manual component, registered but not a static-table
-        // entry: composites never carry it
+        // CreatedBy is a manual component, registered but not a static-table entry: composites never carry it.
         assert!(!table.contains("core-schema::Created-By"));
     }
 

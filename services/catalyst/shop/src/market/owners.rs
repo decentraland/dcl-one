@@ -388,9 +388,7 @@ async fn indexed_owners(
     super::nft_reads::set_read_timeout(&mut tx)
         .await
         .map_err(readers::index_read_error)?;
-    // set_read_timeout establishes the snapshot before this instant: a fold
-    // published while the request waited for a connection is judged by the
-    // clock of the snapshot that sees it.
+    // set_read_timeout establishes the snapshot before this instant; a fold published while the request waited is judged by the snapshot's clock.
     let now = Utc::now();
     owned_items::check(
         &mut tx,

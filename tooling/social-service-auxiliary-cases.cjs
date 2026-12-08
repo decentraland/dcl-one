@@ -1,6 +1,5 @@
 #!/usr/bin/env node
-// Output fixture: services/catalyst/tests/fixtures/conformance/social/auxiliary-cases.json
-// Optional actual-source captures; no external server/network is invoked.
+// Output fixture: services/catalyst/tests/fixtures/conformance/social/auxiliary-cases.json. Optional source captures; no network.
 const { requireNode26, sourceCapture, sha256 } = require('./social-capture-common.cjs')
 requireNode26()
 const fs=require('node:fs')

@@ -334,8 +334,7 @@ impl Credits {
 
     async fn list_active_packs_uncached(&self) -> Result<Vec<PackRow>, ApiError> {
         let mut tx = self.pool.begin().await?;
-        // Finish a blocked server read even when the display caller drops its
-        // future. Preserve any tighter configured statement budget.
+        // Finish a blocked server read even if the display caller drops its future; a tighter configured statement budget still applies.
         sqlx::query("SELECT set_config('statement_timeout', CASE
             WHEN current_setting('statement_timeout')::interval = interval '0' THEN '2500ms'
             ELSE LEAST(EXTRACT(EPOCH FROM current_setting('statement_timeout')::interval) * 1000, 2500)::bigint::text || 'ms'
@@ -353,8 +352,7 @@ impl Credits {
     pub async fn get_pack(&self, sku: &str) -> Result<Option<PackRow>, ApiError> {
         let read = async {
             let mut tx = self.pool.begin().await?;
-            // Server bounds also release a backend after client cancellation.
-            // Transaction-local settings never change the next pool borrower's limits.
+            // Server bounds release a backend after client cancellation; transaction-local settings never change the next borrower's limits.
             sqlx::query("SET LOCAL statement_timeout = '2500ms'")
                 .execute(&mut *tx)
                 .await?;
@@ -365,7 +363,6 @@ impl Credits {
                 .bind(sku)
                 .fetch_optional(&mut *tx)
                 .await?;
-            // Release the connection before contacting the payment provider.
             tx.commit().await?;
             Ok::<_, sqlx::Error>(row.map(map_pack))
         };
@@ -1231,7 +1228,6 @@ mod order_tests {
             replica.list_active_packs_display().await.unwrap()[0].title,
             "Second"
         );
-        // A reload already in progress holds the same gate as manual invalidation.
         let gate = replica.packs_reload.lock().await;
         let refreshing = {
             let replica = replica.clone();

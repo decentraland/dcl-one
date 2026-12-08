@@ -49,7 +49,6 @@ function createAxisLine(
     axis.position = direction.scale(AXIS_CONFIG.length / 2);
   }
 
-  // Rotate cylinder to align with direction
   if (direction.x !== 0) {
     axis.rotation.z = -Math.PI / 2;
   } else if (direction.z !== 0) {
@@ -96,13 +95,10 @@ function createNorthArrow(scene: Scene, parent: TransformNode): Mesh[] {
 export function createAxisIndicator(scene: Scene, parent: TransformNode): Mesh[] {
   const meshes: Mesh[] = [];
 
-  // X-axis: Red line (East/West) - double-sided, no arrow tip
   const xAxis = createAxisLine('x', AXIS_COLORS.x, new Vector3(1, 0, 0), scene, parent, true);
 
-  // Y-axis: Green line (Up) - single-sided, no arrow tip
   const yAxis = createAxisLine('y', AXIS_COLORS.y, new Vector3(0, 1, 0), scene, parent, false);
 
-  // Z-axis: Blue arrow (North/South) - double-sided line WITH arrow tip on North
   const zAxisMeshes = createNorthArrow(scene, parent);
 
   meshes.push(xAxis, yAxis, ...zAxisMeshes);

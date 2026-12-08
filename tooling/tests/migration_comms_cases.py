@@ -120,7 +120,6 @@ class CommsMigrationCases:
         self.assertEqual(self.sql(db, 'SELECT place_id, banned_by FROM social.scene_bans;').strip(),
                          '0,0\tlater')
 
-    # ── re-runs keep moderation and credential changes made on the node ──
 
     def comms_rows(self, step, columns, rows):
         stage = f'CREATE TEMP TABLE stage({columns}) ON COMMIT DROP; INSERT INTO stage VALUES {rows};\n'

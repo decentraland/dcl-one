@@ -32,7 +32,6 @@ import { needsNotice } from "@shop/discovery/freshnessState";
 import { indexUnavailable, readFreshness, readMirrorFreshness } from "@shop/discovery/freshness";
 import { catalogNetwork } from "@shop/discovery/lib/catalogItem";
 
-/** Creator sales off, as a page has them until the switch says yes. */
 const OFF = () => false;
 
 afterEach(() => {
@@ -86,7 +85,6 @@ describe("the browse feed", () => {
   });
 
   it("asks the creator-sales switch when the answer is mapped, not when the read starts", async () => {
-    // As when the flags file answers while a read is in flight: the switch turns on before the answer arrives.
     let on = false;
     const answer = catalogTransport("ok", { "/v3/catalog/unified": { data: [saleWearable()], total: 1 } });
     const client = createShopClient({ base: "http://shop.test", mode: "canonical", signer: null, transport: async (req) => ((on = true), answer(req)) });
@@ -116,7 +114,6 @@ describe("the browse feed", () => {
 
 describe("the catalogue and collections", () => {
   it("a creator's running sale shows on its own network's card only: Ethereum and Polygon contracts can share an address", async () => {
-    // Item 7 on Polygon and the Ethereum item at the same address and ID; only the Ethereum one is on sale.
     const polygon = catalogRow(PRIMARY_WEARABLE);
     const ethereum = catalogRow({ ...PRIMARY_WEARABLE, chainId: 1, network: "ETHEREUM", name: "Ethereum Twin" });
     const sale = { ...PRIMARY_WEARABLE, chainId: 1, network: "ETHEREUM", listingType: "primary", priceCredits: 9, compareAtCredits: 12 };
@@ -147,15 +144,11 @@ describe("the catalogue and collections", () => {
       const p = new URL(client.calls[0]!.url).searchParams;
       return Object.fromEntries(["wearableCategory", "emoteCategory", "isWearableHead", "isWearableAccessory"].filter((k) => p.has(k)).map((k) => [k, p.getAll(k)]));
     };
-    // The route reads one wearableCategory: a group goes through its flag, never as a list it would cut to one.
     expect(await asked(["head", "hair", "facial_hair", "eyes", "eyebrows", "mouth"])).toEqual({ isWearableHead: ["true"] });
     expect(await asked(["earring", "eyewear", "hat", "helmet", "mask", "tiara", "top_head"])).toEqual({ isWearableAccessory: ["true"] });
-    // The Account page's Head section: the server's head list, without "head".
     expect(await asked(["eyebrows", "eyes", "facial_hair", "hair", "mouth"])).toEqual({ isWearableHead: ["true"] });
-    // A list no group covers keeps its first value, never no filter at all.
     expect(await asked(["hat", "upper_body"])).toEqual({ wearableCategory: ["hat"] });
     expect(await asked(["hat"])).toEqual({ wearableCategory: ["hat"] });
-    // An emote sub-category is emoteCategory: as wearableCategory the route would exclude every emote.
     expect(await asked(["dance"], "emote")).toEqual({ emoteCategory: ["dance"] });
   });
 
@@ -189,7 +182,6 @@ describe("the catalogue and collections", () => {
 describe("a catalogue page's running sales", () => {
   const ON = () => true;
   const key = `${COLLECTION.toLowerCase()}-${ITEM_ID}`;
-  /** The listings feed with a running sale on the fixture's primary wearable. */
   const saleFeed = (url: URL) => ({
     data: url.searchParams.get("items")?.split(",").includes(key) ? [{ ...PRIMARY_WEARABLE, priceCredits: 14, compareAtCredits: 20, saleEndsAt: 1_900_000_000 }] : [],
     total: 1,
@@ -227,7 +219,6 @@ describe("a catalogue page's running sales", () => {
   });
 
   it("keeps a row's price when the listings feed now names another trade for the item", async () => {
-    // The creator replaced the listing between the two reads: the sale is the new trade's, not the row's.
     const replaced = (url: URL) => ({ ...saleFeed(url), data: saleFeed(url).data.map((l) => ({ ...l, tradeId: "trade-replacement" })) });
     const client = catalogClient("ok", { "/v3/catalog/unified": replaced });
     const page = await fetchCatalogItems({ search: "hat" }, { client, creatorSales: ON });
@@ -239,7 +230,6 @@ describe("a catalogue page's running sales", () => {
   it("prices only the row on the sale's chain when an Ethereum and a Polygon item share an address and an id", async () => {
     const polygon = catalogRow(PRIMARY_WEARABLE);
     const ethereum = { ...catalogRow({ ...PRIMARY_WEARABLE, tradeId: "trade-l1-7", network: "ETHEREUM", chainId: 1 }), id: "l1" };
-    // The same trade id on the other chain is still not that row's listing.
     const sameTradeOtherChain = { ...catalogRow({ ...PRIMARY_WEARABLE, network: "ETHEREUM", chainId: 1 }), id: "l1-same-trade" };
     const client = catalogClient("ok", {
       "/v3/catalog/items": () => ({ data: [polygon, ethereum, sameTradeOtherChain], total: 3 }),

@@ -277,7 +277,6 @@ pub(super) async fn load_scene(
                 SceneKey::World(w) => RealmId::World(w.clone()),
                 _ => genesis_realm(state),
             };
-            // The parcel the storage routes resolve back to this scene: its base.
             let scope = DelegationScope {
                 world: realm.storage_realm().to_string(),
                 scene_id: resolved.deployment.scene_id.as_str().to_string(),

@@ -10,14 +10,10 @@ import type { SceneAdmin } from './ModerationControl';
 // presentation detector) can drive the UI without touching the component graph.
 // Render code reads `state` and calls these; it must not assign `state.*` directly.
 
-// --- Bootstrap ---
-// The entity that holds the AdminTools/VideoControlState components, resolved
-// once during UI setup.
 export function setAdminToolkitUiEntity(entity: Entity): void {
   state.adminToolkitUiEntity = entity;
 }
 
-// --- Panel ---
 export function openPanel(): void {
   state.panelOpen = true;
 }
@@ -26,12 +22,10 @@ export function togglePanel(): void {
   state.panelOpen = !state.panelOpen;
 }
 
-// --- Tabs --- selecting the already-active tab closes it (prior toggle behavior).
 export function setActiveTab(tab: TabType): void {
   state.activeTab = state.activeTab === tab ? TabType.NONE : tab;
 }
 
-// --- Video Control sub-view ---
 export function selectVideoSubTab(tab: 'video-url' | 'live' | 'dcl-cast'): void {
   if (state.videoControl.selectedTab === tab) return;
   state.videoControl.selectedTab = tab;
@@ -66,7 +60,6 @@ export function selectVideoPlayer(index: number): void {
   state.videoControl.selectedVideoPlayer = index;
 }
 
-// --- Smart Items ---
 export function selectSmartItem(idx: number, entity: Entity, defaultAction: string): void {
   state.smartItemsControl.selectedSmartItem = idx;
   if (!state.smartItemsControl.smartItems.has(entity)) {
@@ -109,7 +102,6 @@ export function showPresentation(castScreenIndex?: number): void {
   }
 }
 
-// --- Speaker Showcase / Share Presentation modals ---
 export function setParticipants(participants: Participant[]): void {
   state.videoControl.participants = participants;
 }
@@ -151,7 +143,6 @@ export function closeSharePresentation(): void {
   state.videoControl.sharePresentation.onClose = undefined;
 }
 
-// --- Text Announcements ---
 export function setAnnouncementText(text: string): void {
   state.textAnnouncementControl.text = text;
 }
@@ -160,7 +151,6 @@ export function clearAnnouncements(): void {
   state.textAnnouncementControl.announcements = [];
 }
 
-// --- Moderation modals ---
 export function openAdminList(): void {
   state.moderationControl.showModalAdminList = true;
 }

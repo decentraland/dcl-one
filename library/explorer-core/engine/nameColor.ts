@@ -1,8 +1,5 @@
-// The HUD's name colour. The engine derives the same one for its nametags (`name_color` in
-// `crates/comms/src/profile/name_color.rs`), so a name has one colour everywhere. No DOM imports.
+// The HUD's name colour. The engine derives the same one for its nametags (`name_color` in `crates/comms/src/profile/name_color.rs`), so a name has one colour everywhere.
 
-/** The reference client's name colour: an FNV-1a hue of the display name (letters and digits only,
- *  plus #last4 of the address when unclaimed) at 75% saturation, full value. */
 export function userNameColor(name: string, address: string, claimed: boolean): string {
   const base = [...name.split('#')[0]].filter((c) => /[\p{L}\p{N}]/u.test(c)).join('')
   if (base === '') return '#ffffff'
@@ -26,7 +23,6 @@ export interface Rgb {
   b: number
 }
 
-/** A claimed name's chosen colour wins; otherwise the name-derived hue. */
 export function resolveNameColor(name: string, address: string, claimed: boolean, custom?: Rgb | null): string {
   if (claimed && custom != null) {
     const hex = (v: number): string => Math.round(Math.min(1, Math.max(0, v)) * 255).toString(16).padStart(2, '0')

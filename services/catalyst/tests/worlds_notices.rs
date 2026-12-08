@@ -207,8 +207,6 @@ async fn same_day_quota_cycles_preserve_first_notice_and_sent_email() {
         let repeats = lifecycle(&changed, &wallet, created);
         emit(pool, &changed, &repeats).await;
     }
-    // Restoration remains associated with the block's creation day even when
-    // a later retry observes its lift on another date.
     emit(
         pool,
         &changed,
@@ -337,8 +335,6 @@ async fn a_retained_warning_lifted_before_redetection_suppresses_a_same_day_rebl
     mark_read_and_sent(pool, &wallet, created + TimeDelta::minutes(15)).await;
     let warning_retained = stored(pool, &wallet).await;
     let changed = producer(pool, "https://builder.example.org/changed");
-    // An active retained block can lift before its first quota recheck. The
-    // restoration is its first emission through the current producer.
     let restoration = [changed.quota_restored(&wallet, created, created + TimeDelta::minutes(30))];
     let mut tx = pool.begin().await.unwrap();
     changed.send(&mut tx, &restoration).await.unwrap();
@@ -384,8 +380,6 @@ async fn a_retained_warning_lifted_before_redetection_suppresses_a_same_day_rebl
         (3, 3),
         "the transaction suppresses retained notices and inserts only the new restriction and email"
     );
-    // A rolled-back reblock leaves no restriction or email, so a retry can
-    // commit them alongside the retained warning and restoration.
     emit(pool, &changed, &batch).await;
     assert_counts(pool, &wallet, 1).await;
     let rows = stored(pool, &wallet).await;

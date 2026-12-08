@@ -17,25 +17,20 @@ import { ChevronDownIcon } from '../Icons';
 import styles from './SplitButton.module.css';
 
 export type SplitButtonProps = Omit<ComponentPropsWithoutRef<'button'>, 'children'> & {
-  /** The fill of both buttons: the brand colour or grey. */
   look?: 'primary' | 'secondary';
   startIcon?: ReactNode;
   children?: ReactNode;
-  /** What the menu button opens under the pair. */
   extra: ReactNode;
   tooltip?: string;
   extraTooltip?: string;
-  /** Gap between the pair and the popover, in pixels. */
   popoverOffset?: number;
   'data-testid'?: string;
 };
 
-/** Lets the caller close the popover, for an action in it that opens something else. */
 export type SplitButtonHandle = {
   close: () => void;
 };
 
-// A disabled button shows no tooltip.
 function withTooltip(
   title: string | undefined,
   disabled: boolean | undefined,
@@ -54,7 +49,6 @@ function withTooltip(
   );
 }
 
-/** A main action and a menu button beside it that opens more options in a popover. */
 export const SplitButton = forwardRef<SplitButtonHandle, SplitButtonProps>(function SplitButton(
   { look = 'primary', extra, tooltip, extraTooltip, popoverOffset = 0, className, ...props },
   ref,

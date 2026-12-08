@@ -26,16 +26,11 @@ export enum ENSProvider {
 }
 
 export type ENS = {
-  /** The NFT owner address */
   nftOwnerAddress: string;
-  /** The ENS name owner address */
   ensOwnerAddress: string;
-  /** The ENS name */
   name: string;
-  /** The ENS subdomain name */
   subdomain: string;
   provider: ENSProvider;
-  /** The NFT's token id that represents the ENS name */
   tokenId: string;
   /**
    * For DCL names, the effective resolver returned by content resolution on success;
@@ -47,9 +42,6 @@ export type ENS = {
 
   ipfsHash?: string;
 
-  // We'll need to change `landId` eventually so it can handle different content types. We could use:
-  //   contentId?: string
-  //   contentType?: ENSContent {LAND = 'land', (...)}
   landId?: string;
 
   ensAddressRecord?: string;

@@ -1,10 +1,6 @@
-/* Loaded with the creators pages, and left loaded when the visitor moves on: its rules are scoped to them, and its
-   tokens (tokens.css) are custom properties no other page reads.
-   Element rules sit in a layer, so they never beat a component's own. */
 @layer reset, foundations;
 @import "./tokens.css";
 
-/* The creators pages and overlays are marked `data-creators`: the rules below reach nothing else on the site. */
 @layer reset {
   :where([data-creators]),
   :where([data-creators]) * {
@@ -23,7 +19,6 @@
   }
 }
 
-/* The overlays sit on <body>, outside the page: they take the page's type. */
 [data-creators="overlays"] {
   color: var(--dcl-neutrals-snow);
   font-family: var(--creators-font);
@@ -37,7 +32,6 @@
 }
 /* Layered so a component's own border-radius/height on the same element wins whatever the stylesheet order. */
 @layer foundations {
-  /* Content-shaped loading placeholder over dark surfaces. */
   :where([data-creators]) .skeleton {
     border-radius: 6px;
     background: linear-gradient(

@@ -276,9 +276,6 @@ async fn recorded_receipt_step_preserves_fresh_and_migrated_ledgers_and_recovers
         assert!(upgrade(pool).await.is_empty());
         assert_eq!(facts(pool).await, old_facts);
         assert_eq!(ledger(pool).await, before);
-        // A recorded step must not invoke early prerequisite handling: an absent
-        // canonical entry would be a clear error on that path. The final pass
-        // may still recreate the missing receipt using its ordinary CREATE.
         sqlx::raw_sql("DROP TABLE social.island_takeover_receipts")
             .execute(pool)
             .await
@@ -324,8 +321,6 @@ async fn receipt_prerequisites_and_step_records_roll_back_on_drift_or_later_fail
         let steps = if drift {
             MIGRATIONS_SQL.into()
         } else {
-            // Keep the injected SQL failure after every real migration as new
-            // steps are added, so validation does not short-circuit the test.
             let last = schema_migrate::parse_steps(MIGRATIONS_SQL).pop().unwrap();
             let next = last.name.split_once('_').unwrap().0.parse::<u16>().unwrap() + 1;
             assert!(next <= 9999, "migration step numbers must fit four digits");

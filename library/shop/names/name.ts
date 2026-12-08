@@ -9,7 +9,6 @@ import type { ChainId } from "../model/chain";
 import { landNetwork } from "../land/contracts";
 import { readContract, type ChainReader } from "../land/read";
 
-/** 100 MANA: DCLControllerV2's `PRICE` and the useCredits `maxCreditedValue` of a NAME. */
 export const NAME_PRICE_IN_WEI = "100000000000000000000";
 export const NAME_PRICE_WEI = 100n * 10n ** 18n;
 
@@ -41,15 +40,12 @@ export const NAME_INVALID_TEXT: Record<Exclude<NameInvalidReason, "empty">, stri
   "has-spaces": "NAMEs can't contain spaces.",
 };
 
-/** How long typing rests before a NAME is checked. */
 export const NAME_CHECK_DEBOUNCE_MS = 400;
 
-/** Keeps a typed value registrable: drops anything but letters and digits and caps the length (at `max`). */
 export function sanitizeNameInput(raw: string, max: number = NAME_MAX_LENGTH): string {
   return raw.replace(/[^a-zA-Z0-9]/g, "").slice(0, max);
 }
 
-/** The registrar token of a NAME: `uint256(keccak256(lower(label)))`, decimal. */
 export function nameTokenIdOf(name: string): string {
   return BigInt(keccak256(stringToHex(name.toLowerCase()))).toString();
 }

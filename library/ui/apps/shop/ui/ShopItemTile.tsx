@@ -9,7 +9,6 @@ import styles from './ShopItemTile.module.css'
 export interface ShopItemTileProps {
   thumbnail?: string
   rarity?: string
-  /** Body-part glyph shown in the top-left flap. */
   categoryIcon?: React.ReactNode
   isNew?: boolean
   className?: string

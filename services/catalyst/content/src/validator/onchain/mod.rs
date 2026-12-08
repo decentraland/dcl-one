@@ -273,8 +273,7 @@ async fn read_block(
     let rpc = Rpc::new(http, url).with_timeout(BLOCK_READ_TIMEOUT);
     let rpc = &rpc;
     let mut attempt = 0;
-    // `after` always carries the jittered wait, overriding the helper's own
-    // ladder, so the `base_ms` passed here is nominal.
+    // `after` always carries the jittered wait, overriding the helper's ladder, so the passed `base_ms` is nominal.
     let answer = retry_with_backoff(
         "block read",
         BLOCK_READ_ATTEMPTS,
@@ -300,7 +299,6 @@ async fn read_block(
         },
     )
     .await;
-    // The last attempt answers `Done`, so the budget never runs out first.
     answer
         .ok()
         .flatten()
@@ -360,9 +358,7 @@ impl Chain {
         let at_deployment = at.map(|b| b.number);
         let blocks = Blocks {
             at_deployment,
-            // The first block at or after `lower`, as the blocks subgraph
-            // answered, never past the deploy block (the head when the
-            // timestamp is ahead of the chain).
+            // First block at or after `lower`, never past the deploy block (the head when the timestamp is ahead of the chain).
             five_min_before: before.map(|b| {
                 let n = b.number + u64::from(b.timestamp < lower);
                 at_deployment.map_or(n, |at| n.min(at))
@@ -749,8 +745,7 @@ impl OnChainAccess {
     /// first blocks. From the same search the access checks use.
     pub async fn l1_verification_block(&self, timestamp_ms: i64) -> Result<u64, ValidatorError> {
         let chain = &self.l1()?.chain;
-        // Block timestamps are whole seconds: strictly before `ms / 1000` is at or before
-        // the second of `ms - 1`.
+        // Block timestamps are whole seconds: before `ms / 1000` means at or before the second of `ms - 1`.
         let before = timestamp_ms.saturating_sub(1).div_euclid(1000);
         let block = self
             .within_deadline("L1 block", chain.block_at(before))
@@ -1074,7 +1069,6 @@ impl OnChainAccess {
         refs: &[&items::ItemRef],
         timestamp_ms: i64,
     ) -> Result<Vec<bool>, ValidatorError> {
-        // Each third-party contract's standard, before the calls that need it.
         let mut contracts: Vec<Address> = refs
             .iter()
             .filter_map(|r| match r {
@@ -1225,8 +1219,6 @@ impl OnChainAccess {
                 Some(_) => unknown.push(*c),
             }
         }
-        // An address without code may be a contract a lagging node has not
-        // seen yet: it stays unknown for this check only.
         let deployed = chain.has_code(&unknown).await;
         for (c, has_code) in unknown.into_iter().zip(deployed) {
             if has_code {

@@ -12,7 +12,6 @@ export function useArrayState<T>(initialArray: T[] = []) {
     setArray([...initialArray]);
   }, [initialArray]);
 
-  // Function to add an item to the array
   const addItem = useCallback(
     (item: T, callback?: (updatedArray: T[]) => void) => {
       setArray(prevArray => {
@@ -26,9 +25,8 @@ export function useArrayState<T>(initialArray: T[] = []) {
     [setArray],
   );
 
-  // Modify an item by index. Pass a `(prev) => next` producer when several edits can land before a
-  // re-render: it composes against the queued state, where a plain value built from the render
-  // closure would overwrite the edit queued before it.
+  // Modify by index. Pass a `(prev) => next` producer when several edits land before a re-render;
+  // a plain value would overwrite the queued edit.
   const modifyItem = useCallback(
     (index: number, update: ItemUpdate<T>, callback?: (updatedArray: T[]) => void) => {
       setArray(prevArray => {
@@ -36,7 +34,6 @@ export function useArrayState<T>(initialArray: T[] = []) {
         newArray[index] =
           typeof update === 'function' ? (update as (prev: T) => T)(prevArray[index]) : update;
         if (callback) {
-          // Use setTimeout to ensure the callback runs after the state update
           setTimeout(() => callback(newArray), 0);
         }
         return newArray;
@@ -45,7 +42,6 @@ export function useArrayState<T>(initialArray: T[] = []) {
     [setArray],
   );
 
-  // Function to remove an item from the array by index
   const removeItem = useCallback(
     (index: number, callback?: (updatedArray: T[]) => void) => {
       setArray(prevArray => {

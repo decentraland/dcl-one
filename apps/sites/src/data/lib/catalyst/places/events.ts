@@ -47,7 +47,6 @@ export type Event = {
   total_attendees: number | null;
   place_id: string | null;
   connected_addresses?: string[];
-  /** The fields below come with every record; optional so hand-built events stay valid. */
   world?: boolean;
   server?: string | null;
   user?: string | null;
@@ -57,7 +56,6 @@ export type Event = {
   rejected?: boolean;
   deleted_by_user?: boolean;
   deleted_by_admin?: boolean;
-  /** The community hosting the event, if any. */
   community_id?: string | null;
 };
 
@@ -112,12 +110,9 @@ type FetchEventsParams = {
   with_connected_users?: boolean;
   limit?: number;
   offset?: number;
-  /** A parcel as "x,y". */
   position?: string;
   world_names?: string;
-  /** False keeps World events out of a Genesis City parcel lookup. */
   world?: boolean;
-  /** Only the events a community hosts. */
   community_id?: string;
 };
 
@@ -391,7 +386,6 @@ export function groupEventsByDay(
   return { allDays, dayLabels };
 }
 
-/** Public cards, detail pages and calendar exports refer to the same next occurrence. */
 export function eventOccurrence(event: Pick<Event, "start_at" | "next_start_at" | "finish_at" | "next_finish_at" | "duration" | "recurrent">): { start: string | undefined; finish: string | undefined } {
   const start = event.next_start_at ?? event.start_at ?? undefined;
   const startTime = start ? Date.parse(start) : NaN;

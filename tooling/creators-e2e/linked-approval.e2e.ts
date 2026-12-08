@@ -12,11 +12,9 @@ afterEach(async () => {
 })
 
 const CREATOR = '0x' + '44'.repeat(20)
-// A cheque the creator signed for two new slots.
 const CHEQUE = { signature: '0x' + 'ab'.repeat(32) + '11'.repeat(32) + '1b', qty: 2, salt: '0x' + '01'.repeat(32) }
 const NOW = new Date().toISOString()
 const submitted = linkedCollection({ name: 'Brand X Hats' })
-// Submitted for review and never approved: no Catalyst entity yet.
 const items = [0, 1].map(index => linkedItem(submitted, index, { is_published: true, catalyst_content_hash: null }))
 const pendingCuration = (itemId: string) => ({
   id: `item-curation-${itemId}`,
@@ -28,10 +26,7 @@ const pendingCuration = (itemId: string) => ({
   updated_at: NOW
 })
 
-/**
- * Each item's curated content hash, computed in the page by the app's own function: the fake must hold exactly
- * what the creator submitted, or the approval refuses to put a root on chain.
- */
+/** Each item's content hash, computed by the app's own function: the fake must hold what the creator submitted. */
 async function curatedHashes(a: App): Promise<string[]> {
   const rows = JSON.stringify({ collection: submitted, items })
   const hashes = await a.page.evaluate(`(async () => {
@@ -83,7 +78,6 @@ describe('linked collection approval', () => {
 
     await page.goto(new URL(`/create/collections/editor?collection=${submitted.id}&reviewing=true`, page.url()).href)
     await waitForTestId(page, 'review-bar', 30_000)
-    // Approval waits until the curator has looked at every item.
     await clickTestId(page, 'review-linked-next')
     await waitForEnabled(page, 'review-action-approve', 30_000)
     await clickTestId(page, 'review-action-approve')
@@ -94,7 +88,6 @@ describe('linked collection approval', () => {
     const rootTx = app.transactions.find(tx => tx.fn === 'reviewThirdPartyWithRoot')
     expect(rootTx?.args?.thirdPartyId).toBe(THIRD_PARTY_ID)
     expect(rootTx?.args?.root).not.toBe(zeroHash)
-    // The root transaction spends the creator's cheque: its two slots, under the salt they signed.
     const slots = rootTx?.args?.slots as Array<{ qty: bigint; salt: string }>
     expect(slots.map(slot => [Number(slot.qty), slot.salt])).toEqual([[CHEQUE.qty, CHEQUE.salt]])
 

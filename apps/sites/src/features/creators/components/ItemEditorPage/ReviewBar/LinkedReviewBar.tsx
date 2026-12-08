@@ -31,16 +31,11 @@ type Props = {
   thirdParty: ThirdParty
   selectedId: string | null
   onSelectItem: (item: Item) => void
-  /** The pending items opened so far, for the sidebar to tick. */
   onReviewedChange?: (ids: ReadonlySet<string>) => void
 }
 
 type Dialog = 'assign' | 'reject' | 'approve' | 'disable' | 'enable' | null
 
-/**
- * The curator's toolbar over a linked collection: the items waiting for review, how many were opened against the
- * review threshold, and the committee's actions (approve, reject, enable or disable the third party).
- */
 export function LinkedReviewBar({
   session,
   collection,
@@ -60,9 +55,7 @@ export function LinkedReviewBar({
   const reject = useRejectLinkedItems(address, collection)
   const [dialog, setDialog] = useState<Dialog>(null)
   const [verdict, setVerdict] = useState(false)
-  // What the curator had seen when they clicked Approve: later refetches must not widen what gets signed.
   const [approvalReview, setApprovalReview] = useState<ReviewedContent | null>(null)
-  // Likewise for Reject: items submitted after the dialog opened were never looked at.
   const [rejecting, setRejecting] = useState<Item[]>([])
 
   const pendingItems = pending.data ?? []
@@ -75,8 +68,6 @@ export function LinkedReviewBar({
   }, [reviewedKey])
   const threshold = getReviewThreshold(pendingItems.length)
   const canApprove = pendingItems.length > 0 && reviewedCount >= threshold
-  // Like the legacy builder, the third party's own switch only shows with nothing to review: approving pending items
-  // enables it anyway. Enabling is only offered back to one approved before (it has a root), which legacy left to do.
   const canToggleThirdParty =
     thirdParty.published &&
     !pending.isLoading &&

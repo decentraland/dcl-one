@@ -14,20 +14,15 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE = 'rendering/bevy-explorer/source/'
-# The crates the engine compiles from tracked bytes. Bevy and the forked crates are git
-# dependencies: Cargo.lock, under SOURCE, names their revisions.
+# The crates the engine compiles from tracked bytes; Bevy and the forks are git dependencies whose revisions Cargo.lock names.
 VENDOR = 'rendering/bevy-explorer/vendor/'
 PROTO = 'library/protocol/proto/'
-# Both the shell and the compiled engine read the commerce receipt contract.
 COMMERCE_WIRE = 'library/explorer-core/features/shop/commerceWire.json'
-# The avatar preview: its own workspace, compiled from the engine's crates (tools/package.py lays
-# it out under content-hashed names). Its modules depend on the engine's inputs and its crate; the
-# page and its packaging change only the assembled artifact. Its build outputs are never inputs.
+# The avatar preview: its own workspace built from the engine's crates (tools/package.py lays it out under content-hashed names). Its build outputs are never inputs.
 PREVIEW = 'rendering/avatar-preview/'
 PREVIEW_PAGE = (PREVIEW + 'web/', PREVIEW + 'tools/')
 PREVIEW_OUTPUTS = (PREVIEW + 'target/', PREVIEW + 'web/pkg/', PREVIEW + 'web/pkg-gl/')
-# What the bridge scene's install takes from outside SOURCE: the hashing library its SDK commands
-# load, and Creator Hub's zip-extract, which its pnpm-workspace.yaml puts in place of extract-zip.
+# What the bridge scene's install takes from outside SOURCE: the hashing library its SDK commands load and Creator Hub's zip-extract (named in pnpm-workspace.yaml).
 BRIDGE_INPUTS = ('library/hashing/', 'apps/creator-hub/packages/zip-extract/')
 HUD = SOURCE + 'react-web/src/'
 # What the scene runtime in the package is built from (apps/bevy-explorer/build-scene-runtime.py,
@@ -47,11 +42,9 @@ SCENE_RUNTIME = (RUNTIME + 'js-guest/', RUNTIME + 'ui-nodes/', RUNTIME + 'scene_
                  '.github/actions/bevy-explorer-scene-runtime/action.yml')
 # The ts-rs bindings both HUD hosts compile (scripts/gen-ts-bindings.sh writes them; tracked).
 BINDINGS = 'library/explorer-core/engine/generated'
-# Shared inputs come from the checked compiler/resolver graph, never a directory allowlist.
 _SPEC = importlib.util.spec_from_file_location('hud_shared_inputs', Path(__file__).with_name('hud_shared_inputs.py'))
 shared_inputs = importlib.util.module_from_spec(_SPEC)
 _SPEC.loader.exec_module(shared_inputs)
-
 
 MANIFEST = 'sites-play.json'
 PARTS = ('engine', 'bridge-scene', 'movement-scene', 'service_worker.js', 'preview_realm.js', 'avatar-preview')
@@ -84,7 +77,6 @@ ENGINE_REQUIRED = ('pkg/webgpu_build_bg.wasm', 'pkg/webgpu_build.js',
                    'pkg/manifest.json', 'pkg-scene/dcl_scene_wasm_bg.wasm',
                    'pkg-scene/dcl_scene_wasm.js')
 ENGINE_MANIFEST = 'engine-cache.json'
-# The compiled preview modules, one per browser backend, as build.sh lays them out.
 PREVIEW_PARTS = {'pkg': PREVIEW + 'web/pkg', 'pkg-gl': PREVIEW + 'web/pkg-gl'}
 PREVIEW_REQUIRED = tuple(f'{part}/{name}' for part in PREVIEW_PARTS for name in (
     'dcl_avatar_preview_bg.wasm', 'dcl_avatar_preview.js', 'content_cache.js'))
@@ -93,13 +85,10 @@ PREVIEW_MANIFEST = 'preview-cache.json'
 # the producer commit it was validated against and the tree inputs it was validated for.
 PRODUCER_VALIDATION = 'producer-validated.json'
 
-
 def digest(data):
     return hashlib.sha256(data).hexdigest()
 
-
 LFS_POINTER = re.compile(rb'version https://git-lfs.github.com/spec/v1\noid sha256:([0-9a-f]{64})\nsize [0-9]+\n?')
-
 
 def input_digest(data):
     """A source input's identity: a Git LFS file is its object id whether the bytes or only the
@@ -108,10 +97,8 @@ def input_digest(data):
     pointer = LFS_POINTER.fullmatch(data)
     return pointer[1].decode() if pointer else digest(data)
 
-
 def read_json(path):
     return json.loads(path.read_text())
-
 
 def input_files(root=ROOT, revision=None, engine_only=False, preview=False):
     shared = shared_inputs.input_hashes(root, revision) if not engine_only else {}
@@ -126,17 +113,14 @@ def input_files(root=ROOT, revision=None, engine_only=False, preview=False):
         if engine_only and (path.startswith((SOURCE + 'react-web/', SOURCE + 'movement-scene/')) or path in (
                 SOURCE + 'deploy/web/package.json', SOURCE + 'deploy/web/package-lock.json',
                 SOURCE + 'scripts/scene-export.mjs')):
-            # Web npm metadata still invalidates the assembled artifact, not WASM.
             return False
         if not engine_only and path.startswith(SCENE_RUNTIME):
             return True
         if path.startswith(PREVIEW):
-            # The engine never reads the preview; markdown selects no lane in bevy-ci.py.
             if (engine_only and not preview) or path.endswith('.md') or path.startswith(PREVIEW_OUTPUTS):
                 return False
             return not (engine_only and path.startswith(PREVIEW_PAGE))
         return (path.startswith((SOURCE, VENDOR, PROTO, '.cargo/')) or path in shared or path in INPUTS
-                # bevy-ci.py selects the web lane for these paths and drops markdown.
                 or (not engine_only and ((path.startswith(BRIDGE_INPUTS) and not path.endswith('.md'))
                                         or path == 'tooling/check-local-hashing.mjs'))
                 or path in TOOLCHAINS)
@@ -174,7 +158,6 @@ def input_files(root=ROOT, revision=None, engine_only=False, preview=False):
         if (root / '.git').exists():
             tracked = subprocess.check_output(['git', 'ls-files', '-z'], cwd=root, text=True).split('\0')
         else:
-            # Nix's filtered contract has no .git and contains only tracked inputs.
             tracked = [p.relative_to(root).as_posix() for base in (SOURCE, VENDOR, PROTO, '.cargo')
                        for p in ([root / base] if (root / base).is_file() else (root / base).rglob('*'))
                        if p.is_file()]
@@ -200,30 +183,24 @@ def input_files(root=ROOT, revision=None, engine_only=False, preview=False):
     hashes.update(shared)
     return hashes
 
-
 def inputs(root=ROOT, revision=None):
     """Identical files give identical keys across commits; no timestamp or branch key."""
     return digest(json.dumps(input_files(root, revision), sort_keys=True).encode())
-
 
 def engine_inputs(root=ROOT, revision=None):
     # Web runtime assets stay included: Rust embeds gpu_cache.js via wasm_bindgen.
     return digest(json.dumps(input_files(root, revision, engine_only=True), sort_keys=True).encode())
 
-
 def preview_inputs(root=ROOT, revision=None):
     """The compiled preview modules' key: the engine's inputs and the preview's crate."""
     return digest(json.dumps(input_files(root, revision, engine_only=True, preview=True), sort_keys=True).encode())
-
 
 def build_env():
     return digest(json.dumps({name: digest(os.environ.get(name, '').encode()) for name in BUILD_ENV},
                              sort_keys=True).encode())
 
-
 def engine_cache_key(root=ROOT):
     return digest(json.dumps({'inputs': engine_inputs(root), 'env': build_env()}).encode())
-
 
 def files(directory, parts=(*PARTS, 'bindings'), required=REQUIRED):
     result = {}
@@ -245,7 +222,6 @@ def files(directory, parts=(*PARTS, 'bindings'), required=REQUIRED):
                 raise ValueError(f'Invalid WASM module: {name}')
     return result
 
-
 def verify_engine_info(info, root=ROOT, allow_unoptimized=True, producer=None, trust_inputs=False):
     if not isinstance(info, dict) or not (
             trust_inputs or info.get('inputs') == engine_inputs(root, producer)):
@@ -255,7 +231,6 @@ def verify_engine_info(info, root=ROOT, allow_unoptimized=True, producer=None, t
     if info.get('optimized') is not True and not (allow_unoptimized and info.get('optimized') is False):
         raise ValueError('Production requires the optimized compiled engine')
     return info
-
 
 def verify_engine(directory, root=ROOT, allow_unoptimized=True):
     if directory.is_symlink() or (directory / ENGINE_MANIFEST).is_symlink():
@@ -270,7 +245,6 @@ def verify_engine(directory, root=ROOT, allow_unoptimized=True):
     if meta.get('files') != inventory or not any(p.startswith('bindings/') for p in inventory):
         raise ValueError('Compiled engine checksum or file inventory mismatch')
     return {k: meta[k] for k in ('inputs', 'revision', 'optimized')}
-
 
 def pack_engine(directory, root=ROOT, optimized=True, revision='local'):
     """One disposable output slot; partial writes cannot become valid cache hits."""
@@ -288,7 +262,6 @@ def pack_engine(directory, root=ROOT, optimized=True, revision='local'):
         staged.rename(directory)
     return info
 
-
 def restore_engine(directory, root=ROOT, allow_unoptimized=True):
     info = verify_engine(directory, root, allow_unoptimized)
     for part, target in ENGINE_PARTS.items():
@@ -297,7 +270,6 @@ def restore_engine(directory, root=ROOT, allow_unoptimized=True):
             shutil.rmtree(target)
         shutil.copytree(directory / part, target)
     return info
-
 
 def verify_preview_info(info, root=ROOT, allow_unoptimized=True, producer=None, trust_inputs=False):
     if not isinstance(info, dict) or not (
@@ -309,7 +281,6 @@ def verify_preview_info(info, root=ROOT, allow_unoptimized=True, producer=None, 
         raise ValueError('Production requires the optimized avatar preview')
     return info
 
-
 def verify_preview(directory, root=ROOT, allow_unoptimized=True):
     if directory.is_symlink() or (directory / PREVIEW_MANIFEST).is_symlink():
         raise ValueError('Linked compiled avatar preview cache or manifest')
@@ -320,7 +291,6 @@ def verify_preview(directory, root=ROOT, allow_unoptimized=True):
     if meta.get('files') != files(directory, PREVIEW_PARTS, PREVIEW_REQUIRED):
         raise ValueError('Compiled avatar preview checksum or file inventory mismatch')
     return {k: meta[k] for k in ('inputs', 'revision', 'optimized')}
-
 
 def pack_preview(directory, root=ROOT, optimized=True, revision='local'):
     """As pack_engine: one disposable output slot."""
@@ -338,7 +308,6 @@ def pack_preview(directory, root=ROOT, optimized=True, revision='local'):
         staged.rename(directory)
     return info
 
-
 def restore_preview(directory, root=ROOT, allow_unoptimized=True):
     info = verify_preview(directory, root, allow_unoptimized)
     for part, target in PREVIEW_PARTS.items():
@@ -347,7 +316,6 @@ def restore_preview(directory, root=ROOT, allow_unoptimized=True):
             shutil.rmtree(target)
         shutil.copytree(directory / part, target)
     return info
-
 
 def verify_build(directory, root=ROOT, allow_unoptimized=True, producer=None, trust_inputs=False):
     """Validate producer bytes independently of the Sites bindings check.
@@ -380,12 +348,10 @@ def verify_build(directory, root=ROOT, allow_unoptimized=True, producer=None, tr
         raise ValueError('Explorer artifact checksum or file inventory mismatch')
     return meta
 
-
 def record_producer_validation(directory, producer, root=ROOT):
     """fetch-play.py validated this build against `producer` for a tree with the current inputs."""
     path = directory / PRODUCER_VALIDATION
     path.write_text(json.dumps({'producer': producer, 'tree_inputs': inputs(root)}, sort_keys=True) + '\n')
-
 
 def verify(directory, root=ROOT, allow_unoptimized=True, producer=None, trust_inputs=False):
     """Sites additionally requires the build's bindings to match the tracked ones, whatever built the engine."""
@@ -397,7 +363,6 @@ def verify(directory, root=ROOT, allow_unoptimized=True, producer=None, trust_in
     if not expected or expected != actual:
         raise ValueError('Sites engine bindings differ from this build; regenerate with rendering/bevy-explorer/source/scripts/gen-ts-bindings.sh')
     return meta
-
 
 def pack(directory, root=ROOT, optimized=True):
     info = read_json(directory / 'build-info.json')
@@ -414,7 +379,6 @@ def pack(directory, root=ROOT, optimized=True):
     (directory / MANIFEST).write_text(json.dumps(meta, sort_keys=True, indent=2) + '\n')
     verify_build(directory, root)
     return meta
-
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
@@ -446,7 +410,6 @@ def main():
     else:
         meta = verify(args.directory, args.root, not args.production, trust_inputs=args.trust_inputs)
         print(f"Verified Explorer built by dcl-one {meta['build_revision']}")
-
 
 if __name__ == '__main__':
     main()

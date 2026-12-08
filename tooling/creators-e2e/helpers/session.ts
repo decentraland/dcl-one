@@ -1,7 +1,6 @@
 import type { Hex } from 'viem'
 import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts'
 
-// A deterministic, obviously fake key for the test wallet. Never a real account.
 export const TEST_PRIVATE_KEY: Hex = `0x${'11'.repeat(32)}`
 export const TEST_ADDRESS = privateKeyToAccount(TEST_PRIVATE_KEY).address.toLowerCase()
 export const POLYGON_AMOY = 80002
@@ -10,7 +9,6 @@ export type TestSession = { address: string; identityJson: string }
 
 let cached: Promise<TestSession> | undefined
 
-/** A real signed identity for the test wallet, in the shape the site keeps, so signed requests are well formed. */
 export function testSession(): Promise<TestSession> {
   cached ??= (async () => {
     const user = privateKeyToAccount(TEST_PRIVATE_KEY)
@@ -32,11 +30,6 @@ export function testSession(): Promise<TestSession> {
   return cached
 }
 
-/**
- * Seeds the session the site restores on load and installs a mock EIP-1193 provider, so the pages sign in through
- * their production code path, as a browser wallet. Requests go to node (`__e2eWallet`), where the fake chain signs
- * with the test key and logs transactions.
- */
 export function sessionInitScript(session: TestSession, chainId: number): string {
   return `(() => {
     localStorage.setItem('dcl:auth:identity:v1', ${JSON.stringify(session.identityJson)});
@@ -61,10 +54,7 @@ export function sessionInitScript(session: TestSession, chainId: number): string
   })()`
 }
 
-/**
- * Request interception can't see WebSockets, so the social RPC (friends) would reach the real service.
- * Off-origin sockets fail at once instead, the way an unreachable host does; the dev server's own socket is kept.
- */
+/** Off-origin WebSockets fail at once, as an unreachable host does (interception cannot see them); the dev socket is kept. */
 export const OFFLINE_WEBSOCKET_SCRIPT = `(() => {
   const RealWebSocket = window.WebSocket;
   class OfflineWebSocket extends EventTarget {

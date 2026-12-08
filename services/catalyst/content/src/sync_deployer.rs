@@ -193,7 +193,6 @@ fn parse_entity_for_deploy(
         .get("timestamp")
         .and_then(|t| t.as_f64())
         .unwrap_or(0.0);
-    // Stored as the validator reads it (`Scenes` is a scene), so the type-keyed SQL matches.
     let raw_type = entity
         .get("type")
         .and_then(|t| t.as_str())
@@ -866,10 +865,7 @@ async fn flush_batch(
             .exist_multiple(&named)
             .await
             .map_err(|e| SyncError::Storage(e.to_string()))?;
-        // An entity file another process removed (a refused read-through, a corrupt-file
-        // eviction) is stored again from the bytes this entity was validated from; a withheld
-        // (denylisted) one is not, and an entity whose file could not be stored is left out as
-        // a missing one is, without failing the rest of the batch.
+        // An entity file removed by another process (refused read-through, corrupt-file eviction) is stored again from the bytes it was validated from; a withheld (denylisted) one is not, and one that cannot be stored is left out without failing the batch.
         for e in &entities {
             if !stored.get(&e.entity_id).copied().unwrap_or(false)
                 && !storage.withholds(&e.entity_id)
@@ -946,8 +942,6 @@ async fn flush_batch(
         auth_chains.push(e.auth_chain.clone());
     }
 
-    // Retain JSONB's validation boundary while storing the ordered JSON text.
-    // Some downstream readers still require metadata to be representable as JSONB.
     let rows: Vec<(String, i32)> = sqlx::query_as(
         r#"
         INSERT INTO content.deployments

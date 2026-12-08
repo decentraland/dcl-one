@@ -478,7 +478,6 @@ impl ResponseCache {
         if body.len() > self.max_bytes {
             return;
         }
-        // Evicted bodies are freed after the lock is released.
         let mut evicted = Vec::new();
         {
             let mut entries = self.entries.lock();
@@ -689,7 +688,6 @@ impl MapState {
     /// The lock a tiles miss holds while building `key`'s body.
     pub fn tiles_flight(&self, key: &str) -> Arc<tokio::sync::Mutex<()>> {
         let mut flights = self.tiles_flights.lock();
-        // Idle locks are dropped in batches, not on every call.
         if flights.len() >= FLIGHT_PRUNE_AT {
             flights.retain(|_, lock| Arc::strong_count(lock) > 1);
         }
@@ -961,7 +959,6 @@ async fn reload_past(state: &Shared, stored: Option<i64>) -> anyhow::Result<bool
 /// `explore_api.mirror_passes` records it, so a process that does not hold
 /// the build's lease names the same source while no grid exists.
 pub async fn follow(state: &Shared) -> anyhow::Result<()> {
-    // Each half runs whatever the other did; the first failure is reported.
     let stored = sqlx::query_as::<_, (i64, Option<NaiveDateTime>)>(
         "SELECT last_updated_at, checked_at FROM explore_api.map_grid WHERE id = 1",
     )
@@ -972,7 +969,6 @@ pub async fn follow(state: &Shared) -> anyhow::Result<()> {
         Ok(row) => reload_past(state, row.map(|(stamp, _)| stamp)).await,
         Err(_) => Ok(false),
     };
-    // A check of the served revision, never of one this process has not loaded.
     if let Ok(Some((stamp, Some(at)))) = &stored
         && *stamp == state.map.last_updated_at()
     {
@@ -1082,8 +1078,7 @@ pub async fn run_pass(state: &Shared, ctx: &JobContext) -> anyhow::Result<()> {
             .with_context(|| format!("no chain is known for LAND network {}", land.settings.network))?;
         let land_registry = land.settings.land_registry.to_ascii_lowercase();
         let estate_registry = land.settings.estate_registry.to_ascii_lowercase();
-        // The published snapshot, or why not: a database error is the
-        // pass's own failure, never read as the index being unpublished.
+        // The published snapshot, or why not: a database error is the pass's own failure, not an unpublished index.
         let snapshot = crate::land_authz::indexer::ready_snapshot(
             &land.pool,
             &land.settings.network,
@@ -1100,15 +1095,12 @@ pub async fn run_pass(state: &Shared, ctx: &JobContext) -> anyhow::Result<()> {
                     .into(),
             );
         };
-        // The build's clock is the snapshot's: every comparison the build
-        // makes (readiness windows, expiry, the stamp, the publication floor)
-        // uses this one PostgreSQL transaction clock.
+        // The build's clock is the snapshot's: every comparison (readiness windows, expiry, the stamp, the publication floor) uses this one PostgreSQL transaction clock.
         let now: chrono::DateTime<chrono::Utc> = sqlx::query_scalar("SELECT now()")
             .fetch_one(&mut *snapshot.tx)
             .await
             .context("reading the snapshot's clock")?;
         let expected = stored_revision(&mut *snapshot.tx).await?;
-        // A ready cursor has folded (`indexer::observation_ready`).
         let folded_block = snapshot.cursor.folded_block.unwrap_or(-1);
         let land_generation = build::LandGeneration::read(
             &mut snapshot.tx,
@@ -1118,10 +1110,7 @@ pub async fn run_pass(state: &Shared, ctx: &JobContext) -> anyhow::Result<()> {
             folded_block,
         )
         .await?;
-        // The last pass's inputs, when they are of these registries: this
-        // pass reads only what changed since them. A process's first pass
-        // reads everything, and a rewrite of either index reads that
-        // index's side whole.
+        // The last pass's inputs, when they are of these registries: this pass reads only what changed since. A first pass reads everything; a rewrite of either index reads that index's side whole.
         let held = state
             .map
             .pass_inputs
@@ -1191,10 +1180,7 @@ pub async fn run_pass(state: &Shared, ctx: &JobContext) -> anyhow::Result<()> {
             market_generation,
             market: listings.clone(),
         }));
-        // The marks of these very inputs, in this snapshot at its clock: the
-        // build job compares later marks with them, so a change that lands
-        // after the snapshot moves them even when a later one reverts it. A
-        // pass that cannot read them leaves none and builds anyway.
+        // The marks of these inputs in this snapshot at its clock: the build job compares later marks with them, so a change after the snapshot moves them even if a later one reverts it. A pass that cannot read them builds anyway.
         *state.map.pass_marks.lock() =
             match read_marks(&mut snapshot.tx, &land, market.as_ref(), true, now).await {
                 Ok(read) => Some(read.marks),
@@ -1203,7 +1189,6 @@ pub async fn run_pass(state: &Shared, ctx: &JobContext) -> anyhow::Result<()> {
                     None
                 }
             };
-        // A read-only snapshot: nothing to commit.
         drop(snapshot);
         anyhow::ensure!(!ctx.is_cancelled(), "cancelled before the grid build");
         *state.map.waiting.lock() = None;
@@ -1238,16 +1223,12 @@ async fn publish(
     }) = &expected
         && *etag == digest_hex
     {
-        // The revision these inputs follow is this body: nothing to write
-        // but that it was found current; serve the newest stored one.
         reload_quietly(state).await;
         let current = Current {
             stamp: expected.as_ref().map_or(0, |r| r.stamp),
             etag: Some(digest_hex),
         };
-        // A failed record of the check is bookkeeping, not a failed pass:
-        // the inputs matched the stored body. The watcher retries it on the
-        // backoff (`unrecorded`), not on the next tick.
+        // A failed record of the check is bookkeeping, not a failed pass: the inputs matched. The watcher retries it on the backoff (`unrecorded`), not on the next tick.
         match confirm_current(state, ctx, &current, now.naive_utc()).await {
             Ok(true) => *state.map.confirmed.lock() = Some(current),
             Ok(false) => {}
@@ -1270,8 +1251,6 @@ async fn publish(
                 .checked_add_signed(floor)
                 .unwrap_or(NaiveDateTime::MAX)
     {
-        // A revision younger than the floor stays; the build job runs again
-        // when it is old enough ([`Watcher`]).
         let wait = (prev.built_at + floor - now.naive_utc())
             .to_std()
             .unwrap_or_default();
@@ -1291,11 +1270,7 @@ async fn publish(
     anyhow::ensure!(!ctx.is_cancelled(), "cancelled before storing the grid");
     let built_at = now.naive_utc();
     let tile_count = casts::len_i64(tiles.len());
-    // A transaction of the pool, not the lease's session: the body is the
-    // whole compressed grid, and a slow statement there would hold the one
-    // session every lease of this process is kept alive on. The fence check
-    // keeps what that session gave: the write commits while this job's lease
-    // is the latest claim, or not at all.
+    // A transaction of the pool, not the lease's session: the body is the whole compressed grid, and a slow statement would hold the session this process's leases are kept alive on. The fence check commits the write only while this job's lease is the latest claim.
     let mut tx = state
         .pool
         .begin()
@@ -1315,9 +1290,7 @@ async fn publish(
     ctx.check_fence(&mut tx).await?;
     tx.commit().await.context("storing explore_api.map_grid")?;
     if !stored_it {
-        // Another publisher stored a revision after this build's snapshot
-        // began: its grid is served and this build discarded; the next pass
-        // reads its inputs after it.
+        // Another publisher stored a revision after this build's snapshot began: its grid is served and this build discarded; the next pass reads its inputs after it.
         tracing::warn!("another process stored a tile grid during this build; serving it instead");
         reload_quietly(state).await;
         return Ok(served(state));
@@ -1331,8 +1304,6 @@ async fn publish(
         items: casts::len_i64(tiles.len()),
         cursor: Some(stamp.to_string()),
     };
-    // Indexing the grid and hashing its versions walks every tile: off the
-    // async workers, as the load path does.
     let grid =
         tokio::task::spawn_blocking(move || Grid::from_parts(tiles, stamp, built_at, digest))
             .await
@@ -1408,7 +1379,6 @@ pub async fn watch_marks(state: &Shared) -> anyhow::Result<Option<Watched>> {
         .fetch_one(&mut *tx)
         .await
         .context("reading the database clock")?;
-    // A read-only snapshot: dropping it rolls it back.
     read_marks(&mut tx, land, market.as_ref(), land_ready, now)
         .await
         .map(Some)
@@ -1547,7 +1517,6 @@ impl Watcher {
         };
         let marks = watched.as_ref().map(|w| w.marks.clone());
         let ready = watched.as_ref().is_some_and(|w| w.ready);
-        // Unreadable marks move nothing: `due` decides.
         let moved = marks.is_some() && marks != self.seen;
         let due = self.due.is_none_or(|d| now >= d);
         let holding = self.held_until.is_some_and(|h| now < h);
@@ -1570,27 +1539,19 @@ impl Watcher {
                     self.due = match (self.held_until, &self.current) {
                         (Some(held), _) => Some(held),
                         (None, Some(_)) => Some(now + SAFETY_INTERVAL),
-                        // Another publisher stored a revision during the
-                        // pass: compare the inputs with it now.
                         (None, None) => None,
                     };
                     if self.current.is_some() {
                         self.last_checked = Some(now);
                     }
-                    // Compared from now on with the marks of the snapshot this
-                    // pass built from, not the ones read before it. Without
-                    // them nothing vouches for this revision: the next
-                    // readable marks differ from none and run a pass before
-                    // any check.
+                    // Compared from now on with the marks of the snapshot this pass built from, not those read before it. Without them nothing vouches for this revision, so the next readable marks run a pass before any check.
                     self.seen = state.map.pass_marks.lock().take();
                     let unmarked = self.seen.is_none();
                     let unrecorded = state
                         .map
                         .unrecorded
                         .swap(false, std::sync::atomic::Ordering::SeqCst);
-                    // A second pass in a row without its marks, or one that
-                    // could not record its check, backs off as a failed one
-                    // does, whatever `due` was.
+                    // A second pass in a row without its marks, or one that could not record its check, backs off as a failed one does, whatever `due` was.
                     let back_off = unrecorded || (self.unmarked && unmarked);
                     self.unmarked = unmarked;
                     if back_off {
@@ -1607,9 +1568,7 @@ impl Watcher {
                     Tick::Built
                 }
                 Err(e) => {
-                    // A failed pass leaves nothing current, and moved marks
-                    // wait for its retry: `seen` stays the last completed
-                    // pass's.
+                    // A failed pass leaves nothing current, and moved marks wait for its retry: `seen` stays the last completed pass's.
                     tracing::warn!(error = %format!("{e:#}"), "map grid pass failed");
                     self.failing = true;
                     self.held_until = None;
@@ -1623,8 +1582,6 @@ impl Watcher {
         let record = self
             .last_checked
             .is_none_or(|t| now.duration_since(t) >= CHECK_RECORD_INTERVAL);
-        // Only the marks of the snapshot the revision was built from vouch
-        // for it.
         if let (Some(w), Some(current)) = (&watched, &self.current)
             && w.ready
             && self.seen.as_deref() == Some(w.marks.as_str())
@@ -1635,7 +1592,6 @@ impl Watcher {
                     self.last_checked = Some(now);
                     return Tick::Checked;
                 }
-                // Another revision is stored: compare the inputs with it now.
                 Ok(false) => {
                     self.current = None;
                     self.due = None;
@@ -1695,9 +1651,7 @@ pub fn routes() -> Router<Shared> {
 mod tests {
     use super::*;
 
-    // What the tests of this crate ask a grid's tiles, kept out of the
-    // serving code: the tiles as the map a grid is made from, and the tile
-    // under its `"x,y"` id.
+    // The tests' tiles of a grid, kept out of the serving code: the tiles it is made from, and the tile under its `"x,y"` id.
     impl TileStore {
         pub(crate) fn to_hash_map(&self) -> HashMap<String, Tile> {
             self.entries.iter().cloned().collect()
@@ -1846,9 +1800,7 @@ mod tests {
 
     #[test]
     fn a_tile_is_found_by_coordinates_only_under_the_id_that_names_them() {
-        // The coordinates of a tile are the ones its id names in the form
-        // `coords_to_id` writes. A lookup of `"x,y"` in the map this store
-        // replaced found no tile under another spelling either.
+        // A tile's coordinates are the ones its id names, as `coords_to_id` writes them; the map this store replaced found no tile under another spelling either.
         let ids = [
             "1,2", "01,3", "+4,5", "-0,7", "0,-07", "8,+9", "1,2,3", "x,y", "10", " 6,6",
         ];

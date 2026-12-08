@@ -1,7 +1,5 @@
 // @vitest-environment jsdom
 import "../../test-setup";
-// The item page reads "Suggested for you" once at the size the cart page also reads, shows fewer, and reads the
-// answer with its item in the cart ahead, so Add to cart does not reload the rail behind the cart drawer.
 
 import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -37,7 +35,6 @@ function mount(nextCartItem: typeof next | null) {
 
 const settle = () => act(async () => new Promise((r) => setTimeout(r, 50)));
 
-// The read ahead waits for an idle moment; here every moment is idle.
 beforeEach(() => {
   vi.stubGlobal("requestIdleCallback", (run: () => void) => setTimeout(run, 0));
   vi.stubGlobal("cancelIdleCallback", (handle: ReturnType<typeof setTimeout>) => clearTimeout(handle));

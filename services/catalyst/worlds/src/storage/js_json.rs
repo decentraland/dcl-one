@@ -336,7 +336,6 @@ impl Parser<'_> {
                 char::from(byte)
             })
             .collect();
-        // The JSON number grammar is a subset of Rust's; overflow is infinity.
         Ok(text.parse::<f64>().unwrap_or(f64::NAN))
     }
 
@@ -558,7 +557,6 @@ impl Doc {
     /// `JSON.stringify` of item `idx`.
     pub fn stringify(&self, idx: usize) -> String {
         let mut out = String::new();
-        // (container, next child)
         let mut stack: Vec<(usize, usize)> = Vec::new();
         let mut next = Some(idx);
         loop {
@@ -695,7 +693,6 @@ impl Doc {
     pub fn validate_storage_body(&self) -> Result<usize, Vec<AjvError>> {
         let value = self.envelope()?;
         let mut invalid = vec![false; self.items.len()];
-        // Children always follow their container in the arena.
         for i in (0..self.items.len()).rev() {
             invalid[i] = match &self.items[i] {
                 Item::Num(n) => !n.is_finite(),
@@ -971,8 +968,6 @@ mod tests {
                 "{input:?}"
             );
         }
-        // An astral token is reported by its high surrogate (`@` below), as
-        // V8 does.
         for (input, expected) in [
             ("[😀]", "Unexpected token '@', \"[😀]\" is not valid JSON"),
             (
@@ -987,7 +982,6 @@ mod tests {
                 .collect();
             assert_eq!(&*err.units(), expected.as_slice(), "{input:?}");
         }
-        // The body decoder drops a leading BOM, as undici's `json()` does.
         assert!(parse_str("\u{feff}{}").is_ok());
     }
 

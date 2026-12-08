@@ -17,7 +17,6 @@ const place = (id: string, title: string, extra: Partial<DiscoverPlace> = {}): D
   ...extra
 })
 
-// The empty states' icons, as drawn: a filled heart for Favorites, a map pin for My Places.
 const HEART_PATH = 'M12 20.5S3.5 15.4 3.5 9.2A4.7 4.7 0 0 1 12 6.6a4.7 4.7 0 0 1 8.5 2.6c0 6.2-8.5 11.3-8.5 11.3z'
 const PIN_PATH = 'M12 2a7 7 0 0 0-7 7c0 5 7 13 7 13s7-8 7-13a7 7 0 0 0-7-7Zm0 9.5A2.5 2.5 0 1 1 12 6.5a2.5 2.5 0 0 1 0 5Z'
 const emptyStateIconPaths = (results: HTMLElement): (string | null)[] =>
@@ -156,7 +155,6 @@ describe('places browser', () => {
     expect(screen.getByRole('option', { name: 'Most active' })).toHaveAttribute('aria-selected', 'true')
     expect(screen.getByRole('option', { name: 'Newest' })).toHaveAttribute('aria-selected', 'false')
   })
-  // There are no Live Now or Featured rows: one grid holds every destination once.
   it('shows every destination once in one grid, without unfinished deploys', async () => {
     servePlaces()
     render(<PlacesBrowser onPick={vi.fn()} />)
@@ -205,7 +203,6 @@ describe('places browser', () => {
     expect(results).toHaveAttribute('aria-busy', 'false')
 
     fireEvent.change(screen.getByPlaceholderText('Search'), { target: { value: 'gallery' } })
-    // the old cards stay while the box waits out its debounce: the panel says they are not this search's
     expect(screen.getByRole('button', { name: /Other Scene/ })).toBeInTheDocument()
     expect(results).toHaveAttribute('aria-busy', 'true')
     await waitFor(() => expect(answer).toBeDefined(), { timeout: 2000 })

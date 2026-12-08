@@ -112,9 +112,7 @@ pub fn render_png(grid: &Grid, view: &MapView) -> Result<Vec<u8>, String> {
     let half_width = f64::from(width) / 2.0;
     let half_height = f64::from(height) / 2.0;
     let size_f = f64::from(size);
-    // The gap between parcels not joined into one estate (top/left flags): at
-    // size=6 a half pixel disappears without anti-aliasing and every parcel
-    // ran together, hence the 1px line from size 5 up.
+    // The gap between parcels not joined into one estate: at size=6 a half pixel disappears without anti-aliasing, so the 1px line starts at size 5.
     let padding: f64 = if size < 5 {
         0.5
     } else if size < 12 {
@@ -655,8 +653,7 @@ mod tests {
         for size in [5, 10, 15, 20] {
             let center = Coord { x: -1, y: 1 };
             let vp = get_viewport(128, 128, center, size);
-            // Mix overlapping adjacent parcels, duplicates, unsorted coords,
-            // exact half-open boundary coords, and out-of-viewport coords.
+            // Mixes overlapping adjacent parcels, duplicates, unsorted coords, half-open boundary coords and out-of-viewport coords.
             let selected = [
                 Coord { x: 0, y: 0 },
                 Coord { x: -1, y: 0 },

@@ -20,7 +20,6 @@ SECOND = 10**9
 VENDOR = 'rendering/bevy-explorer/vendor'
 RPC, DUI = VENDOR + '/rpc-rust/rpc/src/lib.rs', VENDOR + '/bevy_dui/src/lib.rs'
 
-
 class BevyMtimesTest(unittest.TestCase):
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()
@@ -81,7 +80,6 @@ class BevyMtimesTest(unittest.TestCase):
         self.assertEqual(self.mtime(RPC), 1_700_000_000 * SECOND + 750_000_000)
 
     def test_changed_files_keep_their_checkout_time(self):
-        # Path dependencies tracked as exact bytes: Cargo judges them by file times.
         self.set_mtime(DUI, 1_700_000_000 * SECOND)
         mtimes.record(self.root, self.target)
         self.write(RPC, 'pub fn import_changed() {}\n')
@@ -92,7 +90,6 @@ class BevyMtimesTest(unittest.TestCase):
         self.assertEqual(self.mtime(DUI), 1_700_000_000 * SECOND)
 
     def test_recorded_times_keep_their_nanoseconds(self):
-        # Cargo stores the newest file time of a package to the nanosecond: a rounded time is a change to it.
         self.set_mtime(DUI, 1_700_000_000 * SECOND + 1)
         mtimes.record(self.root, self.target)
         manifest = json.loads((self.profiles[0] / '.fingerprint' / mtimes.MANIFEST).read_text())
@@ -194,12 +191,10 @@ class BevyMtimesTest(unittest.TestCase):
         now = self.checkout_now()
         self.assertEqual(mtimes.restore(self.root, self.target, preview), (4, 1))
         self.assertEqual(self.mtime(proto), now)
-        # A restore per target is what rewound the file below the engine's build.
         mtimes.restore(self.root, preview)
         self.assertLess(self.mtime(proto), 1_700_000_100 * SECOND)
 
     def test_inputs_every_manifest_records_unchanged_take_the_newest_time(self):
-        # No target sees a time older than its own record, so none of its kept units can look fresh.
         preview = self.preview_target()
         self.set_mtime(DUI, 1_700_000_000 * SECOND)
         mtimes.record(self.root, preview)
@@ -224,7 +219,6 @@ class BevyMtimesTest(unittest.TestCase):
         self.edit_manifest(third, lambda m: m.update(recorded=1_700_000_250 * SECOND))
         self.git('reset', '-q', '--hard')
         self.checkout_now()
-        # The newest matching time (the preview's 300) is later than the third target's record (250).
         mtimes.restore(self.root, engine, preview, third)
         self.assertEqual(self.mtime(RPC), 1_700_000_300 * SECOND)
 
@@ -458,7 +452,6 @@ class BevyMtimesTest(unittest.TestCase):
         self.assertEqual(self.mtime(DUI), 1_700_000_000 * SECOND)
 
     def test_a_directory_of_the_rebuilt_tree_keeps_its_cached_time(self):
-        # The rebuilt tree is not tracked: its directories are named by the files on disk.
         self.write(mtimes.TREE + '/crates/bevy_ecs/src/lib.rs', 'pub struct World;\n')
         folder = mtimes.TREE + '/crates/bevy_ecs/src'
         self.set_mtime(folder, 1_700_000_000 * SECOND + 250_000_000)
@@ -486,7 +479,6 @@ class BevyMtimesTest(unittest.TestCase):
         cache.prune_generations(self.target, set(), [])
         self.assertTrue(manifest.is_file())
         self.assertFalse((self.target / 'release/decentra-bevy').exists())
-
 
 if __name__ == '__main__':
     unittest.main()

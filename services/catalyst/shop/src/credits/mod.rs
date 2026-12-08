@@ -164,7 +164,6 @@ pub use store::Credits;
 pub const DEFAULT_CAPTCHA_VERIFY_URL: &str = "https://hcaptcha.com/siteverify";
 pub const DEFAULT_CREDITS_CURRENCY: &str = "usd";
 pub const DEFAULT_MARKETPLACE_MARKUP_BPS: i64 = 2500;
-// Defined in config, which parses them from the environment.
 pub use crate::config::{DEFAULT_CHECKOUT_FULFILLMENT_MODE, DEFAULT_MANA_PRICE_MAX_STALENESS_SECS};
 /// The interval of the maintenance tick (authorization expiry, 10 min TTL) and of the settlement job.
 pub const DEFAULT_CHECKOUT_WORKER_INTERVAL_SECS: u64 = 30;
@@ -638,7 +637,6 @@ impl Settings {
             if stripe_secret_key.is_some() {
                 anyhow::bail!("CREDITS_TRIAL_MODE takes no card rail: unset STRIPE_SECRET_KEY");
             }
-            // The webhook alone still credits a card payment started before the trial.
             if non_empty(raw.stripe_webhook_secret.clone()).is_some() {
                 anyhow::bail!("CREDITS_TRIAL_MODE takes no card rail: unset STRIPE_WEBHOOK_SECRET");
             }
@@ -1132,7 +1130,6 @@ impl State {
         let index = self.usage.clone();
         let writes_enabled = self.settings.writes_enabled;
         let gate = Arc::new(crate::shared::writes::PassGate::new(usage::JOB_NAME));
-        // The pass's gauges are cleared when the lease they were set under ends.
         let gauges = Arc::new(metrics::LeaseGauges::usage_index());
         let interval = settings.interval;
         tracing::info!(chain_id = settings.chain_id, contract = ?settings.contract, start_block = settings.start_block, "credits usage index started");
@@ -1529,7 +1526,6 @@ mod schema_tests {
             .to_string();
             assert!(err.contains("CREDITS_MOCK_CARD"), "{err}");
         }
-        // Also with the treasury signing on chain: the pair that would pay real MANA for free credits.
         assert!(
             Settings::parse(RawSettings {
                 mock_card: true,

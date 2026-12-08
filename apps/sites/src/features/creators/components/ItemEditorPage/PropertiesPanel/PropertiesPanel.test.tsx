@@ -16,7 +16,6 @@ import type { ItemSize } from '@/data/lib/creators/itemSize'
 import { useNotifications } from '@/data/lib/creators/notifications'
 import { PropertiesPanel } from './PropertiesPanel'
 
-// The change-file modal has its own spec; here it hands back whatever result the test prepared.
 const fileChange = vi.hoisted<{ result: ItemFileChange | null }>(() => ({ result: null }))
 vi.mock('../ChangeFileModal', () => ({
   ChangeFileModal: ({ item, onSave }: { item: Item; onSave: (result: ItemFileChange) => Promise<void> }) => (
@@ -48,7 +47,6 @@ beforeEach(() => {
   setFeatureFlags(FeatureFlag.WEARABLE_UTILITY, FeatureFlag.VRM_OPTOUT)
   campaign.current = null
   builder.fetchContent.mockReset().mockResolvedValue(new Blob())
-  // jsdom's createObjectURL only accepts its own Blob class.
   vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:thumbnail')
   vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => undefined)
 })
@@ -191,7 +189,6 @@ describe('PropertiesPanel', () => {
   it('drops the utility field and the VRM switch while their feature flags are off', async () => {
     setFeatureFlags()
     render(<Harness />, { wrapper: Providers })
-    // The outline switch shares the section, so its arrival is what says the panel has settled.
     expect(await screen.findByTestId('properties-panel-outline')).toBeInTheDocument()
     expect(screen.queryByTestId('properties-panel-vrm-export')).not.toBeInTheDocument()
     expect(screen.queryByTestId('properties-panel-utility')).not.toBeInTheDocument()
@@ -238,7 +235,6 @@ describe('PropertiesPanel', () => {
     }
     const onSaveFile = vi.fn().mockResolvedValue(undefined)
     render(<Harness onSaveFile={onSaveFile} />, { wrapper: Providers })
-    // Unsaved panel edits are not part of what the modal saves.
     await userEvent.type(screen.getByTestId('properties-panel-name'), ' 2')
     await userEvent.click(screen.getByTestId('properties-panel-actions'))
     await userEvent.click(screen.getByTestId('properties-panel-change-file'))

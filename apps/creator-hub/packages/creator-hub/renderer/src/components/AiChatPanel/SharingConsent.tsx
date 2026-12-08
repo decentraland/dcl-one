@@ -25,13 +25,8 @@ export interface SharingProps {
   onSetConversationShared?: (shared: boolean) => void;
 }
 
-/**
- * The one-time ask. Both answers are equal-weight buttons; closing it is "not now", not "no",
- * so it comes back on the next launch.
- */
 export function SharingConsentCard({ sharing, onShareDecision, onShareNotNow }: SharingProps) {
   const [showDetails, setShowDetails] = useState(false);
-  // The card can show in the docked panel and the detached window at once.
   const detailsId = useId();
   if (sharing === undefined || (sharing.status !== 'ask' && sharing.status !== 'signin')) {
     return null;
@@ -113,11 +108,6 @@ export function SharingConsentCard({ sharing, onShareDecision, onShareNotNow }: 
   );
 }
 
-/**
- * Always visible while sharing is on, so it is never on without the creator seeing it. Opens two
- * switches: this chat (off also erases what it already shared, so it asks first when there is
- * something to erase) and every chat (off withdraws).
- */
 export function SharingStatusChip({
   sharing,
   onShareDecision,
@@ -133,8 +123,7 @@ export function SharingStatusChip({
     setConfirmingErase(false);
   };
   const setThisChatShared = (shared: boolean) => {
-    // The switch reads off while the confirmation is open, but the chat is still shared: turning
-    // it back on is a cancel, not a write, unless the chat was excluded meanwhile elsewhere.
+    // The switch reads off while confirming, but the chat is still shared: turning it back on cancels, not writes, unless it was excluded meanwhile.
     if (confirmingErase) {
       if (!shared) return;
       setConfirmingErase(false);
@@ -242,7 +231,6 @@ export function SharingStatusChip({
   );
 }
 
-/** One row of the sharing menu: its label and the small switch; a click on the label flips it. */
 function MenuSwitch({
   label,
   checked,
@@ -266,10 +254,6 @@ function MenuSwitch({
   );
 }
 
-/**
- * Thumbs up or down on one shared reply; pressing the chosen one again clears it. Shown only
- * while the conversation is shared and the reply was shared with it.
- */
 export function TurnRating({
   sharing,
   recordId,

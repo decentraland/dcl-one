@@ -154,7 +154,6 @@ export type Component = {
 };
 
 export type ISDKHelpers = {
-  // SyncEntity helper to create network entities at runtime.
   syncEntity?: SyncEntitySDK;
 };
 

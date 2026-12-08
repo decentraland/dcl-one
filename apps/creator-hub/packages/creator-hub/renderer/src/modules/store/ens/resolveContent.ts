@@ -22,7 +22,6 @@ const universalResolverAbi = parseAbi([
 const unreachableNameAbi = parseAbi(['error UnreachableName(bytes name)']);
 const contenthashAbi = parseAbi(['function contenthash(bytes32 node) view returns (bytes)']);
 
-/** Read the raw contenthash, including wildcard and CCIP-Read resolver records. */
 export async function resolveContent(
   client: Pick<PublicClient, 'readContract'>,
   name: string,
@@ -63,13 +62,11 @@ export async function resolveContent(
       resolver: resolver.toLowerCase(),
     };
   } catch (error) {
-    // No effective resolver was returned. The caller retains its direct registry fallback.
     if (isMissingENSRecordError(error)) return { content: '' };
     throw error;
   }
 }
 
-/** Universal Resolver reverts that mean "no record", as opposed to resolver or gateway failures. */
 export function isMissingENSRecordError(error: unknown): boolean {
   const reverted =
     error instanceof BaseError

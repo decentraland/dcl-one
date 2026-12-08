@@ -8,22 +8,15 @@ from pathlib import Path
 import re
 import subprocess
 
-
 PACKAGES = {
     'catalyst': ('catalyst-deps', 'catalyst-vendor'),
     'sites': ('sites-deps', 'sites-runtime-deps', 'sites-toolchain'),
-    # The node, the cast-bot it starts (CAST_BOT_BIN) and the message router, all in the APIs image.
     'apis': ('catalyst', 'cast-bot', 'message-router'),
     'sites-app': ('sites-app', 'sites-app-polygon-credits'),
-    # The hosted component gallery Sites serves under /ui-gallery/, in its own entry: a change to
-    # apps/sites or the gallery alone misses only its own entry. A change to library/ui's components,
-    # foundations, apps/hud or library/explorer-core, tests included, is an input of both, so it misses both.
+    # The Sites-hosted component gallery (/ui-gallery/) is its own entry. library/ui components, foundations, apps/hud and library/explorer-core, tests included, are inputs of both entries.
     'ui-gallery': ('ui-gallery',),
 }
-# Compiled runtime closures restore under exact identities only; a stale entry
-# would not spare a single build step.
 RUNTIME = ('apis', 'sites-app', 'ui-gallery')
-
 
 def cache_plan(arch, event, ref, derivations):
     if arch not in ('amd64', 'arm64'):
@@ -45,15 +38,13 @@ def cache_plan(arch, event, ref, derivations):
             f'images-v2-main-{group}-{arch}-' if pr_scope and group not in RUNTIME else '')
     return result
 
-
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('command', choices=('keys',))
     parser.add_argument('--arch', choices=('amd64', 'arm64'), required=True)
     args = parser.parse_args()
     system = {'amd64': 'x86_64-linux', 'arm64': 'aarch64-linux'}[args.arch]
-    # Evaluate the flake once, not once per package. These are fixed package
-    # names; no event or branch text is interpolated into the Nix expression.
+    # Evaluate the flake once, not per package; the package names are fixed, so no event text reaches the Nix expression.
     fields = ' '.join(f'"{package}" = packages."{package}".drvPath;'
                       for packages in PACKAGES.values() for package in packages)
     derivations = json.loads(subprocess.check_output(
@@ -64,7 +55,6 @@ def main():
         for key, value in plan.items():
             print(f'{key}={value}', file=output)
     print(json.dumps(plan, indent=2))
-
 
 if __name__ == '__main__':
     main()

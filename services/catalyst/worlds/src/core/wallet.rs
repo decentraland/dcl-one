@@ -55,7 +55,6 @@ pub async fn get_contributable_domains(
     )
     .await
     .map_err(map_auth_error_api)?;
-    // parcelCount: 0 when any grant is world-wide, else the smallest scope.
     let rows = sqlx::query(
         "SELECT w.name, w.owner, \
                 array_agg(DISTINCT wp.permission ORDER BY wp.permission) AS user_permissions, \
@@ -125,7 +124,6 @@ pub async fn get_wallet_stats(
                 "Invalid request. Missing or invalid wallet in request url param.",
             )
         })?;
-    // A names reader fault falls back to the stored owner.
     let held = state.held_worlds(&address).await.unwrap_or_else(|e| {
         tracing::warn!(wallet = %address.as_str(), error = %e, "wallet stats: held names unavailable");
         None
@@ -144,7 +142,6 @@ pub async fn get_wallet_stats(
     } else {
         None
     };
-    // Without an allowance: what the per-scene caps of its DCL worlds allow.
     let max_allowed_space = allowance.unwrap_or_else(|| {
         usage
             .dcl_names

@@ -19,7 +19,6 @@ import { RefusedDecentralandCall } from "./auth-request-route";
 
 /** One credit is a fixed 10 US cents, and a USD-pegged asset is priced in USD wei (1e18 = $1): a credit is 1e17. */
 export const USD_WEI_PER_CREDIT = 10n ** 17n;
-/** The ledger accounts in cents. */
 export const CENTS_PER_CREDIT = 10n;
 
 const ASSET_TYPE_ERC20 = 1n;
@@ -34,7 +33,6 @@ const BYTES32_RE = /^0x[0-9a-fA-F]{64}$/;
 const CALLDATA_RE = /^0x([0-9a-fA-F]{2})*$/;
 const MILLISECONDS_PER_SECOND = 1000;
 
-/** The credits a USD-pegged price costs, rounded up to a whole credit, as the shop and the credits ledger size it. */
 export function toCredits(priceUsdWei: bigint): bigint {
   return (priceUsdWei + USD_WEI_PER_CREDIT - 1n) / USD_WEI_PER_CREDIT;
 }
@@ -44,8 +42,8 @@ export type CreditsPurchaseAsset =
   | { kind: "erc721"; contractAddress: string; tokenId: string };
 
 /**
- * What the bytes say the item costs, in the unit they were signed in. A USD-pegged price gives its credits exactly; a
- * MANA price gives none, since they depend on the MANA/USD rate, which isn't signed.
+ * What the signed bytes say the item costs. A USD-pegged price gives its credits exactly; a MANA price gives none,
+ * since they depend on the unsigned MANA/USD rate.
  */
 export type CreditsPurchasePrice = { kind: "usd_pegged"; usdWei: bigint; credits: bigint } | { kind: "mana"; manaWei: bigint };
 
@@ -54,16 +52,13 @@ export type CreditsPurchase = {
   via: "marketplace" | "collection_store";
   settlementAddress: string;
   asset: CreditsPurchaseAsset;
-  /** Where the item goes: always the reviewing account. */
   recipient: string;
-  /** Who listed it, and where its payment goes; a primary sale names neither in the bytes. */
   seller: string | null;
   paymentBeneficiary: string | null;
   paymentTokenAddress: string;
   price: CreditsPurchasePrice;
   /** The most MANA the credit may pay (a cap, in MANA wei; not credits). */
   maxCreditedValueWei: bigint;
-  /** The credit's id on chain and in the credits ledger: what ties the signature to the charge. */
   creditSalt: string;
   tradeExpiresAt: bigint | null;
   creditExpiresAt: bigint;
@@ -83,10 +78,7 @@ function onlyElement(value: unknown): unknown {
   return Array.isArray(value) && value.length === 1 ? value[0] : null;
 }
 
-/**
- * Timestamps are signed in seconds; one whose milliseconds a JavaScript number can't hold exactly isn't one this screen
- * reads.
- */
+/** Timestamps are signed in seconds; one whose milliseconds a JavaScript number can't hold exactly is refused. */
 function isSeconds(value: bigint): boolean {
   return value < BigInt(Number.MAX_SAFE_INTEGER) / BigInt(MILLISECONDS_PER_SECOND);
 }
@@ -116,7 +108,6 @@ function exactKeys(value: Record<string, unknown>, keys: readonly string[]): boo
   return own.length === keys.length && keys.every((key) => own.includes(key));
 }
 
-/** The CreditsManager on `chainId`, lowercased, with its EIP-712 domain; null where there is none. */
 export function creditsManager(chainId: number): { address: string; name: string; version: string } | null {
   try {
     const manager = getContract(ContractName.CreditsManager, chainId);
@@ -131,16 +122,11 @@ const USE_CREDITS_SELECTOR = toFunctionSelector(CREDITS_MANAGER_ABI[0] as AbiFun
 
 /**
  * Checks a typed-data request aimed at a CreditsManager, the one Decentraland contract this page signs for: null when
- * it is aimed at none (any other typed data keeps the generic review), the `useCredits` call when it is exactly the
- * MetaTransaction the CreditsManager on `chainId` hashes, for `signer`, and that call is a purchase the Explorer sends
- * (recognizeCreditsPurchase). Anything else aimed at a CreditsManager is refused with {@link RefusedDecentralandCall}
- * rather than signed: the manager of another chain, the manager this build replaced, or another chain's salt; another
- * function; any deviation from what
- * decentraland-transactions builds (nothing but the four EIP-712 members, the two structs declared exactly, the
- * manager's own domain, the message's three fields with `from` the signer, hashed by viem the same as a payload rebuilt
- * from those fields alone, calldata that reads canonically); or a `useCredits` that isn't the single plain purchase
- * (several credits, the buyer's own MANA, a custom external call, an expired credit or listing, and the rest): the
- * Explorer sends none of those, and a custom external call is what a phishing request would use.
+ * it is aimed at none. The `useCredits` call is returned when the request is exactly the MetaTransaction the manager on
+ * `chainId` hashes, for `signer`, and that call is a purchase the Explorer sends (recognizeCreditsPurchase). Anything
+ * else aimed at a manager is refused with {@link RefusedDecentralandCall}: another chain's or replaced manager, another
+ * function, any deviation from what decentraland-transactions builds, or a `useCredits` that is not a single plain
+ * purchase (several credits, the buyer's own MANA, a custom external call, an expired credit or listing).
  */
 export function checkCreditsMetaTransaction(
   param: unknown,
@@ -256,10 +242,7 @@ function readPurchasedAsset(asset: Record<string, unknown>): CreditsPurchaseAsse
 
 type Read<T> = T | { reason: string };
 
-/**
- * An `accept` of exactly one trade, open to anyone and with no external checks, sending one asset to the signer and
- * receiving one payment in the chain's MANA, USD-pegged or plain MANA.
- */
+/** An `accept` of exactly one trade, open to anyone with no external checks: one asset to the signer, one MANA payment. */
 function readMarketplacePurchase(
   accept: DecodedCall,
   context: RecognizeContext,
@@ -318,7 +301,6 @@ function readMarketplacePurchase(
   };
 }
 
-/** A collection store `buy` of exactly one item of one collection, minted to the signer at a MANA price. */
 function readStorePurchase(
   buy: DecodedCall,
   context: RecognizeContext,
@@ -356,9 +338,9 @@ function settlementOn(address: string, chainId: number): "marketplace" | "collec
 }
 
 /**
- * Reads a credits purchase out of a decoded `useCredits`, or says why it isn't one the purchase screen may stand in
- * for: no custom external-call signature, nothing from the buyer's own wallet, exactly one credit, still valid, and an
- * external call that is a marketplace `accept` or a store `buy` read canonically against that contract's ABI.
+ * Reads a credits purchase out of a decoded `useCredits`, or says why the purchase screen may not stand in for it: no
+ * custom external-call signature, nothing from the buyer's wallet, exactly one credit, still valid, and an external call
+ * that is a marketplace `accept` or a store `buy` read canonically against that ABI.
  */
 export function recognizeCreditsPurchase(managerAddress: string, call: DecodedCall, context: RecognizeContext): CreditsRecognition {
   const unsupported = (reason: string): CreditsRecognition => ({ status: "unsupported", reason });
@@ -436,10 +418,9 @@ export function recognizeCreditsPurchase(managerAddress: string, call: DecodedCa
 }
 
 /**
- * Every address the purchase reaches, lowercased, other than the zero address: the settlement contract, the item's
- * contract, the buyer, the payment token, and on a marketplace the seller (its signature may be a contract's, which is
- * called to check it) and the payment's beneficiary. The page vouches for the purchase only when each is Decentraland's,
- * the chain's MANA, or an account without code (see auth-credits-review.ts).
+ * Every address the purchase reaches, lowercased, except the zero address: the settlement contract, the item's
+ * contract, the buyer, the payment token, the marketplace seller (whose signature may be a contract's) and the payment's
+ * beneficiary. The page vouches for the purchase only when each is Decentraland's, the chain's MANA, or code-free.
  */
 export function purchaseCounterparties(purchase: CreditsPurchase): string[] {
   const all = [

@@ -77,8 +77,7 @@ pub async fn run(setup: Setup, shutdown: impl Future<Output = i32>) -> i32 {
         tracing::error!(error = %e, path = %setup.paths.starts.display(), "recording engine starts");
         return exit::SETUP;
     }
-    // the engine container starts only after this (the startup probe on /health/started), so
-    // its first run never finds the FIFOs missing
+    // The engine starts only after the /health/started startup probe, so its first run always finds the FIFOs.
     setup.readiness.set_started();
     let telemetry = Telemetry::new(&setup.meta, setup.telemetry);
     telemetry.start();

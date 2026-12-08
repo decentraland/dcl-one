@@ -442,8 +442,6 @@ pub async fn create_request(
         return request_json(*rid, community_id, &member_address, kind, "pending");
     }
     if let Some((opp_id, _)) = pending.iter().find(|(_, t)| t != kind) {
-        // The two sides met: the pending request of the opposite type is
-        // accepted only if a competing decision has not already closed it.
         try_resp!(
             transition_request(
                 &mut guard,
@@ -459,13 +457,9 @@ pub async fn create_request(
             "JOIN_COMMUNITY",
             json!({"community_id":id,"user_id":member_address.as_str(),"request_id":opp_id}),
         );
-        // upstream `createCommunityRequest`: the member joined, ONLINE to
-        // the members
         state
             .member_status_changed(community_id, &member_address, true)
             .await;
-        // upstream answers (and notifies about) the accepted request under
-        // the type just asked for
         notify_request(
             &state,
             community_id,
@@ -504,8 +498,6 @@ pub async fn create_request(
             request_json(request_id, community_id, &member_address, kind, "pending")
         }
         Err(e) if is_unique_violation(&e) => {
-            // Lost the race against a concurrent request for the same pair:
-            // the row that won is the answer.
             let existing: Option<(Uuid, String)> = try_resp!(map_db(
                 sqlx::query_as(
                     "SELECT id, type FROM social.community_requests \
@@ -746,8 +738,6 @@ pub(super) async fn request_settled(
     }
 
     if status == "accepted" {
-        // upstream `updateRequestStatus`: the member joined, ONLINE to the
-        // members
         state.member_status_changed(community, member, true).await;
     }
     notify_request(state, community, request_id, member, kind, status).await;

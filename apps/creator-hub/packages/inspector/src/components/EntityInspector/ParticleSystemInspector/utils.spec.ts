@@ -8,9 +8,6 @@ const getEmptyComponent = (): ParticleSystemComponentType => ({});
 
 const getBaseInput = (): ParticleSystemInput => fromComponent(getEmptyComponent());
 
-// A fully code-authored component with every PBParticleSystem field set. Rotations are
-// authored through the same euler->quaternion conversion the editor uses, so the values
-// are exactly representable by the editor inputs.
 const getFullComponent = (): ParticleSystemComponentType => ({
   active: true,
   rate: 12,

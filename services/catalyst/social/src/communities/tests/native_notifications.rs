@@ -273,7 +273,6 @@ async fn real_mutations_write_native_inbox_and_delivery_rows() {
                     ctx.topology()
                         .apply_world_event("PA_target", target.address.as_str(), true);
                 } else {
-                    // Keep Pulse presence through a slow database round trip.
                     ctx.topology().hold_for_tests([target.address.as_str()]);
                 }
                 crate::rpc::service::ops::start_community_voice_chat(
@@ -478,8 +477,6 @@ async fn native_audiences_filter_opt_outs_and_replays_preserve_delivery_intent()
     let id = rig.community(&owner, false).await;
     let address = |n: usize| format!("0x{}{:08x}", id.as_uuid().simple(), n);
     sqlx::query("INSERT INTO social.community_members(community_id,member_address,role,joined_at) SELECT $1,'0x'||replace($1::text,'-','')||lpad(to_hex(n),8,'0'),CASE WHEN n<4 THEN 'moderator' ELSE 'member' END,timestamp '2026-01-01' FROM generate_series(1101,1,-1) n").bind(id).execute(&rig.pool).await.unwrap();
-    // Several simultaneous exclusions straddle the former 100-recipient page
-    // boundaries; native fanout writes the whole tied-date audience at once.
     let excluded = [2, 100, 101, 1000, 1001];
     let opt_outs = excluded.into_iter().map(&address).collect::<Vec<_>>();
     sqlx::query("INSERT INTO social.subscription_opt_outs(address,scope,scope_id) SELECT unnest($1::text[]),'community',$2")
@@ -583,7 +580,6 @@ async fn native_audiences_filter_opt_outs_and_replays_preserve_delivery_intent()
         );
         let deliveries: Vec<(Uuid,String,String,i32,Option<String>)> = sqlx::query_as("SELECT n.id,n.address,d.state,d.attempts,d.last_error FROM social.notifications n JOIN social.notification_deliveries d ON d.notification_id=n.id WHERE n.type=$1 AND n.metadata->>'communityId'=$2 ORDER BY n.address").bind(kind).bind(id.to_string()).fetch_all(&rig.pool).await.unwrap();
         assert_eq!(deliveries.len(), rows.len());
-        // Community notices are never emailed upstream, whatever the preferences.
         for ((id, _, state, attempts, error), row) in deliveries.iter().zip(&rows) {
             assert_eq!(*id, row.0);
             assert_eq!(*attempts, 0);

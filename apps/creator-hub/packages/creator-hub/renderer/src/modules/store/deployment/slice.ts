@@ -74,19 +74,13 @@ export interface Deployment {
   status: DeploymentStatus;
   error?: { name: ErrorName; message: string; cause?: string; eventId?: string };
   componentsStatus: DeploymentComponentsStatus;
-  /** Whether the CLI serving `url` reports progress (`/api/deploy` resource). */
   supportsDeployResource: boolean;
-  /** Whether the app holds the token the CLI requires to cancel the deployment. */
   hasCancelToken: boolean;
   phase?: DeployPhase;
   upload?: DeployUpload | null;
-  /** The CLI reports a cancellation under way. */
   cancelRequested?: boolean;
-  /** The CLI accepted the user's cancel request, so a failure must not be retried. */
   cancelAccepted?: boolean;
-  /** The user started publishing again: main is about to stop this deployment's CLI. */
   replaced?: boolean;
-  /** The `executeDeployment` run that owns this deployment; others' outcomes are ignored. */
   executeRequestId?: string;
   createdAt: number;
   lastUpdated: number;
@@ -269,7 +263,6 @@ export const deploy = createAsyncThunk(
           );
         }
 
-        // Only the local CLI is requested here, so a timeout is the CLI not finishing in time.
         if (isFetchError(error, 'REQUEST_TIMEOUT')) {
           return rejectWithValue(
             new DeploymentError('DEPLOY_REQUEST_TIMEOUT', componentsStatus, error),
@@ -290,7 +283,6 @@ export const deploy = createAsyncThunk(
 
         await delay(delayMs);
 
-        // The answer to a cancel sent just before the failure may only arrive now.
         const stopAfterDelay = getStopReason();
         if (stopAfterDelay) return rejectStopped(stopAfterDelay, error);
 
@@ -301,7 +293,6 @@ export const deploy = createAsyncThunk(
           updateDeploymentTarget({ path, deploymentId, target: selectedServer, chainId, wallet }),
         ).unwrap();
 
-        // Or while the next CLI was being built.
         const stopAfterTarget = getStopReason();
         if (stopAfterTarget) return rejectStopped(stopAfterTarget, error);
 
@@ -321,9 +312,7 @@ export const deploy = createAsyncThunk(
   },
 );
 
-/** A deployment's status is about to be read from `registry`, once per run. */
 export const statusRegistryPolled = createAction<{
-  /** The `executeDeployment` run that polls. */
   requestId: string;
   rootCID: string;
   registry: string;
@@ -356,8 +345,6 @@ export const executeDeployment = createAsyncThunk(
     }
 
     try {
-      // Retries against alternative catalysts rebuild the scene, so the deployed entity may
-      // no longer be the one we started with. Poll the rootCID that actually got deployed.
       const { info } = await dispatch(deploy({ identity, deployment })).unwrap();
 
       dispatch(
@@ -430,12 +417,10 @@ export const executeDeployment = createAsyncThunk(
   },
 );
 
-/** Resolves with why the CLI turned the cancellation down, or `null` when it took it. */
 export const cancelDeployment = createAsyncThunk(
   'deployment/cancel',
   async (path: string, { getState }) => {
     const deployment = getState().deployment.deployments[path];
-    // No CLI to ask, so nothing can take the request.
     if (!deployment?.url) {
       return { deploymentId: deployment?.id, rejection: 'unauthorized' as const };
     }
@@ -444,7 +429,6 @@ export const cancelDeployment = createAsyncThunk(
   },
 );
 
-/** Clears the CLI-reported progress, for a deployment that (re)starts or ends. */
 function resetProgress(deployment: Deployment) {
   deployment.phase = undefined;
   deployment.upload = null;
@@ -459,12 +443,10 @@ const deploymentSlice = createSlice({
       const { path, deploymentId, componentsStatus } = action.payload;
       const deployment = state.deployments[path];
 
-      // Only update if the deployment ID matches (prevents updating wrong deployment)
       if (deployment && deployment.id === deploymentId) {
         deployment.componentsStatus = componentsStatus;
         deployment.lastUpdated = Date.now();
       } else {
-        // If deployment was moved to history, update it there
         const historyDeployments = state.history[path];
         if (historyDeployments) {
           const historyDeployment = historyDeployments.find(d => d.id === deploymentId);
@@ -485,7 +467,6 @@ const deploymentSlice = createSlice({
         deployment.lastUpdated = Date.now();
       }
     },
-    /** Marks the path's deployment as replaced by a publish the user just started. */
     markDeploymentReplaced: (state, action: PayloadAction<{ path: string }>) => {
       const deployment = state.deployments[action.payload.path];
       if (deployment) deployment.replaced = true;
@@ -505,8 +486,6 @@ const deploymentSlice = createSlice({
           action.payload;
         const existingDeployment = state.deployments[path];
 
-        // Move the existing deployment to history before creating the new one, unless the
-        // user cancelled it: nothing got published.
         if (existingDeployment && existingDeployment.status !== 'cancelled') {
           if (!state.history[path]) {
             state.history[path] = [];
@@ -514,7 +493,6 @@ const deploymentSlice = createSlice({
           state.history[path].push(existingDeployment);
         }
 
-        // Create new deployment
         const timestamp = Date.now();
         state.deployments[path] = {
           id: crypto.randomUUID(),
@@ -535,7 +513,6 @@ const deploymentSlice = createSlice({
       .addCase(updateDeploymentTarget.fulfilled, (state, action) => {
         const { path, url, info, files, supportsDeployResource, hasCancelToken } = action.payload;
         const deployment = state.deployments[path];
-        // we are preserving componentsStatus, status, and error
         if (deployment?.id === action.meta.arg.deploymentId) {
           deployment.url = url;
           deployment.info = info;
@@ -592,7 +569,6 @@ const deploymentSlice = createSlice({
       .addCase(executeDeployment.rejected, (state, action) => {
         const path = action.meta.arg;
         const deployment = state.deployments[path];
-        // An orphaned run (the user published again) must not mark the newer deployment.
         if (deployment?.executeRequestId === action.meta.requestId) {
           const error = buildError(action);
           resetProgress(deployment);

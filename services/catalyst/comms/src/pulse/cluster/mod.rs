@@ -336,9 +336,8 @@ impl ClusterTracker {
         self.control = self.publisher.control_snapshot();
 
         if self.is_idle(board) {
-            // Nothing on the boards, nothing retained, nothing published last pass: the
-            // topology still goes out every pass, but there is no work to measure. The slot
-            // sweep stays (mandatory, and a compare per slot) so no state outlives its peer.
+            // Nothing on the boards, retained or published last pass: topology still goes out every pass, but nothing
+            // is measured. The slot sweep stays so no state outlives its peer.
             self.forget_vanished_peers();
             self.publisher.publish_topology(self.board.current(), 0);
             self.consecutive_overruns = 0;

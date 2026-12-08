@@ -585,7 +585,6 @@ pub async fn rewind(
     };
     if dry_run {
         txn.rollback().await?;
-        // Counted after the rollback, so the walk holds no cursor row.
         if after.end_time.is_none() {
             for index in &mut out.indexes {
                 let Some(table) = event_table(&index.indexer) else {
@@ -898,7 +897,6 @@ mod tests {
         .await
         .unwrap();
 
-        // A backfill chunk entirely at or below head - REPLAY_BLOCKS is history.
         let mut tx = pool.begin().await.unwrap();
         assert_eq!(
             plan_replay(&mut tx, INDEXER_NFT, ChainNet::Matic, 10, 8_000)
@@ -908,7 +906,6 @@ mod tests {
         );
         tx.rollback().await.unwrap();
 
-        // Planning locks nothing: a producer still takes its row meanwhile.
         let mut tx = pool.begin().await.unwrap();
         let plan = plan_replay(&mut tx, INDEXER_NFT, ChainNet::Matic, 10, 8_500)
             .await
@@ -929,7 +926,6 @@ mod tests {
             "back to head - REPLAY_BLOCKS"
         );
 
-        // Seeded 500 blocks below the head: the replay stops at the seed.
         sqlx::query(
             "UPDATE shop.notification_cursor SET block_number = 8950, seed_block = 8500, seed_log_index = 4 WHERE producer = $1",
         )
@@ -986,7 +982,6 @@ mod tests {
         for p in [TRANSFER_RECEIVED, SALES_TRADED_MATIC] {
             seed(pool, p, None, 0, -1).await.unwrap();
         }
-        // run_once never passes min(nft head, trade head) = 3000.
         let mut conn = pool.acquire().await.unwrap();
         advance(&mut conn, TRANSFER_RECEIVED, None, 2_999, 0)
             .await
@@ -998,7 +993,6 @@ mod tests {
         publish(INDEXER_NFT, 9_000).await;
         publish(INDEXER_TRADE_EVENTS, 3_000).await;
 
-        // Below head - REPLAY_BLOCKS of both indexes: history.
         replay(
             &mut pool.acquire().await.unwrap(),
             INDEXER_TRADE_EVENTS,
@@ -1011,8 +1005,6 @@ mod tests {
         assert_eq!(cursor(TRANSFER_RECEIVED).await, (2_999, 0));
         assert_eq!(cursor(SALES_TRADED_MATIC).await, (2_999, 0));
 
-        // The trade index lags the nft one by 6000 blocks; its reorg at its
-        // head rewinds both producers reading it.
         replay(
             &mut pool.acquire().await.unwrap(),
             INDEXER_TRADE_EVENTS,
@@ -1025,7 +1017,6 @@ mod tests {
         assert_eq!(cursor(TRANSFER_RECEIVED).await, (2_990, i32::MAX));
         assert_eq!(cursor(SALES_TRADED_MATIC).await, (2_990, i32::MAX));
 
-        // An nft reorg near its own head is above the transfer cursor.
         replay(
             &mut pool.acquire().await.unwrap(),
             INDEXER_NFT,
@@ -1045,11 +1036,9 @@ mod tests {
         assert_eq!(parse_since("2023-11-15T00:13:20+02:00"), Ok(1_700_000_000));
         assert_eq!(parse_since("2023-11-14"), Ok(1_699_920_000));
         assert_eq!(parse_since(" 1700000000999 "), Ok(1_700_000_000));
-        // Seconds, or a legacy cursor holding a sale id, are not a time.
         assert!(parse_since("1700000000").is_err());
         assert!(parse_since("48213").is_err());
         assert!(parse_since("yesterday").is_err());
-        // At or before the epoch would announce the whole index again.
         for s in [
             "1970-01-01",
             "1970-01-01T00:00:00Z",
@@ -1061,7 +1050,6 @@ mod tests {
             assert!(parse_since(s).is_err(), "{s}");
         }
         assert_eq!(parse_since("1970-01-01T00:00:01Z"), Ok(1));
-        // A time without its zone is ambiguous.
         assert!(parse_since("2023-11-14T22:13:20").is_err());
         assert!(parse_since("2023-11-14 22:13:20").is_err());
     }
@@ -1185,7 +1173,6 @@ mod tests {
             other => panic!("expected an unproven refusal ({why}), got {other:?}"),
         };
 
-        // Unbound, quarantined, or proven on another chain: nothing moves.
         let trade = "UPDATE shop.chain_cursor SET chain_id = NULL WHERE indexer = 'trade_events' AND network = 'matic'";
         set(trade).await;
         refused(
@@ -1220,7 +1207,6 @@ mod tests {
             seeded,
             "cursor and seed unchanged"
         );
-        // A dry run refuses alike; a producer no pass seeded stays unseeded.
         refused(
             rewind(pool, SALES_TRADED_MATIC, date, (1, 137), "t", true).await,
             "proven on chain 80002",
@@ -1235,15 +1221,12 @@ mod tests {
             "no seed from another chain"
         );
 
-        // On a stack whose trade walk reads Amoy, that history dates the
-        // trade producer, and only it.
         let out = rewind(pool, SALES_TRADED_MATIC, date, (1, 80_002), "t", false)
             .await
             .unwrap();
         assert_eq!(out.after, CursorRow::at(None, 200, i32::MAX));
         assert_eq!(out.indexes[0].chain_id, Some(80_002));
 
-        // A block needs no proven index: it only reports them.
         set(trade).await;
         let out = rewind(
             pool,
@@ -1363,8 +1346,6 @@ mod tests {
             "a refusal writes nothing"
         );
 
-        // The cutover seed, before the first pass: after block 200, the last
-        // one mined before the date on either index (the trade log at 250 is not).
         let out = rewind(
             pool,
             TRANSFER_RECEIVED,
@@ -1384,7 +1365,6 @@ mod tests {
             Some(at(None, 200, i32::MAX)),
             "the first pass keeps the operator's seed"
         );
-        // The trade log counts for a producer reading both indexes.
         let out = rewind(
             pool,
             TRANSFER_RECEIVED,
@@ -1397,8 +1377,6 @@ mod tests {
         .unwrap();
         assert!(!out.changed, "not forward: {out:?}");
 
-        // A pass seeded at the head, then progressed: a date rewind lowers
-        // the cursor and the seed.
         seed(pool, SALES_TRADED_MATIC, None, 9_000, i32::MAX)
             .await
             .unwrap();
@@ -1415,7 +1393,6 @@ mod tests {
         assert_eq!(out.after, at(None, 250, i32::MAX));
         assert_eq!(row(SALES_TRADED_MATIC).await, Some(at(None, 250, i32::MAX)));
 
-        // A block rewind, below the seed too.
         advance(
             &mut pool.acquire().await.unwrap(),
             TRANSFER_RECEIVED,
@@ -1444,7 +1421,6 @@ mod tests {
             })
         );
         assert_eq!(row(TRANSFER_RECEIVED).await, Some(at(None, 49, i32::MAX)));
-        // Forward is a no-op; a dry run writes nothing.
         let out = rewind(
             pool,
             TRANSFER_RECEIVED,
@@ -1468,11 +1444,9 @@ mod tests {
         .unwrap();
         assert!(out.changed && out.dry_run);
         assert_eq!(out.after, at(None, 0, i32::MAX));
-        // The logs after block 0 up to each head: nft 100, 200, 300; trade 250.
         let counts: Vec<_> = out.indexes.iter().map(|i| i.logs_after).collect();
         assert_eq!(counts, [Some(3), Some(1)]);
         assert_eq!(row(TRANSFER_RECEIVED).await, Some(at(None, 49, i32::MAX)));
-        // Before the first block, or at or before the epoch: the whole index.
         for from in [
             RewindFrom::Block(0),
             RewindFrom::Block(-5),
@@ -1491,7 +1465,6 @@ mod tests {
             );
         }
 
-        // rental_ended takes a date as its end-time cursor, never a block.
         publish(INDEXER_RENTALS, "ethereum").await;
         assert!(matches!(
             rewind(
@@ -1508,8 +1481,6 @@ mod tests {
         seed(pool, RENTAL_ENDED, Some(T0 + 9_000), 9_000, i32::MAX)
             .await
             .unwrap();
-        // An end time the rentals index has not reached would skip the
-        // periods ending before it.
         let err = rewind(
             pool,
             RENTAL_ENDED,
@@ -1548,8 +1519,6 @@ mod tests {
         .unwrap();
         assert_eq!(row(RENTAL_ENDED).await, Some(at(Some(T0), 0, -1)));
 
-        // A block needs no index: with no sales cursor row, the block
-        // rewind seeds the producer and reports no coverage; a date is refused.
         assert!(matches!(
             rewind(
                 pool,

@@ -15,7 +15,6 @@ import {
   updateProjectSkills,
 } from '../src/modules/skills';
 
-// Read only when a test runs, after this is initialized (the mock factory itself is hoisted).
 const userData = fs.mkdtempSync(path.join(os.tmpdir(), 'skills-userdata-'));
 vi.mock('electron', () => ({
   app: { getPath: () => userData, getVersion: () => '1.0.0' },
@@ -25,7 +24,6 @@ vi.mock('../src/modules/bin', () => ({ run: vi.fn() }));
 const noop = () => {};
 const tmpDirs: string[] = [];
 
-// A fake cache with two skills, plus an empty project dir.
 function setup() {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'skills-test-'));
   tmpDirs.push(root);
@@ -79,8 +77,7 @@ describe('linkSkillsIntoProject', () => {
   });
 
   it('leaves links that already point at the cache in place', () => {
-    // Replacing them would make the scene's bundler see every skill file appear again,
-    // rebuild, and reload the scene in the editor.
+    // Replacing them makes the scene's bundler see every skill file reappear, rebuild and reload the scene.
     const { cache, project } = setup();
     linkSkillsIntoProject(project, cache, noop);
     const unlink = vi.spyOn(fs, 'unlinkSync');
@@ -146,23 +143,19 @@ describe('linkSkillsIntoProject', () => {
 
   it('merges into a user-owned real skills dir without touching their skills', () => {
     const { cache, project } = setup();
-    // The user already keeps their own .claude/skills with a hand-written skill.
     const userSkills = path.join(project, '.claude', 'skills');
     fs.mkdirSync(path.join(userSkills, 'my-skill'), { recursive: true });
     fs.writeFileSync(path.join(userSkills, 'my-skill', 'SKILL.md'), '# mine');
 
     linkSkillsIntoProject(project, cache, noop);
 
-    // Their real skill is untouched (still a directory, not a symlink).
     expect(fs.lstatSync(path.join(userSkills, 'my-skill')).isSymbolicLink()).toBe(false);
-    // Ours are injected as symlinks alongside it.
     expect(fs.lstatSync(path.join(userSkills, 'skill-a')).isSymbolicLink()).toBe(true);
     expect(fs.lstatSync(path.join(userSkills, 'skill-b')).isSymbolicLink()).toBe(true);
   });
 
   it('leaves a user-made skills symlink of their own alone', () => {
     const { cache, project } = setup();
-    // The user symlinked .agents/skills at their own checkout elsewhere.
     const theirCheckout = path.join(path.dirname(cache), 'their-skills');
     fs.mkdirSync(theirCheckout, { recursive: true });
     fs.mkdirSync(path.join(project, '.agents'), { recursive: true });
@@ -170,7 +163,6 @@ describe('linkSkillsIntoProject', () => {
 
     linkSkillsIntoProject(project, cache, noop);
 
-    // Still points at their checkout, not our cache.
     const resolved = fs.realpathSync(path.join(project, '.agents', 'skills'));
     expect(resolved).toBe(fs.realpathSync(theirCheckout));
   });
@@ -178,8 +170,6 @@ describe('linkSkillsIntoProject', () => {
 
 const APP_VERSION = '1.0.0';
 
-// A scene whose skills-lock.json lists the given decentraland/sdk-skills folders and hashes,
-// with those skills in .agents/skills as `skills add` leaves them.
 function setupInstalledScene(installed: Record<string, string>) {
   const { cache, project } = setup();
   for (const folder of Object.keys(installed)) {
@@ -196,7 +186,6 @@ function setupInstalledScene(installed: Record<string, string>) {
   return { cache, project };
 }
 
-// The app's skills cache, as built from upstream commit `sha` with these skill hashes.
 function seedCache(sha: string, hashes: Record<string, string[]>) {
   const cacheDir = path.join(userData, 'sdk-skills');
   fs.mkdirSync(path.join(cacheDir, 'skills'), { recursive: true });
@@ -248,7 +237,7 @@ describe('getProjectSkillsStatus', () => {
     vi.mocked(run).mockReturnValue({
       wait: async () => Buffer.from(''),
     } as unknown as ReturnType<typeof run>);
-    await updateProjectSkills(project, noop); // the stub writes no lock
+    await updateProjectSkills(project, noop);
     vi.mocked(run).mockReset();
     expect((await getProjectSkillsStatus(project, noop)).outdated).toBe(false);
   });
@@ -311,7 +300,6 @@ describe('getProjectSkillsStatus', () => {
   it('is outdated when the lock is there but the skills folders are not (a fresh clone)', async () => {
     const { project } = setupInstalledScene({ 'skill-a': 'h-a' });
     fs.rmSync(path.join(project, '.agents'), { recursive: true });
-    // Creator Hub's own link into the cache doesn't count as the scene having the skills.
     const cacheSkills = path.join(userData, 'sdk-skills', 'skills');
     seedCache('head', { 'skill-a': ['h-a'] });
     fs.mkdirSync(path.join(cacheSkills, 'skill-a'), { recursive: true });
@@ -328,7 +316,7 @@ describe('getProjectSkillsStatus', () => {
     vi.mocked(run).mockReturnValue({
       wait: async () => Buffer.from(''),
     } as unknown as ReturnType<typeof run>);
-    await updateProjectSkills(project, noop); // the stub leaves the lock as it was
+    await updateProjectSkills(project, noop);
     vi.mocked(run).mockReset();
     expect((await getProjectSkillsStatus(project, noop)).outdated).toBe(false);
   });
@@ -362,7 +350,6 @@ describe('getProjectSkillsStatus', () => {
   it('reads as up to date while the cache is not yet at upstream main', async () => {
     const { project } = setupInstalledScene({ 'skill-a': 'h-a' });
     seedCache('older', { 'skill-a': ['other'] });
-    // The refresh can't download a tarball here, so the cache stays at `older`.
     stubLatestSha('head');
     expect(await getProjectSkillsStatus(project, noop)).toEqual({
       installed: true,
@@ -396,7 +383,7 @@ describe('ensureSkillsCache', () => {
     fs.writeFileSync(path.join(repo, '.gitattributes'), 'skill-a/scripts/exact.mjs -text\n');
     const tarball = path.join(root, 'repo.tar.gz');
     execFileSync('tar', ['-czf', tarball, '-C', root, 'sdk-skills-head'], {
-      env: { ...process.env, COPYFILE_DISABLE: '1' }, // no macOS ._ metadata files
+      env: { ...process.env, COPYFILE_DISABLE: '1' },
     });
     vi.stubGlobal(
       'fetch',
@@ -416,7 +403,6 @@ describe('ensureSkillsCache', () => {
       return hash.digest('hex');
     };
     const meta = JSON.parse(fs.readFileSync(path.join(cacheDir, 'meta.json'), 'utf8'));
-    // localeCompare order, as the CLI sorts: `scripts/` before `SKILL.md`, unlike ASCII.
     expect(meta.hashes['skill-a']).toEqual([
       sha256('scripts/exact.mjs', 'x\n', 'SKILL.md', '# a\nline\n'),
       sha256('scripts/exact.mjs', 'x\n', 'SKILL.md', '# a\r\nline\r\n'),
@@ -431,8 +417,8 @@ describe('ensureSkillsCache line endings', () => {
     const repo = path.join(root, 'sdk-skills-head');
     fs.mkdirSync(path.join(repo, 'skill-a', 'scripts'), { recursive: true });
     fs.writeFileSync(path.join(repo, 'skill-a', 'SKILL.md'), '# a\n');
-    fs.writeFileSync(path.join(repo, 'skill-a', 'scripts', 'gen.mjs'), 'x\n'); // glob below
-    fs.writeFileSync(path.join(repo, 'skill-a', 'scripts', 'mixed.txt'), 'a\r\nb\n'); // has a CR
+    fs.writeFileSync(path.join(repo, 'skill-a', 'scripts', 'gen.mjs'), 'x\n');
+    fs.writeFileSync(path.join(repo, 'skill-a', 'scripts', 'mixed.txt'), 'a\r\nb\n');
     fs.writeFileSync(path.join(repo, '.gitattributes'), '*.mjs -text\n');
     const tarball = path.join(root, 'repo.tar.gz');
     execFileSync('tar', ['-czf', tarball, '-C', root, 'sdk-skills-head'], {
@@ -444,7 +430,7 @@ describe('ensureSkillsCache line endings', () => {
     );
     const cacheDir = path.join(root, 'cache');
 
-    await ensureSkillsCache(cacheDir, APP_VERSION, noop, 'head'); // SHA already known: no call
+    await ensureSkillsCache(cacheDir, APP_VERSION, noop, 'head');
 
     const sha256 = (...parts: string[]) => {
       const hash = crypto.createHash('sha256');
@@ -464,8 +450,7 @@ describe('ensureSkillsCache line endings', () => {
 describe('unlinkSkillsFromProject', () => {
   it('removes the links Creator Hub made, whole-dir and per-skill, and nothing else', () => {
     const { cache, project } = setup();
-    linkSkillsIntoProject(project, cache, noop); // whole-dir links into both agent dirs
-    // .agents/skills becomes a real dir with a user skill next to one of our per-skill links.
+    linkSkillsIntoProject(project, cache, noop);
     fs.unlinkSync(path.join(project, '.agents', 'skills'));
     const agentsSkills = path.join(project, '.agents', 'skills');
     fs.mkdirSync(path.join(agentsSkills, 'my-skill'), { recursive: true });

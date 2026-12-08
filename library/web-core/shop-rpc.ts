@@ -9,12 +9,10 @@ import type { Hex } from "viem";
 
 export type TxReceipt = {
   transactionHash: Hex;
-  /** "reverted" is a mined status-0 receipt: final, and nothing the call did happened. */
   status: "success" | "reverted";
   blockNumber: bigint;
 };
 
-/** Each read takes an optional `signal`: a reader that honours it lets the read go once it is aborted (a deadline passed). */
 export type ChainReader<Chain extends number = number> = {
   call(chainId: Chain, to: string, data: Hex, signal?: AbortSignal): Promise<Hex>;
   receipt(chainId: Chain, txHash: string, signal?: AbortSignal): Promise<TxReceipt | null>;
@@ -98,10 +96,6 @@ export function createRpcReader<Chain extends number>({ url, fetchImpl: transpor
 
 export type WaitOptions = { timeoutMs?: number; pollMs?: number; signal?: AbortSignal; now?: () => number; sleep?: (ms: number) => Promise<void> };
 
-/**
- * Waits `ms`, or rejects with an AbortError once `signal` aborts, at once when it already has. A wait that ends on
- * its own removes its abort listener, so a loop of waits on one signal leaves no listeners behind.
- */
 export const defaultSleep = (ms: number, signal?: AbortSignal) =>
   new Promise<void>((resolve, reject) => {
     if (signal?.aborted) return reject(new DOMException("Aborted", "AbortError"));
@@ -147,10 +141,8 @@ export async function waitForReceipt<Chain extends number>(
   }
 }
 
-
 let documentReader: ChainReader | null = null;
 
-/** One read transport per document, with each host supplying its own default factory. */
 export function getDocumentShopChainReader<Chain extends number>(create: () => ChainReader<Chain>): ChainReader<Chain> {
   return (documentReader ??= create());
 }

@@ -6,8 +6,6 @@ import { reportSchemaDrift } from "../schema-drift";
 import { placesApiPath } from "../typed";
 import { isEnsRealm, type JumpPlaceRecord } from "./jump";
 
-/** The catalogue lookup behind a place link, safe to run on the server and in the browser. */
-
 const CARD_FIELDS = {
   title: true,
   description: true,
@@ -40,9 +38,7 @@ const PLACES = placesApiPath("get", "/api/places");
 const WORLDS = placesApiPath("get", "/api/worlds");
 
 /**
- * A World link with a position asks for that World's scene; without one, the World-level record.
- * `/places?names=&positions=` reports the Genesis City parcel's occupancy, so the World's own count
- * from `/worlds` replaces it.
+ * A World link asks for its scene when it has a position, else the World record; its count comes from `/worlds`, not the Genesis parcel.
  */
 export async function loadJumpPlace(
   target: { lookup: [number, number] | undefined; realm: string | undefined },

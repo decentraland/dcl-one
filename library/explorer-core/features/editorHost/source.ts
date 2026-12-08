@@ -1,20 +1,15 @@
-// Where the editor package comes from and which services it talks to (react-web/AGENTS.md, "The
-// scene editor host"). Read by the Create page's chunk only; config.ts holds what the HUD itself needs.
+// Where the editor package comes from and which services it talks to. Read by the Create chunk only; config.ts holds the HUD's needs.
 
 import { isLoopback, PINNED_EDITOR, RELEASED_EDITOR } from './config'
 
-/** An editor package the page runs from one directory. */
 export interface EditorPin {
-  /** The package's versioned directory url, with the trailing slash. */
   base: string
   /** SRI hash of `<base>editor.js` (it covers the editor's own manifest); null: not checked. */
   editorJsIntegrity: string | null
-  /** Entity id of the package's editor scene, `<base>scene/<id>`; null: `scene/about`'s. */
   editorSceneEntity: string | null
 }
 
-/** A published package followed by npm dist-tag: the tag resolves to a version each time the
- *  editor loads, so a release is a publish on that tag and no explorer deploy. */
+/** A published package and an npm dist-tag: each load resolves the tag, so a release is a publish on that tag. */
 export interface EditorRelease {
   package: string
   tag: string
@@ -25,8 +20,7 @@ const CDN = 'https://unpkg.com'
 // the registry's answer builds a url: only a version gets in
 const VERSION = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/
 
-/** The pin a release resolves to now. The CDN caches a tag for days, so the registry (never
- *  cached) names the version and the CDN serves that immutable directory. */
+/** The version a release resolves to now. The CDN caches tags for days, so the uncached registry names the version and the CDN serves its immutable directory. */
 export async function releasedPin(release: EditorRelease): Promise<EditorPin> {
   const res = await fetch(`${REGISTRY}/${release.package}/${release.tag}`, { cache: 'no-cache' })
   if (!res.ok) throw new Error(`the npm registry answered ${res.status} for ${release.package}@${release.tag}`)
@@ -36,15 +30,11 @@ export async function releasedPin(release: EditorRelease): Promise<EditorPin> {
 }
 
 export interface EditorServices {
-  /** Base url (no trailing slash) of the project storage service; null = none, sync is off. */
   projects: string | null
-  /** Base url of the Worlds content server deployments go to. */
   worldsContent: string
-  /** The services the editor may sign requests to as a scene would; only beside a real Worlds server. */
   signed?: SignedServices
 }
 
-/** Base urls (no trailing slash) host.signedFetch signs for, pathname only. */
 export interface SignedServices {
   worldsContent: string
   commsGatekeeper: string
@@ -72,8 +62,7 @@ function withSigned(services: Omit<EditorServices, 'signed'>): EditorServices {
   return signed == null ? services : { ...services, signed }
 }
 
-/** What the released package talks to: the project service (dcl-editor packages/service) and the
- *  session's Worlds server. The base domain, not ?worldsServer=, so a link can't redirect deployments. */
+/** Services of the released package, on the base domain so a link can't redirect deployments. */
 const pinnedServices = (baseDomain: string): EditorServices =>
   withSigned({
     projects: 'https://web-editor-dev.dclregenesislabs.xyz',
@@ -84,11 +73,9 @@ const LOOPBACK_SERVICES: EditorServices = {
   projects: 'http://localhost:8787',
   worldsContent: 'https://worlds-content-server.decentraland.org'
 }
-/** Entry params that point a loopback page's editor at other services (local ones, in the gates). */
 const SERVICE_PARAMS = { projects: 'editor-projects', worldsContent: 'editor-worlds' } as const
 
-/** `?editor-tag=next` opens the released package's `next` build to try it before a release. Only
- *  tags the editor's own CI publishes from its main, so a link can't load anything else. */
+/** `?editor-tag=next` opens the released `next` build; only tags the editor's CI publishes can load. */
 const EDITOR_TAGS = ['latest', 'next'] as const
 const TAG_PARAM = 'editor-tag'
 const releaseTag = (search: string, fallback: string): string =>
@@ -106,12 +93,9 @@ function serviceUrl(raw: string | null): string | null {
 
 const ownPackage = (hostname: string): boolean => isLoopback(hostname) && (import.meta.env.DEV || RELEASED_EDITOR == null)
 
-/** Whether this page has an editor to open: what `editorSource` resolves, known without asking. */
 export const hasEditor = (hostname: string): boolean => ownPackage(hostname) || RELEASED_EDITOR != null
 
-/** The editor this page opens, or null when it has none. A dev server on loopback serves its
- *  own package (vite.config.ts `editorPackage`); a pinned host runs its pin; a production build
- *  follows the release anywhere else. */
+/** The editor this page opens, or null. Loopback serves its own package (vite.config.ts `editorPackage`), a pinned host its pin, anywhere else the release. */
 export async function editorSource(search: string, hostname: string, pageDir: string, baseDomain: string): Promise<EditorSource | null> {
   const loopback = isLoopback(hostname)
   const pinned = PINNED_EDITOR?.hosts.includes(hostname) === true ? PINNED_EDITOR : null
@@ -134,8 +118,7 @@ export async function editorSource(search: string, hostname: string, pageDir: st
   }
 }
 
-/** `?editor` opens the editor once in-world; `?editor=<projectId>` also names the project to
- *  open. The engine's url sync rewrites a bare flag as `editor=true`, so that is no project. */
+/** `?editor` opens the editor in-world; `?editor=<projectId>` also names the project. The engine rewrites a bare flag as `editor=true`, which names none. */
 export function editorEntry(search: string): { open: boolean; project: string | null } {
   const value = new URLSearchParams(search).get('editor')
   return { open: value != null, project: value != null && value !== 'true' && PROJECT_ID.test(value) ? value : null }

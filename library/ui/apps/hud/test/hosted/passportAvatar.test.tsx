@@ -1,5 +1,3 @@
-// The passport's live avatar: what it tells the scene, what the column shows while the scene loads it,
-// once it is drawn and when it cannot be, and how a drag turns it.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, fireEvent, render, screen } from '@testing-library/react'
 import type { AvatarLook } from '@explorer-core/engine/avatarEquip'
@@ -74,7 +72,6 @@ describe('when the passport shows its live avatar', () => {
     await settle()
     expect(lastOpen(sent)).toMatchObject({ look: LOOK, rect: { x: 135, y: 76, width: 514, height: 928 }, dpr: 2, background: 'overview', wave: true })
     expect(onLive).toHaveBeenLastCalledWith(true)
-    // the opening under the panel runs a little past the column, under the panel's own background
     expect(screen.getByTestId('window')).toHaveTextContent('"width":522')
   })
 

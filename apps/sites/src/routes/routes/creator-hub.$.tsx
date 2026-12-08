@@ -5,8 +5,6 @@ import { track } from "@/core/lib/telemetry/track";
 
 import type { Route } from "./+types/creator-hub.$";
 
-/** `/creator-hub/*` is the retired spelling of `/create/*`: one prefix. Pages that were renamed
-    along the way map here; everything else keeps its path and query. */
 const RENAMED: Record<string, string> = {
   "multiplayer-test": "preview",
 };
@@ -21,7 +19,6 @@ export function createPathFor(url: URL, splat: string | undefined): string {
 function moved({ request, params, context }: Route.LoaderArgs | Route.ActionArgs) {
   const session = requestSession(request, context);
   const { sid } = session;
-  // Behind the root middleware the cookie is set once on the response; only a direct call sets it here.
   const cookies = ownedSessionCookies(request, session);
   const url = new URL(request.url);
   const to = createPathFor(url, params["*"]);

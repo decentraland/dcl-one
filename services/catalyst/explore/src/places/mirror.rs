@@ -499,10 +499,7 @@ pub async fn run_places_pass_fenced(
         out.retired = retire_derived(pool, fence).await?;
         out.swept = sweep_after_pass(pool, Leg::Places, start.started_at, interval, fence).await?;
     }
-    // The marker's row count is the distinct rows this pass stamped, not the
-    // page lengths summed: an id repeated across two upstream pages (seen
-    // live: 24,420 upstream rows, 24,419 distinct) is upserted twice but is
-    // one row of the table.
+    // The marker's row count is the distinct rows this pass stamped, not the page lengths summed: an id repeated across upstream pages is one row (seen live: 24,420 upstream rows, 24,419 distinct).
     let stamped: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM explore.place WHERE world IS FALSE AND fetched_at >= $1",
     )
@@ -633,8 +630,7 @@ pub async fn run_worlds_pass_fenced(
     reclaim_local(pool).await?;
     let start = mirror_state::begin_pass(pool, WORLDS_MIRROR, base).await?;
     let mut out = PassOutcome {
-        // The cursor does not record the pages or rows skipped before the
-        // interruption, so a resumed pass never counts as complete.
+        // The cursor does not record pages or rows skipped before an interruption, so a resumed pass never counts as complete.
         complete: !start.resumed,
         fetched_all: true,
         resumed_from: start.resumed.then_some(start.offset),

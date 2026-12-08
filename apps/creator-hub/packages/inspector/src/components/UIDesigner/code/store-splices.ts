@@ -133,7 +133,6 @@ export async function spliceUiTransformPositionUnlocked(
   );
 }
 
-/** Edits pinning one node absolute at (top, left), honouring an interaction base layer; empty when the node can't be written. */
 function pinEdits(entityId: number, top: number, left: number, opName: string): Edit[] {
   const ast = astNodeFor(entityId) as Parameters<typeof setObjectFields>[0] | undefined;
   if (!ast || !guardElementWrite(entityId, opName)) return [];
@@ -170,7 +169,6 @@ export async function spliceUiTransformResizeUnlocked(
   await writeUiTransformFields(entityId, 'spliceUiTransformResize', fields);
 }
 
-/** Switch a container to free layout: clear its flexDirection and pin each child absolute at the position it currently flows to, so children become individually movable instead of staying stuck in the flow. */
 export async function spliceSetFreeFlowUnlocked(parentEntityId: number): Promise<void> {
   const parentAst = astNodeFor(parentEntityId) as Parameters<typeof setObjectFields>[0] | undefined;
   const parentEl = getNodeElement(parentEntityId as unknown as Entity);
@@ -212,7 +210,6 @@ export type DropPoint = { top: number; left: number };
 const freePositionFields = (pos: DropPoint = { top: 0, left: 0 }): string =>
   `positionType: 'absolute', position: { top: ${Math.round(pos.top)}, left: ${Math.round(pos.left)} }`;
 
-/** A parent lays its children out freely (absolute) when it has no flexDirection; a parent with a flexDirection flows its children (relative). */
 export const parentIsFree = (parent: { uiTransform?: unknown } | null | undefined): boolean =>
   (parent?.uiTransform as Record<string, unknown> | undefined)?.flexDirection === undefined;
 
@@ -326,7 +323,6 @@ export async function canNest(parentRootName: string, childName: string): Promis
   return !wouldCycle(refs, parentRootName, childName);
 }
 
-/** The positioning wrapper a nested `<Component />` instance is placed in; free parents get a pinned wrapper like any palette widget. */
 export function componentWrapperJsx(componentName: string, free: boolean, pos?: DropPoint): string {
   const transform = free
     ? `${freePositionFields(pos)}, width: 200, height: 120`
@@ -477,7 +473,6 @@ const nodeIdAtSpan = (start: number): number | null => {
   return null;
 };
 
-/** For an absolute ("Ignore Layout Flow") node being reparented, the local top/left under its new parent that keeps it in the same on-screen spot; null when the node flows, the parent is unchanged, or either element is unmeasured. */
 function reparentOffset(
   entityId: number,
   anchor: MoveAnchor,

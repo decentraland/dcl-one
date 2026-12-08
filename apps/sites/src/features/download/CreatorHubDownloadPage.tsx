@@ -19,21 +19,16 @@ const copy = { title: "Decentraland Creator Hub" };
 
 type Props = {
   sid: string;
-  /** The verified wallet, sent as the download Click's `userId`. */
   userId?: string | null;
   version: string;
-  /** The link named a system or a chip. */
   overridden: boolean;
-  /** A Mac named only by its User-Agent: the browser picks the build for its chip. */
   macChipUnknown: boolean;
   detectedOs: OsKey;
   detectedArch: string;
-  /** None on phones, tablets and Linux, which then get the docs and a link to send to a computer. */
   primary: DownloadOption | null;
   secondary: DownloadOption[];
 };
 
-/** The Creator Hub download page: the installer for this system and the other builds under it. */
 export default function CreatorHubDownloadPage({
   sid,
   userId,

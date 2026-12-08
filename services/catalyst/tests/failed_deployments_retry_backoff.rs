@@ -307,8 +307,6 @@ async fn the_prune_takes_only_records_older_than_the_ttl() {
     db.teardown().await;
 }
 
-// ── the bounded due query (DATABASE.md follow-up: retries) ─────────────────
-
 use catalyst::content::failed_deployments_store::DueCursor;
 
 const NOW_MS: i64 = 1_800_000_000_000;
@@ -388,7 +386,6 @@ async fn keyset_pages_cover_the_due_set_once_including_equal_deadlines() {
     let mut expected = Vec::new();
     for i in 0..23 {
         let id = format!("bafy{i:02}");
-        // seven deadlines, several rows on each, one of them not on a millisecond boundary
         let deadline = NOW_MS - 10_000 + (i % 7) * 1_000 + if i % 7 == 3 { 1 } else { 0 };
         store
             .report_failure(failure(&id, (i % 4) as u32, deadline))
@@ -471,7 +468,6 @@ async fn the_give_up_pass_takes_due_rows_at_the_cap_only() {
     left.sort();
     assert_eq!(left, vec!["bafyexhausted-later", "bafynoauth", "bafyunder"]);
 
-    // the limit bounds one statement; the worker loops until a short answer
     store
         .report_failure(failure("bafyx1", CAP, 0))
         .await
@@ -655,7 +651,6 @@ async fn bench_retry_cycle_shapes_over_a_populated_backlog() {
     let max_retries = 10;
     match shape.as_str() {
         "old" => {
-            // the pre-change cycle without peers: load every record, classify, evict at the cap
             for _ in 0..runs {
                 let started = Instant::now();
                 let failed = store.get_all_failed().await.unwrap();
@@ -673,7 +668,6 @@ async fn bench_retry_cycle_shapes_over_a_populated_backlog() {
                         due += 1;
                     }
                 }
-                // eviction is rolled back so every run sees the same backlog
                 let mut tx = pool.begin().await.unwrap();
                 let removed: Vec<(String,)> = sqlx::query_as(
                     "DELETE FROM content.failed_deployments WHERE entity_id = ANY($1::text[]) AND retry_count >= $2 RETURNING entity_id",
@@ -694,8 +688,6 @@ async fn bench_retry_cycle_shapes_over_a_populated_backlog() {
             }
         }
         _ => {
-            // the new cycle without peers, through the worker itself: give-up pass (committed on
-            // the first run, a no-op afterwards), waiting count, first due page, peer guard
             let storage_dir =
                 std::env::temp_dir().join(format!("catalyst-retry-bench-{}", std::process::id()));
             let storage = Arc::new(Storage::from_config(&storage_dir).await.unwrap());

@@ -83,11 +83,9 @@ export default function Overview() {
   useSeo({ title: null });
   useHomeTitle();
   const flags = useShopFlags();
-  // Trending lists resales too only for a visitor who sees the Marketplace (market/access.tsx).
   const listingType = listingTypeFor(useMarketplace());
 
   const listings = useShopQuery(RAIL_KEYS.listings, (signal) => readListings(shopReads(signal)));
-  // Widening to resales (a web3 visitor whose access resolves after hydration) keeps the primed rail until it lands.
   const trending = useShopQuery(RAIL_KEYS.trending(listingType), (signal) => readTrending(listingType, shopReads(signal)), {
     keepPrevious: listingType === undefined,
   });

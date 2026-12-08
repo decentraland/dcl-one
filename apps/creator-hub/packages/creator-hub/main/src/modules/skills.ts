@@ -1,15 +1,6 @@
-// Decentraland SDK skills (github.com/decentraland/sdk-skills) for the AI assistant.
-// Downloaded at runtime into a userData cache (refreshed by commit SHA, offline-
-// tolerant), then linked into the open scene as .claude/skills (Claude Code) and
-// .agents/skills (Codex's native discovery path) so both provider CLIs pick them up
-// from their cwd. Skill content is trusted first-party Decentraland guidance, and the
-// assistant that reads it already runs with the shell and the network (see ai.ts), so
-// this treats the download as a plain content sync rather than something to sandbox.
-//
-// Ported from the Bevy editor's skills.ts. The one behavioral difference is the
-// denylist: Creator Hub is composite-first (the Inspector owns the scene graph), so the
-// general `sdk-scenes` guidance is kept; only the app-owned flows (scaffolding, deploy,
-// SDK6 migration) are dropped.
+// Decentraland SDK skills (github.com/decentraland/sdk-skills): downloaded into a userData cache (refreshed by
+// commit SHA, offline-tolerant) and linked into the scene as .claude/skills and .agents/skills.
+// Trusted first-party guidance: the assistant already runs with the shell and network, so this is a plain content sync.
 import crypto from 'crypto';
 import fs from 'fs';
 import os from 'os';
@@ -27,12 +18,9 @@ const BRANCH = 'main';
 const SHA_TIMEOUT_MS = 15_000;
 const TARBALL_TIMEOUT_MS = 90_000; // ~4MB over hotel/mobile links; the SHA call stays snappy
 
-// Skills the editor itself owns and the assistant must not run as CLI walkthroughs:
-// scaffolding a new scene, deploying/publishing (Creator Hub's Publish flow does this),
-// and SDK6→SDK7 migration (Creator Hub is SDK7-only). A denylist so new upstream skills
-// default IN. Denylisted skills ship their supporting files but NOT SKILL.md: without
-// frontmatter they can never trigger, yet other skills' ../<name>/references/ paths
-// still resolve.
+// Skills the editor owns and the assistant must not run as CLI walkthroughs: scaffolding, deploy and SDK6→SDK7
+// migration. Denylisted skills keep their supporting files but drop SKILL.md, so other skills' ../<name>/references/
+// paths still resolve.
 export const SKILL_DENYLIST: ReadonlySet<string> = new Set([
   'create-scene',
   'deploy-scene',
@@ -43,8 +31,7 @@ export const SKILL_DENYLIST: ReadonlySet<string> = new Set([
 type Logger = (msg: string) => void;
 const defaultLog: Logger = msg => log.info(`[sdk-skills] ${msg}`);
 
-// Extract with the system tar (bsdtar ships with macOS and Windows 10+) — Node has no
-// built-in untar and this avoids a dependency.
+// System tar: Node has no untar, and this avoids a dependency.
 function untar(archive: string, destDir: string): Promise<void> {
   return new Promise((resolve, reject) => {
     const child = spawn('tar', ['-xzf', archive, '-C', destDir, '--strip-components', '1'], {
@@ -179,9 +166,7 @@ function readUnconvertedPaths(repoDir: string): (relPath: string) => boolean {
   return relPath => patterns.some(p => p.test(relPath));
 }
 
-// The CLI hashes a `git clone`, so under core.autocrlf=true (Git for Windows' default) it
-// hashes CRLF text files, and the lock holds that hash instead of the tarball's. Git leaves a
-// file alone when it looks binary (a NUL byte) or already has a CR in it.
+// The CLI hashes a git clone, so under core.autocrlf=true it hashes CRLF text; the lock stores that hash.
 function hashSkillVariants(
   repoDir: string,
   name: string,
@@ -196,12 +181,8 @@ function hashSkillVariants(
   return lf === crlf ? [lf] : [lf, crlf];
 }
 
-// Ensure the cache at <cacheDir>/skills holds the latest skills, one folder per skill
-// (only tarball dirs with a SKILL.md, frontmatter-sanitized; denylisted skills keep
-// supporting files but drop SKILL.md). Keyed on upstream SHA + appVersion so a new app
-// version rebuilds even when upstream didn't move. Never throws: offline or a failed
-// refresh keeps whatever cache exists. Returns the skills dir, or null when there's none.
-// `knownSha` is upstream main's SHA when the caller already fetched it.
+// Ensures <cacheDir>/skills holds the latest skills, one folder per skill (tarball dirs with a SKILL.md), keyed on
+// upstream SHA + appVersion. Never throws: offline or a failed refresh keeps the existing cache.
 export async function ensureSkillsCache(
   cacheDir: string,
   appVersion: string,
@@ -246,7 +227,7 @@ export async function ensureSkillsCache(
       // Build the filtered tree directly at the swap staging dir (same volume as
       // skillsDir, so the rename below is atomic and can't EXDEV).
       fs.mkdirSync(cacheDir, { recursive: true });
-      fs.rmSync(stageNew, { recursive: true, force: true }); // stale from a prior crash
+      fs.rmSync(stageNew, { recursive: true, force: true });
       fs.mkdirSync(stageNew);
       let count = 0;
       const hashes: SkillHashes = {};
@@ -258,7 +239,7 @@ export async function ensureSkillsCache(
         hashes[entry.name] = hashSkillVariants(extracted, entry.name, isUnconverted);
         const dest = path.join(stageNew, entry.name);
         if (SKILL_DENYLIST.has(entry.name)) {
-          if (fs.readdirSync(src).every(n => n === 'SKILL.md')) continue; // nothing but the trigger
+          if (fs.readdirSync(src).every(n => n === 'SKILL.md')) continue;
           fs.cpSync(src, dest, { recursive: true, filter: s => path.basename(s) !== 'SKILL.md' });
           continue;
         }
@@ -267,10 +248,8 @@ export async function ensureSkillsCache(
       }
       if (count === 0) throw new Error('tarball contained no skills');
 
-      // Swap via renames on the cache volume so there is never a window where skillsDir
-      // is half-copied; meta.json is absent while the swap is in flight, so a crash
-      // mid-swap reads as "no cache" and rebuilds. If the second rename fails (e.g.
-      // Windows AV lock), restore the last-good tree instead of stranding the user.
+      // Swap by renames on the cache volume, so skillsDir is never half-copied. meta.json is absent during the swap;
+      // if the second rename fails (e.g. a Windows AV lock), restore the last-good tree.
       fs.rmSync(stageOld, { recursive: true, force: true });
       fs.rmSync(metaPath, { force: true });
       const hadOld = fs.existsSync(skillsDir);
@@ -324,10 +303,8 @@ function removeGitignored(dir: string, entry: string): void {
   else fs.writeFileSync(gi, kept.join('\n'));
 }
 
-// Remove a link we made (a symlink, or a junction on Windows) without touching its target.
-// Not fs.rmSync: on Windows, the Node that Electron 40 ships (24.11.1) refuses a junction with
-// ERR_FS_EISDIR ("Path is a directory"), so every turn after the first failed to relink.
-// unlinkSync removes a symlink or a junction on every platform and Node version.
+// Removes a link we made without touching its target. Not fs.rmSync: it refuses a junction on Windows
+// (ERR_FS_EISDIR), so unlinkSync is used.
 function removeLink(p: string): void {
   fs.unlinkSync(p);
 }
@@ -370,10 +347,8 @@ function normalizeDir(dir: string): string {
   return path.normalize(dir).replace(/[\\/]+$/, '');
 }
 
-// Link the cached skills into one agent dir of the project (.claude or .agents).
-// Preferred shape: <project>/<dir>/skills is a single symlink to the cache. If the user
-// already has a real skills dir of their own, link each skill individually and skip any
-// name they already have — theirs win. Every app-created link is .gitignore-covered.
+// Links the cached skills into one agent dir (.claude or .agents): one symlink when the dir is ours; a real dir
+// gets per-skill links, and the user's own skills win. Every app-created link is .gitignore-covered.
 function linkAgentDir(
   projectDir: string,
   agentDir: string,
@@ -389,7 +364,7 @@ function linkAgentDir(
       return;
     }
     if (linksTo(skillsPath, cacheSkillsDir)) {
-      ensureGitignored(dir, 'skills'); // restore the entry if the user removed it
+      ensureGitignored(dir, 'skills');
       return;
     }
     removeLink(skillsPath); // ours from a previous open, and the cache moved since
@@ -413,14 +388,14 @@ function linkAgentDir(
   for (const name of cacheNames) {
     const linkPath = path.join(skillsPath, name);
     if (isSymlink(linkPath)) {
-      if (!isOwnedLink(linkPath, cacheSkillsDir)) continue; // their symlink
+      if (!isOwnedLink(linkPath, cacheSkillsDir)) continue;
       if (linksTo(linkPath, path.join(cacheSkillsDir, name))) {
         ensureGitignored(skillsPath, name);
         continue;
       }
       removeLink(linkPath);
     } else if (fs.existsSync(linkPath)) {
-      continue; // their own skill of the same name
+      continue;
     }
     linkDir(path.join(cacheSkillsDir, name), linkPath);
     ensureGitignored(skillsPath, name);
@@ -442,8 +417,6 @@ export function linkSkillsIntoProject(
     }
   }
 }
-
-// ---- Orchestration ----
 
 function getCacheDir(): string {
   return path.join(app.getPath('userData'), 'sdk-skills');
@@ -492,13 +465,9 @@ export async function ensureSkillsLinked(projectDir: string): Promise<string | n
   return typeof sha === 'string' && /^[0-9a-f]{40}$/.test(sha) ? sha : null;
 }
 
-// ---- Skills the creator installed into the scene themselves ----
-//
-// Separate from the cache above: a creator who ran `npx skills add decentraland/sdk-skills`
-// in their scene (for their own Claude Code, Cursor, ...) gets a project-local copy that
-// never refreshes on its own. The CLI records a content hash per skill in skills-lock.json;
-// that copy is outdated once a skill it should have (see wantedSkills) is missing from the
-// lock or hashes differently, or its folders are gone.
+// ---- Skills the creator installed into the scene ----
+// A creator's own `npx skills add` copy in the scene never refreshes by itself. The CLI records a hash per skill in
+// skills-lock.json; the copy is outdated when a wanted skill is missing from the lock or hashes differently.
 
 const SKILLS_LOCK = 'skills-lock.json';
 // Pinned: the update runs on scene open under Auto-update, and the outdated check depends on
@@ -507,12 +476,8 @@ const SKILLS_CLI = 'skills@1.7.4';
 // A stuck `npx` would otherwise hold off the AI assistant in this scene (ensureSkillsLinked).
 const SKILLS_ADD_TIMEOUT_MS = 3 * 60_000;
 
-// `add`, not `update`: `update` only refreshes skills already in the lock, so a skill added
-// upstream since (e.g. bug reporting) would never arrive. `--yes` is npx's own install
-// prompt, which would otherwise hang a child with no TTY; `-y` skips the CLI's prompts.
-// Not `--all`: its `--agent '*'` writes a skills folder for every agent the CLI knows.
-// `claude-code` fills .claude/skills, and `codex` the shared .agents/skills that Codex,
-// Cursor, Copilot, Gemini CLI and the other "universal" agents read.
+// `add`, not `update` (update skips skills not yet in the lock). `--yes` skips npx's install prompt, `-y` the CLI's.
+// Not `--all`: `claude-code` fills .claude/skills and `codex` the shared .agents/skills.
 function skillsAddArgs(skills: string[]): string[] {
   return [
     '--yes',
@@ -655,7 +620,7 @@ async function addSkillsToProject(projectDir: string, logger: Logger): Promise<v
   const child = run('npm', 'npx', {
     args: skillsAddArgs(skills),
     cwd: projectDir,
-    env: { DO_NOT_TRACK: '1', DISABLE_TELEMETRY: '1' }, // the CLI's install telemetry
+    env: { DO_NOT_TRACK: '1', DISABLE_TELEMETRY: '1' },
   });
   let timer: ReturnType<typeof setTimeout> | undefined;
   const timeout = new Promise<never>((_, reject) => {

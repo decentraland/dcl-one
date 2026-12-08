@@ -25,7 +25,6 @@ export const ConfigComponentSchema = {
   // @deprecated - Legacy property for backward compatibility
   assetId: Schemas.Optional(Schemas.String),
 
-  // V2 properties
   label: Schemas.Optional(Schemas.String),
   sections: Schemas.Optional(
     Schemas.Array(
@@ -40,7 +39,6 @@ export const ConfigComponentSchema = {
             type: Schemas.Optional(Schemas.String),
             path: Schemas.Optional(Schemas.String),
             basicViewId: Schemas.Optional(Schemas.String),
-            // Additional props for the widget, we should make all of them optional
             props: Schemas.Optional(
               Schemas.Map({
                 basic: Schemas.Optional(Schemas.Boolean),

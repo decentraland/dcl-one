@@ -117,8 +117,7 @@ impl Upstream {
         let body = dcl_http::read_body_capped(response, MAX_BODY)
             .await
             .map_err(|e| Unavailable(e.to_string()))?;
-        // A 400 refuses the name or address asked about (a World name the worlds server does
-        // not accept): nothing there, which every caller reads as no scene or no grant.
+        // A 400 (the worlds server refuses the name or address) reads as nothing there: no scene, no grant.
         if matches!(
             status,
             reqwest::StatusCode::NOT_FOUND | reqwest::StatusCode::BAD_REQUEST
@@ -196,7 +195,6 @@ impl Upstream {
                     .unwrap_or_default()
                     .to_owned();
             }
-            // The scene must hold the parcel asked for.
             scene.parcels.contains(&parcel).then_some(scene)
         }))
     }

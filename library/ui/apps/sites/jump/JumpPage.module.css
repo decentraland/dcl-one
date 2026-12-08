@@ -1,8 +1,3 @@
-/*
- * decentraland.org's jump pages over
- * decentraland-ui2's AnimatedBackground in its "fixed" variant: the whole viewport, under the page. The site
- * nav overlays the top of the page, which the padding clears (ui2 breakpoints: xs 768, md 1024).
- */
 .root {
   position: relative;
   box-sizing: border-box;

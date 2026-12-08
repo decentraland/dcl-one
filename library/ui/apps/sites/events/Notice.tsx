@@ -14,10 +14,7 @@ const ICONS = {
   success: GeneralInfoButton
 } as const
 
-/**
- * An Events message in its own box: an error interrupts (role `alert`), the other tones wait their turn
- * (role `status`). Line breaks in a text child are kept, so a note can follow its lead on the next line.
- */
+/** An Events message: an error interrupts (role `alert`), other tones wait (role `status`). */
 function Notice({ tone = 'info', children }: { tone?: NoticeTone; children: ReactNode }) {
   const Icon = ICONS[tone]
   return (

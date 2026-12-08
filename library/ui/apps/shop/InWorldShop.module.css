@@ -1,6 +1,4 @@
-/* In-world Shop on MainMenuShell's 1080-tall reference canvas, laid out as the design's 1920 frame and
-   anchored to its left edge: a 68px title bar, then the stage with the engine's avatar preview at the left
-   and the catalogue to the right edge. */
+/* In-world Shop on the 1080-tall MainMenuShell canvas: a 68px title bar, then the stage with the engine's avatar at left and the catalogue to the right edge. */
 .page {
   position: relative;
   height: 100%;
@@ -48,9 +46,7 @@
   background: var(--black-40);
   pointer-events: auto;
 }
-/* In the lobby's modal (BackpackModal, `wide`): the page stacks on its own, so the modal's Close draws and takes
-   the pointer over the header, which leaves room for it (42px, 20px in). Under the header, the stage fills the
-   frame's height, and the avatar's window with it. */
+/* In the lobby's modal the page stacks on its own: the Close button takes the header, and the stage fills the frame's height. */
 .inModal {
   isolation: isolate;
 }
@@ -64,8 +60,7 @@
 .inModal .preview {
   height: 100%;
 }
-/* The engine draws the avatar's stage only inside the frame short of its rounded corners (`.engineClip`): the strip
-   under the avatar's window that it leaves is the page's own backdrop, so no square corner shows through. */
+/* The engine clips the avatar's stage inside the frame's rounded corners; the strip below the window is the page's own backdrop. */
 .inModal .cutout {
   mask-size:
     100% 100%,
@@ -286,9 +281,7 @@
   /* The columns and their gaps fill what is left beside the thumb's gutter. */
   padding: 12px 13px 20px 12px;
 }
-/* The design system's 203px cards, never stretched, as many as fit: six at the design's 1920 width, the
-   row's spare width spread between them. The columns keep their width when the item panel opens, so no
-   card resizes: only fewer fit. */
+/* 203px cards, never stretched, as many as fit: six at the design's 1920 width. Opening the item panel keeps the widths; only fewer fit. */
 .grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, 203px);
@@ -300,8 +293,7 @@
 .stale {
   opacity: 0.5;
 }
-/* RESALE NAME: the NAMEs variant's 197px cards, six to the design's 1282px row, 20px apart both ways there. As the
-   catalogue's, the columns may close to 12px on a row a little short of it, so six still fit rather than five spread wide. */
+/* RESALE NAME cards are 197px, six to the design's 1282px row. */
 .nameGrid {
   display: grid;
   grid-template-columns: repeat(auto-fill, 197px);
@@ -310,8 +302,7 @@
   align-content: start;
   transition: opacity var(--dur-fast) var(--ease-out);
 }
-/* With the item panel open, the same 203px columns beside it (four at the design's 1920, 872px: the spread
-   leaves them 20px apart there), the thumb 9px past them and the panel 23px after that, 8px in from the right. */
+/* With the item panel open, four 203px columns sit beside it at 1920 width. */
 .withPanel .scroller {
   padding-right: 10px;
 }

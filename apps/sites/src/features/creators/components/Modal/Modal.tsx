@@ -6,11 +6,8 @@ import { useTranslation } from '@/data/lib/creators/intl'
 import { track } from '@/data/lib/creators/analytics'
 import styles from './Modal.module.css'
 
-// Refcounted scroll lock: modals can stack (add-items + its confirm dialogs), and a
-// last-writer-wins restore would leave the page locked after closing both. The lock goes on <html>:
-// with `overflow-x: clip` on the root, a body overflow no longer propagates to the viewport.
-// `savedOverflow` is captured only when the first modal opens: nothing else touches the root
-// overflow while a modal is up, so a value set mid-stack would be clobbered on release.
+// Refcounted scroll lock, since modals can stack. The lock goes on <html>: a body overflow no longer reaches the viewport under overflow-x: clip.
+// `savedOverflow` is captured only when the first modal opens.
 let scrollLocks = 0
 let savedOverflow = ''
 
@@ -50,19 +47,12 @@ type Props = {
   title: string
   onClose: () => void
   children: ReactNode
-  /** Blocks every close affordance (✕, Escape, scrim) while a submit is in flight. */
   closeDisabled?: boolean
-  /** 'medium' for success dialogs, 'large' for wizards, 'wide' for editor-style dialogs (add items); default is the 560px form dialog. */
   size?: 'default' | 'medium' | 'large' | 'wide'
-  /** Renders no title bar (confirm/error dialogs); `title` still labels the dialog for a11y. */
   hideTitle?: boolean
-  /** With `hideTitle`, still shows a floating ✕ in the dialog corner. */
   showClose?: boolean
-  /** Drops the ✕ from the title bar, for work that can't be interrupted. */
   hideClose?: boolean
-  /** Tighter dialog padding for small form dialogs (sell, send, update price). */
   compact?: boolean
-  /** Removes the dialog padding so children can draw edge-to-edge panes; the title bar keeps its own. */
   flush?: boolean
   testId?: string
 }
@@ -83,7 +73,6 @@ export function Modal({
   const dialogRef = useRef<HTMLDivElement>(null)
   const depth = useContext(ModalDepthContext)
 
-  // Latest-value refs so the document-level listeners never rebind mid-interaction.
   const closeRef = useRef(onClose)
   closeRef.current = onClose
   const closeDisabledRef = useRef(closeDisabled)
@@ -101,7 +90,6 @@ export function Modal({
       if (topmostDialog() !== dialog) return
       if (event.key === 'Escape' && !closeDisabledRef.current) closeRef.current()
 
-      // aria-modal alone doesn't stop Tab from reaching the page behind the scrim.
       if (event.key !== 'Tab' || !dialogRef.current) return
       const focusables = dialogRef.current.querySelectorAll<HTMLElement>(
         'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
@@ -124,14 +112,12 @@ export function Modal({
     }
     document.addEventListener('keydown', onKeyDown)
 
-    // The page must not scroll behind the scrim.
     acquireScrollLock()
 
     return () => {
       document.removeEventListener('keydown', onKeyDown)
       if (entry) openDialogs.splice(openDialogs.indexOf(entry), 1)
       releaseScrollLock()
-      // Hand focus back to the dialog underneath, if any.
       topmostDialog()?.focus()
       track('bd_modal_closed', { name: testId })
     }

@@ -1,11 +1,3 @@
-// React Communities — a full-screen page inside the shared MainMenuShell (matches the
-// Unity Communities screen): a left column with "My Communities" and a main browse grid
-// of community cards. The grid reads 20 communities a page from the service,
-// the next page read when the grid's end scrolls into view, and the search run on the server
-// (a second after typing stops, or at once on Enter). Each card shows Public or Private and
-// offers Join, Request to Join or Cancel (or Accept and Reject for an invite), the user's friends in
-// it, and its description on hover. The sidebar's Invites & Requests opens the user's invites, the
-// join requests their communities received and their own requests.
 
 import { Button, CommunityCard, CountBadge, EmptyState, Spinner, SwapLabel, Tooltip } from '@dcl/one-ui'
 import { useEffect, useRef, useState } from 'react'
@@ -27,7 +19,6 @@ import { LoadMore } from './LoadMore'
 import { getHudScale } from '@explorer-core/lib/hudScale'
 import { Mark } from '../../design/Glyphs'
 
-/** The wait after the last keystroke before searching, so typing sends one read. */
 export const SEARCH_DELAY_MS = 1000
 
 function isMember(role: string): boolean {
@@ -42,8 +33,6 @@ interface CardActions {
   onRejectInvite: (id: string, inviteId: string) => void
 }
 
-// A member views; anyone invited accepts or rejects (asked first); anyone may join a public
-// community; a private one takes a request, which can be cancelled while it waits.
 function CardButton({ c, onOpen, onJoin, onRequestToJoin, onCancelRequest, onAcceptInvite, onRejectInvite }: CardActions & { c: Community; onOpen: () => void }): React.JSX.Element {
   const inviteId = !isMember(c.role) ? c.pendingInviteId : undefined
   if (inviteId != null) {
@@ -102,8 +91,6 @@ function BrowseCommunityCard({ c, live, onOpen, ...actions }: CardActions & { c:
   )
 }
 
-/** The ⋮ menu on a request's row: the member menu without owner actions (View Profile, Chat,
- *  Call, Block, Report, Invite to Community). */
 function openRequestMenu(member: CommunityRequestMember, anchor: HTMLElement, onClose: () => void): void {
   const r = anchor.getBoundingClientRect()
   openProfileCard(member.address, r.left + r.width / 2 + 5 * (getHudScale() || 1), r.top + r.height / 2 - 10 * (getHudScale() || 1), { above: true, context: 'community', onClose })
@@ -122,7 +109,6 @@ function RequestsGroup({
 }): React.JSX.Element {
   const [acting, setActing] = useState<ReadonlySet<string>>(new Set())
   const [menuFor, setMenuFor] = useState<string | null>(null)
-  // released when the group is read again (after any answer)
   useEffect(() => setActing(new Set()), [group])
   const manage = (m: CommunityRequestMember, intention: RequestAnswer): void => {
     setActing((prev) => new Set(prev).add(m.address))
@@ -157,8 +143,6 @@ function RequestsGroup({
   )
 }
 
-/** The browser's Invites & Requests section: Invites, Requests Received (for owners and moderators) and Requests Sent, each titled with its
- *  count, or one line when all three are empty. */
 function InvitesAndRequests({
   invites,
   canManage,
@@ -170,22 +154,18 @@ function InvitesAndRequests({
   onRetry
 }: {
   invites: CommunityInvitesMessage | null
-  /** The user owns or moderates a community: Requests Received is shown. */
   canManage: boolean
   me: string | undefined
   live: (c: Community) => boolean
   actions: CardActions
   onOpen: (id: string) => void
   onManage: (communityId: string, member: CommunityRequestMember, intention: RequestAnswer) => void
-  /** Read the section again (a list could not be read). */
   onRetry: () => void
 }): React.JSX.Element {
   if (invites == null) return <div className={styles.loading}><Spinner variant="thin" /></div>
-  // a list that could not be read says so, rather than claiming nothing is pending
   const failed = (list: CommunityInvitesMessage['failed'][number]): boolean => invites.failed.includes(list)
   const unread = <EmptyState variant="inline" tone="error" title={SECTION_LOAD_ERROR} actions={[{ label: 'RETRY', variant: 'outline', onClick: onRetry }]} />
   if (failed('invites') && failed('requestsReceived') && failed('requestsSent')) return unread
-  // the service's totals, as the sidebar's counter counts them
   const received = invites.requestsReceived.reduce((n, g) => n + g.total, 0)
   if (invites.failed.length === 0 && invites.invites.length === 0 && received === 0 && invites.requestsSent.length === 0) {
     return <EmptyState variant="inline" title="No pending invites or requests." />
@@ -226,29 +206,20 @@ export function CommunitiesPage({
 }: {
   communities: CommunitiesState
   profile: ProfileState
-  /** The live streams; without them the communities' own snapshot says what is live. */
   voiceChat?: VoiceChatSession
-  /** Hosted in the lobby's section modal. */
   compact?: { onTravel: () => void }
   onNavigate: (page: string) => void
 }): React.JSX.Element | null {
   const active = communities.open || compact != null
-  // The search field's text; the grid shows the search last run (communities.browse.search).
   const [query, setQuery] = useState('')
   const [openId, setOpenId] = useState<string | null>(null)
-  // Main area shows the browse grid, all of "My Communities" (via VIEW ALL), or Invites & Requests.
   const [tab, setTab] = useState<'browse' | 'mine' | 'invites'>('browse')
-  // The "Streaming" filter: only the communities with a live voice stream.
   const [streaming, setStreaming] = useState(false)
   const searchTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
   const { loadBrowse, loadMoreBrowse, browse, loadInvites, loadInvitesCount } = communities
-  // what a delayed search compares with: the grid as it is when the delay ends
   const shown = useRef({ search: browse.search, tab })
   shown.current = { search: browse.search, tab }
 
-  // The community detail modal lives in the HUD-wide popup layer (openCommunityModal), not this page's
-  // own JSX — CommunityModalContainer reads live data itself. Re-opens on a different selection; closes
-  // when the page closes (`active` → false) or a selection clears, via the effect cleanup.
   const wantOpen = active ? openId : null
   useEffect(() => {
     if (wantOpen == null) return
@@ -262,19 +233,15 @@ export function CommunitiesPage({
     if (searchTimer.current != null) clearTimeout(searchTimer.current)
     searchTimer.current = null
   }
-  // Every opening shows every community, with the search cleared.
   useEffect(() => {
     if (!active) return
     setQuery('')
     setTab('browse')
     loadBrowse('')
-    // the sidebar's counter alone: the section is read when it opens
     loadInvitesCount()
     return cancelSearch
   }, [active, loadBrowse, loadInvitesCount])
 
-  // The same text again does nothing; empty text lists
-  // every community; a search always shows the grid, even from My Communities.
   const runSearch = (text: string): void => {
     cancelSearch()
     if (text === shown.current.search && shown.current.tab === 'browse') return
@@ -300,7 +267,6 @@ export function CommunitiesPage({
   const showingMine = tab === 'mine'
   const searching = !showingMine && browse.search !== ''
   const live = (c: Community): boolean => streamLive(voiceChat, c.id, c.voiceChatStatus?.isActive)
-  // The Streaming filter narrows the communities already read to the live ones
   const sourceList = showingMine ? mine : browse.items
   const gridList = sourceList.filter((c) => !streaming || live(c))
   const actions: CardActions = {
@@ -320,7 +286,6 @@ export function CommunitiesPage({
     setTab('invites')
     loadInvites()
   }
-  // The count is the service's total, blank while the first page loads; filtered, the cards shown
   const title = showingMine ? 'My Communities' : searching ? `Results for '${browse.search}'` : 'Browse Communities'
   const count = showingMine || streaming ? `(${gridList.length})` : browse.loading || browse.failed === true ? '' : `(${browse.total})`
 
@@ -409,7 +374,6 @@ export function CommunitiesPage({
               <CommunityCard loading loadingLabel="Loading communities" />
             </div>
           ) : !showingMine && browse.failed === true ? null : gridList.length === 0 ? (
-            // communities were read, so the Streaming filter hid them all
             sourceList.length > 0 ? (
               <EmptyState variant="inline" icon={<People size={34} />} title="No communities streaming" />
             ) : showingMine ? (

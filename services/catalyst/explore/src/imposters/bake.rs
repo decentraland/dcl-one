@@ -292,7 +292,6 @@ impl BakeQueue {
             let overdue =
                 now.duration_since(started).unwrap_or_default() > self.cfg.timeout + HOLD_GRACE;
             let gone = record.is_some() && file.try_lock().is_ok();
-            // A claim may have renamed a new marker over this one since the open.
             if !(gone || overdue) || !same_file(&file, &held) {
                 continue;
             }
@@ -438,8 +437,7 @@ pub fn bake_args(tile: TileKey, cfg: &BakeConfig, staging: &Path) -> Vec<String>
         args.push("--sdk6-adaption-layer".to_string());
         args.push(cfg.sdk6_adaption_layer.clone());
     }
-    // the renderer resolves no tile without an imposter store to key its cache by; with
-    // --no-download it never fetches from it, so this node's own store names it
+    // The renderer resolves no tile without an imposter store to key its cache by; with --no-download it never fetches, so this node's store names it.
     args.extend([
         "--imposter-url-base".to_string(),
         format!("{}/bvimposters", cfg.server.trim_end_matches('/')),
@@ -524,7 +522,6 @@ pub async fn run_bake(cfg: &BakeConfig, store: Arc<FileCache>, tile: TileKey) ->
             if let Some(pid) = pid {
                 kill_group(pid);
             }
-            // No process groups here: kill the child itself.
             #[cfg(not(unix))]
             let _ = child.kill().await;
             let _ = child.wait().await;
@@ -618,8 +615,6 @@ mod tests {
 
     fn test_cfg(bin: &str) -> BakeConfig {
         BakeConfig {
-            // Through sh, not exec: exec of the just-written script fails with
-            // ETXTBSY while a sibling test's forked child still holds its write fd.
             wrapper: "/bin/sh".to_string(),
             bin: bin.to_string(),
             server: "https://catalyst.example".to_string(),

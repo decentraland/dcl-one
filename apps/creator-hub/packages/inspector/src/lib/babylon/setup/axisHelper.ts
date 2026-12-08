@@ -99,7 +99,6 @@ function createAxis(definition: AxisDefinition, scene: BABYLON.Scene): BABYLON.M
 
   const material = createAxisMaterial(name, diffuseColor, emissiveColor, scene);
 
-  // Create axis cylinder
   const axis = BABYLON.MeshBuilder.CreateCylinder(
     getHelperName(`${name}Axis`),
     { height: length, diameter: thickness },
@@ -111,7 +110,6 @@ function createAxis(definition: AxisDefinition, scene: BABYLON.Scene): BABYLON.M
   axis.isPickable = false;
   meshes.push(axis);
 
-  // Create arrow cone
   const cone = BABYLON.MeshBuilder.CreateCylinder(
     getHelperName(`${name}Cone`),
     { height: arrow.height, diameterTop: 0, diameterBottom: arrow.width },
@@ -195,7 +193,6 @@ export function setupAxisHelper(
   axisScene.autoClearDepthAndStencil = false;
   axisScene.blockMaterialDirtyMechanism = true;
 
-  // Create axis helper camera with viewport in top-right corner
   const axisCamera = new BABYLON.ArcRotateCamera(
     getHelperName('Camera'),
     AXIS_CONFIG.camera.alpha,
@@ -212,7 +209,6 @@ export function setupAxisHelper(
   );
   axisScene.activeCamera = axisCamera;
 
-  // Create all axes and labels in the axis scene
   const meshes: BABYLON.Mesh[] = [];
   for (const axis of AXES) {
     const axisMeshes = createAxis(axis, axisScene);
@@ -229,7 +225,6 @@ export function setupAxisHelper(
 
   const lights = createLights(axisScene);
 
-  // Render the axis scene after the main scene renders
   const renderObserver = scene.onAfterRenderObservable.add(() => {
     if (areEditorHelpersHidden(scene)) return;
     const cameraAngles = getMainCamera();

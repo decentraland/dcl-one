@@ -1,7 +1,5 @@
 // @vitest-environment jsdom
 import "../test-setup";
-// A managed (web2) session registers a NAME with credits: its in-app wallet only signs, so useCredits
-// goes out as a relayed meta-transaction on the CreditsManager and the wallet itself sends nothing.
 
 import { reviewAttempt } from "@shop/model/review";
 import { decodeFunctionData, type Hex } from "viem";
@@ -23,7 +21,6 @@ const ARGS: NameUseCreditsArgs = {
   maxCreditedValue: "1000",
 };
 
-/** Only what an in-app wallet answers: its account and EIP-712 signatures. */
 function inAppWallet(): Eip1193Provider & { methods: string[] } {
   const wallet = createFakeWallet();
   const methods: string[] = [];

@@ -1,6 +1,4 @@
-// MePanel — the panel the Me button opens: the player's name, the wallet address and the invite link to
-// copy, the player's own pages, and the ways out, as unity-explorer's profile menu draws them (no picture). The bar places it and closes it; every action comes in
-// by props, and a row whose action the bar does not pass is not drawn.
+// The Me panel: name, wallet address, invite link, the player's pages and the exits, as unity-explorer's profile menu. A row whose action the bar does not pass is not drawn.
 
 import { useEffect, useRef, useState } from 'react'
 import { showConfirm, showToast, VerifiedBadge } from '../../../design'
@@ -20,21 +18,15 @@ export interface MePanelProps {
   profile: Pick<Profile, 'address' | 'name' | 'hasClaimedName' | 'nameColor'> | null
   /** The player's invite link, copied by INVITE FRIENDS; the button is left out without one. */
   inviteLink?: string
-  /** Open the player's own passport. */
   onProfile: () => void
-  /** Open the player's own passport on its badges. */
   onBadges?: () => void
-  /** Leave the world for the start screen, signed out; the row asks first. The bar passes it for a sign-in on the web the player made, a guest's included. */
   onSignOut?: () => void
-  /** Leave the application. */
   onExit?: () => void
-  /** Called after a row's action, so the bar closes the panel. */
   onClose: () => void
 }
 
 const COPIED_MS = 1200
 
-// The art keeps its own colours (the red Exit), so it is drawn as a picture at its own size.
 const art = (src: string): React.JSX.Element => <img src={src} alt="" draggable={false} />
 
 export function MePanel({ profile, inviteLink, onProfile, onBadges, onSignOut, onExit, onClose }: MePanelProps): React.JSX.Element {
@@ -46,8 +38,6 @@ export function MePanel({ profile, inviteLink, onProfile, onBadges, onSignOut, o
     act()
     onClose()
   }
-  // Sign Out asks first. The panel stays open under the question, so Cancel and Escape hand the
-  // focus back to the row; only the confirmed sign-out closes the panel.
   const askSignOut = (signOut: () => void) => (e: React.MouseEvent<HTMLButtonElement>): void => {
     e.currentTarget.focus()
     void showConfirm({ title: 'Sign out?', body: 'You leave the world and return to the start screen.', cancelLabel: 'Cancel', confirmLabel: 'Sign Out' }).then((confirmed) => {
@@ -77,7 +67,6 @@ export function MePanel({ profile, inviteLink, onProfile, onBadges, onSignOut, o
   const color = profile != null ? userColor(profile.address, profile.name, profile.hasClaimedName, profile.nameColor) : undefined
   const wallet = profile != null && isAddress(profile.address) ? profile.address : null
   const { base, tag } = splitName(profile?.name ?? '')
-  // an unclaimed name is told apart by the end of its wallet, as in every other list of players
   const shownTag = tag !== '' ? tag : profile != null && !profile.hasClaimedName && wallet != null ? `#${wallet.slice(-4)}` : ''
   const footer = onSignOut != null || onExit != null
 

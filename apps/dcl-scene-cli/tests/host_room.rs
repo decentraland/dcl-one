@@ -226,7 +226,6 @@ async fn the_host_answers_state_requests_and_registered_messages() {
     let mut peer = connect_ws(&format!("ws://{addr}/mini-comms/room-1"), "rfc5").await;
     let (_alias, peers) = handshake(&mut peer, &signer).await;
     let deadline = Instant::now() + Duration::from_secs(90);
-    // the host may have joined before us (in the welcome) or after (a join)
     if !peers.values().any(|a| a == HOST_ADDRESS) {
         loop {
             let left = deadline.saturating_duration_since(Instant::now());
@@ -261,8 +260,6 @@ async fn the_host_answers_state_requests_and_registered_messages() {
         "the synced cube gives the state reply a body"
     );
 
-    // a registered message reaches the server handler with the sender in its
-    // context, and the reply comes back through the same room
     send_scene_frame(&mut peer, ping_frame(1, 1_700_000_000_000)).await;
     let (n, from) = loop {
         let update = next_update(&mut peer, deadline).await;

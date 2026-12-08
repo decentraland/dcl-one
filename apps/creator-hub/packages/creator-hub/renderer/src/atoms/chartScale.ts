@@ -1,5 +1,4 @@
-// Scale helpers for the SVG charts. The numbers follow the d3 algorithms (tick steps of 1, 2 and 5, "nice"
-// domains, band padding), so a chart keeps the geometry of a d3-based one without the library.
+// SVG chart scale helpers following the d3 algorithms (ticks of 1, 2 and 5; nice domains; band padding).
 
 const E10 = Math.sqrt(50);
 const E5 = Math.sqrt(10);
@@ -31,7 +30,6 @@ function tickSpec(start: number, stop: number, count: number): [number, number, 
   return [i1, i2, inc];
 }
 
-/** Round tick values between `start` and `stop`, about `count` of them. */
 export function linearTicks(start: number, stop: number, count: number): number[] {
   if (!(count > 0) || !Number.isFinite(start) || !Number.isFinite(stop)) return [];
   if (start === stop) return [start];
@@ -42,7 +40,6 @@ export function linearTicks(start: number, stop: number, count: number): number[
   return ticks;
 }
 
-/** Widens `[start, stop]` to round values, for about `count` ticks. */
 export function niceLinear(start: number, stop: number, count: number): [number, number] {
   if (!(stop > start) || !(count > 0)) return [start, stop];
   let lo = start;
@@ -67,7 +64,6 @@ export function niceLinear(start: number, stop: number, count: number): [number,
 
 export type Scale = (value: number) => number;
 
-/** Maps `[d0, d1]` on `[r0, r1]`. A domain with no extent maps on the middle of the range. */
 export function linearScale(d0: number, d1: number, r0: number, r1: number): Scale {
   const span = d1 - d0;
   if (!span) return () => (r0 + r1) / 2;
@@ -116,7 +112,6 @@ const day: Unit = {
   offset: (date, step) => date.setDate(date.getDate() + step),
   field: date => date.getDate() - 1,
 };
-// Weeks start on Sunday.
 const week: Unit = {
   floor: date => {
     date.setDate(date.getDate() - date.getDay());
@@ -161,10 +156,6 @@ const TIME_STEPS: Array<[Unit, number, number]> = [
   [year, 1, 365 * DAY],
 ];
 
-/**
- * Widens a time domain (epoch milliseconds) to the calendar step that fits about `count` ticks: seconds to
- * years, in local time. A span under `count` seconds, or over `count` years, stays as it is.
- */
 export function niceTime(start: number, stop: number, count: number): [number, number] {
   if (!(stop > start) || !(count > 0)) return [start, stop];
   const target = (stop - start) / count;
@@ -195,7 +186,6 @@ export function niceTime(start: number, stop: number, count: number): [number, n
 
 export type BandScale = { start: (index: number) => number; step: number; bandwidth: number };
 
-/** `count` bands on `[r0, r1]`. `gapRatio` is the part of each step left empty, half of it at each end. */
 export function bandScale(count: number, r0: number, r1: number, gapRatio = 0): BandScale {
   const step = (r1 - r0) / Math.max(1, count);
   const first = r0 + (r1 - r0 - step * (count - gapRatio)) * 0.5;
@@ -204,7 +194,6 @@ export function bandScale(count: number, r0: number, r1: number, gapRatio = 0): 
 
 const round3 = (value: number) => Math.round(value * 1000) / 1000;
 
-/** Straight segments through the points. A missing point (`null`) breaks the line; a lone point is a closed dot. */
 export function linePath(points: Array<[number, number] | null>): string {
   let path = '';
   let run = 0;
@@ -224,7 +213,6 @@ export function linePath(points: Array<[number, number] | null>): string {
   return path;
 }
 
-/** Index of the value nearest to `target` in a rising list; -1 for an empty list. */
 export function nearestIndex(values: number[], target: number): number {
   let best = -1;
   let distance = Infinity;
@@ -238,6 +226,5 @@ export function nearestIndex(values: number[], target: number): number {
   return best;
 }
 
-/** Tick count for an axis of `length` pixels when none is asked for: one each 50 pixels, two at least. */
 export const defaultTickCount = (length: number, asked?: number) =>
   Math.min(999, Math.max(2, asked ?? Math.floor(Math.abs(length) / 50)));

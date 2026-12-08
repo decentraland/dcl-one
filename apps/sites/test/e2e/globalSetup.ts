@@ -2,10 +2,8 @@ import { Pool } from "pg";
 
 import { seedPlaces } from "./seed";
 
-// The fixture is a running v2 node on the lab Postgres (tests/README.md
-// section 2): `catalyst schema apply` into this agent's own database, then
-// `catalyst serve --serve-unsynced`. Both must be named; nothing is provisioned
-// here and nothing skips silently.
+// The fixture is a running v2 node on the lab Postgres (tests/README.md section 2): `catalyst schema apply` into this
+// agent's own database, then `catalyst serve --serve-unsynced`. Nothing is provisioned here and nothing skips silently.
 const NODE_VAR = "SITES_E2E_NODE_URL";
 const PG_VAR = "SITES_E2E_PG_URL";
 

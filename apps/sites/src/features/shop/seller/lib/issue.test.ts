@@ -84,7 +84,7 @@ describe('lib/issue', () => {
   describe('isIssueValid (supply cap + row validation)', () => {
     it('should accept rows whose total is within the available supply', () => {
       expect(isIssueValid([{ address: A, amount: 3 }], 5)).toBe(true)
-      expect(isIssueValid([{ address: A, amount: 5 }], 5)).toBe(true) // exactly the cap
+      expect(isIssueValid([{ address: A, amount: 5 }], 5)).toBe(true)
     })
     it('should reject when the total exceeds the available supply', () => {
       expect(isIssueValid([{ address: A, amount: 6 }], 5)).toBe(false)

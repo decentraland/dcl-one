@@ -4,10 +4,6 @@ import { absoluteUrl, socialMeta } from "./social-meta";
 
 type StaticCard = { title: string; description: string };
 
-/**
- * decentraland.org's cards for its marketing and legal pages (sites-deployer `OpenGraphStaticPageRoute`),
- * by served path. The document title is `{title} | Decentraland`.
- */
 export const STATIC_PAGE_CARDS = {
   "/download": {
     title: "Download Decentraland",
@@ -57,7 +53,6 @@ export function isStaticPagePath(path: string): path is StaticPagePath {
   return Object.hasOwn(STATIC_PAGE_CARDS, path);
 }
 
-/** The head of a static page: its card, with the canonical at `base + path` when the base is known. */
 export function staticPageMeta(
   path: StaticPagePath,
   base: string | undefined,

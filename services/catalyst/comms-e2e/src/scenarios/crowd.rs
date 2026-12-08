@@ -399,7 +399,6 @@ pub(crate) fn note_joins(
             .map(PlayerJoins::last_ms)
             .collect::<Vec<_>>(),
     );
-    // per player, `[other player, ms]` for every join event it caught
     ctx.note(
         "join_events_by_player",
         evidence
@@ -504,7 +503,6 @@ async fn crowd(ctx: Ctx) -> Result<()> {
     ctx.note("players", players);
     ctx.note("transport", format!("{:?}", ctx.transport()));
 
-    // everyone arrives at once, as a crowd does when an event starts
     let started = Instant::now();
     let bots = enter_crowd(&ctx, &identities, &realm, &spots).await?;
     ctx.note("all_entered_ms", crate::casts::millis(started.elapsed()));
@@ -513,7 +511,6 @@ async fn crowd(ctx: Ctx) -> Result<()> {
     let watched = watch(&bots, &wallets, &spots, &realm, started, deadline).await;
     let outcome = match watched {
         Ok(sightings) => {
-            // the join events first: they are what each client itself was told
             let (_, joins) = note_joins(&ctx, &wallets, &realm);
             let held = note_sightings(&ctx, &sightings);
             match (joins, held) {
@@ -525,7 +522,6 @@ async fn crowd(ctx: Ctx) -> Result<()> {
         Err(interrupted) => Err(anyhow!(interrupted)),
     };
 
-    // every player leaves the way a client does, whatever the outcome
     let left = leave_all(&ctx, bots).await;
     settle(&ctx, outcome, left)
 }

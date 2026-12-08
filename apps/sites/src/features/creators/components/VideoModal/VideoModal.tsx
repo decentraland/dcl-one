@@ -7,19 +7,12 @@ import { VideoDropzone } from './VideoDropzone'
 import styles from './VideoModal.module.css'
 
 type Props = {
-  /** The current preview video, or null when the item has none yet. */
   video: Blob | null
-  /** Watch-only: the video is frozen (a published, approved item) or the viewer has no edit rights. */
   viewOnly?: boolean
-  /** A picked file replaces the video. */
   onChange: (video: File) => void
   onClose: () => void
 }
 
-/**
- * Smart wearable preview video editor, stacked over the add-items modal (legacy UploadVideoStep +
- * EditVideoModal): drop or browse an MP4, watch it, replace it. Holds no draft state.
- */
 export function VideoModal({ video, viewOnly = false, onChange, onClose }: Props) {
   const { t } = useTranslation()
   const [isReplacing, setReplacing] = useState(false)
@@ -57,7 +50,6 @@ export function VideoModal({ video, viewOnly = false, onChange, onClose }: Props
             </div>
           </>
         ) : viewOnly ? (
-          // The stored video is still being fetched: a watcher never gets the dropzone.
           <div
             className={styles.loading}
             aria-busy="true"

@@ -1,4 +1,3 @@
-/* Source's detail hero: the cover under a dark fade, the title and actions over its bottom. */
 .hero {
   position: relative;
   display: flex;
@@ -96,7 +95,6 @@ a.location:hover {
   overflow-wrap: anywhere;
 }
 
-/* Source's detail body: the page's purple glow under the hero. */
 .body {
   background: radial-gradient(
     80% 120% at 50% 40%,
@@ -165,7 +163,6 @@ a.location:hover {
   white-space: nowrap;
 }
 
-/* Phones stack the cover above the title and actions, as source. */
 @media (max-width: 767px) {
   .hero {
     display: block;
@@ -183,8 +180,6 @@ a.location:hover {
     display: none;
   }
 }
-
-/* The live kicker */
 
 .liveBadge {
   composes: text6c6162656c2f746167 from '../../../foundations/typography/text-styles.module.css';

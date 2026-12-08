@@ -68,8 +68,7 @@ export default function NamesBrowse({ client }: { client?: ShopClient }) {
   const [filtersOpen, setFiltersOpen] = useState(false);
   const results = useResource((signal) => fetchNameResales(query, { client: client ?? shopClient(), signal }), [nameResaleQueryToSearch(query), client]);
 
-  // A price applied from the range (a handle moved step by step, a typed bound) replaces the entry: Back leaves the
-  // range rather than stepping back through it.
+  // A price applied from the range replaces the history entry, so Back leaves the range rather than stepping through it.
   const update = (patch: Partial<NameResaleQuery>, options?: { replace?: boolean }) => {
     const next = { ...query, ...patch, page: patch.page ?? 1 };
     const q = new URLSearchParams(nameResaleQueryToSearch(next));

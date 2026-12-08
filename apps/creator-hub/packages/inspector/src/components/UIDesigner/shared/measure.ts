@@ -2,7 +2,6 @@ import type { Entity } from '@dcl/ecs';
 
 import { getNodeElement } from './node-registry';
 
-/** The editor zoom: the factor between viewport px and the logical (Yoga) px conversions work in. */
 export const DEFAULT_CANVAS_SCALE = 0.4;
 
 let canvasScale = DEFAULT_CANVAS_SCALE;
@@ -19,7 +18,6 @@ function cssPx(style: CSSStyleDeclaration, ...props: string[]): number {
   return props.reduce((sum, prop) => sum + (parseFloat(style.getPropertyValue(prop)) || 0), 0);
 }
 
-/** Measure the box a node's percentages resolve against — its containing block. */
 export function measureParentBox(entity: Entity): { width: number; height: number } | null {
   const el = getNodeElement(entity);
   const parent = el?.parentElement;
@@ -42,7 +40,6 @@ export function measureParentBox(entity: Entity): { width: number; height: numbe
   };
 }
 
-/** Measure the node's own rendered box, in logical (Yoga) px. */
 export function measureNodeBox(entity: Entity): { width: number; height: number } | null {
   const el = getNodeElement(entity);
   if (!el) return null;
@@ -52,7 +49,6 @@ export function measureNodeBox(entity: Entity): { width: number; height: number 
   return { width: r.width / scale, height: r.height / scale };
 }
 
-/** The node's rendered offset from the parent's padding box (inside border, outside padding). */
 export function offsetInParent(
   el: HTMLElement,
   parent: HTMLElement,
@@ -67,13 +63,11 @@ export function offsetInParent(
   };
 }
 
-/** Which parent dimension a length path resolves its percentage against. */
 export function axisForPath(path: string): 'width' | 'height' {
   if (/^(margin|padding)/.test(path)) return 'width';
   return /height|top|bottom/i.test(path) ? 'height' : 'width';
 }
 
-/** Convert a length between YGUnit POINT(1) and PERCENT(2) against `parentDim`. */
 export function convertLength(
   value: number,
   fromUnit: number,

@@ -1,6 +1,3 @@
-/* Event cards, at the reference canvas's px. A card is an unclipped box: its `surface` child is
-   the rounded shape (background, picture, live stripe), and the text and buttons sit over it, so
-   a tooltip can leave the card. */
 
 .card,
 .banner {
@@ -50,7 +47,6 @@
   width: 5px;
   background: var(--red);
 }
-/* the whole card opens the detail; the buttons sit above this */
 .open {
   position: absolute;
   inset: 0;
@@ -177,7 +173,6 @@
   height: 26px;
   border-radius: var(--r-pill);
   background: var(--panel);
-  /* a caller's container may set the count's size */
   font-size: var(--friends-more-size, var(--type-13));
   font-weight: 600;
 }

@@ -1,7 +1,5 @@
 #!/usr/bin/env node
-// Output fixture: services/catalyst/tests/fixtures/conformance/social/source-contracts/referral-slack.json
-// Actual source payload builders, Slack component and installed SDK. The axios
-// adapter is in-process; no Slack message or other external request is sent.
+// Output fixture: services/catalyst/tests/fixtures/conformance/social/source-contracts/referral-slack.json. Runs the source payload builders, Slack component and SDK in-process; no Slack or other external request is sent.
 const { requireNode26, sourceCapture, sha256 } = require('./social-capture-common.cjs')
 requireNode26()
 if (!process.argv[2] || !process.argv[3]) throw Error('Usage: node tooling/social-service-slack-cases.cjs <upstream-checkout> <output.json>')
@@ -14,7 +12,6 @@ const policy = req('@slack/web-api/dist/retry-policies').tenRetriesInAboutThirty
 const originalRequest = WebClient.prototype.makeRequest
 let scenario, attempts
 WebClient.prototype.makeRequest = function (...args) {
-  // Preserve source retry decisions/counts while making test waits <=1ms.
   this.retryConfig = { ...policy, minTimeout: 0, maxTimeout: 1 }
   this.axios.defaults.adapter = async config => {
     attempts.push({ method: config.method, path: config.url, authorization: config.headers.Authorization,

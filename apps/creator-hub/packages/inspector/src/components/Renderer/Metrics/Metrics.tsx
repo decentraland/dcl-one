@@ -39,10 +39,7 @@ const Metrics = withSdk<WithSdkProps>(({ sdk }) => {
   const entitiesOutOfBoundaries = useAppSelector(getEntitiesOutOfBoundaries);
   const hasCustomCode = useAppSelector(getHasCustomCode);
   const [showMetrics, setShowMetrics] = React.useState(false);
-  // Scene metrics are computed by introspecting the renderer's own scene graph.
-  // Only Babylon exposes that; the Bevy engine runs out-of-process in an iframe,
-  // so its metrics facet reports zeros. Rather than show false 0s, gray the tab
-  // out under any non-Babylon renderer (#1368).
+  // Metrics read the Babylon scene graph; the out-of-process Bevy engine reports zeros, so its tab is greyed out (#1368).
   const metricsUnavailable = sdk.currentRendererId !== 'babylon';
   const [sceneLayout, setSceneLayout] = React.useState<Layout>({
     base: { x: 0, y: 0 },

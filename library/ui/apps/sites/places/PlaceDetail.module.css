@@ -1,9 +1,3 @@
-/* The scene page as decentraland.org draws it: the layout, the live watcher, the chat panel and the jump-in dialog.
-   Colours, spacing, radii and font sizes are the @dcl/one-ui tokens where the reference value equals one;
-   a value with no token keeps the reference literal and says so. Font weights, line-heights and
-   letter-spacing are the reference's: the foundations have no token for them outside the text styles,
-   and only .chatEmpty matches a text style (body/md) in size, weight and line-height. Sizes (icons,
-   boxes) are the reference's: the foundations have no size tokens. */
 .page {
   --panel: radial-gradient(
     47.39% 84.22% at 42.4% 26.48%,
@@ -29,7 +23,6 @@
   margin: 0;
 }
 
-/* MUI Typography sets its letter-spacing in em on each text, so it scales with the text's own size. */
 .title,
 .by,
 .modalTitle,
@@ -205,8 +198,6 @@
   gap: var(--dcl-space-16);
 }
 
-/* The like, dislike and favorite buttons (Buttons / CardActionButton) with the counts; the reference has no such
-   row, so its spacing and text are the foundations tokens. In the bar it takes the left side. */
 .rating {
   display: flex;
   flex-wrap: wrap;
@@ -269,7 +260,6 @@
   text-align: center;
 }
 
-/* With messages the column is a scrolling list (the reference's ChatMessages: 48px between messages). */
 .chatMessagesList {
   flex-direction: column;
   align-items: stretch;
@@ -329,7 +319,6 @@
 }
 
 .chatEmpty {
-  /* body/md is the reference's Inter at its size, weight and line-height; the letter-spacing is the reference's. */
   letter-spacing: 0.01071em;
   color: var(--dcl-neutrals-snow);
 }
@@ -398,7 +387,6 @@
   color: var(--dcl-neutrals-silver);
 }
 
-/* The shared select keeps its own width beside the label instead of filling the row. */
 .pickerField {
   display: inline-flex;
   min-width: 0;
@@ -552,12 +540,10 @@
   padding-top: 20px;
 }
 
-/* The shared JumpInCTA's width: the row's free space on a phone, the reference's width from 900px. */
 .modalJump {
   flex: 1 1 auto;
 }
 
-/* The copy button with its "Copied!" note above it, as the Jump In dialog draws it. */
 .copyWrap {
   position: relative;
   display: inline-flex;

@@ -1,8 +1,3 @@
-// Server offers for the detail tests and stories, built by payment/fixtures.ts the way
-// tests/shop/policy.rs builds its facts, for the same assets discovery/fixtures.ts lists: item 7 of the
-// collection (a store mint / creator order), token 42 (its resale), a LAND parcel and a NAME. An
-// `outage` variant keeps the rule's methods but states the credits price missing, as the server does
-// when the MANA/USD feed is stale.
 
 import type { PurchaseOffer } from "@shop/model/purchase";
 import type { Session } from "@shop/model/settlement";
@@ -19,7 +14,6 @@ const BUILD: Record<OfferKind, (session: Session) => PurchaseOffer> = {
   name: (s) => nameRegistration(s),
 };
 
-/** The server stating the credits price missing (the MANA/USD feed): credits stay, unpriced. */
 export function withCreditsOutage(offer: PurchaseOffer): PurchaseOffer {
   if (!offer.eligibility.allowed.includes("credits")) return offer;
   return { ...offer, quotes: offer.quotes.filter((q) => q.method !== "credits"), unavailable: [{ method: "credits", missing: "manaUsdRate" }] };
@@ -27,7 +21,6 @@ export function withCreditsOutage(offer: PurchaseOffer): PurchaseOffer {
 
 export type OfferScenario = { kind: OfferKind; outage?: boolean } | "routeMissing" | "failed" | "loading";
 
-/** An offer source answering every query with the scenario's offer for the asking session. */
 export function fixtureOfferSource(scenario: OfferScenario): OfferSource & { calls: number } {
   const source = Object.assign(
     async (queries: Parameters<OfferSource>[0], session: Session) => {

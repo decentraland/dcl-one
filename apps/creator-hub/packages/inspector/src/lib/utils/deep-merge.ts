@@ -16,11 +16,7 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
   return prototype === Object.prototype || prototype === null;
 }
 
-/**
- * Gives a new object with `changes` on top of `base`. Plain objects merge key by key. Any other
- * value in `changes` replaces the value in `base`: an array is not joined with the array in
- * `base`, and `undefined` stays. Keys that can change how an object behaves are left out.
- */
+/** Deep-merges `changes` over `base`: plain objects key by key, any other value replaces. Keys that change object behaviour are dropped. */
 export function mergeDeep(base: object, changes: object = {}): Record<string, unknown> {
   const merged: Record<string, unknown> = {};
   for (const source of [base, changes] as Record<string, unknown>[]) {

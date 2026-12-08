@@ -10,40 +10,33 @@ function withAlpha(hex: string, alpha: number): Color4 {
 }
 
 const COLORS = {
-  // brand
   primary: Color4.fromHexString('#FF2D55'),
 
-  // surfaces
   panel: Color4.fromHexString('#16161E'),
   surface: Color4.fromHexString('#22222C'),
   surfaceElevated: Color4.fromHexString('#22222C'),
   surfaceHover: Color4.fromHexString('#2A2A36'),
 
-  // text
   textPrimary: Color4.White(),
   textSecondary: Color4.fromHexString('#8A8A99'),
   textTertiary: Color4.fromHexString('#D0D0DA'),
   textDisabled: withAlpha('#8A8A99', 0.5),
   textOnPrimary: Color4.White(),
 
-  // borders & dividers
   border: Color4.fromHexString('#32323E'),
   borderSubtle: Color4.fromHexString('#32323E'),
   outline: Color4.fromHexString('#3C3C4A'),
   divider: Color4.fromHexString('#2A2A36'),
 
-  // semantic
   success: Color4.fromHexString('#4ADE80'),
   successBg: withAlpha('#4ADE80', 0.12),
   info: Color4.fromHexString('#8F9AFF'),
   danger: Color4.fromHexString('#FF5C7C'),
   dangerOverlay: withAlpha('#FF2D55', 0.14),
 
-  // tinted icon-badge backgrounds
   badgeMagenta: withAlpha('#FF2D55', 0.14),
   badgeBlue: withAlpha('#8F9AFF', 0.14),
 
-  // inputs
   inputBackground: Color4.fromHexString('#22222C'),
   inputText: Color4.White(),
   inputPlaceholder: Color4.fromHexString('#8A8A99'),

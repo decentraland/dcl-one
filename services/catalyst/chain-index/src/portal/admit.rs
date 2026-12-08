@@ -282,10 +282,7 @@ impl Admission {
     fn enter(&self) -> Option<Ticket<'_>> {
         let mut h = self.health();
         let now = Instant::now();
-        // A hold the limiter set (a 429, 503 or 529), seen now or passed
-        // since: every window that entered before it settles nothing (a
-        // probe in flight included), and the portal cools until it passes
-        // (a longer cooling stays), then one window probes it.
+        // A hold the limiter set (429, 503 or 529) settles every window that entered before it, and the portal cools until it passes.
         let holds = self.reader.holds();
         let held = self.reader.cooling();
         if holds != h.seen_holds || (held && h.cooling_until.is_none()) {
@@ -545,8 +542,6 @@ impl<S: LogSource> AdmittedPortal<'_, S> {
             let (coverage, age) = self.coverage(reader, std::mem::take(&mut fresh)).await?;
             let above = coverage.finalized.as_ref().is_none_or(|n| from > n.number);
             if above && !reread && age > coverage_ttl {
-                // The lake may have finalized past the answer since it was
-                // read (a long pass): read it again, once a window.
                 reread = true;
                 fresh = true;
                 continue;
@@ -592,8 +587,6 @@ impl<S: LogSource> AdmittedPortal<'_, S> {
                 if readmitted {
                     return Err(Outcome::RevisionMoved);
                 }
-                // Every page read is dropped: the window is admitted again
-                // from the original filters under a fresh answer.
                 readmitted = true;
                 fresh = true;
                 continue;
@@ -742,7 +735,6 @@ impl<S: LogSource> LogSource for AdmittedPortal<'_, S> {
         )
         .await
         .unwrap_or_else(|_| {
-            // A deadline spent waiting on the RPC's anchor is the RPC's.
             Err(if in_anchor.load(Ordering::SeqCst) {
                 Outcome::AnchorUnavailable
             } else {
@@ -769,8 +761,6 @@ impl<S: LogSource> LogSource for AdmittedPortal<'_, S> {
         let (mut logs, mut reached) = (plan.logs, plan.reached);
         let mut from_rpc = Vec::new();
         if !plan.rpc_groups.is_empty() {
-            // An RPC read that fails fails the window, as in `rpc` mode; it
-            // says nothing of the portal.
             let split = AtomicUsize::new(0);
             let r = {
                 let _flush = RpcFlush {
@@ -783,10 +773,7 @@ impl<S: LogSource> LogSource for AdmittedPortal<'_, S> {
                     .await?
             };
             sent.logs = split.load(Ordering::SeqCst);
-            // Both sides hold every log of their addresses up to their own
-            // end: the window reaches the lower one.
             reached = reached.min(r.reached);
-            // Saturates: every i64 block is at or below a larger `reached`.
             let cut = i64::try_from(reached).unwrap_or(i64::MAX);
             logs.retain(|l| log_position(l).0 <= cut);
             from_rpc = r
@@ -865,8 +852,6 @@ impl<S: LogSource> LogSource for AdmittedPortal<'_, S> {
     }
 
     async fn block_times(&self, logs: &[RpcLog]) -> Result<Read<HashMap<i64, i64>>, RpcError> {
-        // Logs read from the portal carry their block's time: only the
-        // others need headers.
         self.inner.block_times(logs).await
     }
 

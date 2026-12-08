@@ -7,11 +7,6 @@ import SitesLayout from "@/features/components/chrome/SitesLayout";
 import { useFailedReadRecovery } from "@/features/components/useFailedReadRecovery";
 import { communityErrorReason, isCommunityError } from "@/features/social/community/errors";
 
-/**
- * The document request's 404/503 response and a client navigation's failed community read render the
- * same screen. Retry resets the failed read and reloads the route; leaving releases it, so coming back
- * reads again.
- */
 export function CommunityErrorPage() {
   const error = useRouteError();
   const params = useParams();

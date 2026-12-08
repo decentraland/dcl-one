@@ -76,14 +76,12 @@
   bottom: 0;
   border-radius: 16px;
 }
-/* The brand pattern, screened over the outfit's gradient at 65%. */
 .shop-chrome .shop-outfit-card__pattern {
   background: url("./assets/overview/outfit-card-pattern.webp") 0 0 / 184.32px 184.32px repeat;
   mix-blend-mode: screen;
   opacity: 0.65;
   pointer-events: none;
 }
-/* The ring: the cerise gradient, cut to a 4px band by masking out its content box. */
 .shop-chrome .shop-outfit-card__frame::after {
   content: "";
   position: absolute;
@@ -192,7 +190,6 @@
   border-radius: 6px;
   background: rgba(255, 255, 255, 0.2);
 }
-/* The secondary md Button, across the card. */
 .shop-chrome .shop-outfit-card__cta {
   width: 100%;
 }

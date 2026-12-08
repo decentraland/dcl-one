@@ -2,8 +2,6 @@ import type { CSSProperties, SVGProps } from 'react'
 import { cx } from '@/data/lib/creators/cx'
 import styles from './SaleIcon.module.css'
 
-// The Shop's glyphs for this modal, inlined with the same paths so both draw identically. Each fills or strokes with
-// currentColor; `data-sale-icon` is the hook the modal's styles size and tint them by.
 const GLYPHS = {
   alert: (
     <path
@@ -70,12 +68,10 @@ export type SaleIconName = keyof typeof GLYPHS
 
 type Props = Omit<SVGProps<SVGSVGElement>, 'name'> & {
   name: SaleIconName
-  /** Square size in px; without it the glyph is 20px. */
   size?: number
   color?: string
 }
 
-/** One of the modal's glyphs, drawn the way the Shop draws it. */
 export function SaleIcon({ name, size, color, className, style, ...rest }: Props) {
   const sized: CSSProperties = { ...(size ? { width: size, height: size } : {}), ...(color ? { color } : {}), ...style }
   return (

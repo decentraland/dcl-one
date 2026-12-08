@@ -1,8 +1,6 @@
 export const WAV_HEADER_BYTES = 44;
 
-// A canonical 44-byte header for 16-bit mono PCM. Written once with size 0 when a recording
-// starts and rewritten in place with the real size when it ends, so the file on disk is always a
-// WAV that players and whisper.cpp can open.
+// 44-byte header for 16-bit mono PCM, written with size 0 at start and fixed at the end, so the file is always a valid WAV.
 export function wavHeader(dataBytes: number, sampleRate: number): Buffer {
   const header = Buffer.alloc(WAV_HEADER_BYTES);
   header.write('RIFF', 0, 'ascii');
@@ -21,7 +19,6 @@ export function wavHeader(dataBytes: number, sampleRate: number): Buffer {
   return header;
 }
 
-// Loudest absolute sample in a chunk of little-endian 16-bit PCM.
 export function pcmPeak(pcm: Uint8Array): number {
   const view = new DataView(pcm.buffer, pcm.byteOffset, pcm.byteLength);
   let peak = 0;

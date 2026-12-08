@@ -1,5 +1,3 @@
-/** Shared value-parsing and validation helpers used by both the runtime and the inspector. */
-
 type Rgba = { r: number; g: number; b: number; a: number };
 
 /** Parse a `#RRGGBB`/`#RRGGBBAA` hex string into Color4-shaped `{ r, g, b, a }` in `[0..1]`; invalid input yields opaque black. */

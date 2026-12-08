@@ -612,25 +612,12 @@ async fn the_offers_read_like_the_live_read() {
         return;
     };
     let day = 24 * 60 * MINUTE;
-    // Parcel 1: A's latest listing (t1) over an older one (t9), and A's
-    // legacy order, which takes the order price. Parcel 3: two payment legs,
-    // the dearer first. Parcel 5: a listing by someone who does not own it.
-    // Parcel 7: effective in a minute. Parcel 9: expires in 30 s. Estate 1
-    // (a member) and estate 2 (holding parcel 12 from here). In cheapest
-    // order: parcels 10 and 12 at 9 (the token decides) under parcel 11 at
-    // 10, which sorts first as text; parcel 5 by its owner at estate 1's 500,
-    // and estate 2 at parcel 1's legacy 111, where the registry decides
-    // against the token order.
     fx.land_event(&format!(
         "INSERT INTO land_authz.authz_event (block_number, log_index, block_time, token_address, kind, token_id, estate_id) \
          VALUES ({{block}}, 0, 1600000999, '{ESTATE}', 'add_land', 12, 2)"
     ))
     .await;
     fx.fold_and_publish().await;
-    // In newest order (each token's first transfer time): estate 2 at parcel
-    // 1's time, where the registry decides against the token order; parcel 12
-    // at parcel 10's (the token decides); parcel 3 with a legacy missing time
-    // (0), last until the repair below.
     fx.sql(&format!(
         "UPDATE land_authz.authz_event SET block_time = 1600000001 WHERE token_address = '{ESTATE}' AND token_id = 2 AND kind = 'transfer'; \
          UPDATE land_authz.authz_event SET block_time = 1600000010 WHERE token_address = '{LAND}' AND token_id = 12 AND kind = 'transfer'; \
@@ -661,14 +648,10 @@ async fn the_offers_read_like_the_live_read() {
         }
     ));
     assert!(fx.compare("fresh").await > 5);
-    // The clock alone: a listing expires, a legacy order expires, a listing
-    // becomes effective.
     fx.compare_at("v3 expired", fx.now + 31_000, None).await;
     fx.compare_at("legacy expired", fx.now + 41_000, None).await;
     fx.compare_at("effective", fx.now + 61_000, None).await;
 
-    // A new listing: live until drained and refreshed. Its verdict row
-    // journals it too, and that journal is checked first.
     fx.trade(10, B, LAND, "6", &[60], 1_000, day, -day).await;
     assert_eq!(fx.gate().await.as_deref(), Some("land_journal"));
     fx.sql("DELETE FROM shop.land_listing_dirty").await;
@@ -687,7 +670,6 @@ async fn the_offers_read_like_the_live_read() {
     ));
     fx.compare("new listing").await;
 
-    // An admin cancellation of t1: parcel 1's listing is now t9.
     fx.sql(&format!(
         "INSERT INTO shop.trade_cancellations (target_hashed_signature, kind, signer, signature) VALUES ('h1', 'signer', '{A}', '0xs')"
     ))
@@ -696,7 +678,6 @@ async fn the_offers_read_like_the_live_read() {
     fx.settle().await;
     fx.compare("cancelled").await;
 
-    // A sold verdict.
     fx.sql(&format!(
         "UPDATE shop.trade_chain_state SET status = 'sold' WHERE trade_id = {}",
         trade_id(2)
@@ -706,7 +687,6 @@ async fn the_offers_read_like_the_live_read() {
     fx.settle().await;
     fx.compare("sold").await;
 
-    // A legacy order cancelled, and one created.
     fx.sql(&format!(
         "UPDATE shop.nft_order SET status = 'cancelled' WHERE contract_address = '{LAND}' AND token_id = 1"
     ))
@@ -716,7 +696,6 @@ async fn the_offers_read_like_the_live_read() {
     fx.settle().await;
     fx.compare("legacy orders").await;
 
-    // The cheaper of parcel 3's payment legs removed.
     fx.sql(
         "DELETE FROM shop.trade_assets_erc20 WHERE asset_id = md5('r3-1')::uuid; \
          DELETE FROM shop.trade_assets WHERE id = md5('r3-1')::uuid",
@@ -726,8 +705,6 @@ async fn the_offers_read_like_the_live_read() {
     fx.settle().await;
     fx.compare("dearer leg").await;
 
-    // Parcel 7 moves to C: the event sends reads live until its fold is
-    // published, and the refresh that follows drops A's listing.
     fx.land_event(&format!(
         "INSERT INTO land_authz.authz_event (block_number, log_index, block_time, token_address, kind, token_id, account) \
          VALUES ({{block}}, 0, 1600001000, '{LAND}', 'transfer', 7, '{C}')"
@@ -745,14 +722,11 @@ async fn the_offers_read_like_the_live_read() {
         Refreshed::Built { reason: "land", .. }
     ));
     fx.compare_at("transferred", fx.now + 61_000, None).await;
-    // C lists parcel 7: a listed token whose first transfer (its mint, the
-    // newest key) and latest one differ.
     fx.trade(15, C, LAND, "7", &[777], 1_000, day, -day).await;
     fx.settle().await;
     fx.compare_at("listed by its new owner", fx.now + 61_000, None)
         .await;
 
-    // Estate 1 emptied.
     fx.land_event(&format!(
         "INSERT INTO land_authz.authz_event (block_number, log_index, block_time, token_address, kind, token_id, estate_id) \
          VALUES ({{block}}, 0, 1600001001, '{ESTATE}', 'remove_land', 2, 1)"
@@ -765,9 +739,6 @@ async fn the_offers_read_like_the_live_read() {
     ));
     fx.compare("estate emptied").await;
 
-    // The block-time repair fills parcel 3's missing mint time and raises the
-    // cursor's rewrites in its statement: live until the rebuild, which
-    // rewrites parcel 3's offers alone.
     let before = fx.generations().await;
     fx.sql(&format!(
         "UPDATE land_authz.authz_event SET block_time = 1600000003 WHERE token_address = '{LAND}' AND token_id = 3 AND kind = 'transfer'; \
@@ -786,7 +757,6 @@ async fn the_offers_read_like_the_live_read() {
     assert_moved(&before, &after, &format!("{LAND}/3"), "repaired mint time");
     fx.compare("repaired mint time").await;
 
-    // The trades floor: t10 mirrored an hour ago.
     fx.sql(&format!(
         "UPDATE shop.trades SET mirrored_from = 'https://trades.example', mirrored_at = '{}' WHERE id = {}",
         clock(fx.now - 60 * MINUTE),
@@ -799,15 +769,12 @@ async fn the_offers_read_like_the_live_read() {
     fx.compare_at("floor after", fx.now, Some(clock(fx.now)))
         .await;
 
-    // Stale cursors: v3 listings out on both paths, then back.
     fx.sql(&format!(
         "UPDATE shop.chain_cursor SET folded_at = '{}' WHERE indexer = 'trade_events'",
         clock(fx.now - 120 * MINUTE)
     ))
     .await;
     fx.compare("stale trade events").await;
-    // A rebuild while a cursor is stale keeps the offers: freshness is the
-    // reader's, so they come back with the cursor and no refresh.
     fx.sql("INSERT INTO shop.land_listing_dirty (kind) VALUES ('rebuild')")
         .await;
     fx.refresh().await;
@@ -904,8 +871,6 @@ async fn each_gate_clause_reads_live() {
         fx.sql(restore).await;
         assert_eq!(fx.gate().await, None, "{restore}");
     }
-    // Entries that change no offer: a trade with no stored offer and no
-    // LAND leg, a leg of none, a `shop.nft` key, another network's.
     fx.sql(
         "INSERT INTO shop.land_listing_dirty (kind, trade_id) VALUES ('trade', gen_random_uuid()); \
          INSERT INTO shop.land_listing_dirty (kind, asset_id) VALUES ('asset', gen_random_uuid()); \
@@ -915,14 +880,12 @@ async fn each_gate_clause_reads_live() {
     )
     .await;
     assert_eq!(fx.gate().await, None, "irrelevant entries");
-    // Leg ids resolve through the stored offers and the current parents.
     fx.sql(
         "INSERT INTO shop.land_listing_dirty (kind, asset_id) VALUES ('asset', md5('r1-0')::uuid)",
     )
     .await;
     assert_eq!(fx.gate().await.as_deref(), Some("land_journal"));
     fx.sql("DELETE FROM shop.land_listing_dirty").await;
-    // A clock before the cutoff.
     assert_eq!(
         fx.gate_at(fx.now - 11 * MINUTE).await.as_deref(),
         Some("clock")
@@ -961,7 +924,6 @@ async fn a_published_verdict_is_read_without_a_refresh() {
     .unwrap();
     assert_eq!(height, 11, "stored above the published height");
     fx.compare("unpublished verdict").await;
-    // Another connection publishes 11: no drain, no refresh.
     fx.sql(
         "UPDATE shop.chain_cursor SET last_block = 11, fold_through = 11, folded_block = 11 \
          WHERE indexer = 'trade_events' AND network = 'ethereum'",
@@ -969,7 +931,6 @@ async fn a_published_verdict_is_read_without_a_refresh() {
     .await;
     assert_eq!(fx.gate().await, None);
     fx.compare("published verdict").await;
-    // Publication lost (stale) and restored.
     fx.sql(&format!(
         "UPDATE shop.chain_cursor SET folded_at = '{}' WHERE indexer = 'trade_events'",
         clock(fx.now - 120 * MINUTE)
@@ -982,13 +943,11 @@ async fn a_published_verdict_is_read_without_a_refresh() {
     ))
     .await;
     fx.compare("publication restored").await;
-    // Another chain's cursor.
     fx.sql("UPDATE shop.chain_cursor SET chain_id = 5 WHERE indexer = 'trade_events' AND network = 'ethereum'")
         .await;
     fx.compare("wrong chain").await;
     fx.sql("UPDATE shop.chain_cursor SET chain_id = 1 WHERE indexer = 'trade_events' AND network = 'ethereum'")
         .await;
-    // No cursor at build time, created later.
     fx.sql("DELETE FROM shop.chain_cursor WHERE indexer = 'trade_events' AND network = 'ethereum'")
         .await;
     fx.sql("INSERT INTO shop.land_listing_dirty (kind) VALUES ('rebuild')")
@@ -997,7 +956,6 @@ async fn a_published_verdict_is_read_without_a_refresh() {
     fx.compare("no cursor").await;
     crate::market::trade_events::tests::publish_cursors_at(&fx.pool, Some(clock(fx.now))).await;
     fx.compare("cursor created").await;
-    // A log past its fold.
     fx.sql(
         "INSERT INTO shop.trade_event (network, block_number, log_index, block_time, marketplace_address, kind, caller, new_index, tx_hash) \
          VALUES ('ethereum', 12, 0, 1, '0x2d6b3508f9aca32d2550f92b2addba932e73c1ff', 'contract_index_increased', '0x00000000000000000000000000000000000000cc', 1, '0x')",
@@ -1121,7 +1079,6 @@ async fn a_held_refresh_cannot_hide_a_drained_move() {
     let day = 24 * 60 * MINUTE;
     fx.trade(1, A, LAND, "1", &[100], 10_000, day, -day).await;
     fx.settle().await;
-    // T: a new listing, drained (its identity copied), not yet refreshed.
     fx.trade(5, A, LAND, "5", &[500], 1_000, day, -day).await;
     trade_listing::drain(&fx.pool, ChainNet::Ethereum)
         .await
@@ -1137,12 +1094,10 @@ async fn a_held_refresh_cannot_hide_a_drained_move() {
                 .unwrap()
         }
     });
-    // A refresh that ends before staging fails the test instead of hanging it.
     tokio::select! {
         () = staged.notified() => {}
         ended = &mut held => panic!("the held refresh ended before staging: {:?}", ended.err()),
     }
-    // T's final LAND leg moves away; a drain consumes it and copies T.
     fx.sql(&format!(
         "UPDATE shop.trade_assets SET contract_address = '{ELSEWHERE}' WHERE id = md5('s5')::uuid"
     ))
@@ -1198,7 +1153,6 @@ async fn a_second_refresh_waits_for_the_held_one() {
     let day = 24 * 60 * MINUTE;
     fx.trade(1, A, LAND, "1", &[100], 10_000, day, -day).await;
     fx.settle().await;
-    // A new listing, drained, for the held refresh to consume.
     fx.trade(2, A, LAND, "3", &[200], 1_000, day, -day).await;
     trade_listing::drain(&fx.pool, ChainNet::Ethereum)
         .await
@@ -1218,7 +1172,6 @@ async fn a_second_refresh_waits_for_the_held_one() {
         () = staged.notified() => {}
         ended = &mut held => panic!("the held refresh ended before staging: {:?}", ended.err()),
     }
-    // Another listing, drained after the held refresh consumed the first.
     fx.trade(3, A, LAND, "5", &[300], 2_000, day, -day).await;
     trade_listing::drain(&fx.pool, ChainNet::Ethereum)
         .await
@@ -1294,7 +1247,6 @@ async fn a_land_rights_reset_is_offline_and_rebuilds_the_offers() {
         return;
     };
     let day = 24 * 60 * MINUTE;
-    // Parcel 3 and estate 1 (whose only member is parcel 2), both A's.
     fx.order(LAND, 3, A, 130, 5, day).await;
     fx.order(ESTATE, 1, A, 900, 6, day).await;
     fx.settle().await;
@@ -1338,7 +1290,6 @@ async fn a_land_rights_reset_is_offline_and_rebuilds_the_offers() {
         assert_eq!(fx.refresh().await, Refreshed::Cleared);
         assert!(fx.offers().await.is_empty());
         assert_eq!(fx.gate().await.as_deref(), Some("state"));
-        // The fold from the unpublished cursor rebuilds every right.
         fx.fold_and_publish().await;
         assert_eq!(
             fx.refresh().await,
@@ -1366,7 +1317,6 @@ async fn a_superseded_refresh_stands_down() {
     let day = 24 * 60 * MINUTE;
     fx.trade(1, A, LAND, "1", &[100], 10_000, day, -day).await;
     fx.settle().await;
-    // An idle pass records itself on this version's state.
     fx.sql("UPDATE shop.land_listing_state SET refreshed_at = refreshed_at - interval '1 hour'")
         .await;
     assert_eq!(fx.refresh().await, Refreshed::Idle);
@@ -1391,8 +1341,6 @@ async fn a_superseded_refresh_stands_down() {
             .unwrap()
     };
 
-    // A newer worker took the legs over after this worker's drain, and
-    // copied its rebuild into the journal.
     fx.sql(&format!(
         "UPDATE shop.trade_listing_state SET predicate_version = {} WHERE network = 'ethereum'; \
          INSERT INTO shop.land_listing_dirty (kind) VALUES ('rebuild')",
@@ -1403,7 +1351,6 @@ async fn a_superseded_refresh_stands_down() {
     assert_eq!(owed().await, 1, "the successor's rebuild stays");
     assert_eq!(fx.generations().await, built);
 
-    // A newer LAND version refreshed recently, on this version's legs.
     fx.sql(&format!(
         "UPDATE shop.trade_listing_state SET predicate_version = {} WHERE network = 'ethereum'; \
          UPDATE shop.land_listing_state SET version = {}",
@@ -1419,7 +1366,6 @@ async fn a_superseded_refresh_stands_down() {
         "its state stays"
     );
 
-    // Quiet past the bound: taken over.
     fx.sql(
         "UPDATE shop.land_listing_state SET refreshed_at = refreshed_at - interval '11 minutes'",
     )
@@ -1436,7 +1382,6 @@ async fn a_superseded_refresh_stands_down() {
     assert_eq!(fx.gate().await, None);
     fx.compare("taken over").await;
 
-    // A newer legs version quiet past the bound does not hold it either.
     fx.sql(&format!(
         "UPDATE shop.trade_listing_state SET predicate_version = {}, \
              drained_at = drained_at - interval '11 minutes' WHERE network = 'ethereum'; \
@@ -1484,7 +1429,6 @@ async fn a_held_refresh_does_not_hold_the_legs_drain() {
         () = staged.notified() => {}
         ended = &mut held => panic!("the held refresh ended before staging: {:?}", ended.err()),
     }
-    // Both networks owe: a new Ethereum listing, and a Polygon rebuild.
     fx.trade(3, A, LAND, "3", &[300], 1_000, day, -day).await;
     fx.sql("INSERT INTO shop.trade_listing_dirty (network, kind) VALUES ('matic', 'rebuild')")
         .await;
@@ -1552,7 +1496,6 @@ async fn an_empty_refresh_publishes_its_cutoff() {
     ));
     assert_eq!(fx.gate().await, None, "an empty first build serves");
     assert_eq!(fx.compare("empty").await, 0);
-    // The only offer expires at now + 20 min.
     fx.order(LAND, 1, A, 111, 5, 20 * MINUTE).await;
     fx.settle().await;
     assert_eq!(fx.offers().await.len(), 1);
@@ -1612,7 +1555,6 @@ async fn truncating_a_source_is_an_offline_reset() {
             .to_string();
         assert!(refused.contains("offline reset"), "{table}: {refused}");
     }
-    // The reader's snapshot still serves the offers its sources match.
     let (sql, args) = build_land_listing_page(
         &parse_filters(&pairs(SHAPES[0])).unwrap(),
         LAND_MAINNET,
@@ -1638,7 +1580,6 @@ async fn truncating_a_source_is_an_offline_reset() {
     fx.refresh().await;
     assert_eq!(fx.offers().await.len(), 0);
     fx.compare("after the reset").await;
-    // The static LAND map takes the same offline reset.
     let mut reset = fx.pool.begin().await.unwrap();
     sqlx::query("SET LOCAL shop.trade_listing_offline_reset = 'on'")
         .execute(&mut *reset)
@@ -1775,12 +1716,9 @@ async fn a_publication_moves_the_generation_of_changed_offers_only() {
         "the trade's rows kept theirs"
     );
     assert_eq!(third.removed, vec![(token3.clone(), g3)]);
-    // What a consumer that read at g2 reads: no row past it, one removed token.
     assert!(third.rows.iter().all(|(_, g)| *g <= g2));
     fx.compare("an order removed").await;
 
-    // The state and the rows gone by hand: the next build starts a new
-    // base past every generation a consumer could hold.
     fx.sql("DELETE FROM shop.land_listing; DELETE FROM shop.land_listing_state")
         .await;
     assert!(matches!(
@@ -1816,9 +1754,6 @@ async fn an_order_moved_out_and_a_takeover_reach_the_offers() {
     assert_eq!(fx.gate().await.as_deref(), Some("land_journal"));
     fx.settle().await;
     fx.compare("order moved out").await;
-    // An older drain took the network over and rebuilt as version 1: reads
-    // go live; this version's drain rebuilds, copies the rebuild, and the
-    // refresh serves again.
     fx.sql("UPDATE shop.trade_listing_state SET predicate_version = 1, drained_at = drained_at - interval '1 hour' WHERE network = 'ethereum'")
         .await;
     assert_eq!(fx.gate().await.as_deref(), Some("legs_state"));
@@ -1850,16 +1785,12 @@ async fn the_offers_read_a_bounded_number_of_buffers() {
     let Some(mut fx) = Fixture::new("landlistingio", 1000).await else {
         return;
     };
-    // A large listed estate: estate 1 holds parcels 2 to 400, whose cells
-    // the staging reads once for its geography.
     fx.land_event(&format!(
         "INSERT INTO land_authz.authz_event (block_number, log_index, block_time, token_address, kind, token_id, estate_id) \
          SELECT {{block}}, g, 1600001000, '{ESTATE}', 'add_land', g, 1 FROM generate_series(3, 400) g"
     ))
     .await;
     fx.fold_and_publish().await;
-    // Three offers of that estate: a legacy order and a trade with two
-    // payment legs. Its geography is still computed once.
     fx.trade(
         5000,
         A,
@@ -1964,7 +1895,6 @@ async fn the_offers_read_a_bounded_number_of_buffers() {
     }
     let gate_args = args.clone();
     let built = buffers(&explain(land_listing::gate_sql_for_tests(), args).await);
-    // The journals' consumed entries, as autovacuum leaves them.
     fx.sql("VACUUM shop.trade_listing_dirty, shop.land_listing_dirty")
         .await;
     let gate_plan = explain(land_listing::gate_sql_for_tests(), gate_args).await;
@@ -1987,8 +1917,6 @@ async fn the_offers_read_a_bounded_number_of_buffers() {
         false,
     );
     let live = buffers(&explain(sql, args).await);
-    // The geography shapes: road and the near-plaza range, page (with its
-    // capped total) and histogram, against the live page.
     let mut geo = Vec::new();
     for shape in [GEO_SHAPES[0], GEO_SHAPES[1]] {
         let g = parse_filters(&pairs(shape)).unwrap();
@@ -1996,7 +1924,6 @@ async fn the_offers_read_a_bounded_number_of_buffers() {
             build_land_listing_page(&g, LAND_MAINNET, 24, 0, fx.now, None, LastSale::default());
         let plan = explain(sql, args).await;
         let page = buffers(&plan);
-        // The page's details take the stored geography: no cell is read.
         let mut nodes = vec![&plan[0]["Plan"]];
         while let Some(node) = nodes.pop() {
             assert_ne!(
@@ -2044,8 +1971,6 @@ async fn the_offers_read_a_bounded_number_of_buffers() {
         plan
     };
     let staging = buffers(&staging_plan);
-    // Each subplan reading the estate's cells runs once for the one listed
-    // estate, not once per offer.
     fn reads_proximity(node: &Value) -> bool {
         node["Relation Name"] == "land_proximity"
             || node["Plans"]
@@ -2150,7 +2075,6 @@ async fn the_geography_reads_like_the_live_read() {
         return;
     };
     let day = 24 * 60 * MINUTE;
-    // Parcel g sits on (0, g). Estate 1 holds parcel 2 and, below, parcel 4.
     fx.sql(
         "INSERT INTO shop.land_proximity (x, y, distance_to_plaza, adjacent_to_road) VALUES \
            (0, 1, 3, false), (0, 2, -1, true), (0, 3, 0, true), (0, 4, 6, false), \
@@ -2197,7 +2121,6 @@ async fn the_geography_reads_like_the_live_read() {
     assert!(fx.compare_shapes("fresh", &GEO_SHAPES, fx.now, None).await > 10);
     fx.compare("fresh").await;
 
-    // A road alone: estate 1 loses its only road-adjacent parcel.
     let before = fx.generations().await;
     fx.sql("UPDATE shop.land_proximity SET adjacent_to_road = false WHERE x = 0 AND y = 2")
         .await;
@@ -2213,7 +2136,6 @@ async fn the_geography_reads_like_the_live_read() {
     assert_moved(&before, &after, &token(ESTATE, "1"), "road");
     fx.compare_shapes("road", &GEO_SHAPES, fx.now, None).await;
 
-    // A distance alone: parcel 1 moves out of a maximum of 5.
     let before = after;
     fx.sql("UPDATE shop.land_proximity SET distance_to_plaza = 9 WHERE x = 0 AND y = 1")
         .await;
@@ -2224,7 +2146,6 @@ async fn the_geography_reads_like_the_live_read() {
     fx.compare_shapes("distance", &GEO_SHAPES, fx.now, None)
         .await;
 
-    // A cell no listed token stands on: rebuilt, nothing rewritten.
     let before = after;
     fx.sql("INSERT INTO shop.land_proximity (x, y, distance_to_plaza, adjacent_to_road) VALUES (0, 12, 2, true)")
         .await;
@@ -2254,7 +2175,6 @@ async fn the_geography_step_upgrades_the_offers() {
     let geo = |token: &str| (format!("{LAND}/{token}"), 2_i16, true, 1_i64);
     assert_eq!(geography(&fx.pool).await, vec![geo("3")]);
 
-    // Offers built by the previous version, before the step.
     fx.sql(&format!(
         "ALTER TABLE shop.land_listing DROP COLUMN distance_to_plaza, DROP COLUMN adjacent_to_road; \
          UPDATE shop.land_listing_state SET version = 2; \
@@ -2284,8 +2204,6 @@ async fn the_geography_step_upgrades_the_offers() {
             > 0
     );
 
-    // A database from before the offers: the step finds no table, and the
-    // object pass creates it with the geography.
     fx.sql(&format!(
         "DROP TABLE shop.land_listing; DROP TABLE shop.land_listing_state; DROP TABLE shop.land_listing_removed; \
          DELETE FROM meta.schema_steps WHERE step = '{step}'"
@@ -2314,10 +2232,6 @@ async fn the_geography_step_upgrades_the_offers() {
         .await;
     fx.drop().await;
 }
-
-// The explorer map's trades on the offers (`land_map`): on a snapshot the
-// gate passes they are the live read's rows, and the trades' marks name the
-// rows the map reads (equal marks, equal rows) on either path.
 
 /// A map trade row: (id, contract, token, signer, price, created ms).
 type MapRow = (String, String, String, String, String, i64);
@@ -2941,7 +2855,6 @@ async fn the_mint_time_step_upgrades_the_offers() {
     let newest: &[&[(&str, &str)]] = &[SHAPES[7], SHAPES[10]];
     fx.compare_shapes("built", newest, fx.now, None).await;
 
-    // Offers built by the previous version, before the step.
     fx.sql(&format!(
         "ALTER TABLE shop.land_listing DROP COLUMN minted_at; \
          UPDATE shop.land_listing_state SET version = 3; \
@@ -2967,8 +2880,6 @@ async fn the_mint_time_step_upgrades_the_offers() {
     assert_eq!(mint_times(&fx.pool).await, vec![minted.clone()]);
     fx.compare_shapes("rebuilt", newest, fx.now, None).await;
 
-    // A database from before the offers: the step finds no table, and the
-    // object pass creates it with the mint time.
     fx.sql(&format!(
         "DROP TABLE shop.land_listing; DROP TABLE shop.land_listing_state; DROP TABLE shop.land_listing_removed; \
          DELETE FROM meta.schema_steps WHERE step = '{step}'"

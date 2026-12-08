@@ -1,10 +1,7 @@
-// The browser host's NAME reads: the node's base and fetch for the banned-names list. What is read, and how its
-// answer is understood, is @shop/names/api.
 
 import { catalystBase } from "@web-core/catalyst/client";
 import { fetchBannedNames, type ListsTransport } from "@shop/names/api";
 
-/** A lists transport over fetch. An error's body is let go unread, so its status refuses the answer at once. */
 export function listsTransport(fetchImpl: typeof fetch = (...a) => fetch(...a)): ListsTransport {
   return async (url, init) => {
     const res = await fetchImpl(url, init);
@@ -18,7 +15,6 @@ export function listsTransport(fetchImpl: typeof fetch = (...a) => fetch(...a)):
   };
 }
 
-/** The banned-names list from this host's node, lowercased. */
 export function readBannedNames(signal?: AbortSignal, { strict = false }: { strict?: boolean } = {}): Promise<string[]> {
   return fetchBannedNames({ base: catalystBase(), transport: listsTransport(), signal, strict });
 }

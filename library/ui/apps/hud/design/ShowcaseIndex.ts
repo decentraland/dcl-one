@@ -1,16 +1,7 @@
-// The Showcase's sections, in page order: the name a section opens by (the UI gallery's ?hud=<name>),
-// its heading, and the components of design/index.ts it renders. Showcase.tsx renders each one by
-// name. Kept apart from those renders, so a page can list the sections without loading the HUD (the
-// gallery's sidebar), and the gallery's coverage test (library/ui/gallery) checks that every
-// component design/index.ts exports is named by a section that mounts it, and that every other
-// export has its reason in SHOWCASE_NOT_COMPONENTS below. The glyphs (Glyphs.tsx)
-// are the HUD's icon set, named nowhere: the gallery draws every one on a page of its own, so the
-// Showcase keeps none the HUD does not use in the HUD's design chunk.
 
 export interface ShowcaseEntry {
   name: string
   title: string
-  /** The components of design/index.ts the section renders, glyphs aside. */
   components: readonly string[]
 }
 
@@ -59,11 +50,8 @@ export const SHOWCASE_INDEX = [
 
 export type ShowcaseName = (typeof SHOWCASE_INDEX)[number]['name']
 
-/** A component design/index.ts exports that no section renders, with the reason. */
 export const SHOWCASE_EXCLUSIONS: readonly { name: string; reason: string }[] = []
 
-/** The exports of index.ts that are not components, each with why no section shows it. Types are erased at
- *  runtime and not listed. */
 export const SHOWCASE_NOT_COMPONENTS: Readonly<Record<string, string>> = {
   ARM_MS: 'a number: how long ArmedButton ignores presses after it appears',
   anchoredMenuPosition: 'where AnchoredMenu opens, a function',

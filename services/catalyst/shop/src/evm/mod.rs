@@ -355,9 +355,7 @@ impl Settings {
                 "CREDITS_TRIAL_MODE needs the relay to know the trial's buyers (CREDITS_TRIAL_BUYERS)"
             );
         }
-        // A relay for every wallet is bounded per address, and new addresses are free: only the
-        // budget across addresses caps how many free calls it reserves in 24 hours (the relayer's
-        // balance can still run out first).
+        // Each wallet's relays are bounded per address, and new addresses are free: only the budget across addresses caps the free calls reserved in 24 hours (the relayer's balance can still run out first).
         if self.trial_relay_all_wallets && self.max_relayed_transactions_per_day <= 0 {
             anyhow::bail!(
                 "CREDITS_TRIAL_RELAY_ALL_WALLETS needs a positive MAX_RELAYED_TRANSACTIONS_PER_DAY (0 is no limit across wallets)"
@@ -582,10 +580,7 @@ impl State {
             .map(|url| {
                 UpstreamForwarder::new(http.clone(), url, settings.transactions_upstream_timeout)
             });
-        // A trial's relayer key signs on the collections chain alone: it is never reused as
-        // the NAMEs chain signer, whose ETH_RPC_URL a mirror always sets. Nor is it with
-        // NAMES_SIGNER_ENABLED=false (the testnet development profile, whose ETH_RPC_URL is
-        // Sepolia's while NAMES_CHAIN_ID stays mainnet's).
+        // A trial's relayer key signs on the collections chain only, never the NAMEs chain signer (whose ETH_RPC_URL a mirror sets), nor with NAMES_SIGNER_ENABLED=false (the testnet profile, where ETH_RPC_URL is Sepolia's while NAMES_CHAIN_ID stays mainnet's).
         let eth_signer = match (
             settings
                 .eth_rpc_url

@@ -2,7 +2,6 @@ import { describe, it, expect, vi, afterEach } from 'vitest'
 import { act, cleanup, render } from '@testing-library/react'
 import { hudInsetRef, useHudInsetReport, type InteractableArea } from '../lib/hudInset'
 
-// jsdom lays nothing out, so each element's on-screen rect is stubbed from its data attributes.
 function Block({ right, height = 10 }: { right: number; height?: number }): React.JSX.Element {
   return (
     <div
@@ -29,8 +28,6 @@ const flush = (): Promise<void> => act(async () => { await Promise.resolve() })
 
 afterEach(cleanup)
 
-// DOMAIN: hudInset — the interactable-area inset is the rightmost edge of the mounted persistent
-// HUD elements, re-reported as they mount/unmount, and frozen while reporting is disabled.
 describe('hud inset', () => {
   it('reports the rightmost edge of the registered elements', async () => {
     const report = vi.fn()

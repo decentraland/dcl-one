@@ -19,9 +19,6 @@ function parse(source: string) {
   return codeToUINodes(result.program as any, source);
 }
 
-// Run the REAL "Add interaction states" splice — the store's own isLayerableProp
-// and wrap builder — so these tests exercise the production path end to end
-// rather than a hand-authored approximation of its output.
 function addInteractionStates(source: string, type: UINodeType) {
   const program = parseSync('MyScreen.tsx', source).program as any;
   const fn = findComponentFn(program) as any;
@@ -62,7 +59,6 @@ export function MyScreen() {
       expect(parsed).not.toBeNull();
       const root = parsed!.root;
       expect(root.type).toBe('UiEntity');
-      // uiTransform is normalized to the flattened PBUiTransform shape.
       expect(root.uiTransform).toEqual({
         width: 400,
         widthUnit: YGU_POINT,
@@ -162,7 +158,6 @@ export function MyScreen() {
 }
 `;
       const label = parse(src)!.root.children.find(c => c.type === 'Label') as CodeUINode;
-      // TextAlignMode.TAM_MIDDLE_CENTER = 4, Font.F_SERIF = 1.
       expect(label.uiText).toMatchObject({ value: 'Hi', textAlign: 4, font: 1 });
     });
 
@@ -252,12 +247,8 @@ export function MyScreen() {
       expect(root.bindings).toEqual([{ field: 'ui::events.onMouseDown', variable: 'onClick' }]);
     });
 
-    // Regression: "Add interaction states" sweeps a Label/Button's `value` into
-    // the base layer. A BOUND value is not statically evaluable, so the layer
-    // reader used to drop it and flag the layer dynamic — the canvas resolves
-    // text through previewBoundText(bindings, …) with uiText as the fallback, so
-    // with neither present it rendered empty, and dynamicProps silently froze
-    // every subsequent panel edit. The JSX-attribute path always handled this.
+    // Regression: a bound `value` swept into the base layer was dropped and flagged the layer dynamic,
+    // freezing later panel edits. The JSX-attribute path always handled this.
     it('should surface a bound text value in the base layer as a binding', () => {
       const root = parse(`export function S() {
   const buttonStyles = useInteraction({ base: { value: state.label } })
@@ -295,11 +286,6 @@ export function MyScreen() {
       expect(root.dynamicProps).toBeUndefined();
     });
 
-    // End-to-end through the real splice: these are the shapes the palette
-    // actually creates, wrapped by the real wrapInInteractionEdits +
-    // isLayerableProp. The hand-authored cases above pin the reader; these pin
-    // the reader AGAINST the writer, which is where "the text vanished after
-    // adding states" would actually surface.
     describe('and the states are added by the real splice', () => {
       const BUTTON = `export function S() {
   return <Button value="Button" fontSize={18} uiTransform={{ width: 160, height: 44 }} />
@@ -337,9 +323,6 @@ export function MyScreen() {
         )!.root;
         expect(label.uiText).toMatchObject({ value: 'Hi' });
 
-        // `variant` is not in UI_TEXT_PROPS, so it is not layerable and must stay
-        // an attribute — the spread goes in first, so a leftover attribute still
-        // overrides the layer.
         const withVariant = addInteractionStates(
           `export function S() {
   return <Button value="Go" variant="secondary" />
@@ -384,13 +367,8 @@ export function MyScreen() {
       expect(root.opaque?.reason).toBe('spread-props');
     });
 
-    // Regression: the store parses WITHOUT a componentName, so the spread is
-    // resolved against whichever function findComponentFn picks. It used to
-    // return the first function declaration outright — so a `@ui-action` handler
-    // (which addBindAction inserts right after the imports, i.e. BEFORE the
-    // component) was searched instead, the `const … = useInteraction(…)` was
-    // never found, and the node collapsed to opaque. An opaque node renders no
-    // children, so its whole subtree vanished from the canvas.
+    // Regression: without a componentName, findComponentFn returned the first function, which could be
+    // a `@ui-action` handler; the spread was then never found and the node collapsed to opaque.
     it('should resolve the interaction when a non-JSX function precedes the component', () => {
       const root = parse(`/** @jsx ReactEcs.createElement */
 import ReactEcs, { UiEntity } from '@dcl/sdk/react-ecs'
@@ -412,7 +390,6 @@ export function MainUI(props: {}) {
 }`)!.root;
       expect(root.opaque).toBeUndefined();
       expect(root.interaction?.states.base?.uiTransform).toMatchObject({ width: 200 });
-      // The subtree survives — an opaque root would have dropped it entirely.
       expect(root.children).toHaveLength(1);
     });
   });
@@ -434,7 +411,6 @@ export function MyScreen() {
       const variant = root.children[0];
       expect(variant.platformVariant).toBe(true);
       expect(variant.opaque).toBeUndefined();
-      // Desktop first regardless of which side the mobile test is on.
       expect(variant.children.map(c => c.platform)).toEqual(['desktop', 'mobile']);
       expect(variant.children.map(c => c.uiText?.value)).toEqual(['desk', 'phone']);
     });
@@ -460,8 +436,6 @@ export function MyScreen() {
   return platform === 'mobile' ? <Label value="phone" /> : <UiEntity uiTransform={{ width: 9 }} />
 }`)!.root;
       expect(root.platformVariant).toBe(true);
-      // A root-level variant's branches are roots too — no parent, so the canvas
-      // treats each as the full-screen root rather than a positioned child.
       expect(root.children.map(c => c.uiTransform?.parent)).toEqual([undefined, undefined]);
       expect(root.children[0].uiTransform).toMatchObject({ width: 9 });
     });
@@ -598,7 +572,6 @@ export const uiMenu = () => (
       expect(parsed).not.toBeNull();
       expect(parsed!.root.type).toBe('UiEntity');
       expect(parsed!.root.uiTransform).toEqual({ width: 300, widthUnit: YGU_POINT });
-      // The span points at the real <UiEntity>, so write-path splices land right.
       expect(source.slice(parsed!.root.span[0], parsed!.root.span[1]).startsWith('<UiEntity')).toBe(
         true,
       );
@@ -674,7 +647,6 @@ describe('when locating the exported component identifier (for rename)', () => {
   it('should not match a name that appears only in a string literal', () => {
     const src = 'export function MainUI() { return <Label value="MainUI" /> }';
     const span = findComponentIdSpan(prog(src), 'MainUI');
-    // The returned span is the declaration id, never the literal.
     expect(span!.start).toBeLessThan(src.indexOf('value='));
   });
 
@@ -709,9 +681,7 @@ export function MainUI() {
     const ref = parsed.root.children[0];
     expect(ref.componentRef).toEqual({ name: 'OtroNombre', props: [] });
     expect(ref.opaque).toBeUndefined();
-    // Its span/AST are registered so move/remove/duplicate splices work.
     expect(parsed.astNodes.get(ref.entity as unknown as number)).toBeTruthy();
-    // The structural parent is recorded so the canvas lays it out.
     expect((ref.uiTransform as any).parent).toBe(parsed.root.entity);
   });
 

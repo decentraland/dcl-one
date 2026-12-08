@@ -9,23 +9,17 @@ import { validateAliasObject } from "../../library/web-core/validate/vite.mjs";
 const src = fileURLToPath(new URL("./src", import.meta.url));
 const catalystApi = fileURLToPath(new URL("../../library/catalyst-api", import.meta.url));
 const shopCore = fileURLToPath(new URL("../../library/shop", import.meta.url));
-// The browser logic shared with the /play web host (validation seam, auth signing, profile and notification views).
 const webCore = fileURLToPath(new URL("../../library/web-core", import.meta.url));
-// Decentraland's content hashes, which the creators code computes for the files and entities it publishes.
 const hashing = fileURLToPath(new URL("../../library/hashing/src/index.ts", import.meta.url));
-// Part of every cached item validation's key (data/lib/creators/validation/cache.ts).
 const validatorVersion = (
   JSON.parse(
     readFileSync(new URL("./node_modules/@dcl-regenesislabs/wearable-validator/package.json", import.meta.url), "utf8"),
   ) as { version: string }
 ).version;
-// The Explorer HUD UI /play compiles, and the behaviours /play supplies to it (hostContract.ts there).
 const hud = fileURLToPath(new URL("../../library/ui/apps/hud", import.meta.url));
 const explorerCore = fileURLToPath(new URL("../../library/explorer-core", import.meta.url));
-// The /play web host, which this app compiles: its shell, app document and host modules.
 const play = fileURLToPath(new URL("../bevy-explorer/src/play", import.meta.url));
 const hudHost = join(play, "host.ts");
-// What /play supplies to the in-world Shop UI (library/ui/apps/shop).
 const shopHost = join(play, "shopHost.ts");
 // library/ui/apps/hud has no node_modules of its own: the @noble modules it imports resolve to this app's
 // copies. Only these specifiers, and only for code outside node_modules: a dependency of this app keeps the
@@ -50,7 +44,6 @@ function libraryNoble(): Plugin {
   };
 }
 
-// Reloads the modules of source folders outside this app (the /play web host) when they change.
 function watchOutside(...sources: string[]): Plugin {
   return {
     name: "watch-outside-sources",
@@ -99,8 +92,6 @@ function nodeProxy(): Record<string, ProxyOptions> {
   return {
     "/about": to(),
     "/content/": to(),
-    // A world's /about names its scene files at the node's root /contents/ (as the
-    // single-domain gateway serves them), so a world /play loads reads them there.
     "/contents/": to(),
     "/lambdas": to(),
     "/api/": to({
@@ -109,7 +100,6 @@ function nodeProxy(): Record<string, ProxyOptions> {
     }),
     "/places/api/": to(),
     "/events/api/": to(),
-    // The Events page reads the event list here from the browser too (`fetchEvents`).
     "/events/v1/": to(),
     "/shop-api": to(),
     "/marketplace-api": to(),
@@ -123,20 +113,15 @@ function nodeProxy(): Record<string, ProxyOptions> {
     "/camera-reel-service": to(),
     "/report-user": to(),
     "/transactions-api": to(),
-    // The tip forward (/play's Donate), signed by the login: the node tells the creator `tip_received`.
     "/events-notifier/": to(),
     "/price/": to(),
     "/_play": to(),
     "/auth-api": to(),
-    // The NAME banned list (library/shop/names/api.ts) and the image derivatives
-    // (`/media/convert`) the cards request.
     "/dcl-lists": to(),
     "/media/": to(),
-    // The operator plane (src/main.rs): credits, the relay and the imposter store.
     "^/credits(?:[/?]|$)": to(),
     "/rpc": to({ ws: true }),
     "/bvimposters": to(),
-    // The scene workers' routing map and third-party proxy (scene_proxy.rs).
     "/_scene": to(),
     // The web Explorer (/play) reaches the rest of the gateway's prefix table
     // (services/catalyst/tests/conformance/routes.tsv) from this origin: the realm
@@ -151,9 +136,7 @@ function nodeProxy(): Record<string, ProxyOptions> {
     "/events-assets-099ac00": to(),
     "/opensea": to(),
     "/comms-gatekeeper": to(),
-    // The Admin Toolkit posts a Cast presentation here, and the slide pictures come back on the same prefix.
     "/cast-presenter-service": to(),
-    // A world's /about names its room sign-in at this origin's root, which the gateway's `location /` sends to the node.
     "^/worlds/[^/]+/(?:scenes/[^/]+/)?comms(?:[/?]|$)": to(),
     // Cast 2.0: the gateway's `^~ /cast/` alias to the gatekeeper, except the stream and watch
     // pages (/cast/s/, /cast/w/), which are this app's (infra/gateway/gateway.py).
@@ -180,8 +163,6 @@ function nodeProxy(): Record<string, ProxyOptions> {
   };
 }
 
-// Our verified web Explorer build, imported by tooling/fetch-play.py. Development
-// and the production Sites image serve the same engine/bridge/worker under /play/.
 const PLAY_MIME: Record<string, string> = {
   ".html": "text/html; charset=utf-8",
   ".js": "text/javascript; charset=utf-8",
@@ -211,7 +192,6 @@ function servePlayWeb(): Plugin {
         const url = new URL(req.url ?? "/", "http://localhost");
         let rel: string;
         if (url.pathname === "/avatar-preview" || url.pathname === "/avatar-preview/") {
-          // The avatar preview from the same build, where the Sites image serves it (infra/packages/sites.nix).
           rel = "avatar-preview/index.html";
         } else if (url.pathname.startsWith("/assets/avatar-preview/")) {
           rel = "avatar-preview/assets/" + decodeURIComponent(url.pathname.slice("/assets/avatar-preview/".length));
@@ -298,7 +278,6 @@ function icoTypeLikeServe(): Plugin {
   };
 }
 
-// The short commit /play is built from, "" without a git checkout: the sign-in screens show it.
 function playBuild(): string {
   const out = spawnSync("git", ["rev-parse", "--short", "HEAD"], { encoding: "utf8" });
   return out.status === 0 ? out.stdout.trim() : "";
@@ -306,7 +285,6 @@ function playBuild(): string {
 
 export default defineConfig({
   define: { __PLAY_BUILD__: JSON.stringify(playBuild()), __VALIDATOR_VERSION__: JSON.stringify(validatorVersion) },
-  // ES workers can code-split, so the item validation worker loads its rule book as its own chunk.
   worker: { format: "es", plugins: () => [libraryNoble()] },
   plugins: [libraryNoble(), icoTypeLikeServe(), separateDevCaches(), servePlayWeb(), reactRouter(), watchOutside(play), warmServerBuild()],
   server: {
@@ -314,8 +292,6 @@ export default defineConfig({
     // server's inotify as two events. Transforming on the first one served an EMPTY
     // stylesheet until the next touch. Wait for the size to settle.
     watch: { awaitWriteFinish: { stabilityThreshold: 150, pollInterval: 50 } },
-    // DEV_ALLOWED_HOSTS: comma-separated extra hosts the TLS front serves the dev
-    // server under (".example.org" allows the domain and every subdomain).
     allowedHosts: [
       ...(process.env.DEV_ALLOWED_HOSTS ?? "").split(",").map((h) => h.trim()).filter(Boolean),
       "localhost",
@@ -354,7 +330,6 @@ export default defineConfig({
       { find: /^@dcl\/one-ui\/text-styles\.module\.css$/, replacement: join(oneUi, "foundations", "typography", "text-styles.module.css") },
       { find: /^@dcl\/one-ui\//, replacement: `${oneUi}/` },
     ],
-    // The /play web host has its own node_modules for its tests: what it imports resolves to this app's copies.
     dedupe: ["viem", "react", "react-dom", "zod", "@walletconnect/sign-client", "@fontsource-variable/inter"],
   },
   optimizeDeps: {

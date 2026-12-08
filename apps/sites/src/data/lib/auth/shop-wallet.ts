@@ -13,18 +13,6 @@ import { getThirdwebSession, type ThirdwebSession } from "./thirdweb/session";
 import { signTypedData } from "./typed-data";
 import { hasWallet, walletProvider, WalletError, type Eip1193Provider } from "./wallet";
 
-/**
- * How the signed identity was made, as the sign-in recorded it (`signin-kind.ts`): a browser wallet or
- * WalletConnect is web3, an in-app (thirdweb) or Magic account managed. An in-app session for the same
- * account is managed whatever the record says. An identity this site never recorded (signed before the
- * record existed, or shared from another site) is guessed as before: web3 while a browser wallet is
- * present. The guess serves signing only; the Marketplace needs `web3Usable`.
- *
- * With neither here, the web Shop still takes the identity for managed, as it always has: its pages
- * browse, quote and send the buyer to sign in again when the in-app signer has no session. The /play
- * shell (`playShopWallet`) answers none instead, because the in-world Shop offers a purchase only when
- * something on this page can sign it, and says why not otherwise.
- */
 export function sitesWalletKind(
   identity: Pick<AuthIdentity, "signer"> | null,
   facts: { inApp: ThirdwebSession | null; injected: boolean; recorded?: SignInKind | null },
@@ -35,7 +23,6 @@ export function sitesWalletKind(
   return facts.injected ? "web3" : "managed";
 }
 
-/** `identity`'s kind from this browser's facts: its in-app session, its sign-in record, a browser wallet. */
 export function currentWalletKind(identity: Pick<AuthIdentity, "signer"> | null): WalletKind | null {
   if (!identity) return null;
   return sitesWalletKind(identity, { inApp: getThirdwebSession(), injected: hasWallet(), recorded: signInKindFor(identity.signer) });
@@ -50,7 +37,6 @@ export function web3Usable(identity: Pick<AuthIdentity, "signer">): boolean {
   return !inAppSessionFor(identity.signer) && signInKindFor(identity.signer) === "web3" && hasWallet();
 }
 
-/** Whether this browser's in-app (thirdweb) session is `account`'s. */
 export function inAppSessionFor(account: string, session: ThirdwebSession | null = getThirdwebSession()): boolean {
   return session != null && session.address.toLowerCase() === account.toLowerCase();
 }
@@ -65,11 +51,6 @@ export function browserProvider(): Eip1193Provider | null {
 
 type TypedData = Parameters<typeof signTypedData>[0];
 
-/**
- * The managed (in-app) wallet as the Shop's signing seam: it names its account and signs EIP-712 data
- * through the in-app signer, which is all the relayed rails (credits, approvals) ask of it. It holds
- * no gas and sends nothing itself, so every other request is refused; reads go over the Shop's RPC.
- */
 export function managedShopProvider(account: string, sign: (typedData: TypedData, from: string) => Promise<string> = signTypedData): Eip1193Provider {
   const self = account.toLowerCase();
   return {
@@ -90,10 +71,6 @@ export function managedShopProvider(account: string, sign: (typedData: TypedData
   };
 }
 
-/**
- * The in-world Shop offers a purchase only when the login can sign on this page. A managed login
- * needs its own session even when a browser wallet is installed.
- */
 export function playShopWallet(): ShellShopWallet {
   const kind = (account: string): WalletKind | null => {
     if (inAppSessionFor(account)) return "managed";

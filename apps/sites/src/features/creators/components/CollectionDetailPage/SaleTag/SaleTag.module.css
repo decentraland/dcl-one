@@ -1,6 +1,4 @@
-/* Layered: consumers restyle the tag through `className`. */
 @layer foundations {
-  /* The Shop's discount tag, drawn the same: a pink chip with a gradient hairline, a flame and the cut in bold. */
   .root {
     display: inline-flex;
     flex: none;
@@ -8,7 +6,6 @@
     gap: 4px;
     padding: 4px;
     border-radius: 4px;
-    /* A gradient hairline: the fill clipped to the padding box, the gradient to the border box. */
     background:
       linear-gradient(var(--color-sale-tag), var(--color-sale-tag)) padding-box,
       var(--gradient-flare) border-box;

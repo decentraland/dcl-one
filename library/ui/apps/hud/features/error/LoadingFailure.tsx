@@ -1,6 +1,3 @@
-// The screens that end an entry (explorer-core/features/session/loadingFailure.ts): Session Ended
-// only exits; Connection Error exits, or on the web goes back to the lobby with Continue. Connection
-// Error stays until its cause ends: a loading that moves forward again, or finishes, closes it.
 import { useEffect, useState } from 'react'
 import { LOADING_CONNECTION_ERROR, LOADING_TIMEOUT_MS, SESSION_ENDED, loadingFailure } from '@explorer-core/features/session/loadingFailure'
 import { isNativeHud } from '@hud-host'

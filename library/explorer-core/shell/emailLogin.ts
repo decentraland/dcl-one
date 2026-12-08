@@ -13,12 +13,10 @@ function emailParam(params: unknown): string {
   return email
 }
 
-/** `emailStart` {email}: send the sign-in code. */
 export async function startEmailSignIn(params: unknown): Promise<void> {
   await emailLoginStart(emailParam(params))
 }
 
-/** `emailLogin` {email, code}: check the code and sign an identity with the wallet it opens. */
 export async function completeEmailSignIn(params: unknown): Promise<{ identity: AuthIdentity; wallet: GuestWallet }> {
   const email = emailParam(params)
   const code = (params as { code?: unknown }).code

@@ -25,8 +25,6 @@ function isOpen(): boolean {
   return win !== undefined && !win.isDestroyed();
 }
 
-// Tell the main window whether the detached console window is open, so it can show the inline
-// console tab or a "opened in a separate window" placeholder.
 function broadcastWindowState(): void {
   const main = getWindow(MAIN_WINDOW_ID);
   if (main !== undefined && !main.isDestroyed()) {
@@ -57,7 +55,6 @@ export async function openConsoleWindow(path: string, locale?: string): Promise<
       window.webContents.openDevTools();
     }
   });
-  // When the OS window closes, let the main window fall back to the inline console tab.
   window.on('closed', () => broadcastWindowState());
 
   const params = new URLSearchParams({ view: 'console', path });
@@ -84,8 +81,6 @@ export function isConsoleWindowOpen(): boolean {
   return isOpen();
 }
 
-// main window → detached: relay whether the preview is running, so the detached window knows
-// to (re)attach to the debugger on the next run.
 export function pushMirrorState(state: ConsoleMirrorState): void {
   const win = getWindow(CONSOLE_WINDOW_ID);
   if (win !== undefined && !win.isDestroyed()) win.webContents.send(CONSOLE_MIRROR_STATE, state);

@@ -60,16 +60,12 @@ import styles from './ChangeFileModal.module.css'
 
 type Props = {
   item: Item
-  /** "Add {shape} representation": the pick is fixed to the shape the item lacks. */
   lockedBodyShape?: BodyShapeType.MALE | BodyShapeType.FEMALE
-  /** Items of a linked collection take no smart zip, as add items enforces. */
   linked?: boolean
-  /** Persists the change; the modal closes when it resolves and stays open when it rejects (already reported). */
   onSave: (change: ItemFileChange) => Promise<void>
   onClose: () => void
 }
 
-/** The preview draft for a file: a 3D model leaves metrics and render to the DraftProcessor, a texture has fixed metrics. */
 function makeDraft(file: LoadedItemModel, item: Item): PreviewDraft {
   return {
     id: crypto.randomUUID(),
@@ -88,10 +84,6 @@ function makeDraft(file: LoadedItemModel, item: Item): PreviewDraft {
   }
 }
 
-/**
- * Loads a new model for a saved item and lets the creator pick which body shape it goes to; Save
- * persists the item at once, as the legacy builder's modal did.
- */
 export function ChangeFileModal({ item, lockedBodyShape, linked = false, onSave, onClose }: Props) {
   const { t, rich } = useTranslation()
   const [picked, setPicked] = useState<File | null>(null)
@@ -129,15 +121,12 @@ export function ChangeFileModal({ item, lockedBodyShape, linked = false, onSave,
       : isSmartWearable(item) || loaded?.isSmart
         ? t('add_items_modal.body_shape_smart_hint')
         : null
-  // A two-folder zip is seen through the pick: one folder, as the save will take it.
   const file = useMemo(() => (loaded ? narrowToShape(loaded, bodyShape) : null), [loaded, bodyShape])
   const mode = useMemo(() => getModelUpdateMode(item, bodyShape), [item, bodyShape])
   const pickError = useMemo(() => (file ? getModelUpdateError(file, item, bodyShape) : null), [file, item, bodyShape])
   const needsCategory = useMemo(() => !!file && needsNewCategory(file, item, bodyShape), [file, item, bodyShape])
   const categories = useMemo(() => (file ? getWearableCategoryOptions(file.contents) : []), [file])
   const shapeLabel = t(`add_items_modal.body_shape_option.${bodyShape}`)
-  // The item as Save would leave it, measured the catalyst way: the new files plus everything it keeps (the other
-  // body shape's files, the thumbnail, new or kept, and the rarity image).
   const newThumbnail = keepThumbnail ? (draft?.contents[THUMBNAIL_PATH] ?? null) : null
   const measuredBytes = useMeasuredBytes(
     file && !pickError
@@ -172,7 +161,6 @@ export function ChangeFileModal({ item, lockedBodyShape, linked = false, onSave,
     setError(t(`add_items_modal.file_error.${key}`, params))
   }
 
-  /** Shows a file as picked: a fresh draft, and for a texture its padded thumbnail once rendered. */
   function showDraft(next: LoadedItemModel) {
     const pick = ++pickRef.current
     const draft = makeDraft(next, item)
@@ -187,7 +175,6 @@ export function ChangeFileModal({ item, lockedBodyShape, linked = false, onSave,
       })
       .catch((err: unknown) => {
         if (!mountedRef.current || pickRef.current !== pick) return
-        // Without a thumbnail there is nothing to save: back to the drop area, with the reason.
         setDraft(null)
         setLoaded(null)
         reportError(err)
@@ -218,10 +205,8 @@ export function ChangeFileModal({ item, lockedBodyShape, linked = false, onSave,
   function pickShape(value: BodyShapeType) {
     if (locked || !loaded || value === bodyShape) return
     setBodyShape(value)
-    // What the last pick said or chose no longer applies: a size error, a category for another kind of file.
     setError(null)
     setCategory(null)
-    // Another folder of a two-folder zip is another model: a new draft, measured and rendered again.
     const next = narrowToShape(loaded, value)
     if (next !== file) showDraft(next)
   }
@@ -251,7 +236,6 @@ export function ChangeFileModal({ item, lockedBodyShape, linked = false, onSave,
     try {
       await onSave({ update, thumbnail, category: needsCategory ? category : null })
     } catch (err) {
-      // The editor reported any other failed save; the loaded file stays for another try.
       if (mountedRef.current) {
         if (isItemTooBigError(err)) reportError(err)
         setSaving(false)
@@ -454,7 +438,6 @@ export function ChangeFileModal({ item, lockedBodyShape, linked = false, onSave,
             onError={(_id, reason) => {
               setDraft(null)
               setLoaded(null)
-              // A timeout is already reported by the processor.
               reportError(
                 reason === 'timeout'
                   ? new ItemFileError('preview_timeout')

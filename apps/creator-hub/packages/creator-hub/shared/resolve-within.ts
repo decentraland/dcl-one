@@ -4,12 +4,9 @@ import nodePath from 'node:path';
 import { isInside } from './paths';
 
 /**
- * Resolves `relativePath` against `base` and returns it only if the result stays inside
- * `base`.
+ * Resolves `relativePath` against `base` and returns it only if it stays inside `base`.
  *
- * @throws if `relativePath` is absolute, resolves outside `base`, or reaches it through a
- * symbolic link that points outside `base` — including a link whose own target does not
- * exist.
+ * @throws if absolute, outside `base`, or reached through a symlink that points outside `base` (even a dangling one).
  */
 export async function resolveWithin(base: string, relativePath: string) {
   if (nodePath.isAbsolute(relativePath)) {
@@ -23,8 +20,6 @@ export async function resolveWithin(base: string, relativePath: string) {
 
   const realBase = await realpathOrNull(resolvedBase);
   if (!realBase) {
-    // `base` does not exist yet, so there are no links to follow and nothing further to
-    // canonicalize against.
     return resolved;
   }
 
@@ -34,19 +29,9 @@ export async function resolveWithin(base: string, relativePath: string) {
 }
 
 /**
- * Canonical path of `target` if it exists, else of its closest existing ancestor.
+ * Canonical path of `target`, or of its closest existing ancestor, so the check also works for paths about to be created.
  *
- * Canonicalizing the deepest *existing* ancestor rather than `target` is what makes this
- * usable for paths being created: a new file has no `realpath`, but every directory on the
- * way to it does. `nodePath.resolve` has already collapsed any `..`, so a suffix that is
- * genuinely absent cannot climb back out of what this returns.
- *
- * @throws if a component is a symbolic link whose target does not exist. `realpath` reports
- * ENOENT both for that and for a path that is simply absent, so without `lstat` to tell them
- * apart the walk would climb past the link and ignore where it points — while `writeFile`
- * and `mkdir` do follow it. Rejecting is deliberate: such a link cannot be read from anyway,
- * and resolving one to decide whether its target would land inside `base` is more than any
- * scene needs.
+ * @throws if a component is a dangling symlink: `realpath` cannot tell it from an absent path, while `writeFile` and `mkdir` follow it.
  */
 async function realpathOfNearestAncestor(target: string, original: string) {
   let current = target;
@@ -60,7 +45,7 @@ async function realpathOfNearestAncestor(target: string, original: string) {
     }
 
     const parent = nodePath.dirname(current);
-    if (parent === current) return current; // reached the filesystem root
+    if (parent === current) return current;
     current = parent;
   }
 }

@@ -24,7 +24,6 @@ import {
   tileUrl
 } from '../features/map/atlas'
 
-// One satellite chunk spans 40 parcels; at the minimap's 8 px per parcel that's 320 px.
 const TILE_PX = 320
 
 describe('atlasPx', () => {
@@ -86,7 +85,6 @@ describe('chunksInRect', () => {
 describe('parcelTileFor', () => {
   it('centres the image on the 16-parcel chunk holding the position', () => {
     const tile = parcelTileFor(0, 0)
-    // Chunk 0 spans parcels 0..15, so its centre parcel is (8, 8).
     expect(tile.centerX).toBe(8 * PARCEL_METERS)
     expect(tile.centerZ).toBe(8 * PARCEL_METERS)
     expect(tile.url).toContain('center=8,8')
@@ -96,7 +94,6 @@ describe('parcelTileFor', () => {
     const first = parcelTileFor(0, 0)
     const stillInside = parcelTileFor(15 * PARCEL_METERS, 15 * PARCEL_METERS)
     expect(stillInside.url).toBe(first.url)
-    // One parcel further is the next chunk, and a different image.
     expect(parcelTileFor(16 * PARCEL_METERS, 0).url).not.toBe(first.url)
   })
 
@@ -126,7 +123,6 @@ describe('levelFor', () => {
   it('steps up one level per doubling, rounding 0.4 of a level toward sharper imagery', () => {
     expect(levelFor(BASE_PX_PER_PARCEL * 2)).toBe(4)
     expect(levelFor(BASE_PX_PER_PARCEL * 2 ** 2)).toBe(5)
-    // a little over a tenth of a doubling is already enough for the next level
     expect(levelFor(BASE_PX_PER_PARCEL * 2 ** 0.15)).toBe(4)
     expect(levelFor(BASE_PX_PER_PARCEL * 2 ** 0.05)).toBe(3)
   })
@@ -146,10 +142,8 @@ describe('tileRange', () => {
   })
 
   it('counts tiles east and south from the top-left corner', () => {
-    // 10 parcels in from the corner, one parcel square: inside tile (0,0) of every level up to 5
     const r = { xMin: ORIGIN_X + 10, xMax: ORIGIN_X + 11, yMin: ORIGIN_Y - 11, yMax: ORIGIN_Y - 10 }
     expect(tileRange(r, 3)).toEqual({ level: 3, i0: 0, i1: 0, j0: 0, j1: 0 })
-    // at level 4 a tile is 20 parcels, at level 8 1.25 → parcel 10 starts tile 8
     expect(tileRange(r, 8)).toEqual({ level: 8, i0: 8, i1: 8, j0: 8, j1: 8 })
   })
 
@@ -174,7 +168,6 @@ describe('planDetail', () => {
   const around = (x: number, y: number, half: number) => ({ xMin: x - half, xMax: x + half, yMin: y - half, yMax: y + half })
 
   it('lists the level-3 tiles at the base zoom, which cover the stale base chunks', () => {
-    // 40 parcels across the origin: chunk columns and rows 3 and 4
     expect(planDetail(around(0, 0, 20), BASE_PX_PER_PARCEL)).toEqual({
       level: 3,
       tiles: [
@@ -194,7 +187,6 @@ describe('planDetail', () => {
   })
 
   it('steps the level down until at most 64 tiles are left', () => {
-    // 40 parcels across: level 8 is 1024 tiles, 7 is 256, 6 is 81 (9 by 9), 5 is 25 (5 by 5)
     const plan = planDetail(around(0, 0, 20), BASE_PX_PARCEL_MAX)
     expect(plan.level).toBe(5)
     expect(plan.tiles).toHaveLength(25)
@@ -202,7 +194,6 @@ describe('planDetail', () => {
   })
 
   it('steps down to level 3 when even level 4 is too many tiles, keeping the 16 nearest the centre', () => {
-    // the whole grid is 64 level-3 tiles; the four around the origin are the nearest
     const plan = planDetail(around(0, 0, 150), BASE_PX_PARCEL_MAX)
     expect(plan.level).toBe(3)
     expect(plan.tiles).toHaveLength(MAX_BASE_LEVEL_TILES)
@@ -214,7 +205,6 @@ describe('planDetail', () => {
         { level: 3, i: 4, j: 4 }
       ])
     )
-    // every dropped tile lies at least as far from the centre as every kept one
     const centre = (t: { i: number; j: number }): number => Math.hypot(-133 + t.i * 40, 132 - t.j * 40)
     const farthestKept = Math.max(...plan.tiles.map(centre))
     for (let j = 0; j < 8; j++) {
@@ -293,7 +283,6 @@ describe('the tile manifest', () => {
 
   it('builds the tile path from its section, version, level and position', () => {
     expect(satelliteTilePath(manifest as ReadonlyMap<string, string>, { level: 3, i: 0, j: 0 })).toBe('sections/0%2C0/v%201/3/0%2C0.ktx2')
-    // level 5 tile (13, 17) lies in section (3, 4)
     expect(satelliteTilePath(manifest as ReadonlyMap<string, string>, { level: 5, i: 13, j: 17 })).toBe('sections/3%2C4/2026-11-19/5/13%2C17.ktx2')
   })
 

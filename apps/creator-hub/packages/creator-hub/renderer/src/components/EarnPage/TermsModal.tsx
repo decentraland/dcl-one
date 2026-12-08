@@ -43,10 +43,6 @@ function formatUpdatedAt(updatedAt: string, locale: string) {
   }).format(new Date(updatedAt));
 }
 
-/**
- * The Program Terms modal.
- * @param props.variant - `read`, or `accept` / `reaccept`, gated on scrolling to the bottom; `reaccept` cannot be dismissed.
- */
 export function TermsModal(props: TermsModalProps) {
   const { variant, onClose } = props;
   const dispatch = useDispatch();
@@ -58,8 +54,8 @@ export function TermsModal(props: TermsModalProps) {
   const [atBottom, setAtBottom] = useState(false);
   const [checked, setChecked] = useState(false);
   /*
-   * The modal opens on the cached terms and refetches them. A newer version that arrives meanwhile
-   * is different text, so the scroll gate and the checkbox start over for it.
+   * The modal opens on the cached terms and refetches them. A newer version is different text, so the scroll gate and
+   * checkbox restart for it.
    */
   const version = terms.data?.version;
   const [gateVersion, setGateVersion] = useState(version);
@@ -109,7 +105,6 @@ export function TermsModal(props: TermsModalProps) {
     [variant, terms.data, onClose],
   );
 
-  // Escape declines wherever focus is, as the X does; the terms to accept again stay until accepted.
   const handleEscape = useCallback(() => decline('escape'), [decline]);
 
   const handleAccept = useCallback(() => {

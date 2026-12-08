@@ -326,7 +326,6 @@ pub struct DeployStage {
 
 impl Drop for DeployStage {
     fn drop(&mut self) {
-        // still under the stage lock: the fields drop after this body
         if self.lock.is_some()
             && let Some(keep) = self.keep.take()
         {
@@ -375,7 +374,6 @@ pub async fn stage_for_deploy(
 ) -> Result<DeployStage> {
     let project = settings::apply(root, overrides)?;
     if !project.optimize_textures {
-        // the payload is the tree's: no lock, no stage, nothing to wait for
         sweep_when_off(root);
         deploys().insert(root.to_path_buf(), None);
         return Ok(DeployStage {
@@ -1101,7 +1099,6 @@ fn sweep_stage(stage: &Path, keep: &BTreeSet<PathBuf>) {
         for entry in rd.flatten() {
             let path = entry.path();
             if path.is_dir() {
-                // the layout before models were named by content
                 let _ = std::fs::remove_dir_all(&path);
             } else if !keep.contains(&path) {
                 let _ = std::fs::remove_file(&path);
@@ -1191,7 +1188,6 @@ pub(crate) fn optimize(
                 gltf::ImagePlan::Unused => Planned::Unused,
                 gltf::ImagePlan::Keep(why) => Planned::Keep(why.clone()),
                 gltf::ImagePlan::Encode { mode } => {
-                    // the hash only: bytes are read for the textures the cache lacks
                     let found = match &image.source {
                         Ok(ScanSource::Embedded { sha, len }) => Ok((
                             sha.clone(),
@@ -1267,8 +1263,6 @@ pub(crate) fn optimize(
             })
         };
         report(done.load(std::sync::atomic::Ordering::Relaxed));
-        // sources are read in the workers, only while encoded: a file's bytes,
-        // or one model and one of its embedded images at a time
         let encode_job = |i: usize, bytes: std::result::Result<&[u8], String>| {
             let result = match bytes.and_then(|b| check_planned(&jobs[i], b).map(|()| b)) {
                 Ok(bytes) => encode_one(&stage, &jobs[i], bytes, encoder, settings.max_size),
@@ -1280,9 +1274,6 @@ pub(crate) fn optimize(
             report(done.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1);
             (i, result)
         };
-        // sources are read only for the textures the cache lacks: each file in
-        // its worker, and one model at a time for its embedded images, which
-        // the workers then share
         let units = work_units(&jobs, &missing);
         let (files, models): (Vec<_>, Vec<_>) = units
             .into_iter()
@@ -1335,7 +1326,6 @@ pub(crate) fn optimize(
         }
     }
     let mut converted_jobs: BTreeSet<usize> = BTreeSet::new();
-    // per original image file: replaced somewhere, and kept anywhere
     let mut replaced_files: BTreeSet<String> = BTreeSet::new();
     let mut kept_files: BTreeSet<String> = BTreeSet::new();
     let mut textures: BTreeMap<String, Value> = BTreeMap::new();
@@ -1392,7 +1382,6 @@ pub(crate) fn optimize(
                             .sources
                             .insert(ktx2_rel.clone(), ktx2_path(&stage, ktx2_sha));
                         overlay.added.insert(ktx2_rel.clone());
-                        // one upload per distinct KTX2, however many folders publish it
                         if counted_ktx2.insert(ktx2_sha.clone()) {
                             summary.bytes_after += len;
                             summary.ktx2_bytes += len;
@@ -1437,8 +1426,7 @@ pub(crate) fn optimize(
         overlay.sources.insert(work.rel, staged);
     }
 
-    // an original image drops out only if every model naming it was rewritten
-    // without it, and no scene code, scene data or composite names it
+    // An original image drops out only if every model naming it was rewritten without it, and no scene code, data or composite names it.
     let candidates: Vec<String> = replaced_files.difference(&kept_files).cloned().collect();
     if settings.keep_source_textures {
         summary.kept_originals = candidates

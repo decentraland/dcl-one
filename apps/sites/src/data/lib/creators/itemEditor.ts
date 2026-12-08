@@ -1,15 +1,12 @@
-// Pure helpers behind the item editor page: URL → mode / selection, dressing rules and the persisted layout.
 import type { BodyShape } from '@dcl/schemas'
 import { ItemType, type Item } from './items'
 
 export type EditorMode = 'edit' | 'review'
 
-/** `?reviewing=true` only counts for curators; everyone else gets the editor. */
 export function getEditorMode(searchParams: URLSearchParams, isCurator: boolean): EditorMode {
   return isCurator && searchParams.get('reviewing') === 'true' ? 'review' : 'edit'
 }
 
-/** The `?item=` item when it belongs to the collection, else the first wearable, else the first item. */
 export function resolveSelectedItem(items: Item[], itemId: string | null): Item | null {
   if (items.length === 0) return null
   const requested = itemId ? items.find(item => item.id === itemId) : undefined
@@ -21,7 +18,6 @@ export function hasRepresentationFor(item: Item, bodyShape: BodyShape): boolean 
   return item.data.representations.some(representation => representation.bodyShapes.includes(bodyShape))
 }
 
-/** Dressed items that exist for the body shape; at most one emote, the most recently dressed. */
 export function pickDressedItems(items: Item[], dressedItemIds: string[], bodyShape: BodyShape): Item[] {
   const byId = new Map(items.map(item => [item.id, item]))
   const dressed = dressedItemIds.flatMap(id => {
@@ -43,7 +39,6 @@ export const EDITOR_LAYOUT_KEY = 'item-editor.layout'
 
 export type EditorLayout = {
   sidebarCollapsed?: boolean
-  /** Serialized panel layouts by group id, as react-resizable-panels hands them to its storage. */
   panels?: Record<string, string>
 }
 
@@ -86,7 +81,6 @@ export function saveEditorLayout(patch: EditorLayout, store: StorageLike | null 
   }
 }
 
-/** A react-resizable-panels storage that keeps every group's layout inside the editor layout entry. */
 export function createPanelStorage(store: StorageLike | null = storage()) {
   return {
     getItem: (name: string) => loadEditorLayout(store).panels?.[name] ?? null,

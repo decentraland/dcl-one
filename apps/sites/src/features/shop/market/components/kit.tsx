@@ -1,7 +1,3 @@
-// The small pieces every seller and marketplace page shares, on the shared atoms and the Shop's wallet seam:
-// a query client when the host has none, the connected wallet's EIP-1193 provider, the sign-in gate,
-// exact MANA amounts, the outage explanation for a route whose index has not caught up, the wrong-network
-// notice (switching only on the owner's click), and the progress of a wallet write.
 
 import accessibility from "../../ShopAccessibility.module.css";
 import type { ReviewToken } from "@shop/model/review";
@@ -22,7 +18,6 @@ import "../market.css";
 
 let fallbackClient: QueryClient | null = null;
 
-/** Pages use react-query; a host without a QueryClientProvider (a bare Explorer mount, a test) gets one. */
 export function EnsureQueryClient({ children }: { children: ReactNode }) {
   const existing = useContext(QueryClientContext);
   if (existing) return <>{children}</>;
@@ -30,7 +25,6 @@ export function EnsureQueryClient({ children }: { children: ReactNode }) {
   return <QueryClientProvider client={fallbackClient}>{children}</QueryClientProvider>;
 }
 
-/** The connected web3 wallet's provider; null for a web2 session (it has no wallet to sign with). */
 export function useShopProvider(): Eip1193Provider | null {
   const wallet = useShopWallet();
   return useMemo(() => (wallet.session.kind === "web3" ? (wallet.host?.provider?.() ?? null) : null), [wallet.session.kind, wallet.host]);
@@ -65,7 +59,6 @@ export function SignInGate({ title, body }: { title: string; body: string }) {
   );
 }
 
-/** Seller writes need a wallet that can sign: a web2 session is told how to connect one (never offered credits). */
 export function WalletRequired({ what }: { what: string }) {
   const { host, account } = useShopWallet();
   return (
@@ -92,7 +85,6 @@ export function WalletGate({ what, children }: { what: string; children: ReactNo
   return <>{block ?? children}</>;
 }
 
-/** What stands in for a write's form when it cannot sign for the signed-in account; null when it can. */
 export function useWalletBlock(what: string): ReactNode | null {
   const wallet = useShopWallet();
   const provider = useShopProvider();
@@ -135,7 +127,6 @@ const SOURCE_TEXT: Record<string, string> = {
   "catalyrst-fed": "federation",
 };
 
-/** A read failed: a 503 unavailable envelope names what is catching up; anything else is a plain error with retry. */
 export function LoadFailure({ error, what, onRetry }: { error: unknown; what: string; onRetry?: () => void }) {
   const outage = dataUnavailable(error);
   return (
@@ -166,7 +157,6 @@ export function Loading({ label }: { label: string }) {
   );
 }
 
-/** The wallet is on another chain than the action needs: say so, and switch only from this click. */
 export function NetworkNotice({ chainId }: { chainId: number }) {
   const wallet = useShopWallet();
   if (wallet.chainId === null || wallet.chainId === chainId) return null;
@@ -184,7 +174,6 @@ export function NetworkNotice({ chainId }: { chainId: number }) {
 
 export type WriteState = { kind: "idle" } | { kind: "working"; label: string } | { kind: "done"; hash: string | null; label: string } | { kind: "failed"; error: unknown };
 
-/** What a failed write means to its owner: declined, still pending, reverted, wrong network, or an error. */
 export function writeFailureText(error: unknown): string {
   if (declined(error)) return "You declined in your wallet. Nothing was sent.";
   if (isTxPending(error)) return "The transaction is still pending. It may still complete; check again before trying anything else.";

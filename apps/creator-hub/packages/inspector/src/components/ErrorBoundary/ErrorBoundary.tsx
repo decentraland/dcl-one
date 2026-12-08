@@ -1,9 +1,7 @@
 import { Component, type ErrorInfo, type ReactNode } from 'react';
 
 type Props = {
-  /** Names the boundary in the console report. */
   name: string;
-  /** A change in any of these clears a caught error, e.g. selecting another asset. */
   resetKeys?: unknown[];
   fallback: ReactNode;
   children: ReactNode;
@@ -14,13 +12,8 @@ type State = {
 };
 
 /**
- * Without a boundary, one throw during render or in an effect unmounts the whole React root: the
- * entire inspector goes blank while the engine bridges underneath it keep running against nothing.
- * Wrap every subtree that renders user-provided files (asset previews, thumbnails) so a file the
- * browser cannot handle costs its own preview and nothing else.
- *
- * Twin of Creator Hub's `renderer/src/components/ErrorBoundary` (the package dependency direction
- * rules out sharing one): port fixes across.
+ * Contains a throw during render or in an effect to its own subtree, so a bad file costs its preview only.
+ * Twin of Creator Hub's `renderer/src/components/ErrorBoundary` (the package rules out sharing): port fixes across.
  */
 export class ErrorBoundary extends Component<Props, State> {
   state: State = { hasError: false };

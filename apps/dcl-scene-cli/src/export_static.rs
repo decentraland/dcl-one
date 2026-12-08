@@ -108,7 +108,6 @@ pub async fn export_static(opts: &ExportStaticOptions) -> Result<Exported> {
             })
             .await?;
         }
-        // the project's texture setting, as `deploy` applies it
         let _textures = crate::textures::stage_for_deploy(
             &project.root,
             crate::textures::Overrides::default(),
@@ -345,7 +344,6 @@ mod tests {
         assert_eq!(about["comms"]["fixedAdapter"], "offline:offline");
         assert_eq!(about["healthy"], true);
 
-        // A second run finds every file in place and rewrites only the entity.
         let before = std::fs::read_dir(&out.0).unwrap().count();
         let (again, written) = export_scene(
             &mut {

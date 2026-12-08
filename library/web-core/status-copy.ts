@@ -1,5 +1,3 @@
-// Copy and art for the HTTP error screens, shared by the Sites StatusPage (library/ui/apps/sites/status) and by
-// the static pages nginx serves when the app itself cannot answer (apps/sites/scripts/gen-error-pages.mts).
 
 export type ErrorArt = 'lost' | 'locked' | 'wave' | 'crew'
 
@@ -11,7 +9,6 @@ export type StatusCopy = {
   art: ErrorArt
 }
 
-/** Each art's file in library/ui/apps/sites/assets/errors and its intrinsic size. */
 export const ART_FILES: Record<ErrorArt, { file: string; width: number; height: number }> = {
   lost: { file: 'lost.webp', width: 240, height: 128 },
   locked: { file: 'locked.webp', width: 160, height: 154 },
@@ -19,7 +16,6 @@ export const ART_FILES: Record<ErrorArt, { file: string; width: number; height: 
   crew: { file: 'crew.webp', width: 560, height: 358 }
 }
 
-/** The logomark's own box inside GeneralDecentraland's 24-unit frame, so a 28px mark fills its 28px box. */
 export const LOGOMARK_VIEW_BOX = '2 2 20 20'
 
 const COPY: Record<number, Omit<StatusCopy, 'status'>> = {
@@ -110,7 +106,6 @@ const COPY: Record<number, Omit<StatusCopy, 'status'>> = {
   }
 }
 
-/** Statuses that get a dedicated static page for nginx. */
 export const STATIC_ERROR_STATUSES = Object.keys(COPY).map(Number)
 
 export function statusCopy(status: number): StatusCopy {
@@ -135,6 +130,5 @@ export function statusCopy(status: number): StatusCopy {
   }
 }
 
-/** 5xx pages offer "Try again"; client errors only link home and back. */
 export const isRetryable = (status: number): boolean =>
   status >= 500 || status === 408 || status === 429

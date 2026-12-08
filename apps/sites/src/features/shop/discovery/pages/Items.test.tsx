@@ -31,7 +31,6 @@ function Where() {
   );
 }
 
-// `marketplace`: the grid as a web3 session with the Marketplace on sees it, resales mixed in (market/access.tsx).
 function items(entry = "/shop/items", opts: { scenario?: CatalogScenario; session?: SessionKind; client?: ShopClient; marketplace?: boolean; paginated?: boolean } = {}) {
   if (opts.marketplace) onTestFinished(marketplaceOn());
   return render(
@@ -267,7 +266,6 @@ describe("the collectibles grid", () => {
     items("/shop/items?status=not_for_sale&priceMin=5", { client });
     const cards = await screen.findAllByTestId("card");
     expect(lastUrl(client).searchParams.get("isOnSale")).toBe("false");
-    // Nothing not for sale has a price: no range control, none sent, no chip.
     expect(screen.queryAllByRole("slider")).toHaveLength(0);
     expect(lastUrl(client).searchParams.has("minPriceCredits")).toBe(false);
     expect(screen.queryByRole("button", { name: "Remove Price filter" })).toBeNull();

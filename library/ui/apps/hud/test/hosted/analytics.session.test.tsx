@@ -1,5 +1,4 @@
-// DOMAIN: the session's analytics call sites — the sign-in flow reports the screens and clicks
-// mobile's lobby does, in order, with the same property shapes (queued; no engine is attached).
+// Sign-in analytics calls, in order and with the same property shapes as mobile's lobby (queued; no engine attached).
 
 import { afterEach, describe, expect, it } from 'vitest'
 import { act, waitFor } from '@testing-library/react'
@@ -48,7 +47,7 @@ describe('session analytics', () => {
     const h = renderSession({ userId: null }, new BrowserDriver())
     await waitFor(() => expect(h.session().login.status).toBe('sign-in-or-guest'))
     const from = pending().length
-    trackPreAuth('verification_requested') // The OTP screen has already opened.
+    trackPreAuth('verification_requested')
     act(() => h.session().login.startWithAccount(undefined, { afterEmailVerification: true }))
     expect(h.driver.calls).toContain('loginNew')
     h.driver.emit({ kind: 'loginCode', code: 'ABCD' })

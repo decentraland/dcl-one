@@ -32,20 +32,14 @@ type JumpCardBadge =
 type JumpCardProps = {
   kind: 'place' | 'event'
   title: string
-  /** `foundation` shows the Decentraland mark when no avatar is known; `color` is the disc behind the avatar. */
   creator: { name: string; avatar?: string; href?: string; foundation?: boolean; color?: string }
   image?: string
   description?: string
-  /** The World name, or the parcel as "x, y". */
   location: { world?: string; parcel: string }
-  /** Event start, already formatted, or the ended notice. */
   when?: { label: string; ended: boolean; dateTime?: string }
   badge?: JumpCardBadge
-  /** Where Jump In travels to; omitted when the card shows no Jump In. */
   jumpInHref?: string
-  /** Runs on Jump In before the link navigates, for launches the link alone cannot complete. */
   onJumpIn?: (event: MouseEvent<HTMLAnchorElement>) => void
-  /** Replaces Jump In, for event actions. */
   actions?: ReactNode
 }
 
@@ -80,10 +74,6 @@ function Badge({ badge }: { badge: JumpCardBadge }) {
   )
 }
 
-/**
- * A fixed-height, scrolling text with a fade over its last line while more follows. A text that scrolls is a
- * named region that takes the keyboard focus, so the arrow keys scroll it.
- */
 function Description({ text }: { text: string }) {
   const ref = useRef<HTMLDivElement>(null)
   const [scrolls, setScrolls] = useState(false)

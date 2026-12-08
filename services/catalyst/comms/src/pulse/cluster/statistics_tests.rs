@@ -345,7 +345,6 @@ async fn statistics_live_broker_late_join_and_reconnect_recover_complete_state()
     assert_eq!(full.peers[99].address, "MixedCase100");
     assert!(full.peers[0].time > 0);
     assert!(!full.discovery.is_empty());
-    // A fresh reader needs no new heartbeat or topology to obtain all retained peers.
     let mut late = client.subscribe(SNAPSHOTS_SUBJECT).await.unwrap();
     let mut late_assembler = Assembler::default();
     assert_eq!(
@@ -371,7 +370,6 @@ async fn statistics_live_broker_late_join_and_reconnect_recover_complete_state()
     .await
     .unwrap();
     assert_eq!(recovered.peers, full.peers);
-    // Disconnecting any socket removes the wallet; later heartbeat appends it.
     for (sequence, event) in [
         (
             101,
@@ -418,7 +416,6 @@ async fn statistics_live_broker_late_join_and_reconnect_recover_complete_state()
     .unwrap();
     assert_eq!(reordered.peers[0].address, "MixedCase2");
     drop(feed);
-    // Pulse restart fences old controls/events, independently of broker reconnect.
     let feed = NatsClusterFeed::spawn(NatsFeedOptions {
         url: _restarted.url(),
         discovery_interval_ms: 100,

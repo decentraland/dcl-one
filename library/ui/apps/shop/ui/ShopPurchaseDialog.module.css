@@ -1,4 +1,3 @@
-/* The steps' parts, in the design system's type: heading/3 titles, body/md text in text/secondary-on-brand. */
 .title {
   width: 100%;
   margin: 0;
@@ -8,7 +7,6 @@
   text-align: center;
 }
 
-/* "Your Balance: ©700 ◇3,400": the label in body/md, each amount in body/md-strong after its 16px mark, 4px apart. */
 .balance {
   display: flex;
   align-items: center;
@@ -34,7 +32,6 @@
   font-weight: var(--fw-semibold);
 }
 
-/* "Payment 1 of 2", under the title. */
 .count {
   margin: 0;
   color: var(--shop-gray);
@@ -55,7 +52,6 @@
   color: var(--text);
   font-weight: var(--fw-semibold);
 }
-/* Two paragraphs of one section, 16px apart. */
 .texts {
   display: flex;
   flex-direction: column;
@@ -119,7 +115,6 @@
   text-align: center;
 }
 
-/* The modal-illustration: a 60px slot, each image placed in it as the design system's sheet places it. */
 .illustration {
   position: relative;
   display: block;
@@ -152,8 +147,7 @@
   height: 60px;
 }
 
-/* The items, 8px apart; past two rows they scroll in their height, the scrollbar hidden for the Shop's thumb 24px
-   beyond the column's edge. */
+/* Items, 8px apart; past two rows they scroll, the scrollbar hidden (the Shop's thumb sits 24px past the column). */
 .list {
   display: flex;
   flex-direction: column;
@@ -176,7 +170,6 @@
   right: -24px;
 }
 
-/* The design's cart-item: 139px, Transparencies/Black 40, 16px corners, the card then the info 12px on. */
 .item {
   display: flex;
   flex: none;
@@ -224,7 +217,6 @@
   font-size: var(--type-12);
   line-height: 1.5;
 }
-/* The creator's profile-pic at 20px: their picture in a circle, ringed in Transparencies/White 60. */
 .face {
   position: relative;
   box-sizing: border-box;
@@ -270,7 +262,6 @@
   height: 48px;
 }
 
-/* Purchase successful: the cards, 148px, 12px apart, three to a row and centred; past two rows they scroll. */
 .bought {
   display: flex;
   flex-wrap: wrap;
@@ -300,8 +291,7 @@
   border-radius: var(--r-lg);
 }
 
-/* The design system's payment-option, desktop: 66px, 12px padding and gaps, 12px corners, Transparencies/White 10
-   (White 20 picked or hovered), a picked one ringed by a 2px Gradients/Button Primary that doesn't move its content. */
+/* Payment option: 66px tall, White 10 (White 20 when picked or hovered), a picked one ringed in 2px Button Primary without moving its content. */
 .options {
   display: flex;
   flex-direction: column;
@@ -354,8 +344,7 @@
   clip: rect(0 0 0 0);
   white-space: nowrap;
 }
-/* The checkbox, filled style, md: a 20px Snow box in its 32px hit area, the check in action/secondary once ticked;
-   off, the box's border alone. */
+/* Filled checkbox: a 20px Snow box in a 32px hit area, the check in action/secondary once ticked. */
 .check {
   display: flex;
   flex: none;
@@ -448,7 +437,6 @@
   opacity: 0.4;
 }
 
-/* A cart's total: a white rule, then "Total: N Items" and the amount, in heading/4, 8px under it. */
 .summary {
   display: flex;
   flex-direction: column;

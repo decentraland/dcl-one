@@ -1,9 +1,7 @@
 export type OverlayLayer = {
-  /** True when the node is inside the layer: its surface, or the control that opened it. */
   contains: (target: Node) => boolean;
   onEscape?: () => void;
   onOutside?: (event: Event) => void;
-  /** A modal layer hides the layers under it from outside presses. */
   modal?: boolean;
 };
 
@@ -11,10 +9,8 @@ const layers: OverlayLayer[] = [];
 // Presses that closed a layer as outside presses. The close can commit before the press reaches the layer under it.
 const outsidePresses = new WeakSet<Event>();
 
-// Escape goes to the top layer only, and stops there: a select inside a dialog closes alone, and no other
-// Escape handler on the page (an older modal, another component kit) closes its own surface for the same key.
-// A modal top layer stops Escape also when it does not close on it: the page behind it does not get the key.
-// An Escape that ends a text composition (an input method for Chinese, Japanese or Korean) is for the field.
+// Escape goes to the top layer only and stops there, so no other Escape handler on the page closes its surface too.
+// A modal top layer also stops Escape when it does not close on it. An Escape that ends an IME composition is for the field.
 function onKeyDown(event: KeyboardEvent) {
   if (event.key !== 'Escape' || event.isComposing) return;
   const top = layers[layers.length - 1];
@@ -36,17 +32,14 @@ function onPointerDown(event: Event) {
   }
 }
 
-/** True when the press was an outside press for a layer over the others. */
 export function wasOutsidePress(event: Event): boolean {
   return outsidePresses.has(event);
 }
 
-/** True when no other layer opened after this one. */
 export function isTopLayer(layer: OverlayLayer): boolean {
   return layers[layers.length - 1] === layer;
 }
 
-/** Adds a layer on top of the open ones. Returns the function that removes it. */
 export function pushLayer(layer: OverlayLayer): () => void {
   if (layers.length === 0) {
     document.addEventListener('keydown', onKeyDown, true);

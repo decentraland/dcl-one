@@ -71,7 +71,6 @@ function sha256(data: Buffer): string {
   return crypto.createHash('sha256').update(data).digest('hex');
 }
 
-// A fetch whose body streams `chunks`, then ends or fails as told.
 function fakeFetch(
   chunks: Buffer[],
   { status = 200, failAfter }: { status?: number; failAfter?: number } = {},
@@ -215,8 +214,6 @@ describe('when downloading a speech model', () => {
   });
 });
 
-// What the paced server is doing: waiting out its gap between chunks (a fake timer is set), done
-// sending, or holding the connection open with nothing more to send.
 type Network = { waiting: boolean; closed: boolean; stalled: boolean };
 
 function pacedFetch(chunks: Buffer[], gapMs: number, { stalls = false } = {}) {
@@ -290,9 +287,7 @@ describe('when a speech model download is slow', () => {
     );
   }
 
-  // Fake time moves only while the server waits out its gap. While the download is on the real
-  // disk (making the folder, writing a chunk) nothing advances, so a slow disk cannot fall behind
-  // the clock and leave the download waiting on a timer that is no longer moved.
+  // Fake time moves only while the server waits out its gap, so a slow disk can't fall behind the clock.
   async function advanceWhileTheNetworkWaits(network: Network, step: number, until: () => boolean) {
     while (!until()) {
       await new Promise(resolve => setImmediate(resolve));
@@ -340,8 +335,6 @@ describe('when a speech model download is slow', () => {
     await advanceWhileTheNetworkWaits(network, CHUNK_GAP_MS, () => network.stalled);
     expect(fs.existsSync(target)).toBe(false);
 
-    // Once stalled, the idle timer is the only one left. Count until it fires; the cleanup after it
-    // is real disk work, which takes no fake time however slow the disk is.
     let waited = 0;
     while (vi.getTimerCount() > 0) {
       await new Promise(resolve => setImmediate(resolve));
@@ -381,7 +374,6 @@ describe('when two installs are asked for', () => {
       kill: vi.fn(),
     }));
     fetched = [];
-    // Every download fails its checksum: enough to see which models were asked for, in order.
     vi.stubGlobal(
       'fetch',
       vi.fn(async (url: string) => {

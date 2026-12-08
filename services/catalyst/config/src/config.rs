@@ -1017,11 +1017,9 @@ mod tests {
         "CHAIN_LOGS_PORTAL_API_KEY",
         "CREDITS_CAPTCHA_SECRET",
         "CREDITS_ALERTS_SLACK_WEBHOOK",
-        // Wert's partner keys and API key: their shape is Wert's.
         "WERT_PRIVATE_KEY",
         "WERT_PUBLICATION_FEES_PRIVATE_KEY",
         "WERT_API_KEY",
-        // Transak's partner credentials: their shape is Transak's.
         "TRANSAK_API_KEY",
         "TRANSAK_API_SECRET",
         "STRIPE_SECRET_KEY",
@@ -1513,7 +1511,6 @@ mod tests {
         let file = dir.join("token");
         std::fs::write(&file, "  s3cr3t\n").unwrap();
         let mut slot = None;
-        // A private name so the process environment of a parallel test cannot collide.
         let name = format!(
             "CATALYST_TEST_SECRET_{}",
             uuid::Uuid::new_v4().simple().to_string().to_uppercase()

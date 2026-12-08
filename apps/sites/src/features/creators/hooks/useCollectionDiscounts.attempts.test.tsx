@@ -54,7 +54,6 @@ const running = {
   checks: { effective: Date.now() - DAY, expiration: Date.now() + DAY, uses: 1_000_000 }
 } as unknown as CollectionDiscount
 
-// A fresh client stands in for a reload: nothing in memory, only what the browser kept.
 function freshPage() {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } })
   return ({ children }: { children: ReactNode }) => (
@@ -99,7 +98,6 @@ describe('when a cancellation was sent but not seen mined before a reload', () =
     expect(endDiscount).not.toHaveBeenCalled()
   })
 
-  // Hidden while it still applies would be wrong; offering End again would pay for a second cancellation.
   it('should keep the discount listed as ending while the chain has no receipt for it', async () => {
     sendEnd()
     vi.mocked(fetchCreatorDiscounts).mockResolvedValue([running])
@@ -135,7 +133,6 @@ describe('when a cancellation was sent but not seen mined before a reload', () =
 })
 
 describe('when a recorded cancellation has no receipt for a long time', () => {
-  // A low-fee or nonce-blocked transaction can still mine; age alone proves nothing.
   it('should keep End disabled however old it is, while its nonce is unused', async () => {
     sendEnd({ sentAt: Date.now() - 7 * DAY })
     vi.mocked(fetchCreatorDiscounts).mockResolvedValue([running])
@@ -165,7 +162,6 @@ describe('when a recorded cancellation has no receipt for a long time', () => {
 })
 
 describe('when a discount is ended before the server lists it', () => {
-  // Create, then End straight away: the last server list predates the coupon, which proves nothing about it.
   it('should keep End away after a reload once the server does list it, still running', async () => {
     vi.mocked(fetchCreatorDiscounts).mockResolvedValue([])
     vi.mocked(createDiscount).mockResolvedValue(running)
@@ -216,7 +212,6 @@ describe('when a discount is ended before the server lists it', () => {
 })
 
 describe('when a cancellation mined but the server still reports the discount running', () => {
-  // The app's own display patch must not read as the server catching up.
   it('should keep End away after a real End, a reconcile and a reload, while the server still says running', async () => {
     vi.mocked(fetchCreatorDiscounts).mockResolvedValue([running])
     vi.mocked(endDiscount).mockImplementation(async (_, deps) => {
@@ -249,7 +244,6 @@ describe('when a cancellation mined but the server still reports the discount ru
     expect(reloaded.endOutcome(session.address, 'running')).toBe('ended')
   })
 
-  // The server reads coupon state on its own schedule; a reload in between must not offer End again.
   it('should keep it ended across a reload, with nothing but the browser storage left', async () => {
     sendEnd({ minedAt: Date.now() })
     vi.resetModules()
@@ -276,7 +270,6 @@ describe('when a signed discount was posted with no readable answer before a rel
     checks: { effective: Date.now(), expiration: Date.now() + DAY, uses: 1_000_000 }
   } as unknown as CouponCreation
 
-  // A second signature would put a second, independently redeemable coupon on sale.
   it('should settle that same coupon instead of asking for a new signature', async () => {
     saveUnconfirmedCreate(session.address, { collectionId: collection.id, payload })
     vi.mocked(storeSignedDiscount).mockResolvedValue({ ...running, id: 'stored' })

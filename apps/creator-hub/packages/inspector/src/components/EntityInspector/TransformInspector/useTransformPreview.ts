@@ -9,7 +9,6 @@ import type { RendererEvents } from '../../../lib/renderer/types';
 import { fromTransform } from './utils';
 import type { TransformInput } from './types';
 
-/** The parts of the Transform a drag changed, as input values. */
 export type TransformPreview = Partial<TransformInput>;
 
 // How long the preview waits, after a drag ends, for the committed Transform to
@@ -21,7 +20,6 @@ const PARTS = ['position', 'rotation', 'scale'] as const;
 type Live = Map<Entity, TransformType>;
 type Part = (typeof PARTS)[number];
 
-// A part counts as changed when the value it shows would change.
 function changedParts(stored: TransformType | null, value: TransformType): Part[] {
   const before = stored ? fromTransform(stored) : null;
   const after = fromTransform(value);
@@ -50,25 +48,11 @@ function buildPreview(
 }
 
 /**
- * The Transform values of a gizmo drag in progress, for display only.
- *
- * A drag reaches the inspector's engine once, when it ends: that single dispatch
- * is what saves the scene and reloads a running preview. Until then the reverse
- * channel reports every merged and snapped drag value as `previewTransforms`,
- * under any renderer, and this hook turns those reports into input values
- * without writing anything.
- *
- * Only the parts the drag changed are returned, so a field the drag leaves alone
- * keeps what it shows: a typed rotation of 180/0/0 is not rewritten as its
- * equivalent 0/180/180 while the item is moved.
- *
- * Each entity is released when its committed Transform reaches the inspector,
- * the whole preview once none is left. A drag whose end changes nothing is
- * released at once, and one whose commit never arrives after COMMIT_TIMEOUT_MS.
- *
- * Call it after the hook that owns the inputs: the preview is released by an
- * effect, which has to run after that hook's own engine→inputs effect so the
- * committed value is on screen before the preview goes away.
+ * The Transform of a gizmo drag in progress, for display only. The drag's end is the one dispatch
+ * that saves; until then `previewTransforms` reports merged values. Only the changed parts are
+ * returned, so an untouched field keeps its typed form (180/0/0 is not rewritten as 0/180/180).
+ * Each entity is released when its committed Transform arrives, or after COMMIT_TIMEOUT_MS.
+ * Call it after the hook that owns the inputs, so the release runs after their own sync.
  */
 export function useTransformPreview(entities: Entity[]) {
   const sdk = useSdk();

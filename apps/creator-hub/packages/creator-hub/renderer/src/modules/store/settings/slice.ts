@@ -32,7 +32,6 @@ export type UpdateStatus = {
   lastDownloadedVersion: string | null;
   openNewUpdateModal: boolean;
   openAppSettingsModal: boolean;
-  /** True from the install click until the app quits, an updater error, or `INSTALL_FALLBACK_MS`. */
   installingUpdate: boolean;
   downloadingUpdate: {
     isDownloading: boolean;
@@ -165,15 +164,13 @@ export const checkForUpdates = createAsyncThunk(
   'settings/checkForUpdates',
   async ({ autoDownload = false }: { autoDownload?: boolean }, { dispatch, getState }) => {
     try {
-      // add timeout to prevent hanging
       const checkPromise = settingsPreload.checkForUpdates({ autoDownload });
       const timeoutPromise = new Promise<never>((_, reject) => {
-        setTimeout(() => reject(new UpdateError('CHECK_TIMEOUT')), 5000); // 5 second timeout
+        setTimeout(() => reject(new UpdateError('CHECK_TIMEOUT')), 5000);
       });
 
       const result = await Promise.race([checkPromise, timeoutPromise]);
 
-      // if result is null/undefined or version couldn't be determined, treat as failed check
       if (!result || result.version === null) {
         throw new UpdateError('CHECK_FAILED');
       }
@@ -318,7 +315,6 @@ export const installUpdate = createAsyncThunk(
   { condition: (_, { getState }) => !getState().settings.installingUpdate },
 );
 
-// exports
 export const actions = {
   ...slice.actions,
   checkForUpdates,

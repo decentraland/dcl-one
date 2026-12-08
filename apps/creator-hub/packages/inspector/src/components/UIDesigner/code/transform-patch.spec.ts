@@ -88,8 +88,6 @@ describe('flattenedToErgonomicPath', () => {
 
 describe('when patching a uiTransform field from the panel', () => {
   describe('and the source object carries props the editor does not model', () => {
-    // The P0 regression: the previous whole-attribute re-emit erased any
-    // key outside the modeled table (e.g. react-ecs's `flex` shorthand).
     const SOURCE = `export function S() {
   return <UiEntity uiTransform={{ width: 100, flex: 1, height: 50 }} />
 }`;
@@ -151,8 +149,6 @@ describe('when patching a uiTransform field from the panel', () => {
 }`;
 
     it('should remove positionType and the cleared position edges from source', () => {
-      // The panel's position-mode write: relative + zeroed edges with
-      // undefined units (unset).
       const next = patchRoot(SOURCE, {
         positionType: 0,
         positionTop: 0,
@@ -170,10 +166,6 @@ describe('when patching a uiTransform field from the panel', () => {
     });
   });
 
-  // The Anchor control's live pins: a percent edge with a negative counter-margin
-  // (centered) and a trailing edge (right/bottom-pinned). Both are shapes the
-  // ergonomic emitter and the parser have to agree on, or the dropdowns read back
-  // a different pin than the one that was picked.
   describe('and anchoring the node with a live pin', () => {
     const SOURCE = `export function S() {
   return <UiEntity uiTransform={{ width: 80, positionType: 'absolute', position: { top: 10, left: 20 } }} />
@@ -215,15 +207,11 @@ describe('when patching a uiTransform field from the panel', () => {
     });
   });
 
-  // The panel header's eye. Hiding writes the enum; showing REMOVES the prop
-  // rather than writing 'flex', so toggling twice must leave the source as it was.
   describe('and toggling the header eye (display patch)', () => {
     const SOURCE = `export function S() {
   return <UiEntity uiTransform={{ width: 100 }} />
 }`;
 
-    // Quote style is the emitter's (the store re-formats with Prettier after the
-    // splice), so the assertion is on the parsed value, not on the spelling.
     it('should write display none and read it back', () => {
       const hidden = patchRoot(SOURCE, { display: 1 });
       expect(hidden).toMatch(/display: ['"]none['"]/);
@@ -244,8 +232,6 @@ describe('when patching a uiTransform field from the panel', () => {
     });
   });
 
-  // The Resize control's Fill mode is a multi-key patch: it sets the borrowed
-  // prop AND removes the axis size in the same splice (resize-modes.resizePatch).
   describe('and switching a Resize axis to Fill and back', () => {
     const SOURCE = `export function S() {
   return <UiEntity uiTransform={{ width: 100, height: 50 }} />
@@ -259,8 +245,6 @@ describe('when patching a uiTransform field from the panel', () => {
       expect(t).toMatchObject({ height: 50 });
     });
 
-    // Not byte-identical: the axis key is REMOVED and re-added, so it moves to
-    // the object's tail. Same parsed transform is the honest invariant.
     it('should restore the same transform after Fill and Fixed again', () => {
       const filled = patchRoot(SOURCE, { width: undefined, widthUnit: undefined, flexGrow: 1 });
       const back = patchRoot(filled, { flexGrow: undefined, width: 100, widthUnit: YGU_POINT });

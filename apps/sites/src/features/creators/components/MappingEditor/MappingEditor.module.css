@@ -54,7 +54,6 @@
     flex: 1 1 140px;
   }
 
-  /* One token id and each bound of a range share one fixed width, so the column lines up whatever the type. */
   [data-compact] > &[data-size="short"],
   [data-compact] [data-range] > & {
     flex: none;
@@ -66,7 +65,6 @@
     border-color: var(--dcl-neutrals-pale-black);
   }
 
-  /* Full-size on the default surface (the add-items form): the same box as that form's other text fields. */
   [data-tone="default"]:not([data-compact]) & {
     min-height: 56px;
     padding: 0 12px;

@@ -5,18 +5,12 @@ const TRIGGER_GAP = 6
 
 type Params<T extends string> = {
   options: { value: T }[]
-  /** The option the trigger points at while closed; where keyboard navigation starts. */
   current: T | null
   onPick: (value: T) => void
-  /** Multi-select: picking keeps the list open so more can be ticked. */
   keepOpen?: boolean
   minWidth: number
 }
 
-/**
- * The behavior every listbox here shares: open state, the keyboard-active option, closing on an
- * outside click or Escape, and anchoring the portaled list to its trigger.
- */
 export function useListbox<T extends string>({ options, current, onPick, keepOpen = false, minWidth }: Params<T>) {
   const [open, setOpen] = useState(false)
   const [active, setActive] = useState<T | null>(current)
@@ -35,7 +29,6 @@ export function useListbox<T extends string>({ options, current, onPick, keepOpe
     return () => document.removeEventListener('mousedown', onMouseDown)
   }, [open])
 
-  // Anchor the list to the trigger; open upward when the viewport has no room below.
   useLayoutEffect(() => {
     if (!open) return
     function position() {
@@ -43,7 +36,6 @@ export function useListbox<T extends string>({ options, current, onPick, keepOpe
       const listHeight = listRef.current?.offsetHeight ?? 0
       if (!trigger) return
       const fitsBelow = trigger.bottom + TRIGGER_GAP + listHeight <= window.innerHeight
-      // A list wider than its trigger keeps its left edge but never spills past the viewport.
       const width = Math.max(trigger.width, minWidth)
       const left = Math.max(VIEWPORT_MARGIN, Math.min(trigger.left, window.innerWidth - width - VIEWPORT_MARGIN))
       setListStyle({
@@ -97,7 +89,6 @@ export function useListbox<T extends string>({ options, current, onPick, keepOpe
         if (active !== null) pick(active)
         break
       case 'Escape':
-        // Stop the surrounding modal from closing on the same keypress.
         event.stopPropagation()
         setOpen(false)
         break

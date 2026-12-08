@@ -135,7 +135,6 @@ async fn place_ids_replace_the_places_checking_only_the_new_ones() {
     let (owner, member) = (wallet(), wallet());
     let c = rig.community(&owner, false).await;
     rig.member(c, &member, "member").await;
-    // held before the check applied: kept without a catalogue row
     let held = format!("{}", Uuid::new_v4());
     sqlx::query("INSERT INTO social.community_places (place_id, community_id, added_by) VALUES ($1, $2, $3)")
         .bind(&held)
@@ -185,7 +184,6 @@ async fn place_ids_replace_the_places_checking_only_the_new_ones() {
         )
     );
 
-    // an empty field changes nothing; `[]` removes every place
     let (status, _) = put(&rig, c, &owner, &[("placeIds", b""), ("description", b"d")]).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(place_ids(&rig, c).await, expected);
@@ -252,7 +250,6 @@ async fn place_ids_are_stored_lowercased_and_once_per_case_variant() {
     let place = Uuid::new_v4().to_string();
     let upper = place.to_uppercase();
 
-    // create
     let ids = serde_json::to_vec(&json!([upper, place, "Mixed.DCL.eth"])).unwrap();
     let (bytes, content_type) = multipart(&[
         ("name", b"Cased places"),
@@ -273,7 +270,6 @@ async fn place_ids_are_stored_lowercased_and_once_per_case_variant() {
     expected.sort();
     assert_eq!(place_ids(&rig, c).await, expected);
 
-    // add
     let (status, v) = hit(
         &rig.app,
         Case::new("post", format!("/v1/communities/{c}/places"))
@@ -287,7 +283,6 @@ async fn place_ids_are_stored_lowercased_and_once_per_case_variant() {
     expected.sort();
     assert_eq!(place_ids(&rig, c).await, expected);
 
-    // remove in another spelling
     let (status, v) = hit(
         &rig.app,
         Case::new(
@@ -302,7 +297,6 @@ async fn place_ids_are_stored_lowercased_and_once_per_case_variant() {
     expected.retain(|p| p != "other.dcl.eth");
     assert_eq!(place_ids(&rig, c).await, expected);
 
-    // the table refuses any other case
     let refused = sqlx::query("INSERT INTO social.community_places (place_id, community_id, added_by) VALUES ('Upper.dcl.eth', $1, 'w')")
         .bind(c)
         .execute(&rig.pool)
@@ -337,7 +331,6 @@ async fn rows_stored_in_another_case_keep_working_until_the_release() {
         insert_place(&rig.pool, c.as_uuid(), place, by, at).await;
     }
 
-    // an add of a held place writes no second row
     let (status, v) = hit(
         &rig.app,
         Case::new("post", format!("/v1/communities/{c}/places"))
@@ -355,7 +348,6 @@ async fn rows_stored_in_another_case_keep_working_until_the_release() {
     .await
     .unwrap();
     assert_eq!(gone, ["Gone.DCL.eth"]);
-    // a removal in any spelling reaches the stored row
     let (status, v) = hit(
         &rig.app,
         Case::new("delete", format!("/v1/communities/{c}/places/gone.dcl.eth"))
@@ -365,7 +357,6 @@ async fn rows_stored_in_another_case_keep_working_until_the_release() {
     .await;
     assert_eq!(status, StatusCode::NO_CONTENT, "{v}");
 
-    // an edit lowercases the kept place in place: one row, its first adder and time
     let ids = serde_json::to_vec(&json!(["KEPT.dcl.eth", "new.dcl.eth"])).unwrap();
     let (status, v) = put(&rig, c, &owner, &[("placeIds", &ids)]).await;
     assert_eq!(status, StatusCode::OK, "{v}");
@@ -396,7 +387,6 @@ async fn an_edit_keeps_a_held_place_stored_in_another_case() {
     .await;
     let owner = wallet();
     let c = rig.community(&owner, false).await;
-    // held, with no catalogue row: only its standing passes the ownership check
     let held = Uuid::new_v4().to_string();
     insert_place(
         &rig.pool,
@@ -416,7 +406,6 @@ async fn an_edit_keeps_a_held_place_stored_in_another_case() {
 
 #[tokio::test]
 async fn the_place_id_release_merges_case_variants_validates_the_check_and_can_run_again() {
-    // its own database: the release rewrites the whole table
     let Some(database) = before_the_place_id_release("place_ids_release").await else {
         return;
     };
@@ -429,13 +418,10 @@ async fn the_place_id_release_merges_case_variants_validates_the_check_and_can_r
         .await
         .unwrap();
     for (community, place, by, at) in [
-        // the lowercase spelling wins over an earlier variant
         (c, "A.dcl.eth", "other", "2026-01-01"),
         (c, "a.dcl.eth", "owner", "2026-01-02"),
-        // no lowercase spelling: the earliest wins and is lowercased
         (c, "B.DCL.eth", "owner", "2026-01-03"),
         (c, "b.DCL.ETH", "other", "2026-01-04"),
-        // one community's variant leaves another's alone
         (d, "B.dcl.eth", "other", "2026-01-05"),
         (d, "c.dcl.eth", "owner", "2026-01-06"),
     ] {
@@ -488,7 +474,6 @@ async fn going_public_accepts_the_pending_requests_to_join_of_unbanned_wallets()
     let asked = rig.request(c, &asker, "request_to_join").await;
     let refused = rig.request(c, &banned, "request_to_join").await;
     let invite = rig.request(c, &invited, "invite").await;
-    // Federation decisions keep the decided row; going public must not accept it.
     let (rejected_wallet, cancelled_wallet) = (wallet(), wallet());
     let rejected = rig.request(c, &rejected_wallet, "request_to_join").await;
     let cancelled = rig.request(c, &cancelled_wallet, "request_to_join").await;
@@ -542,7 +527,6 @@ async fn going_public_accepts_the_pending_requests_to_join_of_unbanned_wallets()
     assert_eq!(status_of(cancelled).await.as_deref(), Some("cancelled"));
     assert_eq!(rig.role_of(c, &cancelled_wallet).await, None);
 
-    // public to public accepts nothing
     let late = wallet();
     let pending = rig.request(c, &late, "request_to_join").await;
     let (status, _) = put(&rig, c, &owner, &[("privacy", b"public")]).await;
@@ -608,7 +592,6 @@ async fn the_owner_role_transfers_ownership_to_a_named_member() {
     );
     assert_eq!(rows[0].1["thumbnailUrl"], rig.state.thumbnail_url(c));
 
-    // the old owner is now refused, the new one may hand it back
     let (status, _) = transfer(&rig, c, &owner, &member).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
     rig.finish();
@@ -931,7 +914,6 @@ async fn community_events_write_the_notification_rows_upstream_publishes() {
         rig.member(c, w, role).await;
     }
     rig.profile(&asker, "Asker", false).await;
-    // `quiet` opted out of this community
     sqlx::query("INSERT INTO social.subscription_opt_outs (address, scope, scope_id) VALUES ($1, 'community', $2)")
         .bind(&quiet.address)
         .bind(c.to_string().to_uppercase())
@@ -939,7 +921,6 @@ async fn community_events_write_the_notification_rows_upstream_publishes() {
         .await
         .unwrap();
 
-    // a request to join reaches the owner and the moderators
     let (status, v) = hit(
         app,
         Case::new("post", format!("/v1/communities/{c}/requests"))
@@ -959,7 +940,6 @@ async fn community_events_write_the_notification_rows_upstream_publishes() {
     }
     assert!(kinds(&rig, &member, c).await.is_empty());
 
-    // accepting it tells the requester
     let (status, _) = hit(
         app,
         Case::new("patch", format!("/v1/communities/{c}/requests/{request}"))
@@ -974,7 +954,6 @@ async fn community_events_write_the_notification_rows_upstream_publishes() {
         ["community_request_to_join_accepted"]
     );
 
-    // an invite tells the invitee
     let (status, v) = hit(
         app,
         Case::new("post", format!("/v1/communities/{c}/requests"))
@@ -989,7 +968,6 @@ async fn community_events_write_the_notification_rows_upstream_publishes() {
     assert_eq!(rows[0].0, "community_invite_received");
     assert!(rows[0].1.get("memberAddress").is_none(), "{rows:?}");
 
-    // a post reaches everyone but its author and the opted-out member
     let (status, v) = hit(
         app,
         Case::new("post", format!("/v1/communities/{c}/posts"))
@@ -1011,7 +989,6 @@ async fn community_events_write_the_notification_rows_upstream_publishes() {
     );
     assert!(kinds(&rig, &quiet, c).await.is_empty(), "opted out");
 
-    // a kick and a ban tell the removed wallet; a repeat ban is the same row
     let (status, _) = hit(
         app,
         Case::new(
@@ -1045,12 +1022,8 @@ async fn community_events_write_the_notification_rows_upstream_publishes() {
         "keyed per banned wallet"
     );
 
-    // a rename reaches every member, the renamer included
     let (status, _) = put(&rig, c, &owner, &[("name", b"Renamed Club")]).await;
     assert_eq!(status, StatusCode::OK);
-    // Source updateCommunity launches the rename broadcast without awaiting
-    // delivery. Wait for this fixture's inbox row before inspecting its exact
-    // contents and proceeding to deletion; the HTTP response is no delivery ack.
     let renamed = tokio::time::timeout(std::time::Duration::from_secs(5), async {
         loop {
             let rows = of_kind(&rig, &owner, c, "community_renamed").await;
@@ -1070,7 +1043,6 @@ async fn community_events_write_the_notification_rows_upstream_publishes() {
     assert_eq!(renamed[0]["newName"], "Renamed Club");
     assert_eq!(renamed[0]["thumbnailUrl"], "N/A");
 
-    // the owner's deletion reaches every member but the owner
     let (status, _) = hit(
         app,
         Case::new("delete", format!("/v1/communities/{c}"))
@@ -1168,7 +1140,6 @@ async fn membership_changes_and_deletion_reach_the_open_member_streams() {
     let member_path = |w: &Wallet| format!("/v1/communities/{c}/members/{}", w.address);
     let join = format!("/v1/communities/{c}/members");
 
-    // a join
     let (status, body) = hit(&rig.app, Case::new("post", &join).signed(&joiner).await).await;
     assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
     assert_eq!(heard(owner_rx), about(&joiner, online), "the owner");
@@ -1179,12 +1150,10 @@ async fn membership_changes_and_deletion_reach_the_open_member_streams() {
         "the joiner itself"
     );
     assert!(heard(stranger_rx).is_empty(), "not a member");
-    // joining again changes nothing and tells no one
     let (status, _) = hit(&rig.app, Case::new("post", &join).signed(&joiner).await).await;
     assert_eq!(status, StatusCode::NO_CONTENT);
     assert!(heard(owner_rx).is_empty());
 
-    // a leave: the members and the wallet that left
     let (status, _) = hit(
         &rig.app,
         Case::new("delete", member_path(&joiner))
@@ -1200,7 +1169,6 @@ async fn membership_changes_and_deletion_reach_the_open_member_streams() {
         about(&joiner, offline),
         "no longer a member"
     );
-    // a kick
     let (status, _) = hit(
         &rig.app,
         Case::new("delete", member_path(&kicked))
@@ -1212,7 +1180,6 @@ async fn membership_changes_and_deletion_reach_the_open_member_streams() {
     assert_eq!(heard(owner_rx), about(&kicked, offline));
     assert_eq!(heard(kicked_rx), about(&kicked, offline));
     assert!(heard(joiner_rx).is_empty(), "a former member");
-    // a ban of a wallet that never joined still tells it
     let (status, _) = hit(
         &rig.app,
         Case::new("post", format!("{}/bans", member_path(&banned)))
@@ -1224,7 +1191,6 @@ async fn membership_changes_and_deletion_reach_the_open_member_streams() {
     assert_eq!(heard(owner_rx), about(&banned, offline));
     assert_eq!(heard(banned_rx), about(&banned, offline));
 
-    // an accepted request to join
     let request = rig.request(c, &asker, "request_to_join").await;
     let (status, body) = hit(
         &rig.app,
@@ -1238,7 +1204,6 @@ async fn membership_changes_and_deletion_reach_the_open_member_streams() {
     assert_eq!(heard(owner_rx), about(&asker, online));
     assert_eq!(heard(asker_rx), about(&asker, online));
 
-    // the deletion: each member hears itself OFFLINE
     let (status, _) = hit(
         &rig.app,
         Case::new("delete", format!("/v1/communities/{c}"))
@@ -1247,8 +1212,6 @@ async fn membership_changes_and_deletion_reach_the_open_member_streams() {
     )
     .await;
     assert_eq!(status, StatusCode::NO_CONTENT);
-    // Deletion's source helper broadcasts SNS and then realtime in the
-    // background. The committed HTTP response does not wait for delivery.
     for (index, wallet) in [(owner_rx, &owner), (asker_rx, &asker)] {
         let events = tokio::time::timeout(std::time::Duration::from_secs(5), async {
             loop {
@@ -1278,9 +1241,6 @@ async fn a_started_room_carries_the_places_and_the_thumbnail() {
     use crate::rpc::proto::v2::CommunityVoiceChatStatus;
     use crate::rpc::pubsub::SocialEvent;
     let _voice = VOICE_ROWS.lock().await;
-    // Every voice poll sweeps all tracked rooms of its database; fixtures that
-    // poll the shared scratch database would clear this START's row between
-    // its write and its generation check, so it publishes nothing.
     let Some(database) = crate::rpc::tests::fanout::OwnedDatabase::new(
         "fanout",
         crate::db::scratch::Schema::Full,

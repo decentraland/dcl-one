@@ -13,7 +13,6 @@ import { CAST_SRC_PREFIX, createVideoPlayerControls, isVideoUrl, urlAction } fro
 
 const VIDEO_PLAYER_HELP = '/creator/scene-editor/interactivity/video-screen';
 
-// A stream or DCL Cast source is not a URL the admin can edit, so the field starts empty for it.
 function toInputURL(src: string | undefined): string {
   return !src || src.startsWith(CAST_SRC_PREFIX) ? '' : src;
 }

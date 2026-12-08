@@ -31,7 +31,6 @@ function browserBase(): string | undefined {
   return w.__CATALYST_BASE__ ?? window.location?.origin ?? undefined;
 }
 
-/** The node the SSR process reads (server) or the page origin (browser). */
 export function catalystUrl(override?: string, env: BaseEnv = processEnv()): string {
   if (override) return trimSlash(override);
   if (typeof window === "undefined") {
@@ -40,18 +39,14 @@ export function catalystUrl(override?: string, env: BaseEnv = processEnv()): str
   return trimSlash(browserBase() ?? envValue(env, "CATALYST_URL") ?? DEFAULT_CATALYST_URL);
 }
 
-/** The same node as browsers reach it: links, thumbnails, window.__CATALYST_BASE__. */
 export function publicCatalystUrl(env: BaseEnv = processEnv()): string {
   return trimSlash(envValue(env, "PUBLIC_CATALYST_URL") ?? catalystUrl(undefined, env));
 }
 
-/** Set only when PUBLIC_CATALYST_URL differs from the page origin. */
 export function browserCatalystBase(env: BaseEnv = processEnv()): string {
   return trimSlash(envValue(env, "PUBLIC_CATALYST_URL") ?? "");
 }
 
-/** An absolute URL of this site for a page's public address (canonical, share links): under
- * PUBLIC_CATALYST_URL when set, else the request's origin. */
 export function publicPageUrl(request: Request, pathname: string, env: BaseEnv = processEnv()): string {
   return `${browserCatalystBase(env) || new URL(request.url).origin}${pathname}`;
 }
@@ -103,22 +98,12 @@ export function blogCmsUrl(env: BaseEnv = processEnv()): string | undefined {
   return value ? trimSlash(value) : undefined;
 }
 
-/**
- * The base of every URL a browser follows to this site: PUBLIC_CATALYST_URL
- * (server) or window.__CATALYST_BASE__ (browser) when the public origin is
- * configured, else empty, so the URL is relative to the page origin. Never
- * CATALYST_URL, which may be an address only the server reaches.
- */
 export function siteBase(env: BaseEnv = processEnv()): string {
   if (typeof window === "undefined") return browserCatalystBase(env);
   const w = window as Window & { __CATALYST_BASE__?: string };
   return trimSlash(w.__CATALYST_BASE__ ?? "");
 }
 
-/**
- * A path of this site as a link, under `siteBase`. Both sides agree, so SSR
- * and hydration render the same href.
- */
 export function siteUrl(path: string, env: BaseEnv = processEnv()): string {
   const p = path.startsWith("/") ? path : `/${path}`;
   return `${siteBase(env)}${p}`;

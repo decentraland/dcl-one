@@ -19,7 +19,6 @@ export class MapNotReadyError extends Error {
   }
 }
 
-/** The whole atlas grid (upstream `atlasAPI.fetchTiles`). */
 export async function fetchTiles(opts: RequestOpts = {}): Promise<TilesResult> {
   let body: { data?: Record<string, unknown> };
   const fetchImpl = opts.fetchImpl ?? ((...a: Parameters<typeof fetch>) => fetch(...a));

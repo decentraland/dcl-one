@@ -237,8 +237,7 @@ impl FleetLimiter {
         let local = self.local.reserve(key, cost)?;
         let key = key.to_ascii_lowercase();
         if cost == 0 || key.len() > MAX_KEY_BYTES {
-            // The local tier shares overflow buckets among keys it cannot
-            // hold; a key the store cannot name is bounded by that tier alone.
+            // The local tier shares overflow buckets among keys it cannot hold; an unnameable key is bounded by that tier alone.
             return Ok(FleetReceipt {
                 limiter: self,
                 local,
@@ -259,8 +258,7 @@ impl FleetLimiter {
             }),
             Ok(Ok(Charge::Refused { retry_after })) => {
                 SHARED_DENIALS_COUNTER.handle([self.scope]).increment(1);
-                // The local charge stays: further attempts of this key are
-                // refused in memory until this process's bucket refills.
+                // The local charge stays: this key is refused in memory until this process's bucket refills.
                 drop(local);
                 return Err(RateLimitDenial::RetryAfter(retry_after));
             }
@@ -337,8 +335,7 @@ impl FleetLimiter {
         if spent.is_some() {
             return Ok(Charge::Spent { at });
         }
-        // Without a held row the refusal raced a concurrent first spend;
-        // the spend's own refill time is then the shortest honest wait.
+        // Without a held row the refusal raced a concurrent first spend; the spend's refill time is the shortest honest wait.
         let over = held.map_or(cost_micros, |held| {
             (held.max(at) - at)
                 .num_microseconds()
@@ -491,10 +488,7 @@ pub async fn hold(
         Vec<String>,
         Vec<NaiveDateTime>,
     );
-    // The rows go in in key order, so two holds that share keys wait for
-    // each other in one direction. A key that a concurrent hold took after
-    // this statement's snapshot is skipped by the conflict clause, which the
-    // count of written rows shows.
+    // Rows go in key order, so holds sharing keys wait for each other one way only. Keys a concurrent hold took after the snapshot are skipped by the conflict clause; the written-row count shows it.
     let spend = sqlx::query_as::<_, Row>(
         "WITH clock AS (SELECT timezone('UTC', clock_timestamp()) AS at), \
          want AS ( \
@@ -641,7 +635,6 @@ mod tests {
             let spend = limiter.reserve_at(&pool, &key, 1, at(now, 0)).await;
             drop(spend.expect("within the fleet budget"));
         }
-        // Each process spent five of its own ten, so only the shared tier refuses.
         assert_eq!(
             first
                 .reserve_at(&pool, &key, 1, at(now, 0))
@@ -715,7 +708,6 @@ mod tests {
             RateLimitDenial::CostExceedsCapacity
         );
         spend.refund(&pool).await;
-        // `second` keeps the local charge of the spend the fleet refused.
         let third = unhurried("test-refund", 10, Duration::from_secs(3600));
         drop(
             third
@@ -870,7 +862,6 @@ mod tests {
         assert!(held[0].remaining > Duration::from_secs(50) && held[0].remaining <= minute);
         assert_eq!(full_at(&pool, "test.hold", &c).await, None);
 
-        // Another scope's keys are its own.
         let other = hold(
             &pool,
             "test.hold",
@@ -988,10 +979,7 @@ mod tests {
 
     #[tokio::test]
     async fn the_sweep_deletes_only_full_buckets() {
-        // The sweep deletes every full bucket in the database, whatever its
-        // scope. On the database the other tests share it could delete a row
-        // another test still reads, such as the one a background refund has
-        // just refilled, so this test runs on a database of its own.
+        // The sweep deletes every full bucket in the database, which other tests read; this test runs on a database of its own.
         let Some(pool) = catalyst_db::scratch::isolated_pool(2).await else {
             return;
         };

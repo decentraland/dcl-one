@@ -28,7 +28,6 @@ describe('the parcel map age', () => {
   it('shows no label for a grid found current in the last five minutes', () => {
     expect(mapGridAgeLabel(NOW, NOW)).toBeNull()
     expect(mapGridAgeLabel(NOW - MAP_GRID_STALE_AFTER_MS, NOW)).toBeNull()
-    // A clock behind the server's reads a grid from the future: it is current.
     expect(mapGridAgeLabel(NOW + 3 * MINUTE, NOW)).toBeNull()
     expect(mapGridAgeLabel(null, NOW)).toBeNull()
   })
@@ -53,7 +52,6 @@ describe('reading the parcel map age', () => {
   })
 
   it("measures the server's clock against this device's from the answer's Date", async () => {
-    // This device runs six minutes ahead of the server.
     vi.useFakeTimers({ now: NOW + 6 * MINUTE })
     const date = new Date(NOW).toUTCString()
     vi.stubGlobal('fetch', vi.fn(async () => Response.json({ checkedAt: NOW - MINUTE }, { headers: { date } })))
@@ -64,7 +62,6 @@ describe('reading the parcel map age', () => {
   })
 
   it("measures it on the server's clock as well when this device runs behind", async () => {
-    // This device runs ten minutes behind the server, whose grid was checked twelve minutes ago.
     vi.useFakeTimers({ now: NOW - 10 * MINUTE })
     const date = new Date(NOW).toUTCString()
     vi.stubGlobal('fetch', vi.fn(async () => Response.json({ checkedAt: NOW - 12 * MINUTE }, { headers: { date } })))
@@ -96,7 +93,6 @@ describe('reading the parcel map age', () => {
   })
 
   it("takes the server's clock from the answer's serverNow, with no readable Date", async () => {
-    // A cross-origin answer whose Date this device cannot read; the device runs six minutes ahead.
     vi.useFakeTimers({ now: NOW + 6 * MINUTE })
     vi.stubGlobal('fetch', vi.fn(async () => Response.json({ checkedAt: NOW - MINUTE, serverNow: NOW })))
     const age = await fetchMapGridAge('https://map.test')

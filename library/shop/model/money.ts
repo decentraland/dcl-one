@@ -11,7 +11,6 @@ import { checkedU256, divCeil, inU256, parseDecimal } from "./decimal";
 export type UsdCents = number & { readonly __usdCents: true };
 export type ManaWei = bigint & { readonly __manaWei: true };
 
-/** One credit is ten US cents (upstream `USD_CENTS_PER_CREDIT`). */
 export const CENTS_PER_CREDIT = 10;
 export const WEI_PER_MANA = 10n ** 18n;
 const USD_WEI_PER_CENT = 10n ** 16n;
@@ -44,28 +43,23 @@ function remEuclid(cents: number): number {
   return ((cents % CENTS_PER_CREDIT) + CENTS_PER_CREDIT) % CENTS_PER_CREDIT;
 }
 
-/** Credits for anything the buyer holds: a balance, a held amount (upstream `Math.floor(cents / 10)`). */
 export function creditsFloor(cents: UsdCents): number {
   return (cents - remEuclid(cents)) / CENTS_PER_CREDIT;
 }
 
-/** Credits for anything the buyer must cover: a price, a charge (upstream `Math.ceil(cents / 10)`). */
 export function creditsCeil(cents: UsdCents): number {
   return creditsFloor(cents) + (remEuclid(cents) !== 0 ? 1 : 0);
 }
 
-/** What a quoted price is debited at: up to the next whole credit (upstream `chargeForQuote`). */
 export function chargeForQuote(quoted: UsdCents): UsdCents | null {
   if (quoted <= 0) return null;
   return safeCents(creditsCeil(quoted) * CENTS_PER_CREDIT);
 }
 
-/** The credits leg a balance can fund in a mixed payment: whole credits only. */
 export function wholeCreditsFloor(cents: UsdCents): UsdCents {
   return (creditsFloor(cents) * CENTS_PER_CREDIT) as UsdCents;
 }
 
-/** The whole-credit part in cents when the balance can pay part of the quoted price. */
 export function splitLeg(balance: UsdCents | null | undefined, priceCents: UsdCents): UsdCents | null {
   if (balance == null || balance <= 0) return null;
   const leg = wholeCreditsFloor(balance);
@@ -84,7 +78,6 @@ export function mulCents(a: UsdCents, n: number): UsdCents | null {
   return Number.isSafeInteger(n) ? safeCents(a * n) : null;
 }
 
-/** Upstream shop `usdWeiToCents`: a USD-pegged amount (1e18 = $1) in cents, rounded up. */
 export function centsFromUsdWeiCeil(usdWei: bigint): UsdCents | null {
   if (!inU256(usdWei)) return null;
   const cents = divCeil(usdWei, USD_WEI_PER_CENT);
@@ -97,7 +90,6 @@ function keptPpm(discountPpm: number): bigint | null {
   return PPM - (ppm < PPM ? ppm : PPM);
 }
 
-/** Upstream shop `discountedUsdCents`: the price after a rate coupon of `discountPpm`, rounded up. */
 export function discountedCents(cents: UsdCents, discountPpm: number): UsdCents | null {
   if (cents <= 0) return cents;
   const kept = keptPpm(discountPpm);
@@ -112,7 +104,6 @@ export function manaWei(value: bigint | string): ManaWei {
   return parsed;
 }
 
-/** A wire amount (decimal string, as serde writes a U256) or an in-memory bigint. */
 export function parseManaWei(value: unknown): ManaWei | null {
   if (typeof value === "bigint") return inU256(value) ? (value as ManaWei) : null;
   const parsed = parseDecimal(value);
@@ -145,10 +136,6 @@ export function mulMana(a: ManaWei, n: number): ManaWei | null {
   return checkedU256(a * BigInt(n)) as ManaWei | null;
 }
 
-/**
- * The MANA/USD reference rate: the marketplace's `manaUsdAggregator` answer (USD per MANA scaled by
- * 10^decimals). Null for a zero answer or more than 36 decimals, as `ManaUsdRate::new`.
- */
 export type ManaUsdRate = { readonly rate: bigint; readonly decimals: number };
 
 export function manaUsdRate(rate: bigint, decimals: number): ManaUsdRate | null {
@@ -161,10 +148,6 @@ function pow10(decimals: number): bigint | null {
   return checkedU256(10n ** BigInt(decimals));
 }
 
-/**
- * Upstream `oracle.usdCentsToManaWei`: `cents * 1e18 / 100`, times `10^decimals / rate`, then
- * `(10000 + bufferBps) / 10000`, each step flooring. Null where upstream throws or on overflow.
- */
 export function manaFromUsdCents(cents: UsdCents, rate: bigint, decimals: number, bufferBps: number): ManaWei | null {
   if (cents <= 0 || rate <= 0n || !inU256(rate)) return null;
   if (!Number.isInteger(bufferBps) || bufferBps < 0 || bufferBps > 0xffff_ffff) return null;
@@ -177,7 +160,6 @@ export function manaFromUsdCents(cents: UsdCents, rate: bigint, decimals: number
   return buffered === null ? null : ((buffered / BPS) as ManaWei);
 }
 
-/** Upstream shop `manaWeiToUsdCents`: USD wei `= wei * rate / 10^decimals` (flooring), cents up. */
 export function manaUsdCentsCeil(wei: ManaWei, rate: ManaUsdRate): UsdCents | null {
   const scale = pow10(rate.decimals);
   const product = checkedU256(wei * rate.rate);
@@ -185,31 +167,24 @@ export function manaUsdCentsCeil(wei: ManaWei, rate: ManaUsdRate): UsdCents | nu
   return centsFromUsdWeiCeil(product / scale);
 }
 
-/** Upstream shop `readTradeManaPriceWei`: the MANA a USD-pegged amount settles for, flooring. */
 export function manaFromUsdWei(usdWei: bigint, rate: ManaUsdRate): ManaWei | null {
   const scale = pow10(rate.decimals);
   const product = scale === null ? null : checkedU256(usdWei * scale);
   return product === null ? null : ((product / rate.rate) as ManaWei);
 }
 
-/** Upstream shop `discountedManaWei`: the amount after a rate coupon, rounded up. */
 export function discountedMana(wei: ManaWei, discountPpm: number): ManaWei | null {
   const kept = keptPpm(discountPpm);
   const product = kept === null ? null : checkedU256(wei * kept);
   return product === null ? null : (divCeil(product, PPM) as ManaWei);
 }
 
-/** Upstream `applyCapHeadroom`: `quoted * pct / 100`, flooring. */
 export function withCapHeadroom(wei: ManaWei, headroomPct: number): ManaWei | null {
   if (!Number.isInteger(headroomPct) || headroomPct < 0) return null;
   const product = checkedU256(wei * BigInt(headroomPct));
   return product === null ? null : ((product / 100n) as ManaWei);
 }
 
-/**
- * Upstream shop `manaForRemainder`: the MANA that covers `remainder` of a purchase whose whole `price`
- * costs `priceWei`, rounded up so a mixed payment never under-funds the price.
- */
 export function manaForRemainder(remainder: UsdCents, price: UsdCents, priceWei: ManaWei): ManaWei | null {
   if (remainder <= 0 || price <= 0) return ZERO_MANA;
   if (remainder >= price) return priceWei;
@@ -217,10 +192,6 @@ export function manaForRemainder(remainder: UsdCents, price: UsdCents, priceWei:
   return numerator === null ? null : (divCeil(numerator, BigInt(price)) as ManaWei);
 }
 
-/**
- * Exact MANA: every significant digit of the 18 decimals, trailing zeros dropped ("2.3", "0.000000000000000001").
- * A displayed conversion is never the charge, so nothing here rounds.
- */
 export function formatMana(wei: ManaWei, opts: { group?: boolean; decimals?: number } = {}): string {
   const whole = wei / WEI_PER_MANA;
   let fraction = (wei % WEI_PER_MANA).toString().padStart(18, "0");
@@ -232,17 +203,11 @@ export function formatMana(wei: ManaWei, opts: { group?: boolean; decimals?: num
 
 const WEI_PER_CENT_MANA = WEI_PER_MANA / 100n;
 
-/**
- * A MANA amount as the Shop shows it: grouped, at most two decimals ("19.42", "1,500"), as upstream's
- * `formatMana` (shop@71433483:app/src/lib/mana-format.ts). Rounded up, so a shown price never reads below
- * what the wallet is asked for; `formatMana` keeps the exact amount.
- */
 export function formatManaPrice(wei: ManaWei): string {
   if (wei <= 0n) return formatMana(wei, { group: true });
   return formatMana((divCeil(wei, WEI_PER_CENT_MANA) * WEI_PER_CENT_MANA) as ManaWei, { group: true });
 }
 
-/** "$12.34" from exact cents. */
 export function formatUsd(cents: UsdCents): string {
   const sign = cents < 0 ? "-" : "";
   const abs = Math.abs(cents);

@@ -33,7 +33,6 @@ afterEach(() => {
 })
 
 describe('when recording a cancellation that was sent', () => {
-  // A reload must not forget it, or End would be offered, and paid for, again.
   it('should still have it after a reload', async () => {
     savePendingEnd(ADDRESS, end)
     vi.resetModules()
@@ -71,7 +70,6 @@ describe('when recording a coupon whose storing is unconfirmed', () => {
     expect(unconfirmedCreateOf(ADDRESS, 'c1', NOW)).toEqual(create)
   })
 
-  // Past its window it can apply nowhere, so there is nothing left to settle.
   it('should drop it once its window closed', () => {
     saveUnconfirmedCreate(ADDRESS, { collectionId: 'c1', payload: payloadEnding(NOW) })
     expect(unconfirmedCreateOf(ADDRESS, 'c1', NOW)).toBeUndefined()
@@ -80,7 +78,6 @@ describe('when recording a coupon whose storing is unconfirmed', () => {
 })
 
 describe('when more than one signed coupon is unconfirmed for a collection', () => {
-  // Each one may be on sale: recording a second must never forget the first.
   it('should keep both and forget only the one settled', () => {
     saveUnconfirmedCreate(ADDRESS, { collectionId: 'c1', payload: payloadEnding(NOW + 1000, '0xa') })
     saveUnconfirmedCreate(ADDRESS, { collectionId: 'c1', payload: payloadEnding(NOW + 1000, '0xb') })
@@ -121,7 +118,6 @@ describe('when the browser reads storage but cannot write it (a full quota)', ()
     expect(unconfirmedCreateOf(ADDRESS, 'c1')).toEqual(create)
   })
 
-  // Reading the older stored copy back would drop the guard the write just tried to add.
   it('should prefer this tab copy over an older stored one', () => {
     localStorage.setItem(
       `collection-discount-attempts:${ADDRESS.toLowerCase()}`,
@@ -147,7 +143,6 @@ describe('when the creator chooses to sign a new coupon next to an unconfirmed o
 })
 
 describe('when the attempts are written to storage', () => {
-  // A later build reads these back after a reload: their encoding must not drift.
   it('should store them as plain JSON', () => {
     const payload: CouponCreation = {
       signer: ADDRESS.toLowerCase(),

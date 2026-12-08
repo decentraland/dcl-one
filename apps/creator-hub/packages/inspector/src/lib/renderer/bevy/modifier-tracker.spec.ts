@@ -1,13 +1,6 @@
 import { createModifierTracker } from './modifier-tracker';
 
-/**
- * The modifier tracker remembers whether a multi-select modifier (Shift / Ctrl /
- * Cmd) is held, from key events on BOTH the host and the same-origin engine
- * window — so a viewport pick (which the agent reports without DOM modifiers) can
- * become a multi-select. Driven with fake windows that record listeners.
- */
 describe('createModifierTracker', () => {
-  // A minimal fake Window that records listeners and can dispatch to them.
   function fakeWindow() {
     const listeners = new Map<string, Set<EventListener>>();
     return {

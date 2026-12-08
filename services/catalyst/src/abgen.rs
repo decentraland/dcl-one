@@ -794,8 +794,6 @@ impl Worker {
                 now + chrono::Duration::from_std(VERIFY_FIRST_DELAY).unwrap_or_default(),
                 None,
             ),
-            // `send_due` releases or holds a retryable, uncertain or blocked outcome instead
-            // of finishing it.
             Outcome::Failed(error)
             | Outcome::Blocked(error)
             | Outcome::Retry(error)

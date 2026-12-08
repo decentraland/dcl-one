@@ -21,11 +21,9 @@ const IGNORE_MESHES = [
   'BackgroundHelper',
   'BackgroundPlane',
   'BackgroundSkybox',
-  // Editor environment meshes from createDefaultEnvironment
   'ground',
   'skybox',
   '__root__',
-  // Axis indicator meshes from layout manager
   'axis_x_line',
   'axis_y_line',
   'axis_z_line',
@@ -41,13 +39,11 @@ const IGNORE_MESH_PREFIXES = [
 ];
 
 const IGNORE_MATERIALS = [
-  // Babylon default materials
   'BackgroundSkyboxMaterial',
   'BackgroundPlaneMaterial',
   'colorShader',
   'colorShaderOccQuery',
   'skyBox',
-  // Utils Materials
   'entity_outside_layout',
   'entity_outside_layout_multimaterial',
   'layout_grid',
@@ -58,14 +54,12 @@ const IGNORE_MATERIALS = [
 ];
 
 const IGNORE_TEXTURES = [
-  // Babylon default textures
   'https://assets.babylonjs.com/environments/backgroundGround.png',
   'https://assets.babylonjs.com/environments/backgroundSkybox.dds',
   'https://assets.babylonjs.com/environments/environmentSpecular.env',
   'EffectLayerMainRTT',
   'HighlightLayerBlurRTT',
   'data:EnvironmentBRDFTexture0',
-  // Utils Textures
   'GlowLayerBlurRTT',
   'GlowLayerBlurRTT2',
 ];

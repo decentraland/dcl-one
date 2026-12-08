@@ -1,5 +1,3 @@
-// Conversions between builder-server's wire shapes and the app's domain types, ported from the legacy builder
-// (lib/api/builder.ts) so both apps read and write the same API identically.
 import { CollectionType, toSafeLink, type Collection, type FetchCollectionsParams } from '../collections'
 import {
   CURATION_PAGE_SIZE,
@@ -156,7 +154,6 @@ export function toRemoteItem(item: Item): Omit<RemoteItem, 'created_at' | 'updat
   }
 }
 
-/** The items a collection cover can show: the ones whose thumbnail is among their contents. */
 export function toCollectionItemPreviews(items: RemoteItem[]): CollectionItemPreview[] {
   return items
     .filter(item => item.contents[item.thumbnail])
@@ -200,7 +197,6 @@ export function fromRemoteEvent(remote: RemoteCollectionEvent): CollectionEvent 
   }
 }
 
-// builder-server splits a pending request by assignee; the picker doesn't, since the assignee filter already does.
 const SERVER_STATUSES: Record<CurationStatusFilter, string[]> = {
   [CurationStatusFilter.TO_REVIEW]: ['to_review', 'under_review'],
   [CurationStatusFilter.AUTO_REVIEWING]: ['auto_reviewing'],
@@ -209,7 +205,6 @@ const SERVER_STATUSES: Record<CurationStatusFilter, string[]> = {
   [CurationStatusFilter.DISABLED]: ['disabled']
 }
 
-/** GET /collections query string for the curation list: published collections, standard and linked. */
 export function toCurationQueryString(filters: CurationFilters, limit = CURATION_PAGE_SIZE): string {
   const query = new URLSearchParams()
   query.append('is_published', 'true')
@@ -238,7 +233,6 @@ export function fromRemoteItemCuration(remote: RemoteItemCuration): ItemCuration
   }
 }
 
-/** GET /collections/{id}/items query string for one page of a linked collection's items. */
 export function toLinkedItemsQueryString(page: number, limit: number, filter: LinkedItemsQuery = {}): string {
   const query = new URLSearchParams({ page: String(page), limit: String(limit) })
   if (filter.status) query.set('status', filter.status)

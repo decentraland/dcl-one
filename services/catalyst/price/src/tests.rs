@@ -396,7 +396,6 @@ async fn the_console_routes_take_the_bearer_and_the_price_route_overlays() {
         "{body}"
     );
 
-    // The price route serves the override for a token the archive never held...
     let (status, _, body) = send(
         app(),
         "GET",
@@ -407,7 +406,6 @@ async fn the_console_routes_take_the_bearer_and_the_price_route_overlays() {
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body, json!({ token.clone(): { "usd": 0.75 } }));
-    // ...and nothing for an unknown token without one.
     let (status, _, body) = send(
         app(),
         "GET",
@@ -493,9 +491,6 @@ async fn the_poller_appends_publishes_and_the_route_serves_the_newest_row() {
         "the published snapshot is exactly the stored row"
     );
 
-    // A polling replica that does not hold the lease seeds its live cell
-    // from the row and re-reads it once the copy is a refresh interval old,
-    // so it follows what the lease holder persists.
     let replica = Prices::new(pool.clone(), Some(Duration::from_millis(200)));
     assert_eq!(
         replica.latest().await.unwrap().unwrap().mana_usd,
@@ -520,8 +515,6 @@ async fn the_poller_appends_publishes_and_the_route_serves_the_newest_row() {
         Some(MARKER_B)
     );
 
-    // A replica holding a snapshot past the freshness budget re-reads the
-    // row at once: the route answers the fresh row, not the envelope.
     let mut settings = Settings::for_tests();
     settings.poll_enabled = true;
     let state = state_over(pool.clone(), settings);
@@ -543,15 +536,12 @@ async fn the_poller_appends_publishes_and_the_route_serves_the_newest_row() {
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["decentraland"]["usd"], json!(MARKER_B));
 
-    // Within the interval the published copy is served from memory.
     replica.publish(PriceSnapshot {
         mana_usd: Some(0.6),
         taken_at: chrono::Utc::now(),
         ..newest
     });
     assert_eq!(replica.latest().await.unwrap().unwrap().mana_usd, Some(0.6));
-    // Past the interval the re-read returns the older row; the later
-    // published snapshot is kept, so a slow re-read cannot undo a publish.
     tokio::time::sleep(Duration::from_millis(250)).await;
     assert_eq!(
         replica.latest().await.unwrap().unwrap().mana_usd,
@@ -559,8 +549,6 @@ async fn the_poller_appends_publishes_and_the_route_serves_the_newest_row() {
         "a re-read must not replace a later published snapshot"
     );
 
-    // A frozen provider quote, and a jump against the fresh previous
-    // snapshot, are refused before the insert.
     *answer.lock().unwrap() = quote(MARKER_A, 1_700_000_000);
     let err = poller::run_pass(&http, &poller::Sources::coingecko_only(&base), &live)
         .await
@@ -578,7 +566,6 @@ async fn the_poller_appends_publishes_and_the_route_serves_the_newest_row() {
         Some(MARKER_B)
     );
 
-    // A partial quote is refused before the insert.
     *answer.lock().unwrap() = json!({ "decentraland": { "usd": 0.1 } });
     let err = poller::run_pass(&http, &poller::Sources::coingecko_only(&base), &live)
         .await
@@ -590,7 +577,6 @@ async fn the_poller_appends_publishes_and_the_route_serves_the_newest_row() {
         Some(MARKER_B)
     );
 
-    // The route over a state without the poller reads the row.
     let app = router(state_over(pool.clone(), Settings::for_tests()));
     let (status, headers, body) = send(
         app.clone(),
@@ -738,7 +724,6 @@ fn fallback_sources_resolve_in_order_and_refuse_an_unknown_exchange() {
             ),
         ]
     );
-    // No base is built in: a bare exchange name is refused.
     let err = Settings::resolve(raw("coinbase"), &[])
         .unwrap_err()
         .to_string();
@@ -799,7 +784,6 @@ async fn a_refused_coingecko_falls_back_to_the_exchanges_in_order() {
     let http = crate::http::Outbound::for_tests();
     let live = Prices::new(pool.clone(), Some(POLL));
 
-    // coinbase answers nothing usable (no route: 404), binance answers MANA and ETH
     let base = stub_upstreams(vec![(
         "/api/v3/ticker/price",
         json!([
@@ -835,7 +819,6 @@ async fn a_refused_coingecko_falls_back_to_the_exchanges_in_order() {
     .unwrap();
     assert_eq!(source, "binance");
 
-    // every source failing names each failure and writes nothing
     let err = poller::run_pass(
         &http,
         &poller::Sources {

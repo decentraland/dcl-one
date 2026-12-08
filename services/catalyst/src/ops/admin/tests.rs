@@ -257,14 +257,11 @@ async fn siwe_sign_in_admits_an_allowlisted_wallet_and_nobody_else() {
     let (status, _, _) = send(&app, "GET", "/admin/auth/me", &[], None).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
 
-    // Not in the allowlist: the message and signature are fine, the mint is refused.
     let (status, _, _) = sign_in(&app, &PrivateKeySigner::random()).await;
     assert_eq!(status, StatusCode::FORBIDDEN);
     let (status, _, _) = send(&app, "GET", "/admin/auth/nonce?address=0x123", &[], None).await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
 
-    // A message minted for one host is not accepted on another, nor with a
-    // forged nonce, nor signed by a different key than it names.
     let (_, _, body) = send(
         &app,
         "GET",
@@ -322,7 +319,6 @@ async fn siwe_sign_in_admits_an_allowlisted_wallet_and_nobody_else() {
     .await;
     assert_eq!(status, StatusCode::FORBIDDEN);
 
-    // No secret: the console is off.
     let mut off = Settings::clone(&state.settings);
     off.session_secret = None;
     assert!(!off.admin_enabled());
@@ -353,7 +349,6 @@ async fn the_sync_control_holds_new_passes_while_paused_and_stop_wins() {
         "not paused: a pass starts at once"
     );
 
-    // Each waiter is polled once, so it is parked on the control before the test acts.
     control.pause();
     assert!(control.is_paused());
     let mut waiter = std::pin::pin!(control.wait_while_paused(&cancel));
@@ -811,7 +806,6 @@ async fn the_reports_read_the_registry_the_caches_the_cursors_and_the_mirror_row
         assert!(body["body"][key].is_array(), "{key}: {body}");
     }
 
-    // The audit log: three rows for this actor, newest first, keyset paged, filtered by the indexed columns.
     for (i, action) in ["one", "two", "three"].iter().enumerate() {
         let id = audit::record(
             &pool,
@@ -823,7 +817,6 @@ async fn the_reports_read_the_registry_the_caches_the_cursors_and_the_mirror_row
         .unwrap();
         assert!(id > 0);
     }
-    // Concurrent transactions can allocate IDs in a different order from their timestamps.
     sqlx::query("UPDATE ops.admin_audit SET at = timestamp '2020-01-01' + CASE action WHEN 'one' THEN interval '3 hours' WHEN 'two' THEN interval '2 hours' ELSE interval '1 hour' END WHERE actor = $1")
         .bind(&actor).execute(&pool).await.unwrap();
     let (status, _, body) = send(

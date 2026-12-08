@@ -4,7 +4,6 @@ import { type Color4 } from '@dcl/sdk/math';
 import { COLORS, RADIUS, SPACING, TYPE } from './theme';
 import { icon, type IconName } from './icons';
 
-// A white glyph tinted to any color.
 export function Icon({
   name,
   size = 16,
@@ -24,7 +23,6 @@ export function Icon({
   );
 }
 
-// Header tab: 32x32 rounded square, magenta fill when active, muted icon when idle.
 export function IconTab({
   name,
   active,
@@ -59,7 +57,6 @@ export function IconTab({
   );
 }
 
-// Green "Active" status pill.
 export function ActivePill() {
   // react-ecs doesn't clamp border-radius to half the box (CSS does), so a huge
   // radius turns a short box into an ellipse. Use radius = height/2 for a clean
@@ -90,7 +87,6 @@ export function ActivePill() {
   );
 }
 
-// Section title (15px medium) with an optional right-aligned accessory.
 export function SectionHeader({
   title,
   right,
@@ -117,7 +113,6 @@ export function SectionHeader({
   );
 }
 
-// A field/label caption (12px muted).
 export function FieldLabel({ text }: { text: string }) {
   return (
     <Label
@@ -173,7 +168,6 @@ export function TextField({
   );
 }
 
-// Elevated surface / card.
 export function Surface({
   children,
   uiTransform,
@@ -198,7 +192,6 @@ export function Surface({
   );
 }
 
-// Circular tinted icon badge (magenta / blue).
 export function IconBadge({ name, variant }: { name: IconName; variant: 'magenta' | 'blue' }) {
   return (
     <UiEntity

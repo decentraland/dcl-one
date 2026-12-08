@@ -1,6 +1,3 @@
-// The capture modal has no cancel-key handling of its own: the key flows to the engine and
-// comes back as the CAPTURED input, and rebind interprets a Cancel-bound result as "abort"
-// (captureCancelInputs). This is also what lets a gamepad-bound Cancel abort a capture.
 import { describe, it, expect, vi, afterEach } from 'vitest'
 import { render, screen, act } from '@testing-library/react'
 import { PopupHost, resetPopups } from '../../design'
@@ -78,8 +75,8 @@ describe('capture cancel-by-result', () => {
     const { set, resolve } = renderTab(TABLE)
     act(() => screen.getByRole('button', { name: 'Esc' }).click())
     expect(screen.getByText('Rebind Cancel')).toBeTruthy()
-    expect(screen.queryByText(/to cancel$/)).toBeNull() // nothing aborts this capture
+    expect(screen.queryByText(/to cancel$/)).toBeNull()
     await resolve('Escape')
-    expect(set).toHaveBeenCalledWith(TABLE) // Escape re-bound onto Cancel
+    expect(set).toHaveBeenCalledWith(TABLE)
   })
 })

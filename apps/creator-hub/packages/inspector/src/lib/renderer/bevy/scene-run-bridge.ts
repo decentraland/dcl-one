@@ -18,7 +18,6 @@ interface Channel {
 }
 
 export interface SceneRunBridge {
-  /** Run the scene live (true) or freeze it to a static subject (false). */
   setRunning(running: boolean): void;
   /** The last requested run state (defaults to frozen — the editor boots static).
    * Used to RE-assert freeze/run after a scene reload, which drops the freeze the
@@ -28,7 +27,6 @@ export interface SceneRunBridge {
    * stopped, before any Play. A Pause keeps the scene as it was when paused, so it
    * is frozen but not stopped. Starts true (the editor opens the scene stopped). */
   isStopped(): boolean;
-  /** Called after `isStopped()` changes. */
   onStoppedChange(cb: (stopped: boolean) => void): () => void;
   /** The engine restarted the scene from its initial state outside a Stop (a
    * reboot for a parcel-layout change): unless it is running, it is stopped again. */
@@ -57,7 +55,6 @@ export interface SceneRunBridgeOptions {
    * user and stops the scene.
    */
   onSceneError?: (message: string) => void;
-  /** Test seam: the channel to post on. Defaults to a real BroadcastChannel. */
   channel?: Channel;
 }
 

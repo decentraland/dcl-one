@@ -7,10 +7,7 @@ export type ClassValue =
   | ClassValue[]
   | { [name: string]: unknown };
 
-/**
- * Joins class names with a space. A string or a number is a name, an array gives its names, and
- * an object gives each key that has a truthy value. Any other falsy value is left out.
- */
+/** Joins truthy names with spaces. Arrays give their names; objects give their truthy keys. */
 export function cx(...values: ClassValue[]): string {
   const names: string[] = [];
   for (const value of values) {

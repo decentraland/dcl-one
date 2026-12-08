@@ -1,7 +1,4 @@
-/*
- * Each rule is scoped under `.form`, so it outranks the one-class styles of the shared pieces it
- * builds on (`FieldError`, `FieldTitle`, `FormTextInput`, `ExternalLink`), whichever loads last.
- */
+/* Scoped under `.form` so it outranks the one-class styles of the shared form pieces. */
 
 .form {
   display: flex;

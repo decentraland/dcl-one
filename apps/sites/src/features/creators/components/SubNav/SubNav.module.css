@@ -1,6 +1,5 @@
 .subnav {
   position: sticky;
-  /* Under Sites' top bar. */
   top: var(--site-header-h, 92px);
   z-index: 10;
   /* The wash's bottom border stays inside the height the landing field and the shell's --sub-nav-h assume. */
@@ -12,8 +11,7 @@
   }
 }
 
-/* On the landing, Sites' top bar overlays the page. The field fills the room of the two bars at the top of the page
-   and scrolls away with it, so the bars read violet at the top and over the page once it scrolls, as in the Shop. */
+/* On the landing the top bar overlays the page; the field scrolls away, so the bars read violet at the top and once the page scrolls. */
 .field {
   position: absolute;
   top: 0;
@@ -31,7 +29,6 @@
   height: var(--site-header-h, 92px);
 }
 
-/* The landing's hero leaves the top bar's height above itself. The tabs already hold that room, so it is taken back. */
 .heroOffset {
   margin-bottom: calc(-1 * var(--site-header-h, 92px));
 }

@@ -24,7 +24,6 @@ spec3 = importlib.util.spec_from_file_location('patched_sources', TOOLING / 'pat
 patched = importlib.util.module_from_spec(spec3)
 spec3.loader.exec_module(patched)
 
-
 SOURCE_TOML = textwrap.dedent('''
     name       = "winit"
     upstream   = "https://github.com/rust-windowing/winit"
@@ -40,7 +39,6 @@ SOURCE_TOML = textwrap.dedent('''
     nix_hash   = ""
 ''')
 
-# What `tooling/patched-sources.py export` writes: no upstream commit, so the all-zero one.
 LOCAL_PATCH = textwrap.dedent('''\
     From 0000000000000000000000000000000000000000
     Subject: resolve the merge by hand
@@ -98,7 +96,6 @@ MANIFEST = textwrap.dedent('''
 
 GLTF = 'https://github.com/gltf-rs/gltf'
 
-
 def pin_tree(root):
     """A pinned Explorer in the contract's layout: one patched source and a lock with git sources."""
     series = root / 'patches/winit/series'
@@ -111,7 +108,6 @@ def pin_tree(root):
     (root / 'source/Cargo.lock').write_text(LOCK)
     (root / 'source/Cargo.toml').write_text(MANIFEST)
     return root
-
 
 class PinnedSourceTests(unittest.TestCase):
     def setUp(self):
@@ -157,8 +153,7 @@ class PinnedSourceTests(unittest.TestCase):
         self.assertIsNone(sources[1]['reason'])
 
     def test_a_patched_source_the_lock_takes_from_this_repository_is_listed_once(self):
-        # Cargo takes a patched source from this repository by revision. That lock entry has no
-        # upstream of its own: the source.toml names the upstream to watch.
+        # Cargo's patched source has no upstream in the lock; source.toml names the upstream to watch.
         for url in (drift.REPOSITORY, drift.REPOSITORY + '.git', drift.REPOSITORY + '/',
                     drift.REPOSITORY.replace('/decentraland/', '/Decentraland/')):
             lock = LOCK + textwrap.dedent(f'''
@@ -175,7 +170,6 @@ class PinnedSourceTests(unittest.TestCase):
 
     def test_this_repository_is_the_one_that_the_patch_tool_names(self):
         self.assertEqual(drift.REPOSITORY, patched.MIRROR)
-        # The two tools read the same URLs as this repository.
         same = (drift.REPOSITORY, drift.REPOSITORY + '.git', drift.REPOSITORY + '/', drift.REPOSITORY.upper() + '.git/')
         for url in (*same, drift.REPOSITORY + '-fork', GLTF + '.git'):
             self.assertEqual(drift.canonical(url), patched.canonical(url), url)
@@ -188,15 +182,12 @@ class PinnedSourceTests(unittest.TestCase):
             self.assertRegex(source['commit'], r'^[0-9a-f]{40}$')
             self.assertIsNotNone(drift.github_repo(source['upstream']), source['upstream'])
             self.assertNotIn('crates', source)
-            # The check proves a pin against the ref its source names: a source with none proves nothing.
             self.assertTrue(source['ref'], source['name'])
             for patch in source['patches']:
                 self.assertTrue(patch['title'], patch['file'])
-                # A patch is a commit of a public repository, with its address, or a local patch.
                 self.assertEqual(patch['local'], not patch['sha'], patch['file'])
                 self.assertEqual(bool(patch['url']), not patch['local'], patch['file'])
                 self.assertNotRegex(patch['sha'], r'^0+$', patch['file'])
-
 
 def fake_api(answers):
     def api(path):
@@ -205,14 +196,11 @@ def fake_api(answers):
         return answers[path]
     return api
 
-
 def tag_rows(*names):
     return [{'ref': f'refs/tags/{name}'} for name in names]
 
-
 def ref_rows(space, name, commit, kind='commit'):
     return [{'ref': f'refs/{space}/{name}', 'object': {'sha': commit, 'type': kind}}]
-
 
 HEAD = 'f' * 40
 WINIT = 'repos/rust-windowing/winit'
@@ -220,7 +208,6 @@ WINIT_TAGS = WINIT + '/git/matching-refs/tags/v'
 WINIT_TAG = WINIT + '/git/matching-refs/tags/v0.30.12'
 WINIT_COMPARE = WINIT + '/compare/' + 'a' * 40 + '...' + HEAD
 DRACO = 'repos/example/draco-oxide'
-
 
 class CheckTests(unittest.TestCase):
     def test_a_tag_that_stayed_reports_the_newer_tags_of_its_scheme(self):
@@ -355,7 +342,6 @@ class CheckTests(unittest.TestCase):
             drift.main()
         self.assertEqual(stop.exception.code, 2)
 
-
 class CollectTests(unittest.TestCase):
     def test_a_source_entry_has_the_shape_the_site_reads(self):
         commit = {'sha': 'f' * 40, 'commit': {'committer': {'date': '2026-05-01T00:00:00Z'}, 'author': {'name': 'someone'}, 'message': 'a change\n\nbody'}}
@@ -388,7 +374,6 @@ class CollectTests(unittest.TestCase):
         self.assertEqual(entry['branch_since_pin']['total_commits'], 0)
         self.assertEqual([r['tag'] for r in entry['releases_since_base']], ['v0.31.0'])
         self.assertEqual(entry['parent_latest_release']['tag'], 'v0.31.0')
-        # The page reads no key the collector does not write; `crates` is the key of a lock source.
         script = site.PAGE[site.PAGE.index('<script>'):]
         read = set(re.findall(r'\bs\.([a-z_]+)', script))
         self.assertEqual(read - set(entry), {'crates'})
@@ -410,7 +395,6 @@ class CollectTests(unittest.TestCase):
         self.assertEqual(entry['crates'], [{'name': 'gltf', 'version': '1.4.1'}])
         for absent in ('carried', 'base', 'newer_tags', 'branch_since_pin'):
             self.assertNotIn(absent, entry)
-
 
 class VersionLogicTests(unittest.TestCase):
     def test_requirements_follow_cargo_semantics(self):
@@ -536,7 +520,6 @@ class VersionLogicTests(unittest.TestCase):
         self.assertEqual(shape['by_source'], {'crates.io': 2, 'git': 1, 'workspace': 1})
         self.assertEqual(shape['duplicates'], [{'name': 'a', 'versions': ['1.0.0', '2.0.0']}])
 
-
 class SiteTests(unittest.TestCase):
     def test_markdown_covers_the_review_constructs(self):
         html = site.markdown_to_html('# Title\n\nA **bold** `code` [link](https://x.y) line.\n\n- one\n- two\n\n| a | b |\n| --- | --- |\n| 1 | 2 |\n')
@@ -548,8 +531,7 @@ class SiteTests(unittest.TestCase):
     def test_slug(self):
         self.assertEqual(site.slug('https://github.com/robtfm/bevy_kira_audio'), 'robtfm-bevy-kira-audio')
 
-    # The advisories view is JavaScript inside the page, so these run its `esc`, `advisoryTable`
-    # and `advisories` under Node with a stand-in for the collected data.
+    # Runs the page's JS `esc`, `advisoryTable` and `advisories` under Node with stand-in data.
     def render_advisories(self, advisories, q=''):
         node = shutil.which('node')
         if not node:
@@ -584,7 +566,6 @@ class SiteTests(unittest.TestCase):
         self.assertNotIn('<img', html)
 
     def test_advisories_view_without_withdrawn_or_unreadable_entries(self):
-        # Data collected before these fields existed has neither key.
         for extra in ({}, {'withdrawn': [], 'unreadable': []}):
             with self.subTest(extra=extra):
                 html = self.render_advisories({'crates_with_entries': ['ring', 'paste'], 'findings': self.FINDINGS, **extra})
@@ -600,7 +581,6 @@ class SiteTests(unittest.TestCase):
         self.assertIn('RUSTSEC-2024-0436', html)
         self.assertNotIn('RUSTSEC-2025-0009', html)
         self.assertIn(' 1 withdrawn entries skipped.', html)
-
 
 if __name__ == '__main__':
     unittest.main()

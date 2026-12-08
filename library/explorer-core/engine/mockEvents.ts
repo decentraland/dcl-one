@@ -1,5 +1,3 @@
-// The events the mock bridge answers with under `?mock=1`: a week of them around now, covering
-// each card state (live, reminded, highlighted, a community's, recurrent, in a world).
 
 import type { EventData, EventPlace, GetEventsRequest } from './protocol'
 
@@ -42,7 +40,6 @@ function event(id: string, startAt: number, extra: Partial<EventData> = {}): Eve
   }
 }
 
-// Reminders set in this mock session, kept over the fixtures (which are rebuilt on each read).
 const reminders = new Map<string, boolean>()
 
 function all(now: number): EventData[] {
@@ -51,14 +48,12 @@ function all(now: number): EventData[] {
   const today = midnight.getTime()
   const friends = ['0x5854cce95d5e25817b41f4c41f06b695a83bc495', '0x6723dcb07f3ca735223cd1c0acfa62dd994a1bb4', '0x1e105bb213754519903788022b962fe2b9c4b263']
   const list: EventData[] = [
-    // live since yesterday: shows in today's column after today's live events
     event('e1', now - 26 * HOUR, { live: true, duration: 30 * HOUR, connected_addresses: [friends[0], '0xaa'], name: 'Marathon Stream' }),
     event('e2', now - 40 * 60 * 1000, { live: true, connected_addresses: [...friends, '0xab', '0xac', '0xad'], community_id: 'c1' }),
     event('e3', now - 5 * 60 * 1000, { live: true, world: true, server: 'festival.dcl.eth', name: 'Festival Main Stage' }),
     event('e4', now + 2 * HOUR, { attending: true }),
     event('e5', now + 3 * HOUR),
     event('e6', now + 4 * HOUR, { community_id: 'c5' }),
-    // a community the mock user is not in: no community thumbnail
     event('e7', now + 5 * HOUR, { community_id: 'c3' }),
     event('e8', today + DAY + 18 * HOUR, {
       recurrent: true,
@@ -73,7 +68,6 @@ function all(now: number): EventData[] {
     event('e14', today + 2 * DAY + 19 * HOUR),
     event('e15', today + 4 * DAY + 12 * HOUR, { highlighted: true, name: 'Art Week Opening' }),
     event('e16', today + 6 * DAY + 21 * HOUR, { world: true, server: 'lounge.dcl.eth' })
-    // day 3 and day 5 have none: the empty column and the empty day
   ]
   return list.map((e) => (reminders.has(e.id) ? { ...e, attending: reminders.get(e.id) === true } : e))
 }
@@ -98,7 +92,6 @@ export function mockEventPlaces(ids: string[]): EventPlace[] {
   const known: Record<string, EventPlace> = {
     'place-0': { id: 'place-0', title: 'Genesis Plaza', world_name: null, base_position: '0,0' },
     'place-1': { id: 'place-1', title: 'Festival Grounds', world_name: 'festival.dcl.eth', base_position: null }
-    // place-2 is unknown to the places service: the detail falls back to the event's scene name
   }
   return ids.flatMap((id) => (known[id] != null ? [known[id]] : []))
 }

@@ -14,26 +14,19 @@ export const putSceneComponent: ComponentOperation = (entity, component) => {
 
     const context = entity.context.deref()!;
 
-    // Update spawn point visuals
     context.spawnPoints.updateFromSceneComponent(value.spawnPoints);
 
-    // set layout
     const lm = getLayoutManager(context.scene);
     const previousLayout = lm.getLayout();
     const didChange = lm.setLayout(value.layout);
 
-    // if the layout changed, we might need to update the grounds
-    // skip on initial load (null → layout) since composite already created the tiles
     if (didChange && previousLayout !== null) {
-      // find the ground entity
       const result = Array.from(context.engine.getEntitiesWith(context.editorComponents.Ground))[0];
       if (result) {
         const [ground] = result;
 
-        // find all the tiles
         const tree = getComponentEntityTree(context.engine, ground, context.Transform);
 
-        // find all the models used by the tiles
         const paths: string[] = [];
         for (const tile of tree) {
           const gltf = context.GltfContainer.getOrNull(tile);
@@ -42,7 +35,6 @@ export const putSceneComponent: ComponentOperation = (entity, component) => {
           }
         }
 
-        // pick the most common one as the ground
         const pathCounts = new Map<string, number>();
         for (const path of paths) {
           pathCounts.set(path, (pathCounts.get(path) || 0) + 1);
@@ -59,7 +51,6 @@ export const putSceneComponent: ComponentOperation = (entity, component) => {
 
         const path = mostCommonPath;
 
-        // update the layout using this path
         if (path) {
           context.operations.setGround(path);
           void context.operations.dispatch();

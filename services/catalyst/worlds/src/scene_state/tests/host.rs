@@ -222,20 +222,17 @@ async fn a_world_scene_loads_from_the_shared_rows_and_the_blob_store() {
         h.state.scenes.loaded(),
         vec![format!("{}:bafyHost1", world.key())]
     );
-    // The static main.crdt seeds the engine (the JS runtime is on).
     let live: Vec<CrdtMessage> = decode_batch(&scene.snapshot())
         .into_iter()
         .filter(|m| matches!(m, CrdtMessage::Put { .. }))
         .collect();
     assert_eq!(live, vec![put(600, &[42])]);
 
-    // A reload replaces the hosted scene and never counts against the cap.
     h.state.load(&key).await.unwrap();
     assert_eq!(h.state.scenes.len(), 1);
     assert_eq!(h.state.unload(&key), 0);
     assert!(h.state.scenes.is_empty());
 
-    // A world without a scene, and a missing blob, are refusals with a reason.
     let empty = world_name();
     let err = h
         .state
@@ -358,7 +355,6 @@ async fn a_genesis_scene_loads_by_id_and_by_parcel_into_the_main_scope() {
         .execute(&h.state.pool)
         .await
         .unwrap();
-    // Gone from the shared rows: the sweep unloads it.
     let summary = h.state.sweep().await;
     assert_eq!(
         summary,
@@ -384,7 +380,6 @@ async fn a_genesis_scene_stored_by_the_content_deployer_resolves_with_its_metada
     let x = 30_000 + (Uuid::new_v4().as_u128() % 10_000) as i32;
     let parcels = [format!("{x},7"), format!("{x},8"), format!("{},7", x + 1)];
     let declared = parcels[2].clone();
-    // The flush writes a deployment only while the store holds its files.
     let code_hash = store(&h.state, Uuid::new_v4().as_bytes()).await;
     let entity = serde_json::to_vec(&serde_json::json!({
         "version": "v3",
@@ -696,15 +691,11 @@ async fn a_stored_owner_can_join_with_a_valid_secret_during_an_authority_outage(
     )
     .await;
     let addr = serve(h.state.clone()).await;
-    // The stored owner cannot establish independent ownership during the outage.
-    // A wrong secret remains denied; a valid one retries the full policy under budget.
     assert!(
         join(addr, &world, &visitor_key, r#"{"secret":"wrong"}"#)
             .await
             .is_none()
     );
-    // Authority errors may refund a reservation. Fill the caller's budget
-    // explicitly, then prove this fallback cannot bypass it with a valid secret.
     let throttle = crate::comms::gatekeeper::admission::world_mint::SecretThrottle {
         pool: &h.state.pool,
         max_attempts: h.state.secret_max_attempts,
@@ -741,8 +732,6 @@ async fn a_stored_owner_can_join_with_a_valid_secret_during_an_authority_outage(
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_socket_admits_by_policy_and_the_sweep_enforces_revocation_and_redeploy() {
     let Some(h) = host(false).await else { return };
-    // Its own key: the block below is database-wide, and the other host
-    // tests admit VISITOR_KEY.
     let visitor_key = format!("0x{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
     let visitor = Address::parse(&Wallet::from_hex(&visitor_key).unwrap().address()).unwrap();
     let owner = Address::parse("0x2222222222222222222222222222222222222222").unwrap();
@@ -757,7 +746,6 @@ async fn the_socket_admits_by_policy_and_the_sweep_enforces_revocation_and_redep
     seed_scene(&h.state, &world, "bafyV1", "", None, "0,0", &["0,0"], false).await;
     let addr = serve(h.state.clone()).await;
 
-    // Autoload on first contact, then Init for the allow-listed visitor.
     assert!(h.state.scenes.is_empty());
     let (mut visitor_ws, init) = join(addr, &world, &visitor_key, "{}")
         .await
@@ -771,14 +759,12 @@ async fn the_socket_admits_by_policy_and_the_sweep_enforces_revocation_and_redep
     assert_eq!(scene.scene_hash(), "bafyV1");
     assert_eq!(scene.clients().len(), 1);
 
-    // A stranger is refused before any Init frame; presence proves nothing.
     assert!(
         join(addr, &world, STRANGER_KEY, "{}").await.is_none(),
         "a wallet outside the allow-list is refused"
     );
     assert_eq!(scene.clients().len(), 1);
 
-    // A relayed CRDT batch reaches the other admitted client.
     let (mut second, _) = {
         sqlx::query("INSERT INTO worlds.world_permissions (world_name, permission, address) VALUES ($1, 'access', $2)")
             .bind(world.key())
@@ -808,7 +794,6 @@ async fn the_socket_admits_by_policy_and_the_sweep_enforces_revocation_and_redep
     assert_eq!(relayed[0], MessageType::Crdt as u8);
     assert_eq!(decode_batch(&relayed[1..]), vec![put(1100, &[1, 2, 3])]);
 
-    // Revocation: a block lands in the database; mandatory recovery closes the socket.
     sqlx::query("INSERT INTO worlds.blocked_wallets (wallet) VALUES ($1)")
         .bind(&visitor)
         .execute(&h.state.pool)
@@ -832,7 +817,6 @@ async fn the_socket_admits_by_policy_and_the_sweep_enforces_revocation_and_redep
         "and it cannot come back"
     );
 
-    // Redeploy: a newer scene row makes the sweep reload; the survivors are kicked.
     seed_scene(&h.state, &world, "bafyV2", "", None, "0,0", &["0,0"], false).await;
     let summary = h.state.sweep().await;
     assert_eq!(
@@ -848,8 +832,6 @@ async fn the_socket_admits_by_policy_and_the_sweep_enforces_revocation_and_redep
         "bafyV2"
     );
 
-    // The worlds core's revocation hook is the immediate path: the
-    // allow-list removal closes the socket without any sweep.
     let (mut third, _) = join(addr, &world, STRANGER_KEY, "{}")
         .await
         .expect("still listed");
@@ -874,7 +856,6 @@ async fn the_socket_admits_by_policy_and_the_sweep_enforces_revocation_and_redep
         .await;
     assert!(closed(&mut third).await);
     assert!(join(addr, &world, STRANGER_KEY, "{}").await.is_none());
-    // A platform block through the hook closes the wallet's sockets everywhere.
     sqlx::query("INSERT INTO worlds.world_permissions (world_name, permission, address) VALUES ($1, 'access', $2)")
         .bind(world.key())
         .bind(&stranger)
@@ -891,7 +872,6 @@ async fn the_socket_admits_by_policy_and_the_sweep_enforces_revocation_and_redep
         .await;
     assert!(closed(&mut fourth).await);
 
-    // /status reports the hosted scene; /ws on an unknown world is 404.
     let status: serde_json::Value = reqwest::get(format!("http://{addr}/scene-state/status"))
         .await
         .unwrap()
@@ -985,7 +965,6 @@ async fn community_members_are_admitted_and_kicked_once_no_longer_admitted() {
     let scene = h.state.scenes.get(world.key()).unwrap();
     assert_eq!(scene.clients().len(), 3);
 
-    // Both leave the community: only the wallet nothing else admits is kicked.
     sqlx::query("DELETE FROM social.community_members WHERE community_id = $1")
         .bind(community)
         .execute(&h.state.pool)
@@ -997,7 +976,6 @@ async fn community_members_are_admitted_and_kicked_once_no_longer_admitted() {
     assert!(closed(&mut member_ws).await);
     assert_eq!(scene.clients().len(), 2);
 
-    // A deleted community re-decides every participant of the world.
     sqlx::query("UPDATE social.communities SET active = FALSE WHERE id = $1")
         .bind(deleted)
         .execute(&h.state.pool)
@@ -1043,10 +1021,7 @@ async fn a_shared_secret_world_reads_the_secret_from_the_signed_metadata() {
     let (mut ws, _) = join(addr, &world, VISITOR_KEY, r#"{"secret":"open sesame"}"#)
         .await
         .expect("the right secret admits");
-    // Recovery re-checks without the secret and keeps a client admitted by it.
     assert_eq!(h.state.recheck_authority().await, SweepSummary::default());
-    // A rotated secret reaches the running room through the access-setting
-    // hook: the prior grant is void, the client must present the new secret.
     let rotated = bcrypt::hash("new words", 4).unwrap();
     sqlx::query("UPDATE worlds.worlds SET access_secret_hash = $2 WHERE name = $1")
         .bind(world.key())
@@ -1084,7 +1059,6 @@ async fn a_shared_secret_world_reads_the_secret_from_the_signed_metadata() {
         SweepSummary::default(),
         "recovery still carries a secret-admitted client"
     );
-    // Until the access type changes underneath it.
     sqlx::query("UPDATE worlds.worlds SET access_type = 'nft-ownership', access_secret_hash = NULL, access_nft = 'urn:x' WHERE name = $1")
         .bind(world.key())
         .execute(&h.state.pool)
@@ -1230,7 +1204,6 @@ async fn another_sources_failed_secrets_never_refuse_a_correct_one() {
         };
         while other.reserve(now).await.unwrap().is_some() {}
     }
-    // Same /64 as an exhausted source: the shared source key limits it too.
     let neighbour = crate::comms::gatekeeper::admission::world_mint::SecretThrottle {
         pool: &h.state.pool,
         max_attempts: h.state.secret_max_attempts,
@@ -1268,7 +1241,6 @@ async fn a_client_admitted_across_an_idle_unload_joins_a_hosted_scene() {
     let before = h.state.scenes.get(world.key()).unwrap();
     let addr = serve(h.state.clone()).await;
 
-    // Upgraded while hosted; the scene is unloaded before the auth frame lands.
     let path = format!("/scene-state/ws/{}", world.display());
     let (mut ws, _) = tokio_tungstenite::connect_async(format!("ws://{addr}{path}"))
         .await
@@ -1401,7 +1373,6 @@ async fn a_load_in_progress_does_not_hold_up_joins_to_other_scenes() {
         .unwrap();
     let addr = serve(h.state.clone()).await;
 
-    // Hold the slow scene's load lock, as a long load would.
     let held = h
         .state
         .load_lock(&SceneKey::World(slow.clone()))
@@ -1442,7 +1413,6 @@ async fn a_reload_at_the_cap_keeps_its_slot() {
     let (first_key, second_key) = (SceneKey::World(first.clone()), SceneKey::World(second));
     h.state.load(&first_key).await.unwrap();
 
-    // Mid-reload: the slot is reserved and the old scene is already down.
     let reload = h
         .state
         .reserve_slot(&first_key)
@@ -1575,7 +1545,6 @@ async fn a_scene_parked_by_an_oom_is_retired_and_stays_refused() {
 
     let err = h.state.load(&world_key).await.unwrap_err();
     assert!(err.to_string().contains("ran out of memory"), "{err}");
-    // A redeploy under a new id on one of the parked scene's parcels.
     seed_parked_genesis(&h, &second, &[format!("{x},2"), format!("{x},3")]).await;
     let err = h
         .state
@@ -1638,8 +1607,6 @@ async fn a_stopped_runtime_closes_its_clients_and_is_reloaded_on_join() {
         "the stopped scene is replaced"
     );
 
-    // The reloaded runtime stops too; within the cooldown it is not
-    // reloaded again.
     assert!(crate::shared::test_wait::until(async || !reloaded.runtime.is_running()).await);
     let err = h
         .state
@@ -1688,7 +1655,6 @@ async fn mandatory_host_authority_recovers_remote_secret_rotation_with_optional_
         .execute(&writer)
         .await
         .unwrap();
-    // No local RevocationSink callback or notification is supplied to this host.
     assert!(
         closed(&mut old).await,
         "mandatory recovery must run on an API replica without the optional sweep"
@@ -1786,7 +1752,6 @@ async fn host_admission_rejects_revision_changed_during_policy_read() {
     h.state.load(&SceneKey::World(world.clone())).await.unwrap();
     let scene = h.state.scenes.get(world.key()).unwrap();
     let address = Address::parse(&Wallet::from_hex(VISITOR_KEY).unwrap().address()).unwrap();
-    // Both policies permit this address; only the mixed revision must refuse.
     sqlx::query("INSERT INTO worlds.world_permissions(world_name,permission,address) VALUES($1,'access',$2)")
         .bind(world.key()).bind(&address).execute(&pool).await.unwrap();
     let mut barrier = pool.begin().await.unwrap();

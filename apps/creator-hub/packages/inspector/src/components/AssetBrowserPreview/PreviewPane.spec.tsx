@@ -29,7 +29,6 @@ vi.mock('./useAssetPreviewSource', async importOriginal => ({
 vi.mock('./ModelViewer', () => ({
   ModelViewer: (props: { onFailed: () => void }) => {
     if (mocks.viewer === 'throws-in-render') throw new Error('unexpected viewer crash');
-    // A viewer that cannot create its engine reports from its own mount effect.
     useEffect(() => {
       if (mocks.viewer === 'fails-on-mount') props.onFailed();
     }, []);

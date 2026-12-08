@@ -6,10 +6,8 @@
 
 import { decodeFunctionResult, encodeFunctionData, type Abi, type Hex } from "viem";
 
-/** Something that answers `eth_call`: the node's relay, or a connected wallet. */
 export type ChainReader = { chainId: number; call(to: string, data: Hex, signal?: AbortSignal): Promise<Hex> };
 
-/** One `view` call, ABI-encoded and decoded by viem; `T` is what the function returns. */
 export async function readContract<T>(
   reader: ChainReader,
   address: string,

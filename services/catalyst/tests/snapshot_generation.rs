@@ -1062,14 +1062,6 @@ async fn a_pass_reuses_regenerates_prunes_and_rekeys() {
         "a reused window keeps its row, generation time included"
     );
 
-    // A late arrival in the week window: active, stamped after the week row's
-    // (backdated) generation time. Both stamps are fixed, an hour apart, so
-    // the outdated probe never compares a pass horizon with a wall-clock
-    // `local_timestamp`; that comparison is left out on purpose, because any
-    // open transaction moves the horizon back. A transaction held open across
-    // the next pass (an autovacuum worker does the same) moves the
-    // regenerated row's generation time back to its start, which is still
-    // years after the late arrival's stamp.
     let week = golden[2].range;
     sqlx::query(
         "UPDATE content.snapshots SET generation_time = to_timestamp($1 / 1000.0) AT TIME ZONE 'UTC'
@@ -1127,7 +1119,6 @@ async fn a_pass_reuses_regenerates_prunes_and_rekeys() {
     }
     held.rollback().await.unwrap();
 
-    // A row no division produces (a window from another genesis) is pruned.
     sqlx::query(
         "INSERT INTO content.snapshots (hash, init_timestamp, end_timestamp, replaced_hashes, number_of_entities, generation_time)
          VALUES ($1, '2020-01-01 01:00', '2020-01-01 02:00', '{}', 0, '2021-01-08')",
@@ -1140,9 +1131,6 @@ async fn a_pass_reuses_regenerates_prunes_and_rekeys() {
     assert_eq!((summary.pruned, summary.generated), (1, 0));
     assert_eq!(rows.len(), 4);
 
-    // The 2026-05 repair: the month's row names a CID its bytes do not hash
-    // to (stored under that wrong key). A fresh process (nothing verified
-    // yet) re-keys the file and the row and reuses the window.
     let month = rows[1].clone();
     let bytes = state.storage.retrieve(&month.hash).await.unwrap().unwrap();
     let wrong = catalyst::auth::hash_bytes_v1(b"a CID from a broken DAG");
@@ -1169,10 +1157,6 @@ async fn a_pass_reuses_regenerates_prunes_and_rekeys() {
         bytes
     );
 
-    // An entity of the year window overwritten after the pass: the outdated
-    // probe sees active late arrivals only, and the row is younger than a
-    // month, so a pass keeps the window; the rebuild (the console's
-    // regenerate) rewrites every window, and only the year's CID moves.
     sqlx::query("UPDATE content.deployments SET deleter_deployment = 0 WHERE entity_id = 'bafkreiprofile000001'")
         .execute(&db.pool)
         .await
@@ -1200,8 +1184,6 @@ async fn a_pass_reuses_regenerates_prunes_and_rekeys() {
         );
     }
 
-    // /snapshots lists what the table holds in division order, oldest window
-    // first, as upstream does.
     let listed = get_json(&content_router(state.clone()), "/content/snapshots").await;
     let hashes: Vec<&str> = listed
         .as_array()
@@ -1235,9 +1217,6 @@ async fn a_month_old_window_listing_an_overwritten_entity_is_regenerated() {
     let (first, _) = generator.generate(end).await.unwrap();
     assert_eq!(first[0].hash, golden[0].hash);
 
-    // The year row as if generated one hour after the seed's local_timestamp
-    // (so the outdated probe stays quiet), and a pass four weeks and a day
-    // later: the year window is unchanged by the later division.
     let generated = sqlx::query_scalar::<_, chrono::NaiveDateTime>(
         "UPDATE content.snapshots SET generation_time = '2021-01-07 07:00'
          WHERE init_timestamp = to_timestamp($1 / 1000.0) AT TIME ZONE 'UTC'
@@ -1253,13 +1232,11 @@ async fn a_month_old_window_listing_an_overwritten_entity_is_regenerated() {
     let year_row =
         |rows: &[SnapshotMetadata]| rows.iter().find(|r| r.time_range == year).cloned().unwrap();
 
-    // Every listed entity still active: the month-old row is reused.
     let (rows, _) = generator.generate(generated + month + DAY).await.unwrap();
     let kept = year_row(&rows);
     assert_eq!(kept.hash, golden[0].hash);
     assert_eq!(kept.generation_timestamp, generated);
 
-    // An entity overwritten, the row younger than a month: still reused.
     sqlx::query("UPDATE content.deployments SET deleter_deployment = 0 WHERE entity_id = 'bafkreiprofile000001'")
         .execute(&db.pool)
         .await
@@ -1267,7 +1244,6 @@ async fn a_month_old_window_listing_an_overwritten_entity_is_regenerated() {
     let (rows, _) = generator.generate(generated + month - DAY).await.unwrap();
     assert_eq!(year_row(&rows), kept);
 
-    // Over a month old with fewer active entities than it lists: regenerated.
     let recorder = content_recorder();
     let metrics = dcl_metrics::set_default_local_recorder(&recorder);
     let (rows, _) = generator.generate(generated + month + DAY).await.unwrap();
@@ -1288,7 +1264,6 @@ async fn a_month_old_window_listing_an_overwritten_entity_is_regenerated() {
     );
     assert!(rebuilt.generation_timestamp > generated);
 
-    // The new row is younger than a month: the next pass reuses it.
     let (rows, _) = generator.generate(generated + month + DAY).await.unwrap();
     assert_eq!(year_row(&rows), rebuilt);
 
@@ -1313,8 +1288,6 @@ async fn an_outdated_window_with_inactive_entities_is_labelled_inactive_entities
     let (first, _) = generator.generate(end).await.unwrap();
     assert_eq!(first[0].hash, golden[0].hash);
 
-    // As in `a_month_old_window_listing_an_overwritten_entity_is_regenerated`, plus the
-    // deleter repair's mark.
     let generated = sqlx::query_scalar::<_, chrono::NaiveDateTime>(
         "UPDATE content.snapshots SET generation_time = '2021-01-07 07:00', outdated = true
          WHERE init_timestamp = to_timestamp($1 / 1000.0) AT TIME ZONE 'UTC'
@@ -1455,8 +1428,6 @@ async fn get_json(app: &Router, uri: &str) -> Value {
         .unwrap();
     serde_json::from_slice(&bytes).unwrap()
 }
-
-// ── two nodes ───────────────────────────────────────────────────────────────
 
 fn entity_file(
     kind: &str,
@@ -1781,8 +1752,6 @@ async fn a_second_node_syncs_from_the_first_nodes_snapshots_and_pointer_changes(
     let node_a = content_state(&db_a.pool, &root_a).await;
     let node_b = content_state(&db_b.pool, &root_b).await;
 
-    // Node A: the generator job first, gated on Syncing, then the local
-    // deployments and the sync worker against the stub peer.
     let jobs_a = Arc::new(Jobs::new());
     let gen_a = SnapshotGenerator::new(node_a.clone(), true, settings(100));
     gen_a.spawn_job(&jobs_a);
@@ -1860,7 +1829,6 @@ async fn a_second_node_syncs_from_the_first_nodes_snapshots_and_pointer_changes(
     );
     let (url_a, seen_a, serve_a) = serve_node(node_a.clone()).await;
 
-    // Node B: syncs from A's content API only.
     let jobs_b = Arc::new(Jobs::new());
     let source = format!("{url_a}/content");
     worker::start(
@@ -1937,7 +1905,6 @@ async fn a_second_node_syncs_from_the_first_nodes_snapshots_and_pointer_changes(
         "/entities/active answers alike"
     );
 
-    // Same rows, same files: B's own generation at A's end names A's CIDs.
     let end = chrono::Utc::now().timestamp_millis();
     let gen_b = SnapshotGenerator::new(node_b.clone(), true, settings(100));
     let (a_now, _) = gen_a.generate(end).await.unwrap();
@@ -1949,8 +1916,6 @@ async fn a_second_node_syncs_from_the_first_nodes_snapshots_and_pointer_changes(
     };
     assert_eq!(ids(&b_now), ids(&a_now));
 
-    // A fresh bootstrap of B from A (cursor and processed marks gone) skips
-    // every snapshot of A's: B generated each one itself.
     jobs_b.shutdown(Duration::from_secs(10)).await;
     sqlx::raw_sql("DELETE FROM content.server_sync_cursors; DELETE FROM content.processed_snapshots; DELETE FROM content.system_properties")
         .execute(&db_b.pool)
@@ -2103,16 +2068,12 @@ async fn an_unpublished_local_scene_is_left_out_of_what_a_peer_replays() {
         return;
     };
     let now = chrono::Utc::now().timestamp_millis();
-    // Every pass ends just before the newer scenes' stamps (a minute and half a
-    // minute before `now`), so the last whole day closes before them and they
-    // stay in the remainder, also in the first minute after midnight UTC.
     let end = now - 61_000;
     let (root_a, root_b) = (temp_dir("unpub-a"), temp_dir("unpub-b"));
     let node_a = content_state(&db_a.pool, &root_a).await;
     let node_b = content_state(&db_b.pool, &root_b).await;
     node_a.sync.set_state(SyncState::Syncing);
 
-    // A: an old local scene on 7,7, overwritten by a newer local deploy there.
     let old_local = seed_old_local_scene(&node_a, now).await;
     let deployer = WriteDeployer::with_partial_validation_for_tests(
         db_a.pool.clone(),
@@ -2145,7 +2106,6 @@ async fn an_unpublished_local_scene_is_left_out_of_what_a_peer_replays() {
         "the old scene is overwritten, the newer one is in the remainder"
     );
 
-    // The owner unpublishes 7,7: A's parcel is left empty.
     let outcome =
         catalyst::content::land_publish::unpublish_local_scene(&db_a.pool, "7,7", &new_local)
             .await
@@ -2159,11 +2119,9 @@ async fn an_unpublished_local_scene_is_left_out_of_what_a_peer_replays() {
             .unwrap();
     assert_eq!(a_pointer, None);
 
-    // The unpublish outdates the windows it touched: the old scene's is regenerated.
     let (_, summary) = generator.generate(end).await.unwrap();
     assert!(summary.generated >= 1, "{summary:?}");
 
-    // A scene on 8,8 B waits for: once it lands, B has replayed A.
     let marker_asset = b"a neighbouring scene".to_vec();
     let marker_hash = catalyst::auth::hash_bytes_v1(&marker_asset);
     let (marker, marker_bytes) = entity_file(
@@ -2183,7 +2141,6 @@ async fn an_unpublished_local_scene_is_left_out_of_what_a_peer_replays() {
         .await
         .unwrap_or_else(|e| panic!("local deploy on A: {:?}", e.errors()));
 
-    // The next pass holds neither scene of 7,7.
     let (after, _) = generator.generate(end).await.unwrap();
     let in_files: u64 = after.iter().map(|r| r.number_of_entities).sum();
     assert_eq!(in_files, 0, "the old scene stays superseded");
@@ -2209,7 +2166,6 @@ async fn an_unpublished_local_scene_is_left_out_of_what_a_peer_replays() {
         "{listed:?}"
     );
 
-    // B, fresh, syncs from A alone.
     let jobs_b = Arc::new(Jobs::new());
     worker::start(
         &sync_settings(&format!("{url_a}/content")),
@@ -2306,7 +2262,6 @@ async fn restored_scene_database(
         .await
         .unwrap_or_else(|e| panic!("local deploy: {:?}", e.errors()));
 
-    // The earlier unpublish: the newer scene tombstoned, the old one restored.
     for sql in [
         "UPDATE content.local_entities SET tombstoned_at = timezone('UTC', now()) WHERE entity_id = $1",
         "UPDATE content.deployments SET deleter_deployment = NULL WHERE entity_id = $2",
@@ -2601,7 +2556,6 @@ async fn a_window_read_before_the_deleter_repair_commits_is_written_marked() {
         .find(|r| r.number_of_entities == 1)
         .expect("the restored scene is in a window")
         .time_range;
-    // Only this window is regenerated, so the pass's first row write is its.
     sqlx::query(
         "UPDATE content.snapshots SET outdated = true
          WHERE init_timestamp = to_timestamp($1 / 1000.0) AT TIME ZONE 'UTC'",

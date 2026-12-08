@@ -1,12 +1,8 @@
 import fs from 'node:fs/promises';
 
-// Low-level GLB (binary glTF 2.0) helpers, ported from decentraland/SceneOptimizer.
-// gltf-transform's high-level writer always embeds images inside the binary chunk, so
-// externalizing textures from a .glb requires patching the JSON chunk in place afterwards.
-
-const GLB_MAGIC = 0x46546c67; // 'glTF'
+const GLB_MAGIC = 0x46546c67;
 const GLB_VERSION = 2;
-const JSON_CHUNK_TYPE = 0x4e4f534a; // 'JSON'
+const JSON_CHUNK_TYPE = 0x4e4f534a;
 
 // Some exporters violate the spec's 4-byte JSON-chunk alignment; gltf-transform refuses to
 // read those. Re-pad the JSON chunk to a 4-byte boundary before handing the buffer off.
@@ -54,8 +50,6 @@ export function readGlbJson(buf: Buffer): any | null {
   }
 }
 
-// The JSON chunk alone, without pulling the binary chunk (all of the geometry and any embedded
-// textures — the bulk of a 50 MB model) into memory just to list its images.
 export async function readGlbJsonFromFile(glbPath: string): Promise<any | null> {
   const handle = await fs.open(glbPath, 'r');
   try {
@@ -96,9 +90,6 @@ function serializeGlb(json: unknown, binaryChunk: Buffer): Buffer {
   return out;
 }
 
-// Rewrite the `uri` of the given image indices (and drop their `bufferView`) so the GLB
-// references external texture files instead of embedded binary. `imageURIs` maps the
-// image index (matching gltf-transform's texture order) to its new relative URI.
 export async function patchGlbImageURIs(
   glbPath: string,
   imageURIs: Map<number, string>,

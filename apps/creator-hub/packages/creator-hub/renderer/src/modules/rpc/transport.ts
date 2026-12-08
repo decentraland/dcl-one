@@ -1,12 +1,5 @@
 import { Transport, type Message } from '@dcl/mini-rpc';
 
-/**
- * The origin the iframe is currently pointed at, or null if `src` is not a usable URL.
- *
- * Read from `src` rather than rebuilt from the inspector port: `EditorPage` honours
- * `VITE_INSPECTOR_PORT`, so the two differ in development, and this keeps working if the
- * inspector is ever served from somewhere other than localhost.
- */
 function originOf(iframe: HTMLIFrameElement): string | null {
   try {
     return new URL(iframe.src).origin;

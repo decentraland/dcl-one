@@ -49,7 +49,6 @@ async fn a_child_that_exits_fails_with_the_end_of_its_log() {
     .err()
     .expect("a program that is not an explorer cannot open a console");
     let text = format!("{error:#}");
-    // it failed when the child exited, not at the deadline
     assert!(
         started.elapsed() < Duration::from_secs(20),
         "waited {:?}",
@@ -59,9 +58,7 @@ async fn a_child_that_exits_fails_with_the_end_of_its_log() {
         text.contains("exited") && text.contains("before its console opened"),
         "{text}"
     );
-    // the child's own words are in the error: the test harness complains about the first flag
     assert!(text.contains("realm"), "the log tail is missing: {text}");
-    // and the failure is on the timeline for the report
     assert_eq!(ctx.timeline().count("explorer", "explorer starting"), 1);
 }
 
@@ -86,14 +83,12 @@ async fn a_missing_binary_is_an_error_that_names_it() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_fronts_relay_what_the_stack_file_names() {
     let pulse = support::in_process_pulse().await;
-    // an API address nothing serves is fine: the front only has to listen
     let ctx = ctx(stack_with_a_stand_in(pulse), "fronts");
     let fronts = Fronts::start(&ctx).await.unwrap();
     assert_eq!(fronts.pulse.upstream(), pulse);
     assert_ne!(fronts.pulse.address().port(), 0);
     assert_ne!(fronts.api.address().port(), 0);
     assert!(fronts.livekit_signal.is_none() && fronts.livekit_media.is_none());
-    // faults on all fronts at once do not panic with fronts that are absent
     fronts.half_open_all();
     fronts.restore_all();
 }
@@ -219,10 +214,8 @@ async fn a_dead_explorer_is_detected_after_startup() {
     )
     .await
     .expect("the console answers, so the explorer is ready");
-    // while it lives, a probe is an answer
     assert_eq!(explorer.probe("state").await.unwrap()["alive"], true);
 
-    // the explorer crashes, and with it the console
     std::fs::write(&cue, "now").unwrap();
     expect_within(&ctx, "the child exits", Duration::from_secs(20), || {
         (!explorer.running()).then_some(())
@@ -232,7 +225,6 @@ async fn a_dead_explorer_is_detected_after_startup() {
     console.abort();
     let _ = console.await;
 
-    // every way of reaching the console says so, at once, with the status and the log
     let (first, second, third) = tokio::join!(
         explorer.probe("state"),
         explorer.probe("state"),
@@ -254,7 +246,6 @@ async fn a_dead_explorer_is_detected_after_startup() {
         .expect_err("the console is gone");
     assert!(format!("{command:#}").starts_with("fatal:"), "{command:#}");
 
-    // so a scenario's wait ends with the log, not at its deadline
     let started = Instant::now();
     let error = expect_async(
         &ctx,
@@ -276,7 +267,6 @@ async fn a_child_that_never_opens_its_console_fails_at_the_deadline_and_is_gone(
     let dir = scratch("silent");
     let (cue, beat) = (dir.join("cue"), dir.join("beat"));
     let binary = stand_in_script(&dir, &cue, &beat);
-    // a port nothing listens on: bound and held to the end, so no other test is given it
     let held = tokio::net::TcpSocket::new_v4().unwrap();
     held.bind("127.0.0.1:0".parse().unwrap()).unwrap();
     let free = held.local_addr().unwrap().port();
@@ -299,7 +289,6 @@ async fn a_child_that_never_opens_its_console_fails_at_the_deadline_and_is_gone(
     assert!(text.contains("did not open its console"), "{text}");
     assert!(text.contains("stand-in explorer started"), "{text}");
 
-    // nothing of it runs on: its beat stops
     let beats = || std::fs::read_to_string(&beat).map_or(0, |text| text.lines().count());
     let after_failure = beats();
     assert!(after_failure > 0, "the stand-in never ran");

@@ -142,14 +142,12 @@ describe('FlowMapPage', () => {
     })
 
     it('should light a chain from the keyboard', async () => {
-      // Back link, the two section links and the source chip come first.
       for (let i = 0; i < 5; i += 1) await user.tab()
       expect(screen.getByLabelText('Machine state: LOBBY')).toBe(document.activeElement)
       expect(screen.getByLabelText('Machine state: LOADING').className).toMatch(/lit/)
     })
 
     it('should show the source path of a section chip on focus', async () => {
-      // Back link and the two section links come before the chip.
       for (let i = 0; i < 4; i += 1) await user.tab()
       expect(screen.getByText('Gate')).toBe(document.activeElement)
       expect(await screen.findByRole('tooltip')).toHaveTextContent('library/Gate.tsx')
@@ -162,7 +160,6 @@ describe('FlowMapPage', () => {
         { ...SECTIONS[0]!, machines: ['Gate', 'Session'] },
         { ...SECTIONS[1]!, machines: ['Gate'] }
       ])
-      // The back link and both section links precede the first source chip.
       for (let i = 0; i < 4; i += 1) await user.tab()
     })
 

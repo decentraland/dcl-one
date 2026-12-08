@@ -6,12 +6,10 @@ export function isValidIssueAddress(addr: string): boolean {
   return /^0x[a-fA-F0-9]{40}$/.test(addr.trim());
 }
 
-/** All copies requested; blank or negative amounts count as zero. */
 export function totalToIssue(entries: IssueEntry[]): number {
   return entries.reduce((sum, e) => sum + Math.max(0, Math.floor(e.amount || 0)), 0);
 }
 
-/** A submittable batch: at least one copy, every non-empty row valid, the total within the remaining supply. */
 export function isIssueValid(entries: IssueEntry[], available: number): boolean {
   const rows = entries.filter((e) => e.address.trim().length > 0 || (e.amount || 0) > 0);
   if (rows.length === 0) return false;
@@ -23,7 +21,6 @@ export function isIssueValid(entries: IssueEntry[], available: number): boolean 
   return total >= 1 && total <= available;
 }
 
-/** The two index-aligned arrays `issueTokens` takes; `itemId` is the on-chain item index. */
 export function buildIssueArgs(entries: IssueEntry[], itemId: string): { beneficiaries: string[]; itemIds: string[] } {
   const beneficiaries: string[] = [];
   const itemIds: string[] = [];

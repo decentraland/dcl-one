@@ -1,5 +1,3 @@
-// One person in a photo. The wearables are the ones they had on when the photo was taken, not their
-// current outfit. A guest has no passport and no wearables.
 
 import { Button, DclLogo, MaskIcon, Spinner } from '@dcl/one-ui'
 import { useEffect, useRef, useState } from 'react'
@@ -14,7 +12,6 @@ import { openExternal, type OpenExternalUrl } from './reelActions'
 import arrowDown from '../../assets/events/arrow-down.png'
 import styles from './PhotoDetail.module.css'
 
-/** The link opens once the press animation has played. */
 const BUY_DELAY_MS = 300
 
 export function PhotoPersonRow({
@@ -33,7 +30,6 @@ export function PhotoPersonRow({
   const color = userColor(person.address, person.name, profile?.hasClaimedName, profile?.nameColor)
   const interactive = person.isGuest !== true
   const [open, setOpen] = useState(false)
-  // undefined: not read yet; null: the read failed. Read once, on first open.
   const [wearables, setWearables] = useState<Wearable[] | null | undefined>(undefined)
   const urns = person.wearables
 

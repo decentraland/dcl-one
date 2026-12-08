@@ -22,12 +22,10 @@ function normalize(path: string): string {
   return path.replace(/\\/g, '/').replace(/^\.\//, '');
 }
 
-/** Record a scene-relative path (e.g. `src/ui/root.tsx`) the inspector is about to write. */
 export function markOwnWrite(path: string): void {
   marks.set(normalize(path), { writtenAt: performance.now(), matchedAt: null });
 }
 
-/** Is this rebuild trigger (scene-relative, any slash style) the inspector's own recent write? */
 export function isOwnWrite(file: string): boolean {
   const key = normalize(file);
   const mark = marks.get(key);

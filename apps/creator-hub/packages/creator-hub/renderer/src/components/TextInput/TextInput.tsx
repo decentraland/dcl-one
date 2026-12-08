@@ -7,11 +7,9 @@ import styles from './TextInput.module.css';
 type ControlElement = HTMLInputElement | HTMLTextAreaElement;
 
 export type TextInputProps = Omit<InputHTMLAttributes<ControlElement>, 'size'> & {
-  /** Attributes for the control itself. They win over the same attribute on the component. */
   inputProps?: Omit<InputHTMLAttributes<ControlElement>, 'size'> & {
     [name: `data-${string}`]: string | undefined;
   };
-  /** Accepted so a caller that names the native element still compiles. The control is always native. */
   inputComponent?: unknown;
   inputRef?: Ref<ControlElement>;
   startAdornment?: ReactNode;
@@ -45,7 +43,6 @@ function Field({
     endAdornment,
     error,
     fullWidth,
-    // `TextInput` is the name that the styles of a caller use for the field.
     className: cx(
       'TextInput',
       styles.control,
@@ -78,7 +75,6 @@ function Field({
   );
 }
 
-/** The 46px text box of a form. */
 export function FormTextInput(props: TextInputProps) {
   return (
     <Field
@@ -88,7 +84,6 @@ export function FormTextInput(props: TextInputProps) {
   );
 }
 
-/** The 40px text box of a row or a toolbar. */
 export function TextInput(props: TextInputProps) {
   return (
     <Field

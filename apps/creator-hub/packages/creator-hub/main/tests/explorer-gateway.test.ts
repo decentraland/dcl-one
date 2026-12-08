@@ -1,6 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-// Fakes for the two external edges: the preview launcher (cli) and the MCP client SDK.
 const mocks = vi.hoisted(() => {
   const client = {
     connect: vi.fn(async () => {}),
@@ -57,7 +56,7 @@ import {
 const PROJECT = '/home/user/scene';
 
 beforeEach(async () => {
-  await stopPreview(); // reset module state between tests
+  await stopPreview();
   vi.clearAllMocks();
   mocks.client.connect.mockResolvedValue(undefined);
   mocks.client.callTool.mockResolvedValue({
@@ -79,7 +78,6 @@ describe('explorer gateway', () => {
   it('launches with --mcp on a chosen port, connects, polls ready, and returns the catalog', async () => {
     const res = await launchPreview(PROJECT);
     expect(mocks.getAvailablePort).toHaveBeenCalled();
-    // start() gets mcp:true and the chosen mcpPort
     expect(mocks.start).toHaveBeenCalledWith(
       PROJECT,
       expect.objectContaining({ mcp: true, mcpPort: 9999 }),

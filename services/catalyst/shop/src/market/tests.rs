@@ -390,7 +390,6 @@ async fn lambdas_fixtures_replay_exactly() {
         Some(state) => state,
         None => state_without_db(),
     };
-    // The reader fixtures read an empty, published nft index of their own.
     let own = support::OwnDb::create("fixtures").await;
     if let Some(own) = &own {
         super::owned_items::test_support::publish(
@@ -523,7 +522,6 @@ async fn profiles_reject_too_many_ids_and_malformed_json() {
         )
         .await
         .unwrap();
-    // lamb2's `request.json()` throws: its bare 500.
     assert_eq!(resp.status(), StatusCode::INTERNAL_SERVER_ERROR);
 }
 
@@ -556,8 +554,6 @@ async fn user_item_routes_answer_a_malformed_address_empty_before_any_reader_cal
         (&body["pageSize"], &body["pageNum"]),
         (&json!(10), &Value::Null)
     );
-    // lamb2's names answer an empty page for a string that owns nothing
-    // (the unreachable reader would answer the 502 if it were asked).
     let (status, body) = get_json(
         router(state),
         "/lambdas/users/0x8d6f/names?pageSize=2&pageNum=3",
@@ -596,7 +592,6 @@ async fn a_configured_but_unreachable_reader_fails_closed() {
     .await;
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
     assert_eq!(body["error"], "Service Unavailable");
-    // Names answer lamb2's 502 `FetcherError`, still never an empty page.
     let (status, body) = get_json(
         router(state.clone()),
         "/lambdas/users/0xdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef/names",
@@ -948,8 +943,6 @@ async fn profiles_metadata_takes_any_number_of_ids_and_answers_bad_json_with_a_b
         json!({ "ids": ids }),
     )
     .await;
-    // No cap, as asset-bundle-registry (`AB-3-1001-ids.json`); without a
-    // database nothing is found.
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body, json!([]));
 }
@@ -1074,7 +1067,6 @@ async fn a_synced_profile_is_served_shaped_and_cached() {
         assert_eq!(resp.status(), expected, "{ims} {ids}");
     }
 
-    // The 10 s cache answers after the row is gone.
     unseed_profile(&state.pool, &address, &entity_id).await;
     let (status, _) = get_json(
         router(state.clone()),
@@ -1287,7 +1279,6 @@ async fn a_stale_trades_mirror_answers_503_past_its_budget() {
     state.trades_ready.clear();
     let (status, body) = get_json(router(state.clone()), "/v1/trades?first=1").await;
     assert_eq!(status, StatusCode::OK, "a fresh pass serves: {body}");
-    // The marker is one shared row: leave none for the next holder of the lock.
     sqlx::query("DELETE FROM shop.trades_mirror")
         .execute(&state.pool)
         .await
@@ -1497,8 +1488,6 @@ async fn mirrored_rows_never_overwrite_a_local_trade_and_the_routes_serve_them()
         .execute(pool)
         .await
         .unwrap();
-    // The read routes need one complete pass of this upstream (the marker,
-    // not the rows, says so); a marker of another upstream does not count.
     let (status, body) = get_json(router(state.clone()), "/v1/trades?first=1").await;
     assert_eq!(
         (status, body["source"].as_str()),
@@ -1558,8 +1547,6 @@ async fn mirrored_rows_never_overwrite_a_local_trade_and_the_routes_serve_them()
         "the same signature is not inserted twice"
     );
 
-    // A trade signed into this node (mirrored_from NULL) with the signature
-    // the upstream later lists: the mirror leaves it alone.
     let local = trades::parse_list_row(&head(&t, 2, 1_733_691_667_474)).unwrap();
     sqlx::query(
         "INSERT INTO shop.trades (id, network, chain_id, signature, hashed_signature, checks, signer, type, \
@@ -1904,7 +1891,6 @@ async fn the_trades_mirror_completes_a_pass_resumes_after_a_failure_and_reports_
     let _marker = MARKER_LOCK.lock().await;
     let pool = &state.pool;
     let t = tag();
-    // 2 full pages and a short one: 205 trades, newest first.
     let heads: Vec<Value> = (0..205)
         .map(|i| head(&t, i, 1_733_691_667_473 - i as i64))
         .collect();
@@ -1924,7 +1910,6 @@ async fn the_trades_mirror_completes_a_pass_resumes_after_a_failure_and_reports_
         .await
         .unwrap();
 
-    // Run 1: page 1 lands, page 2 fails; the cursor stays at 100 and the pass is open.
     let err = trades::run_pass(&state, &upstream, &ctx)
         .await
         .unwrap_err()
@@ -1945,7 +1930,6 @@ async fn the_trades_mirror_completes_a_pass_resumes_after_a_failure_and_reports_
     assert!(m.last_error.as_deref().unwrap().contains("skip 100"));
     assert_eq!(mirrored_count(pool, &upstream).await, 100);
 
-    // Run 2 (a restart): resumes at the persisted cursor, never re-reads page 1, completes.
     *up.fail_at_skip.lock().unwrap() = None;
     up.requested_skips.lock().unwrap().clear();
     trades::run_pass(&state, &upstream, &ctx).await.unwrap();
@@ -1965,7 +1949,6 @@ async fn the_trades_mirror_completes_a_pass_resumes_after_a_failure_and_reports_
     assert!(!m.in_progress() && m.completed_at.is_some());
     assert_eq!(mirrored_count(pool, &upstream).await, 205);
 
-    // Run 3: a new pass walks everything again and inserts nothing.
     up.requested_skips.lock().unwrap().clear();
     trades::run_pass(&state, &upstream, &ctx).await.unwrap();
     assert_eq!(*up.requested_skips.lock().unwrap(), vec![0, 100, 200]);
@@ -1992,7 +1975,6 @@ async fn the_trades_mirror_completes_a_pass_resumes_after_a_failure_and_reports_
     assert!(d["mirroredTrades"].as_i64().unwrap() >= 205);
     assert!(d["completedAt"].as_str().unwrap().ends_with('Z'));
 
-    // Cancellation before a page: nothing fetched, the cursor untouched.
     ctx.cancel.cancel();
     up.requested_skips.lock().unwrap().clear();
     trades::run_pass(&state, &upstream, &ctx).await.unwrap();
@@ -2071,7 +2053,6 @@ async fn a_whole_list_upstream_is_walked_every_tick_within_the_detail_budget() {
         "no pass yet: {body}"
     );
 
-    // Tick 1: one list download, held for the pass; 100 details, the budget spent at the second page.
     trades::run_pass(&state, &upstream, &ctx).await.unwrap();
     assert_eq!(up.take_skips(), vec![0]);
     let m = marker(pool).await;
@@ -2095,7 +2076,6 @@ async fn a_whole_list_upstream_is_walked_every_tick_within_the_detail_budget() {
         "a pass 100 rows in is not the truth: {body}"
     );
 
-    // Tick 2: no download (the held list), the next 100; the last page's 5 wait.
     trades::run_pass(&state, &upstream, &ctx).await.unwrap();
     assert!(
         up.take_skips().is_empty(),
@@ -2113,7 +2093,6 @@ async fn a_whole_list_upstream_is_walked_every_tick_within_the_detail_budget() {
     );
     assert!(m.in_progress());
 
-    // Tick 3: the short page completes the pass and drops the held list.
     trades::run_pass(&state, &upstream, &ctx).await.unwrap();
     assert!(up.take_skips().is_empty());
     let m = marker(pool).await;
@@ -2142,7 +2121,6 @@ async fn a_whole_list_upstream_is_walked_every_tick_within_the_detail_budget() {
         "a complete pass serves: {body}"
     );
 
-    // Tick 4, everything held: a new pass, one download, every page walked, complete in the one tick.
     trades::run_pass(&state, &upstream, &ctx).await.unwrap();
     assert_eq!(up.take_skips(), vec![0]);
     let m = marker(pool).await;

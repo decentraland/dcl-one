@@ -58,18 +58,15 @@ export function bridgeChannelName(): string {
   return `${BRIDGE_CHANNEL}#${g.__bridgeSession}`
 }
 
-/** Mirrors SystemApi.getPreviousLogin(): userId is absent for a fresh user. */
 export interface PreviousLogin {
   userId: string | null
 }
 
-/** Mirrors SystemApi.loginPrevious() result. */
 export interface LoginPreviousResult {
   success: boolean
   error: string
 }
 
-/** Simple promise-returning SystemApi calls the login slice needs. */
 export type RpcMethod =
   | 'getPreviousLogin'
   | 'loginPrevious'
@@ -83,8 +80,6 @@ export type RpcMethod =
   | 'guestSession'
   | 'emailStart'
   | 'emailComplete'
-
-// ---- page -> scene ---------------------------------------------------------
 
 export interface RpcRequest {
   kind: 'rpc:req'
@@ -105,12 +100,10 @@ export interface SendChatRequest {
  *  BevyApi.sendChatReaction). The engine echoes it back as a ChatReactionMessage. */
 export interface SendChatReactionRequest {
   kind: 'sendChatReaction'
-  /** 'Nearby', the DM partner's wallet, or `community:<id>`. */
   channel: string
   messageId: string
   emoji: string
   remove: boolean
-  /** Whether another player already used this emoji on the message, when the caller can tell. */
   participated?: boolean
 }
 
@@ -178,19 +171,15 @@ export interface NavActionRequest {
   action: NavAction
 }
 
-/** Page→scene handshake ping, repeated until the scene answers `bridgeReady` (see BridgeChannel). */
 export interface HelloRequest {
   kind: 'hello'
-  /** The page's directory: the bridge scene keeps the first one it hears to recognise the page's own realms. */
   pageDir?: string
 }
 
-/** Scene→page: every domain is registered and the scene is listening. */
 export interface BridgeReadyMessage {
   kind: 'bridgeReady'
 }
 
-/** Synthesised BY THE PAGE (never sent by the scene) when the bridge never answered. */
 export interface BridgeUnavailableMessage {
   kind: 'bridgeUnavailable'
 }
@@ -337,8 +326,6 @@ export type PageToScene =
   | DeleteGalleryPhotoRequest
   | SetGalleryPhotoPublicRequest
 
-// ---- scene -> page ---------------------------------------------------------
-
 export interface RpcResponse {
   kind: 'rpc:res'
   id: string
@@ -347,7 +334,6 @@ export interface RpcResponse {
   error?: string
 }
 
-/** Fired once the local player has spawned in-world (getPlayer() non-null). */
 export interface PlayerReadyEvent {
   kind: 'event'
   name: 'playerReady'
@@ -369,10 +355,8 @@ export interface LoginCodeMessage {
   code: string | null
 }
 
-/** Mirrors SystemApi SceneLoadingWindow — the scene-asset loading state. */
 export type SceneLoadingState = SceneLoadingUi
 
-/** Streamed scene-asset loading updates (drives the React loading screen). */
 export interface SceneLoadingMessage {
   kind: 'sceneLoading'
   state: SceneLoadingState
@@ -385,18 +369,14 @@ export interface TextureOptimizationMessage extends TextureOptimizationStatus {
   kind: 'textureOptimization'
 }
 
-/** Mirrors SystemApi ChatMessageDefinition (sender_address → sender). */
 export interface ChatMessage {
   sender: string
   message: string
   channel: string
-  /** What reactions name this message by; empty for system messages. */
   messageId: string
 }
 
-/** A reaction added to or removed from a chat message, the local user's included. */
 export interface ChatReaction {
-  /** 'Nearby', the DM partner's wallet, or `community:<id>`. */
   channel: string
   messageId: string
   emoji: string
@@ -404,7 +384,6 @@ export interface ChatReaction {
   remove: boolean
 }
 
-/** Streamed chat reactions (scene → page). */
 export interface ChatReactionMessage {
   kind: 'chatReaction'
   reaction: ChatReaction
@@ -421,13 +400,11 @@ export interface ReactionMessage {
   reaction: SituationalReaction
 }
 
-/** Streamed incoming chat messages (scene → page). */
 export interface ChatRelayMessage {
   kind: 'chat'
   chat: ChatMessage
 }
 
-/** Chat panel visibility, driven by the scene's sidebar chat icon (hud.chatOpen). */
 export interface ChatVisibilityMessage {
   kind: 'chatVisibility'
   open: boolean
@@ -439,17 +416,13 @@ export interface FocusChatMessage {
   kind: 'focusChat'
 }
 
-/** A player from the scene's PlayerIdentityData set. The roster filters remote players by last known Pulse membership. */
 export interface NearbyMember {
   address: string
   name: string
-  /** Avatar face snapshot URL (when the profile has loaded). */
   picture?: string
-  /** Wears a claimed name (from the engine's profile, once it has loaded). */
   claimed?: boolean
 }
 
-/** A player started or stopped talking in voice chat (engine getVoiceStream, scene → page). */
 export interface VoiceActivityMessage {
   kind: 'voiceActivity'
   address: string
@@ -462,14 +435,11 @@ export interface NearbyMutesMessage {
   addresses: string[]
 }
 
-/** Mute ("Hush") or unmute ("Hear") a wallet's nearby voice (page → scene). */
 export interface SetNearbyMuteRequest {
   kind: 'setNearbyMute'
   address: string
   muted: boolean
 }
-
-// ---- voice chat: private calls and community streams ----------------------
 
 export type { VoiceChatParticipant, VoiceChatRole, VoiceChatState } from './generated'
 
@@ -487,16 +457,13 @@ export interface VoiceChatActionRequest {
   action: VoiceChatActionWire
 }
 
-/** A community stream started or ended, as the social service broadcasts it (scene → page). */
 export interface CommunityVoiceUpdateMessage {
   kind: 'communityVoiceUpdate'
   communityId: string
   status: CommunityVoiceStatus
   createdAt: number
   endedAt: number | null
-  /** Parcels ('x,y') of the community's places, sent to non-members. */
   positions: string[]
-  /** World names of the community's places, sent to non-members. */
   worlds: string[]
   isMember: boolean
   communityName: string
@@ -515,15 +482,12 @@ export interface ActiveCommunityVoiceChat {
   moderatorCount: number
 }
 
-/** Every live community stream, re-read on start and on each broadcast (scene → page). */
 export interface ActiveCommunityVoiceChatsMessage {
   kind: 'activeCommunityVoiceChats'
   chats: ActiveCommunityVoiceChat[]
-  /** False when the list was cleared (no account), not read: it says nothing about what is live. */
   loaded?: boolean
 }
 
-/** Nearby members + count, polled by the scene (chat header "Nearby · N"). */
 export interface MembersMessage {
   kind: 'members'
   members: NearbyMember[]
@@ -538,19 +502,16 @@ export interface MenuVisibilityMessage {
 
 export type FriendStatus = 'online' | 'offline' | 'away'
 
-/** Mirrors the scene's FriendStatusData (profilePictureUrl → picture). */
 export interface Friend {
   address: string
   name: string
   picture?: string
   status: FriendStatus
-  /** From the social service: a claimed name shows the verified badge instead of a #tag. */
   claimed?: boolean
   /** The user's chosen name colour (0..1 channels). */
   nameColor?: { r: number; g: number; b: number }
 }
 
-/** A blocked account with the profile the social service resolved for it. */
 export interface BlockedUser {
   address: string
   name: string
@@ -559,7 +520,6 @@ export interface BlockedUser {
   nameColor?: { r: number; g: number; b: number }
 }
 
-/** Mirrors the scene's FriendRequestData. */
 export interface FriendRequest {
   address: string
   name: string
@@ -579,16 +539,13 @@ export interface FriendsMessage {
   friends: Friend[]
   received: FriendRequest[]
   sent: FriendRequest[]
-  /** Blocked addresses (names/avatars not resolved here). */
   blocked: string[]
   blockedUsers?: BlockedUser[]
   /** Lowercased addresses of users who have blocked the local user (absent from older bridges). */
   blockedBy?: string[]
-  /** Signed in but the social service hasn't initialised yet (vs a guest, who never gets it). */
   loading?: boolean
 }
 
-/** Friends social action (page → scene → BevyApi.social.*). Guest-disabled. */
 export type FriendAction = 'request' | 'accept' | 'reject' | 'cancel' | 'delete' | 'block' | 'unblock'
 
 export interface FriendActionRequest {
@@ -599,14 +556,12 @@ export interface FriendActionRequest {
   message?: string
 }
 
-/** The social service accepted a friend action (scene → page). */
 export interface FriendActionDoneMessage {
   kind: 'friendActionDone'
   op: FriendAction
   address: string
 }
 
-/** Mutual friends with `address` (page → scene), answered by MutualFriendsMessage. */
 export interface GetMutualFriendsRequest {
   kind: 'getMutualFriends'
   address: string
@@ -618,13 +573,11 @@ export interface MutualFriendsMessage {
   friends: { address: string; name: string; picture?: string }[]
 }
 
-/** A friend came online after startup (scene → page), for the "is online" toast. */
 export interface FriendOnlineMessage {
   kind: 'friendOnline'
   address: string
 }
 
-/** The social service rejected a friend action (scene → page). */
 export interface FriendActionFailedMessage {
   kind: 'friendActionFailed'
   op: FriendAction
@@ -654,23 +607,19 @@ export interface DmWatchRequest {
   on: boolean
 }
 
-/** A watched partner's DM state, on watch and on change (scene → page). */
 export interface DmUserStateMessage {
   kind: 'dmUserState'
   address: string
   state: DmUserState
-  /** In the private chat room and not blocked by the local user. */
   online: boolean
 }
 
 /** The stored DMs with a partner (page → scene), answered by DmHistoryMessage. */
 export interface DmHistoryRequest {
   kind: 'dmHistory'
-  /** The partner's wallet, or a community's `community:<id>`. */
   address: string
 }
 
-/** One stored DM; `from` is the local user or the partner. */
 export interface DmHistoryEntry {
   from: string
   message: string
@@ -678,14 +627,11 @@ export interface DmHistoryEntry {
   receivedAt: number
   /** What reactions name this DM by; empty for DMs stored before reactions. */
   messageId: string
-  /** Its reactions, in the order each emoji was first used. */
   reactions: MessageReaction[]
 }
 
-/** One emoji's reactions to a chat message. */
 export interface MessageReaction {
   emoji: string
-  /** The wallets that reacted with it. */
   from: string[]
 }
 
@@ -699,7 +645,6 @@ export interface DmHistoryMessage {
 /** Delete the stored DMs with a partner (page → scene). */
 export interface DmDeleteRequest {
   kind: 'dmDelete'
-  /** The partner's wallet, or a community's `community:<id>`. */
   address: string
 }
 
@@ -714,7 +659,6 @@ export interface SettingsMessage {
   settings: Setting[]
 }
 
-/** A passport achievement badge. */
 export interface Badge {
   id: string
   name: string
@@ -724,11 +668,8 @@ export interface Badge {
   image?: string
   /** Unix millis when the badge (or, for tiered badges, its latest tier) was unlocked. */
   unlockedAt?: number
-  /** Not earned yet. Only your own passport lists these. */
   locked?: boolean
-  /** Steps toward the next tier, or toward a multi-step badge's completion, while there is one. */
   progress?: { done: number; target: number }
-  /** Every tier in order, for tiered badges. */
   tiers?: BadgeTier[]
 }
 
@@ -741,7 +682,6 @@ export interface BadgeTier {
   unlockedAt?: number
 }
 
-/** The about-me field grid on the passport (all optional). */
 export interface ProfileInfo {
   country?: string
   sexualOrientation?: string
@@ -757,13 +697,11 @@ export interface ProfileInfo {
   realName?: string
 }
 
-/** The local player's profile (passport). */
 export interface Profile {
   address: string
   name: string
   picture?: string
   hasClaimedName: boolean
-  /** The chosen name colour (claimed names only), 0–1 channels. */
   nameColor?: { r: number; g: number; b: number }
   isGuest: boolean
   /** The deployed profile's version, when this came from the engine; compared against
@@ -775,15 +713,11 @@ export interface Profile {
   /** Full-body avatar snapshot (catalyst `avatar.snapshots.body`): what the passport shows when it cannot
    *  draw the avatar itself. */
   bodyImage?: string
-  /** What the avatar wears, for the passport to draw it; absent when the profile has no avatar. */
   look?: AvatarLook
   badges?: Badge[]
   info?: ProfileInfo
-  /** An official Decentraland wallet; set by the passport fetch. */
   official?: boolean
-  /** Currently-equipped wearables (category slots), resolved from the deployed avatar. */
   equippedWearables?: Wearable[]
-  /** Currently-equipped emotes (wheel slots), resolved from the deployed avatar. */
   equippedEmotes?: Emote[]
 }
 
@@ -824,19 +758,16 @@ export interface ProfileChangedMessage {
   version: number
 }
 
-/** Edit the local player's own profile. Omitted sections are unchanged. Links replace the list. */
 export interface SaveProfileRequest {
   kind: 'saveProfile'
   requestId?: number
   /** Account whose Passport was edited. Older HUDs omit it. */
   address?: string
-  /** Display name. The bridge resolves whether it's a claimed (owned NFT) name. */
   name?: string
   description?: string
   links?: { title: string; url: string }[]
   /** Complete about-me section. A missing key is cleared. Older bridges read this snapshot. */
   info?: ProfileInfo
-  /** Changed about-me keys. An empty string clears one field. Takes precedence over the snapshot. */
   infoPatch?: ProfileInfo
   /** A claimed name's colour, sRGB channels 0–1. The engine applies it only while the name is
    *  claimed; an unclaimed name keeps its derived colour. */
@@ -848,10 +779,8 @@ export interface SaveProfileRequest {
 export interface ProfileSavedMessage {
   kind: 'profileSaved'
   requestId?: number
-  /** The edited login ended; discard any edits queued for that session. */
   accountChanged?: true
   ok: boolean
-  /** Latest committed own profile, or null when the engine has none. */
   profile?: Profile | null
   error?: string
 }
@@ -859,7 +788,6 @@ export interface ProfileSavedMessage {
 /** Changes from the form. The session also sends a full about-me snapshot to older bridges. */
 export type ProfileEdit = Omit<SaveProfileRequest, 'kind' | 'requestId' | 'address' | 'info'>
 
-/** The claimed (NFT) names this account owns — the display-name picker's options. */
 export interface GetOwnedNamesRequest {
   kind: 'getOwnedNames'
 }
@@ -867,11 +795,9 @@ export interface GetOwnedNamesRequest {
 export interface OwnedNamesMessage {
   kind: 'ownedNames'
   names: string[]
-  /** The lookup failed, so `names` is empty but not known to be. */
   failed?: boolean
 }
 
-/** Mirrors the engine's BaseNotification (metadata varies by type). */
 export interface AppNotification {
   id: string
   type: string
@@ -885,7 +811,6 @@ export interface NotificationsMessage {
   notifications: AppNotification[]
 }
 
-/** Unread notifications newer than any seen before, from the scene's poll (newest first). */
 export interface NotificationsNewMessage {
   kind: 'notificationsNew'
   notifications: AppNotification[]
@@ -898,7 +823,6 @@ export interface GetNotificationsRequest {
   kind: 'getNotifications'
 }
 
-/** Persist "mark as read" for the given notification ids (signed PUT in the relay). */
 export interface MarkNotificationsReadRequest {
   kind: 'markNotificationsRead'
   ids: string[]
@@ -910,7 +834,6 @@ export interface Emote {
   slot?: number
   urn: string
   name: string
-  /** The creator's description, from the catalog entity. Base emotes have none. */
   description?: string
   thumbnail?: string
   rarity?: string
@@ -928,7 +851,6 @@ export interface EmotesMessage {
   emotes: Emote[]
 }
 
-/** Assign an owned emote to a wheel slot (0–9), or clear the slot with urn:''. */
 export interface EquipEmoteRequest {
   kind: 'equipEmote'
   slot: number
@@ -942,9 +864,7 @@ export interface MicMessage {
   /** Nearby voice is off where the player stands: the scene turns it off with the player's
    *  `DisableVoice` permission, or its room refused the player as banned. */
   sceneBlocked?: boolean
-  /** Counts the mic opens the scene refused. */
   refusals?: number
-  /** A press of the mic key is holding the nearby mic open. */
   keyHeld?: boolean
 }
 
@@ -953,7 +873,6 @@ export interface SetMicRequest {
   enabled: boolean
 }
 
-/** The local player's current parcel (for the map marker / centering). */
 export interface MapMessage {
   kind: 'mapState'
   x: number
@@ -972,19 +891,16 @@ export interface HomeSceneMessage extends HomeScene {
   kind: 'homeScene'
 }
 
-/** Pin the signed-in account's home scene: a parcel of `realm` (answered with `homeScene`). */
 export interface SetHomeSceneRequest {
   kind: 'setHomeScene'
   realm: string
   parcel: { x: number; y: number }
 }
 
-/** Leave the signed-in account with no home (answered with `homeScene`, `pinned` false). */
 export interface ClearHomeSceneRequest {
   kind: 'clearHomeScene'
 }
 
-/** What the welcome page must show for the signed-in account (answered with `welcome`). */
 export interface GetWelcomeRequest {
   kind: 'getWelcome'
   /** The page's tag for this ask, which its answer echoes. */
@@ -993,7 +909,6 @@ export interface GetWelcomeRequest {
 
 export interface WelcomeMessage extends WelcomeState {
   kind: 'welcome'
-  /** The tag of the ask this answers, as the page sent it. */
   ask?: number
 }
 
@@ -1104,7 +1019,6 @@ export interface SigninStageReadyMessage {
   kind: 'signinStageReady'
 }
 
-/** The Backpack's avatar preview has drawn the avatar (scene → page), so the page can open its hole onto it. */
 export interface AvatarPreviewReadyMessage {
   kind: 'avatarPreviewReady'
 }
@@ -1118,12 +1032,9 @@ export interface MinimapReadyMessage {
 export interface SceneInfoMessage {
   kind: 'sceneInfo'
   title: string
-  /** The parcel the title was resolved for, and the realm it is in. */
   parcel?: { x: number; y: number }
   realm?: string
-  /** Hash of the scene on that parcel; absent when it has none. */
   scene?: string
-  /** Genesis City (it advertises the satellite map); anything else is a World or a local realm. */
   genesis?: boolean
   preview?: boolean
 }
@@ -1142,10 +1053,8 @@ export interface MinimapConfigRequest {
  *  "Camera" in the UI) is a live top-down render of the world by the engine. */
 export type MinimapStyle = 'parcel' | 'satellite' | 'imposters'
 
-/** 'camera' rotates the map with the camera; 'north' keeps north up. */
 export type MinimapRotation = 'camera' | 'north'
 
-/** Teleport to a parcel (page → scene → teleportTo). */
 export interface TeleportRequest {
   kind: 'teleport'
   x: number
@@ -1154,7 +1063,6 @@ export interface TeleportRequest {
    *  a full reconnect, as for changeRealm, even to the realm the player is in. Omitted: a parcel of
    *  the realm the player is in. */
   realm?: string
-  /** The scene answers with a `travelResult` carrying this id. */
   travelId?: number
   /** Land on the destination scene's spawn point of this name (compared in lowercase); its default
    *  spawn without one, or when the scene has none of that name. */
@@ -1166,9 +1074,7 @@ export interface TeleportRequest {
 export interface ChangeRealmRequest {
   kind: 'changeRealm'
   realm: string
-  /** The scene answers with a `travelResult` carrying this id. */
   travelId?: number
-  /** As for a teleport: the spawn point to land on, by name. */
   spawnPoint?: string
 }
 
@@ -1183,7 +1089,6 @@ export interface TravelResultMessage {
   message?: string
 }
 
-/** Spawn or kill the scene editor's super-user scene, served at `<PAGE_DIR>editor-scene/<hash>`. */
 export interface EditorSceneRequest {
   kind: 'editorScene'
   id: number
@@ -1192,7 +1097,6 @@ export interface EditorSceneRequest {
   hash: string
 }
 
-/** How an `editorScene` request ended (scene → page). A spawn answers once the scene is live. */
 export interface EditorSceneResultMessage {
   kind: 'editorSceneResult'
   id: number
@@ -1210,9 +1114,7 @@ export interface PermissionRequestMessage {
   ty: string
   /** Scene title (e.g. 'Genesis Plaza') for the dialog text. */
   sceneName: string
-  /** Scene hash — the value for a Scene-level "Always" grant. */
   scene: string
-  /** Realm url the request was made under — the value for a Realm-level "Always" grant. */
   realm: string
   /** Extra context line (e.g. 'Jump to DCL Kickoff Challenge?'). */
   additional?: string
@@ -1262,13 +1164,10 @@ export interface MapPinsMessage {
  *  a new one replaces it. */
 export interface WorldPasswordRequestMessage {
   kind: 'worldPasswordRequest'
-  /** The world's name, e.g. 'my-world.dcl.eth'. */
   world: string
-  /** Why the previous answer was refused; absent on the first ask. */
   error?: string
 }
 
-/** A realm change's refusal for a known platform ban (the engine's `common::platform_ban::REALM_CHANGE_BANNED`). */
 export const PLATFORM_BANNED_REFUSAL = 'You are banned from Decentraland'
 
 /** The signed-in wallet's platform ban, whole on subscribe and on every change (scene → page).
@@ -1300,7 +1199,6 @@ export interface SceneBanMessage {
   ban: SceneBanNotice
 }
 
-/** The engine no longer needs the password prompt answered (its realm change is over). */
 export interface WorldPasswordWithdrawnMessage {
   kind: 'worldPasswordWithdrawn'
 }
@@ -1319,7 +1217,6 @@ export interface ItemPurchaseRequestMessage {
   kind: 'itemPurchaseRequest'
   /** Engine-assigned request id, echoed in each itemPurchaseState. */
   id: number
-  /** The collection item the scene's urn names; null when it names none (the purchase fails). */
   item: ItemPurchaseItem | null
 }
 
@@ -1380,7 +1277,6 @@ export interface ResetPermissionsRequest {
 
 export type PermissionRuleValue = 'Allow' | 'Deny' | 'Ask'
 
-/** One stored rule (PermanentPermissionItem). */
 export interface PermissionRuleItem {
   ty: string
   allow: PermissionRuleValue
@@ -1400,14 +1296,12 @@ export interface PermissionRulesMessage {
   rules: { scene: PermissionRuleItem[]; realm: PermissionRuleItem[]; global: PermissionRuleItem[] }
 }
 
-/** The user's decision on a permission prompt (page → scene → SystemApi). */
 export interface PermissionResolveRequest {
   kind: 'permissionResolve'
   id: number
   ty: string
   allow: boolean
   level: PermissionLevelChoice
-  /** Scene hash + realm carried back so the scene can target a permanent grant. */
   scene: string
   realm: string
 }
@@ -1439,7 +1333,6 @@ export interface EngineViewportRequest {
   /** The player's stored choice, a `LOBBY_STAGE_PRESETS` id or `NO_STAGE_CHOICE`; lobby region only.
    *  The scene shows it while the session offers it, else the session's default look. */
   stagePreset?: string
-  /** Lobby region only: the pages that borrow the stage leave the avatar still. */
   idleEmotes?: boolean
 }
 
@@ -1456,23 +1349,17 @@ export interface InteractableAreaMessage {
   bottom: number
 }
 
-/** A community (from the scene's fetchCommunities). */
 export interface Community {
   id: string
   name: string
   description: string
   thumbnail?: string
   membersCount: number
-  /** 'owner' | 'moderator' | 'member' | 'none' — membership of the local user. */
   role: string
   ownerName: string
-  /** 'public' | 'private' — gates the join flow (public = join, private = request). */
   privacy?: string
-  /** 'all' (listed in browse and search) | 'unlisted' (members and invitees only). */
   visibility?: string
-  /** Id of the local user's pending request to join (private communities). */
   pendingRequestId?: string
-  /** Id of the local user's pending invite to the community, to accept or reject. */
   pendingInviteId?: string
   /** The community's voice stream, as the social-api reports it. */
   voiceChatStatus?: { isActive: boolean; participantCount: number; moderatorCount: number }
@@ -1481,7 +1368,6 @@ export interface Community {
   friends?: CommunityFriend[]
 }
 
-/** A friend who is a member of a community, for the browse card. */
 export interface CommunityFriend {
   address: string
   name: string
@@ -1489,17 +1375,14 @@ export interface CommunityFriend {
   hasClaimedName: boolean
 }
 
-/** A page request's handler threw while handling the request (scene → page). */
 export interface RequestFailedMessage {
   kind: 'requestFailed'
   request: PageToScene['kind']
   error: string
-  /** Correlation for a failed getUserProfile request that carried a request ID. */
   profileRead?: { address: string; requestId: number }
   profileSaveId?: number
 }
 
-/** Deploying the Backpack's look was rejected (scene → page). */
 export interface AvatarSaveFailedMessage {
   kind: 'avatarSaveFailed'
   message: string
@@ -1507,13 +1390,11 @@ export interface AvatarSaveFailedMessage {
 
 export type BackpackSource = 'explore' | 'lobby'
 
-/** A changed Backpack look was deployed for the current player. */
 export interface AvatarSavedMessage {
   kind: 'avatarSaved'
   source: BackpackSource
 }
 
-/** The communities the user is a member of: My Communities (scene → page). */
 export interface CommunitiesMessage {
   kind: 'communities'
   communities: Community[]
@@ -1527,9 +1408,7 @@ export interface GetCommunitiesRequest {
  *  server when `search` is set (page → scene → social-api GET /v2/communities). */
 export interface BrowseCommunitiesRequest {
   kind: 'browseCommunities'
-  /** '' lists every community. */
   search: string
-  /** From 1. */
   page: number
 }
 
@@ -1540,9 +1419,7 @@ export interface CommunityBrowseMessage {
   search: string
   page: number
   communities: Community[]
-  /** How many communities the search has in all. */
   total: number
-  /** The read failed; `communities` is empty. */
   failed?: boolean
 }
 
@@ -1563,12 +1440,10 @@ export interface CreateCommunityRequest {
   name: string
   description: string
   privacy: 'public' | 'private'
-  /** Discoverable in the directory → visibility 'all', otherwise 'unlisted'. */
   discoverable: boolean
   /** The picture as a data URL (PNG or JPEG, at most 500 KB and 512×512 px), sent as the form's
    *  `thumbnail` file part. */
   thumbnail?: string
-  /** The linked places (lands first, then worlds), sent as the form's `placeIds` JSON array. */
   placeIds: string[]
 }
 
@@ -1580,22 +1455,17 @@ export interface UpdateCommunityRequest {
   name?: string
   description?: string
   privacy?: 'public' | 'private'
-  /** Listed in browse and search → visibility 'all', otherwise 'unlisted'. */
   discoverable?: boolean
-  /** A new picture as a data URL (same limits as on create). */
   thumbnail?: string
   /** The whole new set of linked places (lands first, then worlds), when it changed; absent keeps
    *  the current set. */
   placeIds?: string[]
 }
 
-/** A LAND or World the form can link, or one already linked (unity-explorer's CommunityPlace). */
 export interface CommunityPlaceOption {
   id: string
   isWorld: boolean
-  /** "title (world name)" or "title (x,y)". */
   label: string
-  /** The place owner's name, or empty when it could not be read. */
   ownerName: string
 }
 
@@ -1603,23 +1473,17 @@ export interface CommunityPlaceOption {
  *  the community's linked places. */
 export interface GetCommunityPlaceOptionsRequest {
   kind: 'getCommunityPlaceOptions'
-  /** The community being edited; absent on create. */
   communityId?: string
 }
-/** The places for the form (scene → page). */
 export interface CommunityPlaceOptionsMessage {
   kind: 'communityPlaceOptions'
   communityId?: string
-  /** The places the user owns or operates: the picker's options. */
   owned: CommunityPlaceOption[]
-  /** The community's linked places (edit only). */
   linked: CommunityPlaceOption[]
   /** Linked places the places service did not return (a disabled one, say): never shown, but kept
    *  on every save so the form cannot unlink them. */
   hiddenLinkedIds: string[]
-  /** The linked places could not be read (edit only): the form must not replace them. */
   linkedFailed: boolean
-  /** unity-explorer's messages for the reads that failed, each shown as a toast. */
   errors: string[]
 }
 
@@ -1628,29 +1492,24 @@ export interface DeleteCommunityRequest {
   kind: 'deleteCommunity'
   id: string
 }
-/** A community was deleted (scene → page): its card closes. */
 export interface CommunityDeletedMessage {
   kind: 'communityDeleted'
   id: string
 }
 
-/** The content check's findings per field: short tags, at most three each. */
 export interface CommunityModerationIssues {
   name: string[]
   description: string[]
   image: string[]
 }
 
-/** How a community create or update ended (scene → page). Exactly one of `id`, `moderation`, `error`. */
 export interface CommunitySaveResultMessage {
   kind: 'communitySaveResult'
   mode: 'create' | 'update'
-  /** The community created or updated, on success. */
   id?: string
   /** The social-api refused it (HTTP 400): the content check's findings, which may be empty, or
    *  `unavailable` when the check itself could not run. */
   moderation?: { issues: CommunityModerationIssues; unavailable: boolean }
-  /** Any other failure. */
   error?: string
 }
 
@@ -1692,7 +1551,6 @@ export type CommunityMemberAction = 'promote' | 'demote' | 'transfer' | 'kick' |
 export interface CommunityMemberActionRequest {
   kind: 'communityMemberAction'
   id: string
-  /** The member acted on. */
   address: string
   action: CommunityMemberAction
 }
@@ -1737,19 +1595,16 @@ export interface ManageCommunityRequestRequest {
   address?: string
 }
 
-/** An answer to a request ended, well or not (scene → page): that request's buttons are released. */
 export interface CommunityRequestSettledMessage {
   kind: 'communityRequestSettled'
   id: string
   requestId: string
 }
 
-/** A pending join request or invite as a member row: who it is for, and the request's id. */
 export interface CommunityRequestMember extends CommunityMember {
   requestId: string
 }
 
-/** The join requests one of the user's communities received, for its owners and moderators. */
 export interface CommunityRequestsGroup {
   community: Community
   requests: CommunityRequestMember[]
@@ -1766,7 +1621,6 @@ export interface GetCommunityInvitesRequest {
 export interface GetCommunityInvitesCountRequest {
   kind: 'getCommunityInvitesCount'
 }
-/** How many invites and requests received wait on the user (scene → page). */
 export interface CommunityInvitesCountMessage {
   kind: 'communityInvitesCount'
   count: number
@@ -1775,10 +1629,8 @@ export interface CommunityInvitesCountMessage {
  *  be read; those are empty. */
 export interface CommunityInvitesMessage {
   kind: 'communityInvites'
-  /** Communities the user is invited to, each with its `pendingInviteId`. */
   invites: Community[]
   requestsReceived: CommunityRequestsGroup[]
-  /** Communities the user asked to join, each with its `pendingRequestId`. */
   requestsSent: Community[]
   failed: Array<'invites' | 'requestsReceived' | 'requestsSent'>
 }
@@ -1793,7 +1645,6 @@ export interface GetCommunityMemberSectionRequest {
   id: string
   section: CommunityMemberSection
 }
-/** One Members tab section (scene → page). A banned row's `requestId` is ''. */
 export interface CommunityMemberSectionMessage {
   kind: 'communityMemberSection'
   id: string
@@ -1816,13 +1667,11 @@ export interface InvitableCommunitiesMessage {
   failed?: boolean
 }
 
-/** Invite someone to a community (page → scene → signed POST /v1/communities/{id}/requests). */
 export interface InviteToCommunityRequest {
   kind: 'inviteToCommunity'
   id: string
   address: string
 }
-/** How an invite ended (scene → page), for its toast. */
 export interface CommunityInviteSentMessage {
   kind: 'communityInviteSent'
   id: string
@@ -1836,30 +1685,24 @@ export interface CommunityActionFailedMessage {
   id: string
   action: CommunityAction
   message: string
-  /** The announcement a failed `deletePost` was about. */
   postId?: string
 }
 
-/** A member of a community (Members tab). */
 export interface CommunityMember {
   address: string
   name: string
-  /** 'owner' | 'moderator' | 'member' */
   role: string
   picture?: string
   hasClaimedName?: boolean
 }
 
-/** A place shared by a community (Places tab). */
 export interface CommunityPlace {
   id: string
   title: string
   thumbnail?: string
   /** e.g. "-66,56", or the world's name for a World */
   positions?: string
-  /** 0..1 like rate. */
   likeRate?: number
-  /** The signed-in user owns the place: an owner or moderator may unlink it from the card. */
   isMine?: boolean
   /** The places service's own row (signed: with the user's votes and favourite), when it was read:
    *  the card's hover actions, JUMP IN and Place Detail act on it. */
@@ -1873,20 +1716,16 @@ export interface RemoveCommunityPlaceRequest {
   placeId: string
 }
 
-/** An announcement post (Announcements tab). */
 export interface CommunityPost {
   id: string
   author: string
   authorAddress: string
   authorPicture?: string
-  /** The author claimed their name: a verified mark instead of the address's #tag. */
   hasClaimedName: boolean
-  /** The social API marked the post official (its author is one of the official wallets): the official mark. */
   official: boolean
   text: string
   timestamp: number
   likes: number
-  /** The signed-in user likes it. */
   likedByMe: boolean
 }
 
@@ -1895,7 +1734,6 @@ export interface CommunityPost {
 export interface GetCommunityPostsRequest {
   kind: 'getCommunityPosts'
   id: string
-  /** 1-based. */
   page: number
 }
 
@@ -1906,7 +1744,6 @@ export interface CommunityPostsMessage {
   id: string
   page: number
   posts: CommunityPost[]
-  /** Every announcement the community has. */
   total: number
 }
 
@@ -1918,7 +1755,6 @@ export interface CreateCommunityPostRequest {
   content: string
 }
 
-/** How an announcement's post went (scene → page): the composer clears on `ok`, and a failure is toasted. */
 export interface CommunityPostCreatedMessage {
   kind: 'communityPostCreated'
   id: string
@@ -1943,7 +1779,6 @@ export interface LikeCommunityPostRequest {
   like: boolean
 }
 
-/** How a like or unlike went (scene → page); a failure is toasted and changes nothing. */
 export interface CommunityPostLikedMessage {
   kind: 'communityPostLiked'
   id: string
@@ -1952,7 +1787,6 @@ export interface CommunityPostLikedMessage {
   ok: boolean
 }
 
-/** An upcoming event (right-hand sidebar). */
 export interface CommunityEvent {
   id: string
   name: string
@@ -1960,14 +1794,12 @@ export interface CommunityEvent {
   startsAt: number
 }
 
-/** A camera-reel photo shared in the community (Photos tab). */
 export interface CommunityPhoto {
   id: string
   url: string
   thumbnail?: string
 }
 
-/** Request the per-community detail when the modal opens. */
 export interface GetCommunityDetailRequest {
   kind: 'getCommunityDetail'
   id: string
@@ -1981,15 +1813,10 @@ export interface CommunityDetailMessage {
   photos: CommunityPhoto[]
 }
 
-// ---- community chat --------------------------------------------------------
-
-/** A community the local user is a member of, as a chat channel. */
 export interface CommunityChannel {
   id: string
   name: string
-  /** The community's thumbnail URL (may 404: the UI falls back to the initial). */
   thumbnail: string
-  /** 'owner' | 'moderator' | 'member' */
   role: string
 }
 
@@ -2001,12 +1828,10 @@ export interface CommunityChannelsMessage {
   kind: 'communityChannels'
   communities: CommunityChannel[]
 }
-/** The local user joined (or was told they are in) a community (scene → page). */
 export interface CommunityChannelAddedMessage {
   kind: 'communityChannelAdded'
   community: CommunityChannel
 }
-/** The local user left, was removed from, or lost a community (scene → page). */
 export interface CommunityChannelRemovedMessage {
   kind: 'communityChannelRemoved'
   id: string
@@ -2030,7 +1855,6 @@ export interface CommunityOnlineMembersMessage {
   members: CommunityMember[]
 }
 
-/** A member of one of the local user's communities came online or went offline (scene → page). */
 export interface CommunityPresenceMessage {
   kind: 'communityPresence'
   communityId: string
@@ -2076,8 +1900,6 @@ export interface PlayUiSoundRequest {
   sound: UiSound
 }
 
-// ---- gallery (camera reel) -------------------------------------------------
-
 /** One camera-reel photo (compact list item). `dateTime` is the service's raw string
  *  (a unix timestamp in seconds or ms, or ISO) — parsed for month-grouping on the page. */
 export interface GalleryPhoto {
@@ -2085,29 +1907,22 @@ export interface GalleryPhoto {
   url: string
   thumbnailUrl?: string
   dateTime: string
-  /** Whether the photo is publicly shareable (only the owner can flip it). */
   isPublic?: boolean
 }
 
-/** A person captured in a photo (the detail-view "people in this photo" list). */
 export interface GalleryPerson {
   address: string
   name: string
   isGuest?: boolean
-  /** Urns of the wearables they had on when the photo was taken. */
   wearables?: string[]
-  /** An official wallet, as the nametags mark it. */
   official?: boolean
 }
 
-/** Full metadata for one photo (fetched lazily when its detail view opens). */
 export interface GalleryPhotoMeta {
   /** When it was taken, epoch seconds as a string. */
   dateTime?: string
-  /** Who took the photo. */
   userName?: string
   userAddress?: string
-  /** Scene name + parcel where it was taken (for "Jump In"). */
   sceneName?: string
   x?: number
   y?: number
@@ -2115,7 +1930,6 @@ export interface GalleryPhotoMeta {
   people?: GalleryPerson[]
 }
 
-/** Only a signed read carries the player's own votes and favourite. */
 export interface SignedPlace {
   id: string
   likes?: number
@@ -2138,7 +1952,6 @@ export interface GetPlaceRequest {
   id: string
 }
 
-/** `place` is null when the read failed or the service no longer lists the place. */
 export interface PlaceMessage {
   kind: 'place'
   requestId: number
@@ -2252,7 +2065,6 @@ export interface WatchSkyTimeRequest {
 
 /** The time of day as `~system/Runtime.getWorldTime` reports it. */
 export interface SkyTime {
-  /** The hour the sky shows, 0 to 24. */
   hours: number
   /** The scene the player stands in holds the time of day and the player may not change it. */
   locked: boolean
@@ -2292,7 +2104,6 @@ export interface GalleryWriteMessage {
   max?: number
 }
 
-/** An owned wearable (backpack catalog item). */
 export interface Wearable {
   urn: string
   name: string
@@ -2307,7 +2118,6 @@ export interface Wearable {
   shopUrl?: string
   /** Body shapes the item has a representation for (from the catalog entity). */
   bodyShapes?: string[]
-  /** Ships a scene script (runs while worn). */
   isSmart?: boolean
   /** Categories it hides when worn on the current body shape. */
   hides?: string[]
@@ -2320,7 +2130,6 @@ export type AvatarColorTarget = 'skin' | 'hair' | 'eyes'
 export interface WearablesMessage {
   kind: 'wearables'
   equipped: Wearable[]
-  /** The avatar's current body shape urn. */
   bodyShape?: string
   /** The avatar's colors (engine Color3, 0–1). */
   colors?: { skin?: Color3; hair?: Color3; eyes?: Color3 }
@@ -2356,12 +2165,10 @@ export type CatalogKind = 'wearables' | 'emotes'
 export interface CatalogQueryRequest {
   kind: 'catalogQuery'
   catalog: CatalogKind
-  /** 0-based page index. */
   page: number
   pageSize: number
   /** Wearables body-part category filter ('all' → omit). */
   category?: string
-  /** Free-text name filter (server-side). */
   search?: string
   orderBy?: 'date' | 'rarity' | 'name'
   direction?: 'asc' | 'desc'
@@ -2394,13 +2201,11 @@ export interface GiftableToken {
 
 /** An owned on-chain wearable or emote the gift picker lists. */
 export interface GiftableItem {
-  /** The item urn (no token id). */
   urn: string
   name: string
   rarity: string
   category: string
   thumbnail?: string
-  /** How many copies the player owns. */
   amount: number
   tokens: GiftableToken[]
 }
@@ -2410,7 +2215,6 @@ export interface GiftableItem {
 export interface GiftingQueryRequest {
   kind: 'giftingQuery'
   catalog: CatalogKind
-  /** 0-based page index. */
   page: number
   pageSize: number
   search?: string
@@ -2531,7 +2335,6 @@ export interface PreviewPanRequest {
   dy: number
 }
 
-/** On screen, in CSS pixels of the viewport. */
 export interface ScreenRect {
   x: number
   y: number
@@ -2725,10 +2528,6 @@ export interface SetSettingRequest {
   name: string
   value: number
 }
-
-// ---- input bindings --------------------------------------------------------
-// Wire types pinned to crates/common/src/inputs.rs (hand-written: the Rust types are
-// bevy-dependent so ts-rs generation can't cover them).
 
 /** Externally-tagged serde `Action`: `{System:'Map'}` | `{Scene:'IaJump'}`. */
 export type ActionWire = { System: string } | { Scene: string }
@@ -3027,8 +2826,6 @@ export type SceneToPage =
   | PortablesMessage
   | MapPinsMessage
 
-// ---- events ----------------------------------------------------------------
-
 /** An event as the events service lists it for the signed-in user. Dates are ISO strings. */
 export interface EventData {
   id: string
@@ -3040,7 +2837,6 @@ export interface EventData {
   finish_at: string | null
   next_start_at: string | null
   next_finish_at: string | null
-  /** Milliseconds. */
   duration: number | null
   x: number
   y: number
@@ -3051,12 +2847,10 @@ export interface EventData {
   scene_name: string | null
   highlighted: boolean
   live: boolean
-  /** The signed-in user asked to be reminded. */
   attending: boolean
   total_attendees: number
   recurrent: boolean
   recurrent_dates: string[]
-  /** Who is at the event now, by address. */
   connected_addresses: string[]
   community_id: string | null
   place_id: string | null
@@ -3070,7 +2864,6 @@ export interface GetEventsRequest {
   kind: 'getEvents'
   /** Echoed in the answer, so the page drops an answer to a request it no longer waits for. */
   request: number
-  /** UTC, `yyyy-MM-ddTHH:mm:ssZ`. */
   from?: string
   to?: string
   list?: 'live' | 'highlight'
@@ -3107,7 +2900,6 @@ export interface EventPlace {
   id: string
   title: string
   world_name: string | null
-  /** "x,y". */
   base_position: string | null
 }
 export interface GetEventPlacesRequest {
@@ -3122,13 +2914,9 @@ export interface EventPlacesMessage {
   failed?: boolean
 }
 
-// ---- envelope --------------------------------------------------------------
-
 export type Envelope =
   | { to: 'scene'; msg: PageToScene }
   | { to: 'page'; msg: SceneToPage }
-
-// ---- places ----------------------------------------------------------------
 
 /** A place as the places service lists it (places, destinations). */
 export interface DiscoverPlace {
@@ -3170,7 +2958,6 @@ export interface DiscoverPlace {
 /** The places covering these `x,y` parcels: Genesis City's, or `world`'s scenes when given. */
 export interface GetPlacesAtRequest {
   kind: 'getPlacesAt'
-  /** Echoed in the answer. */
   request: number
   positions: string[]
   /** A World's name: its scenes, the ones covering `positions` first. */
@@ -3190,7 +2977,6 @@ export interface SearchPlacesRequest {
   kind: 'searchPlaces'
   request: number
   search: string
-  /** Lowercase category name; '' for none. */
   category: string
   favorites: boolean
   orderBy: PlaceSearchOrder
@@ -3201,7 +2987,6 @@ export interface PlaceSearchMessage {
   kind: 'placeSearch'
   request: number
   places: DiscoverPlace[]
-  /** How many places match in all. */
   total: number
   failed?: boolean
 }
@@ -3237,7 +3022,6 @@ export interface PlaceFavoriteMessage {
   failed?: boolean
 }
 
-/** A photo taken at a place (camera-reel). */
 export interface PlacePhoto {
   id: string
   url: string
@@ -3257,7 +3041,6 @@ export interface PlacePhotosMessage {
   kind: 'placePhotos'
   request: number
   images: PlacePhoto[]
-  /** How many photos the place has in all. */
   total: number
   failed?: boolean
 }

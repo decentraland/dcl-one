@@ -72,16 +72,11 @@ enum Method {
   SET_FEATURE_FLAGS = 'set_feature_flags',
   PUSH_MOBILE_DEBUG_ENTRIES = 'push_mobile_debug_entries',
   SET_MOBILE_DEBUG_SESSION_ENABLED = 'set_mobile_debug_session_enabled',
-  // A rebuild cycle of the scene's `sdk-commands start`, relayed by the host: the file
-  // that triggered it, then the bundle landing. Consumed by the Bevy renderer's
-  // hot-reload decision (see logic/scene-build-events.ts).
+  // A scene build cycle relayed by the host (triggering file, then bundle); drives Bevy hot reload.
   NOTIFY_SCENE_BUILD = 'notify_scene_build',
-  // Assets changed on disk from outside the editor (the host watches the project's
-  // assets/ tree); re-fetch the catalog so the project explorer refreshes (#512).
+  // Assets changed on disk; re-fetch the catalog so the explorer refreshes (#512).
   NOTIFY_ASSETS_CHANGED = 'notify_assets_changed',
-  // Scene-graph mutations for the AI assistant. Registered only when `operations` is
-  // provided (always, when embedded). They run the inspector's real operations layer on
-  // the live engine, so the viewport updates and undo/redo + autosave come for free.
+  // Scene-graph mutations for the AI assistant, run through the real operations layer (so undo and autosave apply).
   CREATE_ENTITY = 'create_entity',
   REMOVE_ENTITY = 'remove_entity',
   SET_PARENT = 'set_parent',
@@ -101,8 +96,7 @@ enum Method {
   SET_RECORDING = 'set_recording',
 }
 
-// A row in the Smart Items catalog, as returned by search_catalog.
-// `builtInEmote` marks a built-in avatar animation: played by that name, never placed.
+// A Smart Items catalog row; `builtInEmote` marks an avatar animation, played by name and never placed.
 type CatalogHit = {
   id: string;
   name: string;
@@ -159,7 +153,6 @@ type Params = {
   [Method.GET_SELECTION]: Record<string, never>;
   [Method.CLEAR_SELECTION]: Record<string, never>;
   [Method.GET_SCENE_SETTINGS]: Record<string, never>;
-  // The patch: the SceneMetadata fields to change (each replaces that field wholesale).
   [Method.SET_SCENE_SETTINGS]: Record<string, unknown>;
   [Method.GET_VIEWPORT_RECT]: Record<string, never>;
   [Method.SAVE_SCENE]: Record<string, never>;
@@ -210,9 +203,7 @@ type Result = {
   [Method.SET_RECORDING]: { ok: true };
 };
 
-// Validate an AI-supplied entity id before branding it as an Entity. The id comes from the
-// model, so a hallucinated number would otherwise corrupt the CRDT or throw deep in the ECS;
-// this turns it into a readable tool error instead. RootEntity (0) is always valid.
+// Validates an AI-supplied entity id, so a hallucinated number becomes a readable error, not CRDT corruption.
 function requireEntity(engine: IEngine, id: number): Entity {
   const entity = id as Entity;
   if (entity === engine.RootEntity) return entity;
@@ -220,9 +211,7 @@ function requireEntity(engine: IEngine, id: number): Entity {
   throw new Error(`No entity with id ${id} exists in the scene.`);
 }
 
-// Resolve a component by its full registered name ("core::Transform"), its short name
-// ("Transform", as scene_state reports), or a numeric id string. Returns null if not
-// registered — the handler turns that into a readable error for the assistant.
+// Resolves a component by full name, short name or numeric id string; null when not registered.
 function resolveComponent(engine: IEngine, nameOrId: string) {
   try {
     return engine.getComponent(nameOrId);
@@ -250,8 +239,7 @@ const isParcelCoords = (value: unknown): value is { x: number; y: number } =>
   Number.isInteger((value as { x: unknown }).x) &&
   Number.isInteger((value as { y: unknown }).y);
 
-// The host pushes the parcels picked in the publish dialog through set_scene_settings; a
-// malformed layout would fail later inside the CRDT serializer, far from the bad call.
+// Rejects a malformed layout here, not deep inside the CRDT serializer.
 function assertSceneLayout(layout: unknown): void {
   const { base, parcels } = (layout ?? {}) as { base?: unknown; parcels?: unknown };
   if (!isParcelCoords(base)) throw new Error('layout.base must be integer { x, y } coords');
@@ -261,34 +249,22 @@ function assertSceneLayout(layout: unknown): void {
 }
 
 export class SceneServer extends RPC<Method, Params, Result> {
-  // `renderer` (the Babylon internals) is OPTIONAL: only the camera + screenshot
-  // handlers need it. Every other message is renderer-agnostic store dispatch
-  // (feature flags, tab/panel toggles, debug console/logs, custom-code, mobile
-  // debug), so the server runs under ANY renderer and the host's flags/debug/tab
-  // controls reach the inspector — without those, e.g. the SceneMinimap feature
-  // flag never arrives under Bevy and the minimap never shows. The Babylon-only
-  // handlers are registered only when `renderer` is present; under Bevy a call to
-  // one rejects (unhandled method) rather than silently doing nothing wrong.
-  // `takeScreenshot` is an optional renderer-agnostic capture used when Babylon
-  // internals (`renderer`) aren't present — e.g. Bevy captures via its engine's
-  // `/screenshot` console command. When Babylon IS present its own handler below
-  // wins (it can frame an offscreen render); this only fills the gap for other
-  // renderers so the thumbnail pipeline works under them too.
+  // `renderer` (Babylon internals) is optional and only the camera and screenshot handlers need it;
+  // every other handler is renderer-agnostic. `takeScreenshot` fills the gap for other renderers.
+  // Babylon's own screenshot handler wins when present.
   constructor(
     transport: Transport,
     store: Store,
     renderer?: ReturnType<typeof initRenderer>,
     takeScreenshot?: (width: number, height: number, precision?: number) => Promise<string>,
-    // The inspector's operations layer + engine, for scene-graph mutations driven by the
-    // AI assistant. Optional so the server still runs in test/standalone setups without them.
+    // Operations layer and engine for the AI assistant's scene mutations; optional in standalone setups.
     operations?: ReturnType<typeof createOperations>,
     engine?: IEngine,
     // Network-id allocator, needed by addAsset for Smart Items with sync components.
     enumEntity?: EnumEntity,
-    // Hides the editor's gizmos and helpers for a Babylon capture; returns what puts them back.
+    // Hides editor gizmos and helpers for a Babylon capture; returns the restore function.
     hideEditorHelpers?: () => () => void,
-    // Session recording for the AI assistant. Absent in test/standalone setups, where
-    // set_recording acknowledges without capturing anything.
+    // Session recording for the AI assistant; without it set_recording only acknowledges.
     recorder?: Pick<SessionRecorder, 'setEnabled'>,
   ) {
     super('SceneRpcInbound', transport);
@@ -321,10 +297,7 @@ export class SceneServer extends RPC<Method, Params, Result> {
       store.dispatch({ type: 'ui/toggleGroundGrid', payload: { enabled } });
     });
 
-    // Scene metrics for the AI assistant: the editor's live budget — triangles, entities,
-    // bodies, materials, textures — against the per-scene limits, plus any entities out of
-    // bounds. Read-only and renderer-agnostic (pure redux read); the Babylon renderer is what
-    // populates these, so under Bevy they read as zeros until that renderer reports metrics.
+    // Scene metrics for the AI assistant. Read-only; Babylon populates them, so under Bevy they are zeros.
     this.handle('get_scene_metrics', async () => {
       const sm = store.getState().sceneMetrics;
       return {
@@ -346,8 +319,7 @@ export class SceneServer extends RPC<Method, Params, Result> {
         camera.setTarget(new Vector3(x, y, z));
       });
 
-      // The capture copies the canvas on the next rendered frame, so whatever is hidden now
-      // stays out of the picture, and the helpers come back once it is taken.
+      // The capture copies the canvas next frame; helpers stay hidden until it is taken.
       this.handle('take_screenshot', async ({ width, height, precision }) => {
         const restoreEditorHelpers = hideEditorHelpers?.();
         try {
@@ -361,8 +333,7 @@ export class SceneServer extends RPC<Method, Params, Result> {
         }
       });
     } else if (takeScreenshot) {
-      // Non-Babylon renderer (Bevy): no camera control, but it can still capture
-      // a frame for the scene thumbnail via its own screenshot path.
+      // Non-Babylon renderer (Bevy): captures via its own screenshot path.
       this.handle('take_screenshot', async ({ width, height, precision }) => {
         return takeScreenshot(width, height, precision);
       });
@@ -404,11 +375,9 @@ export class SceneServer extends RPC<Method, Params, Result> {
       }
     });
 
-    // A file landed in the project's assets/ tree from outside the editor. Re-list the
-    // catalog; the saga is takeLatest, so a burst collapses to one fetch. Renderer-agnostic
-    // (pure redux dispatch), so it runs under Babylon and Bevy alike.
+    // A file landed in assets/ from outside the editor; the takeLatest saga collapses a burst into one fetch.
     this.handle('notify_assets_changed', async ({ paths }) => {
-      // What was read from those files is stale too; a host that names no files drops it all.
+      // Drop what was read from those files; no names means drop everything.
       forgetRiggedModels(paths);
       store.dispatch(getAssetCatalog());
     });
@@ -418,9 +387,7 @@ export class SceneServer extends RPC<Method, Params, Result> {
       mobileDebugStore.updateSessions(sessions);
     });
 
-    // Renderer-agnostic on purpose: the host calls this before publishing, and publishing
-    // must not ship a stale scene.json under Bevy either. Rejects when the flush fails, so
-    // the host can stop rather than deploy the previous content.
+    // Renderer-agnostic: the host calls this before publishing and it rejects if the flush fails.
     this.handle('save_scene', async () => {
       const dataLayer = getDataLayerInterface();
       if (!dataLayer) throw new Error('Data layer is not connected');
@@ -428,23 +395,17 @@ export class SceneServer extends RPC<Method, Params, Result> {
       store.dispatch(updateCanSave({ dirty: false }));
     });
 
-    // The 3D viewport's screen rect (inspector-window coords), so the host can crop a
-    // compositor screenshot to just the viewport — the Bevy screenshot fallback (#1526).
-    // DOM-only, so it's available for both renderers regardless of the operations layer.
+    // Viewport screen rect in inspector-window coords, to crop a compositor screenshot (#1526).
     this.handle('get_viewport_rect', async () => ({ rect: getViewportRect() }));
 
-    // Resolves only after a stop has flushed what was captured, so the host can read its
-    // timeline as complete once this returns.
+    // Resolves after a stop flushes the capture, so the host reads a complete timeline.
     this.handle('set_recording', async ({ enabled }) => {
       await recorder?.setEnabled(enabled);
       return { ok: true as const };
     });
 
-    // Scene-graph mutations (AI assistant). Only wired when the operations layer + engine
-    // are provided (i.e. embedded in a host). Each mutation runs the inspector's real
-    // operations and then `operations.dispatch()` — which flushes the CRDT (engine.update)
-    // and refreshes undo/redo — so the change lands in the live engine exactly as a manual
-    // edit would: viewport updates, autosave persists, and it's on the undo stack.
+    // Scene-graph mutations (AI assistant), each followed by operations.dispatch(), so the change
+    // is undoable and autosaved like a manual edit.
     if (operations && engine) {
       this.handle('create_entity', async ({ name, parent }) => {
         const parentEntity =
@@ -508,8 +469,7 @@ export class SceneServer extends RPC<Method, Params, Result> {
         return { entity, path };
       });
 
-      // Read-only search over the Smart Items catalog (asset-packs). Lives in a module,
-      // not redux, so we read it directly here.
+      // Read-only search over the Smart Items catalog (asset-packs).
       this.handle('search_catalog', async ({ query, limit }) => {
         const packs = await fetchLatestCatalog();
         const all: CatalogHit[] = packs.flatMap(p =>
@@ -535,9 +495,7 @@ export class SceneServer extends RPC<Method, Params, Result> {
         return { total: matched.length, results: matched.slice(0, limit ?? 30) };
       });
 
-      // Place a Smart Item from the catalog: import its model files into the project, then
-      // spawn it through the real addAsset (which owns id allocation + {assetPath}/{self}/
-      // sync-component/trigger placeholder resolution — see repo CLAUDE.md).
+      // Imports a catalog item's files into the project, then spawns it through addAsset.
       this.handle('place_smart_item', async ({ assetId, name, position }) => {
         if (enumEntity === undefined) {
           throw new Error('Smart items are unavailable in this session.');
@@ -562,8 +520,7 @@ export class SceneServer extends RPC<Method, Params, Result> {
             `"${asset.name}" is a file-only asset (e.g. an avatar animation) with no entity to place. Ask the user to drag it into the scene, which adds its files to the local assets, then reference the file from scene code.`,
           );
         }
-        // The same SDK check a drop from the catalog runs: the item's script needs components
-        // an older scene SDK doesn't have.
+        // Same SDK check as a catalog drop: the item's script may need components an older SDK lacks.
         const sdkRequirement = await getSdkRequirement(asset.minSdkVersion);
         if (isSdkTooOld(sdkRequirement)) {
           throw new Error(
@@ -573,8 +530,7 @@ export class SceneServer extends RPC<Method, Params, Result> {
         const dataLayer = getDataLayerInterface();
         if (dataLayer === undefined) throw new Error('The data layer is not connected.');
 
-        // Fetch the asset's files from the content server and import them under
-        // assets/asset-packs/<pkg>/… (the same layout the drag-and-drop path uses).
+        // Import under assets/asset-packs/<pkg>/, the layout drag-and-drop uses.
         const pkg = asset.name.trim().replaceAll(' ', '_').toLowerCase();
         const contentBase = getConfig().contentUrl;
         const content = new Map<string, Uint8Array>();
@@ -608,21 +564,15 @@ export class SceneServer extends RPC<Method, Params, Result> {
         return { entity: entity as number, name: name ?? asset.name };
       });
 
-      // Undo one step on the shared history. Used by the panel's "Undo AI changes"
-      // (called N times for the N undo entries a turn produced). Awaits the host so the
-      // caller can serialize repeated undos.
+      // Undo one step of shared history; the panel calls it once per AI undo entry.
       this.handle('undo', async () => {
         await getDataLayerInterface()?.undo({});
         store.dispatch(refreshUndoRedoState());
         return { ok: true as const };
       });
 
-      // The entities the user currently has selected in the editor, so the AI assistant can
-      // resolve "this" / "the selected entity". Selection is an editor ECS component; read the
-      // live engine (not disk) so it's always current. Names come from the ECS Name component,
-      // except the reserved entities (Scene root / Player / Camera) which carry no Name — label
-      // them exactly as the entity tree does, or the chip shows a bare "#id" (#1507, #1511).
-      // Selecting a spawn point selects the Player entity, so it resolves to "Player" too.
+      // The user's selection, read from the live engine. Reserved entities (Player, Camera) are
+      // labelled as the entity tree labels them (#1507, #1511).
       this.handle('get_selection', async () => {
         const Selection = engine.getComponent(
           EditorComponentNames.Selection,
@@ -635,17 +585,14 @@ export class SceneServer extends RPC<Method, Params, Result> {
         };
         const selected: { id: number; name: string }[] = [];
         for (const [entity] of engine.getEntitiesWith(Selection)) {
-          // The scene root says nothing about what the user means, so selecting it counts as
-          // having nothing selected.
+          // The scene root does not count as a selection.
           if (entity === engine.RootEntity) continue;
           selected.push({ id: entity as number, name: label(entity) });
         }
         return { selected };
       });
 
-      // Deselect everything — the "Clear" affordance on the AI selection chip. Drops the
-      // Selection component from every entity, then ticks so the viewport gizmo clears. Not
-      // a scene mutation (selection is editor-only state), so it doesn't mark the scene dirty.
+      // Clears selection without marking the scene dirty, since selection is editor-only state.
       this.handle('clear_selection', async () => {
         const Selection = engine.getComponent(
           EditorComponentNames.Selection,
@@ -657,11 +604,8 @@ export class SceneServer extends RPC<Method, Params, Result> {
         return { ok: true as const };
       });
 
-      // Scene settings live in the versioned SceneMetadata component on the root (#1527).
-      // resolveActiveSceneComponent picks the version the data layer actually speaks, so
-      // reads/writes round-trip and persist to scene.json like the SceneInspector UI. Spawn
-      // axes are converted to and from the scene.json shape the AI speaks: the component
-      // needs OneOf `{ $case, value }`, and a bare value there crashes older data layers.
+      // Scene settings from the versioned SceneMetadata on the root (#1527). Spawn axes convert to the
+      // OneOf `{ $case, value }` shape, since a bare value crashes older data layers.
       const readSceneSettings = () => {
         const Scene = resolveActiveSceneComponent(engine);
         const settings = (Scene.getOrNull(engine.RootEntity) ?? {}) as Record<string, unknown>;

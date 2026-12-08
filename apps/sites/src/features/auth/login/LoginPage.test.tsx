@@ -143,7 +143,6 @@ describe("the sign-in page", () => {
     await act(async () => refuse(new TypeError("Failed to fetch")));
     expect(auth.verifyEmailSignIn).toHaveBeenCalledWith("jane.doe@example.com", "654321", { expirationMs: 30 * 86_400_000, rethrow: true });
     expect(screen.getByRole("alert").textContent).toBe("Unable to connect. Please check your internet connection and try again.");
-    // The boxes come back to the reader, focused, to correct the code.
     expect(document.activeElement).toBe(screen.getByTestId("otp-input-5"));
   });
 
@@ -216,7 +215,6 @@ describe("the sign-in page", () => {
       "Coinbase",
       "WalletConnect",
     ]);
-    // Without the extension MetaMask cannot be used, and the tooltip says why.
     expect((within(grid).getByRole("button", { name: "MetaMask" }) as HTMLButtonElement).disabled).toBe(true);
     expect(within(grid).getByText(/install the MetaMask Browser Extension/)).toBeTruthy();
   });
@@ -601,7 +599,6 @@ describe("the sign-in page", () => {
     installWallet(() => null);
     const errors: unknown[] = [];
     const container = document.createElement("div");
-    // Rendered as the server would: no wallet, the full layout with MetaMask first.
     const ethereum = (window as { ethereum?: unknown }).ethereum;
     delete (window as { ethereum?: unknown }).ethereum;
     container.innerHTML = renderToString(<LoginPage redirectTo="/shop" layoutVariant={null} magicApiKey={null} />);
@@ -613,7 +610,6 @@ describe("the sign-in page", () => {
       });
     });
     expect(errors).toEqual([]);
-    // After hydration the page knows the wallet is there.
     expect((within(container).getByRole("button", { name: "Continue with MetaMask" }) as HTMLButtonElement).disabled).toBe(false);
     container.remove();
   });
@@ -764,7 +760,6 @@ describe("the mobile app's sign-in (handoff)", () => {
       fireEvent.paste(screen.getByTestId("otp-input-0"), { clipboardData: { getData: () => "123456" } });
     });
     expect(auth.verifyEmailSignIn).not.toHaveBeenCalled();
-    // Besides the analytics session lookup (features/auth/telemetry.ts), only the BFF is asked.
     expect(fetchMock.mock.calls.map(([url]) => url).filter((url) => url !== "/internal/session")).toEqual([
       "https://bff.example/test-auth/send-code",
       "https://bff.example/test-auth/verify-code",
@@ -773,7 +768,6 @@ describe("the mobile app's sign-in (handoff)", () => {
   });
 
   const TEST_EMAIL = "qa@test.example";
-  // The BFF's calls only: the sign-in tracker reads the site's public config through fetch too.
   const bffUrls = (mock: { mock: { calls: unknown[][] } }) =>
     mock.mock.calls.map(([url]) => String(url)).filter((url) => url.startsWith("https://bff.example/"));
   async function askTestCode() {
@@ -826,7 +820,6 @@ describe("the mobile app's sign-in (handoff)", () => {
       vi.stubGlobal("fetch", fetchMock);
       mobilePage();
       await askTestCode();
-      // Past the modal's 90-second resend cooldown, a second at a time: each tick schedules the next one.
       for (let second = 0; second < 91; second++) {
         await act(async () => {
           await vi.advanceTimersByTimeAsync(1_000);
@@ -865,7 +858,6 @@ describe("the mobile app's sign-in (handoff)", () => {
     expect(onSignedIn).toHaveBeenCalledTimes(1);
     const handed = onSignedIn.mock.calls[0]![0] as AuthIdentity;
     expect(handed.signer).toBe(SIGNER);
-    // The app's three months, not the site's month.
     expect(Date.parse(handed.expiration) - Date.now()).toBeGreaterThan(NINETY_DAYS - 60_000);
     expect(assign).not.toHaveBeenCalled();
   });
@@ -895,7 +887,6 @@ describe("the mobile app's sign-in (handoff)", () => {
 });
 
 describe("a device clock the sign-in relay disagrees with", () => {
-  // jsdom has no modal dialogs: opening and closing only toggle `open`, so the dialog's role shows.
   const nativeShowModal = HTMLDialogElement.prototype.showModal;
   const nativeClose = HTMLDialogElement.prototype.close;
   beforeEach(() => {
@@ -930,7 +921,6 @@ describe("a device clock the sign-in relay disagrees with", () => {
     vi.stubGlobal("fetch", behind(5));
     await signInWithEmail();
     const modal = await screen.findByRole("dialog", { name: "Device Clock Out of Sync" });
-    // The shared dialog, not one of the page's own.
     expect(modal.tagName).toBe("DIALOG");
     expect(assign).not.toHaveBeenCalled();
     await act(async () => {

@@ -330,10 +330,6 @@ pub(super) fn finish_cli_signing(
 /// render: the id drawn is the id the wallet signs.
 pub(super) fn pending_sign_panel(st: &AppState, prefix: &str) -> Option<String> {
     let state = signer_slot(st).clone()?;
-    // Once the wallet has answered, the panel's job is done: re-rendering it
-    // (button re-armed, progress block replayed) while the run finishes is the
-    // "intermediate state" a reader should never see. `publishing_progress`
-    // takes over from here until the run writes its terminal state.
     if signer_answered(&state) {
         return None;
     }
@@ -716,7 +712,6 @@ fn launch(st: Arc<AppState>, root: PathBuf, id: u64) {
         quiet: true,
         host_signer,
         identity,
-        // the project's stored texture setting: what this preview serves
         textures: crate::textures::Overrides::default(),
         programmatic: false,
         deploy_token: None,

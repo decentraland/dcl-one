@@ -97,7 +97,6 @@ async fn mint_handler(
         calls.push((auth, body.0.clone()));
         calls.len() - 1
     };
-    // slow enough that a rejection and the request after it overlap one mint
     if body.0["want"] == json!(["pulse-grant"]) {
         tokio::time::sleep(Duration::from_millis(200)).await;
     }
@@ -159,7 +158,6 @@ impl FakeEngine {
             assert!(Instant::now() < deadline, "FIFOs never appeared");
             std::thread::sleep(Duration::from_millis(10));
         }
-        // the shell opens stdin, then stdout
         let stdin = std::fs::File::open(&paths.ctl_in).unwrap();
         let stdout = std::fs::OpenOptions::new()
             .write(true)
@@ -247,7 +245,6 @@ impl Default for Options {
 
 async fn start(options: Options) -> Pod {
     let dir = options.dir.unwrap_or_else(|| {
-        // short: macOS limits FIFO paths like sockets
         let dir =
             std::env::temp_dir().join(format!("ssv-{}", &uuid::Uuid::new_v4().to_string()[..8]));
         std::fs::create_dir_all(&dir).unwrap();
@@ -319,7 +316,6 @@ async fn start(options: Options) -> Pod {
             environment: "dev".into(),
         },
         throttles: Throttles {
-            // long, so a renewal is answered from the cache; credits test the fresh mint
             storage: Duration::from_secs(60),
             credits: Duration::from_millis(300),
             redial: Duration::from_millis(300),
@@ -393,7 +389,6 @@ async fn add_scene(pod: &Pod, engine: &mut FakeEngine, address: Option<&str>) ->
 async fn hosts_the_scene_answers_renewals_and_exports_telemetry() {
     let pod = start(Options::default()).await;
     let mut engine = pod.engine().await;
-    // live before the scene was added is ignored (checked once add-scene arrives)
     engine.ctl(json!({"type": "scene-live", "scene": HASH}));
     let add = add_scene(&pod, &mut engine, Some(ADDRESS)).await;
 
@@ -423,7 +418,6 @@ async fn hosts_the_scene_answers_renewals_and_exports_telemetry() {
     engine.ctl(json!({"type": "scene-live", "scene": HASH}));
     eventually("readiness", || pod.readiness.get()).await;
 
-    // within the throttle window the minted delegation is resent
     engine.ctl(json!({"type": "storage-delegation-request", "scene": HASH}));
     let cached = tokio::task::block_in_place(|| engine.command());
     assert_eq!(
@@ -432,7 +426,6 @@ async fn hosts_the_scene_answers_renewals_and_exports_telemetry() {
     );
     assert_eq!(pod.calls().len(), 1);
 
-    // credits answer only the current assignment, with a fresh mint past the window
     std::fs::write(pod.dir.join("mint-token"), "mint-token-2").unwrap();
     engine
         .ctl(json!({"type": "credits-delegation-request", "scene": HASH, "assignment": "other:0"}));
@@ -452,7 +445,6 @@ async fn hosts_the_scene_answers_renewals_and_exports_telemetry() {
     );
     assert_eq!(calls[1].1["want"], json!(["credits-delegation"]));
 
-    // a rejection and the request after it get one fresh grant
     engine.ctl(json!({"type": "pulse-grant-rejected", "scene": HASH}));
     engine.ctl(json!({"type": "pulse-grant-request", "scene": HASH}));
     let grant = tokio::task::block_in_place(|| engine.command());
@@ -464,13 +456,11 @@ async fn hosts_the_scene_answers_renewals_and_exports_telemetry() {
     assert_eq!(pod.calls().len(), 3);
     assert_eq!(pod.calls()[2].1["want"], json!(["pulse-grant"]));
     assert_eq!(pod.calls()[2].1["engineAddress"], ADDRESS);
-    // within the grant window: requests are throttled, and the one rejection bypass is spent
     engine.ctl(json!({"type": "pulse-grant-request", "scene": HASH}));
     engine.ctl(json!({"type": "pulse-grant-rejected", "scene": HASH}));
     tokio::task::block_in_place(|| engine.no_command(Duration::from_millis(400)));
     assert_eq!(pod.calls().len(), 3);
 
-    // a lost room is re-dialled with a fresh adapter only
     engine.ctl(json!({"type": "scene-room-disconnected", "scene": HASH}));
     let redial = tokio::task::block_in_place(|| engine.command());
     assert_eq!(
@@ -480,7 +470,6 @@ async fn hosts_the_scene_answers_renewals_and_exports_telemetry() {
                "realm": "myworld.dcl.eth", "adapter": "livekit:wss://lk.example?access_token=T3"})
     );
 
-    // telemetry
     engine.emit("[headless] an engine line");
     engine.emit(&format!(
         "@scene-log {}",
@@ -640,7 +629,6 @@ async fn a_restarted_engine_is_a_new_incarnation() {
     eventually("not ready after the engine exits", || !pod.readiness.get()).await;
 
     let mut engine = pod.engine().await;
-    // nothing written for the old engine reaches the new one
     tokio::task::block_in_place(|| engine.no_command(Duration::from_millis(100)));
     let second = add_scene(&pod, &mut engine, None).await;
     assert_eq!(second["creditsAssignment"], format!("{EXECUTION}:1"));
@@ -653,7 +641,6 @@ async fn a_restarted_engine_is_a_new_incarnation() {
     );
     assert!(calls[1].1.get("engineAddress").is_none());
 
-    // a restarted supervisor keeps counting on the shared volume
     let dir = pod.dir.clone();
     let (code, _) = pod.stop().await;
     assert_eq!(code, exit::TERMINATED);
@@ -694,7 +681,6 @@ async fn fatal_refusals_exit_78() {
             Arc::new(|_: &Value, _| error(StatusCode::FORBIDDEN, "not-assigned")),
             1,
         ),
-        // stamped `failed-at`: each kubelet restart in the cooldown is refused once
         (
             Arc::new(|_: &Value, _| error(StatusCode::CONFLICT, "terminating")),
             1,
@@ -712,7 +698,6 @@ async fn fatal_refusals_exit_78() {
             2,
         ),
         (Arc::new(|_: &Value, _| error(StatusCode::NOT_FOUND, "")), 1),
-        // another scene's credentials, or a 200 without what was asked for
         (
             Arc::new(|_: &Value, _| {
                 (StatusCode::OK, axum::Json(json!({"v": 1, "sceneId": "other", "roomAdapter": "a", "storageDelegation": "s", "creditsDelegation": {"assignment": "x", "delegation": "c"}}))).into_response()
@@ -789,7 +774,6 @@ async fn engine_outcomes_map_to_exit_codes() {
         let pod = start(Options::default()).await;
         let mut engine = pod.engine().await;
         add_scene(&pod, &mut engine, None).await;
-        // another scene's outcome is not ours
         engine.ctl(json!({"type": "scene-broken", "scene": "other"}));
         engine.ctl(event);
         let collector = pod.collector.clone();
@@ -823,7 +807,6 @@ async fn a_chatty_scene_is_rate_limited_with_a_notice() {
             json!({"scene": HASH, "level": "log", "msg": format!("line {i}")})
         ));
     }
-    // the bridge routes lines in order: once this event lands, every line has been seen
     engine.ctl(json!({"type": "scene-live", "scene": HASH}));
     eventually("readiness", || pod.readiness.get()).await;
     let (code, collector) = pod.stop().await;
@@ -874,7 +857,6 @@ exit 3"#
     assert_eq!(received["type"], "add-scene");
     assert_eq!(received["sceneId"], HASH);
     assert_eq!(pod.stop().await.0, exit::TERMINATED);
-    // the supervisor's exit is EOF on the engine's stdin
     let status = tokio::time::timeout(WAIT, child.wait())
         .await
         .unwrap()
@@ -892,7 +874,6 @@ async fn an_engine_still_exiting_is_not_counted_by_a_restarted_supervisor() {
     let mut engine = pod.engine().await;
     let first = add_scene(&pod, &mut engine, None).await;
     assert_eq!(first["creditsAssignment"], format!("{EXECUTION}:0"));
-    // the engine process's own ends, open until it has exited
     let paths = Paths::in_dir(&pod.dir);
     let nonblock = nix::fcntl::OFlag::O_NONBLOCK.bits();
     let held_in = std::fs::OpenOptions::new()
@@ -905,7 +886,6 @@ async fn an_engine_still_exiting_is_not_counted_by_a_restarted_supervisor() {
         .custom_flags(nonblock)
         .open(&paths.ctl_out)
         .unwrap();
-    // a writer on our stdin: a read finds nothing yet instead of EOF
     let supervised = || {
         let mut buf = [0u8; 64];
         matches!((&held_in).read(&mut buf), Err(e) if e.kind() == std::io::ErrorKind::WouldBlock)
@@ -917,8 +897,6 @@ async fn an_engine_still_exiting_is_not_counted_by_a_restarted_supervisor() {
     assert_eq!(pod.stop().await.0, exit::TERMINATED);
     tokio::task::block_in_place(|| engine.stdin_closed());
     drop(engine);
-    // the first supervisor's bridge outlives it in this process, unlike in a pod; a control
-    // line it cannot deliver ends it, and with it the last reader of our stdout
     eventually("the first supervisor's bridge to end", || {
         (&held_out)
             .write_all(b"@bevy-ctl {\"type\":\"stdin-closed\"}\n")
@@ -936,7 +914,6 @@ async fn an_engine_still_exiting_is_not_counted_by_a_restarted_supervisor() {
         (&held_out).write_all(b"[headless] closing\n").is_ok() && supervised()
     })
     .await;
-    // the engine exits; the supervisor then closes that incarnation's stdin
     drop(held_out);
     eventually("the exiting engine's incarnation to end", stdin_ended).await;
     drop(held_in);
@@ -964,7 +941,6 @@ async fn stale_engine_is_retried_with_the_count_read_again() {
         if request["engineStart"] == 2 {
             grant_all(request, n)
         } else {
-            // the counter moves on after this run was counted as 0
             std::fs::write(&counter, "3\n").unwrap();
             error(StatusCode::CONFLICT, "stale-engine")
         }
@@ -1022,7 +998,6 @@ async fn a_missed_engine_run_is_recovered_from_the_expected_count() {
     drop(engine);
     eventually("the engine run to end", || !pod.readiness.get()).await;
 
-    // the kubelet restarted the engine twice; the first run died before opening the FIFOs
     expected.store(2, std::sync::atomic::Ordering::SeqCst);
     let mut engine = pod.engine().await;
     let add = add_scene(&pod, &mut engine, None).await;
@@ -1044,7 +1019,6 @@ async fn a_missed_engine_run_is_recovered_from_the_expected_count() {
         "3"
     );
 
-    // a lower expectation is never adopted
     let counter = pod.dir.join("engine-starts");
     expected.store(1, std::sync::atomic::Ordering::SeqCst);
     engine.ctl(json!({"type": "scene-room-disconnected", "scene": HASH}));
@@ -1089,7 +1063,6 @@ async fn an_engine_restarted_without_limit_keeps_its_count() {
     .await;
     let mut restarts = 0u64;
     for run in 0..40u64 {
-        // every seventh restart died before opening the FIFOs
         if run > 0 && run % 7 == 0 {
             restarts += 1;
         }
@@ -1180,7 +1153,6 @@ async fn a_recreated_fifo_ends_the_supervisor() {
     let engine = pod.engine().await;
     let ctl_in = pod.dir.join("ctl.in");
     drop(engine);
-    // holds the old inode so the new FIFO cannot reuse its number
     let old = std::fs::OpenOptions::new()
         .read(true)
         .write(true)

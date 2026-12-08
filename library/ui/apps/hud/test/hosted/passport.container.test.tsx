@@ -12,8 +12,6 @@ import type { Profile } from '@explorer-core/engine/protocol'
 import { pending } from '@explorer-core/lib/analytics'
 import passportStyles from '../../features/profile/ProfilePassport.module.css'
 
-// COMPONENT: the smart <Passport userId> fetches the rich profile on open, renders identity-only from
-// the profile store until it lands, and shows the presentational ProfilePassport; openPassport mounts it.
 afterEach(resetPopups)
 
 const request = vi.fn()
@@ -43,7 +41,7 @@ describe('Passport container', () => {
     receiveProfile('0xabc', RICH)
     await renderWithSession(<Passport userId="0xabc" onClose={vi.fn()} />)
     expect(request).toHaveBeenCalledWith('0xabc', true, expect.any(Number))
-    expect(screen.getByText('gm from the plaza')).toBeTruthy() // rich field from the fetched profile
+    expect(screen.getByText('gm from the plaza')).toBeTruthy()
   })
 
   it("asks for another user's mutual friends and shows them from the session", async () => {
@@ -94,10 +92,10 @@ describe('Passport container', () => {
   })
 
   it('renders identity-only from a roster seed while the fetch is in flight', async () => {
-    seedProfiles([{ address: '0xabc', name: 'Alice', picture: 'a.png' }]) // no engine profile yet
+    seedProfiles([{ address: '0xabc', name: 'Alice', picture: 'a.png' }])
     await renderWithSession(<Passport userId="0xabc" onClose={vi.fn()} />)
     expect(request).toHaveBeenCalledWith('0xabc', true, expect.any(Number))
-    expect(screen.getByText('Alice')).toBeTruthy() // resolved from the roster
+    expect(screen.getByText('Alice')).toBeTruthy()
   })
 
   it('openPassport mounts the passport via the popup layer', async () => {
@@ -159,8 +157,6 @@ describe('Jump In from a passport photo', () => {
   })
 })
 
-// The node's social butterfly badge counts the other players' passports opened; one's own is
-// reported apart.
 describe('Passport analytics', () => {
   const ME: Profile = { ...RICH, address: '0xme', name: 'Me' }
   const opened = (from: number): unknown[] =>
@@ -280,9 +276,6 @@ describe('Passport block & report', () => {
   })
 })
 
-// The passport is the HUD's one popup that can hold unsaved work, so it is where the popup layer's
-// close guard is exercised: a stray backdrop click is refused outright, while the deliberate paths
-// (its ×, and the engine-resolved Cancel action) ask the same question.
 describe('closing a passport with unsaved edits', () => {
   const openSelfPassport = async (): Promise<void> => {
     receiveProfile('0xme', { ...RICH, address: '0xme', name: 'Me' })
@@ -316,7 +309,6 @@ describe('closing a passport with unsaved edits', () => {
     await act(async () => closeTopPopup())
     expect(await screen.findByText('Discard changes?')).toBeTruthy()
 
-    // Escape ON the confirm resolves it as dismissed, which is the non-destructive answer.
     await act(async () => closeTopPopup())
     expect(screen.queryByText('Discard changes?')).toBeNull()
     expect(screen.getByLabelText('About me')).toBeTruthy()
@@ -340,8 +332,6 @@ describe('closing a passport with unsaved edits', () => {
   })
 })
 
-// The name colour: own passport, claimed name only; previewed while open, deployed as it closes
-// (unity-explorer PassportController), and dropped with the form on Discard.
 describe('the name colour picker', () => {
   const ME: Profile = { ...RICH, address: '0xme', name: 'Me' }
   const openOwn = async (me: Profile = ME): Promise<EngineSession> => {
@@ -355,7 +345,6 @@ describe('the name colour picker', () => {
     return s
   }
   const pickPreset = async (hex: string): Promise<void> => {
-    // The popup stays open after a pick, so the swatch is pressed only to open it.
     if (screen.queryByRole('dialog', { name: 'Name color' }) == null) await userEvent.click(screen.getByRole('button', { name: 'Name color' }))
     await userEvent.click(screen.getByRole('radio', { name: hex }))
   }
@@ -379,8 +368,6 @@ describe('the name colour picker', () => {
     await pickPreset('#40eaff')
     expect(s.profile.saveNameColor).not.toHaveBeenCalled()
 
-    // Cancel closes the passport even with the picker open: popups are dispatched before leaf
-    // cancel layers (lib/cancelLayers). The pick is kept, not lost.
     await act(async () => closeTopPopup())
     expect(screen.queryByRole('button', { name: 'Name color' })).toBeNull()
     expect(s.profile.saveNameColor).toHaveBeenCalledTimes(1)

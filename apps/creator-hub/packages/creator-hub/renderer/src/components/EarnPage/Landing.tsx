@@ -63,10 +63,6 @@ const COPY: Record<LandingAudience, { tagline: TranslationPath; cta: Translation
   signed_out: { tagline: 'earn.landing.tagline_signed_out', cta: 'earn.landing.sign_in_to_join' },
 };
 
-/**
- * The EARN landing for a creator who hasn't joined.
- * @param props.children - the CTA area: {@link LandingCtas} or {@link LandingLoadError}.
- */
 export function Landing({
   audience,
   children,
@@ -143,10 +139,6 @@ export function Landing({
   );
 }
 
-/**
- * The landing CTAs: join (or sign in to join) and the read-only terms.
- * @param props.onJoin - join when signed in, sign in to join when signed out.
- */
 export function LandingCtas({
   audience,
   onJoin,
@@ -193,7 +185,6 @@ export function LandingCtas({
   );
 }
 
-/** Replaces the landing CTAs for a suspended enrollment, which can't rejoin here. */
 export function LandingStatus() {
   const [readingTerms, setReadingTerms] = useState(false);
   return (
@@ -232,7 +223,6 @@ export function LandingStatus() {
   );
 }
 
-/** Replaces the landing CTAs while the program status can't be loaded. */
 export function LandingLoadError({ onRetry }: { onRetry: () => void }) {
   return (
     <StatusSnackbar

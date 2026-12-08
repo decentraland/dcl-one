@@ -1,7 +1,3 @@
-// Wire fixtures for the marketplace-feature pages' tests and stories, in the shapes v2 serves today (the
-// frozen generated types in library/catalyst-api/market) and with the identities the payment
-// fixtures use (payment/fixtures.ts BOOK: the live Polygon collection store and marketplace, synthetic
-// accounts). Prices are MANA wei; nothing here carries a credit price for a resale.
 
 import type { Account } from "@catalyst-api/market/Account";
 import type { Bid } from "@catalyst-api/market/Bid";

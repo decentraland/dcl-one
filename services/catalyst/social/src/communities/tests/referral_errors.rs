@@ -11,9 +11,6 @@ async fn referral_and_privacy_errors_match_executed_source_handler_boundaries() 
         return;
     };
     let pool = database.pool.clone();
-    // An owned database avoids changing shared relations or cache facts. The
-    // views raise the same server error for actual SQLx route dependency reads.
-    // Empty authority tables let referral admission reach the deliberate handler failure.
     sqlx::raw_sql("CREATE SCHEMA explore_api;
         CREATE TABLE explore_api.denylist_users (
           wallet text PRIMARY KEY, wallet_raw text NOT NULL,
@@ -72,7 +69,6 @@ async fn referral_and_privacy_errors_match_executed_source_handler_boundaries() 
         } else {
             let mut request = Case::new(method, path).signed(&invited).await;
             if method == "POST" {
-                // Each source route's schema disallows additional properties.
                 request = if path.ends_with("referral-email") {
                     request.json(&json!({"email":"person@example.org"}))
                 } else {

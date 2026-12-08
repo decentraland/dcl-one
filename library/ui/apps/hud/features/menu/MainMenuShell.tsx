@@ -1,6 +1,5 @@
-// MainMenuShell — the shared full-screen menu chrome (dark top bar + accent line +
-// body). Every full-screen menu page (Settings, Backpack, …) renders inside this so
-// the top bar is identical and consistent. Pages pass their content as children.
+// MainMenuShell: the shared full-screen menu chrome (top bar, accent line, body).
+// Menu pages pass their content as children.
 
 import { useContext, useEffect, useState } from 'react'
 import { Icon, type IconName } from '../../design'
@@ -21,8 +20,6 @@ import onSettings from '../../assets/menu-on/settings.webp'
 import onGallery from '../../assets/menu-on/gallery.webp'
 import { Button, DclLogo } from '@dcl/one-ui'
 
-// The selected tab's full-colour artwork, and its display size (the map and settings art sit in a
-// larger canvas).
 const SELECTED_ART: Record<string, [string, number]> = {
   backpack: [onBackpack, 36], events: [onEvents, 36], places: [onPlaces, 36], communities: [onCommunities, 36],
   shop: [onShop, 36], map: [onMap, 46], settings: [onSettings, 46], gallery: [onGallery, 36]
@@ -40,7 +37,6 @@ export interface MenuItem {
   icon: IconName
   /** Engine SystemAction whose live binding renders as the [K] hint. */
   hotkey?: string
-  /** React page id this item opens. */
   page: string
 }
 
@@ -72,7 +68,6 @@ export function MainMenuShell({
   presentation,
   children
 }: {
-  /** page id of the active React page, e.g. 'settings'. */
   active: string
   profileName?: string
   profilePicture?: string
@@ -86,7 +81,6 @@ export function MainMenuShell({
   presentation?: MenuPresentation
   children: React.ReactNode
 }): React.JSX.Element {
-  // Animate the entrance only on a fresh open (no other shell mounted), not on page switches.
   const [animate] = useState(() => openShells === 0 && Date.now() - lastShellClosedAt > SWITCH_GAP_MS)
   const bindingsSnap = useBindingsSnapshot()
   const offered = useContext(EditorOffered)

@@ -9,16 +9,12 @@ type DownloadSuccessStep = {
   title: ReactNode
   text: ReactNode
   image?: string
-  /** What the screenshot shows; empty when it only repeats the step text. */
   imageAlt?: string
-  /** `contain` for screenshots that must show whole (the macOS install window). */
   imageFit?: 'cover' | 'contain'
-  /** Center of the browser's download button in the screenshot, in percent of its size. */
   highlight?: { x: number; y: number }
 }
 
 type DownloadSuccessFooterLine = {
-  /** The line's text, placing the rendered link (for "Need help? Go to {link}" style copy). */
   text: (link: ReactNode) => ReactNode
   link: {
     label: ReactNode
@@ -31,20 +27,14 @@ type DownloadSuccessFooterLine = {
 type DownloadSuccessProps = {
   title: ReactNode
   subtitle: ReactNode
-  /** Accessible label of the step list. */
   stepsLabel: string
-  /** The "Step {n}" label shown above each step title. */
   stepLabel: (step: number) => ReactNode
   steps: readonly DownloadSuccessStep[]
-  /** Lines under the steps, such as "download again" and "need help", each around one link. */
   footerLines?: readonly DownloadSuccessFooterLine[]
-  /** Shown over the page while the installer transfers; `progress` null is indeterminate. */
   downloading?: { label: string; progress: number | null } | null
-  /** Rendered after the page content, for the app footer. */
   afterContent?: ReactNode
 }
 
-/** The /download_success page body: header, install steps and the transfer overlay. */
 function DownloadSuccess({
   title,
   subtitle,

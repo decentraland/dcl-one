@@ -1475,7 +1475,6 @@ fn a_partial_credit_is_its_parts_share_of_the_lines_mana_price() {
         panic!("a store mint has a MANA quote");
     };
     let (p, q) = (price.get(), U256::from(quoted.get() as u64));
-    // Every part of the price in whole credits, and one that is not a multiple of ten.
     let legs: Vec<i64> = (1..=quoted.get() / 10)
         .map(|c| c * 10)
         .filter(|&c| c < quoted.get())
@@ -1569,7 +1568,6 @@ fn a_partial_credit_is_its_parts_share_of_the_lines_mana_price() {
         "the rest is MANA, which a web2 session cannot pay"
     );
 
-    // A mint priced at `wei` MANA wei, with its own asset.
     let priced = |wei: U256| {
         [derive(Facts {
             offer: Offer::StoreMint {
@@ -1618,7 +1616,6 @@ fn a_partial_credit_is_its_parts_share_of_the_lines_mana_price() {
 #[test]
 fn a_partial_credit_for_a_couponed_listing_is_its_share_of_the_discounted_mana() {
     let b = book();
-    // 2.5 MANA, signed in MANA (ERC-20), with the creator's 30% coupon.
     let signed = n(25) * n(10).pow(n(17));
     let order = [derive(Facts {
         offer: Offer::Trade {
@@ -1676,10 +1673,8 @@ fn the_split_vector_is_one_credit_and_gap_whatever_the_buffer_and_headroom() {
         },
         ..creator_order_facts(&b, web3(&b), ItemKind::Wearable)
     })];
-    // 3.2e15 USD a MANA: 101 wei is $0.3232, 33 cents rounded up, 30 after the coupon.
     let rate = ManaUsdRate::new(n(3_200_000_000_000_000), 0).unwrap();
     assert_eq!(split_price(&order[0]), Ok(ManaWei::new(n(91))));
-    // A line the rule splits is offered `splittable` only while the node's rollout is on.
     assert!(offered_splittable(true, &order[0]));
     assert!(!offered_splittable(false, &order[0]));
     assert_eq!(
@@ -2019,8 +2014,6 @@ fn a_usd_pegged_line_is_sized_at_the_settlement_feed_within_the_reference_cap() 
         sizing(headroom).with_settlement_rate(feed(usd_per_mana))
     };
 
-    // USD 1 + 10 MANA, quote rate 0.50, feed 1.00: 600 cents quoted, need
-    // 1 + 10 MANA, cap 11.22, under the 12.24 the quote allowed.
     let mixed = [order_with(usd(100), None), order_with(mana(10_000), None)];
     let cents: Vec<_> = mixed
         .iter()
@@ -2064,17 +2057,13 @@ fn a_usd_pegged_line_is_sized_at_the_settlement_feed_within_the_reference_cap() 
         "the guard checks the same bound the sizing signed"
     );
 
-    // $1 alone, quote 0.50: the reference cap is 2.04 MANA.
     let pegged = [order_with(usd(100), None)];
     assert_eq!(credit_cap(&pegged, &sizing(100)), Ok(wei(2_040)));
-    // A feed a little below the quote: the need (2.0202) fits, and the
-    // buffered need (2.0606) is held to the reference.
     assert_eq!(
         credit_cap(&pegged, &at(100, "0.495")),
         Ok(wei(2_040)),
         "the feed spends part of the margin, never more than the reference"
     );
-    // Further below: the need itself (2.2222) is above the reference.
     assert_eq!(
         credit_cap(&pegged, &at(100, "0.45")),
         Err(Refusal::SettlementNeedAboveReference {
@@ -2091,15 +2080,11 @@ fn a_usd_pegged_line_is_sized_at_the_settlement_feed_within_the_reference_cap() 
         }),
         "the guard refuses it too"
     );
-    // A feed above the quote: a smaller cap (1.8181 * 1.02, flooring).
     assert_eq!(
         credit_cap(&pegged, &at(100, "0.55")),
         Ok(exact(1_854_545_454_545_454_544))
     );
-    // An explicit headroom of 150 lifts the reference (3.06) and the
-    // buffered need (3.3999) is held to it.
     assert_eq!(credit_cap(&pegged, &at(150, "0.45")), Ok(wei(3_060)));
-    // A feed answering almost nothing cannot lift the credit past the quote.
     assert!(matches!(
         credit_cap(
             &pegged,
@@ -2108,9 +2093,6 @@ fn a_usd_pegged_line_is_sized_at_the_settlement_feed_within_the_reference_cap() 
         Err(Refusal::SettlementNeedAboveReference { .. })
     ));
 
-    // A coupon applies to the USD amount before the conversion, as the
-    // contract does: $1.01 at 33.3333% off, feed 0.60, no buffer. Converting
-    // first and discounting after would give one wei more.
     let couponed = [order_with(
         usd(101),
         Some(TradeCoupon {
@@ -2207,10 +2189,6 @@ fn quotes_come_from_the_offer_and_the_rate_only() {
     );
     assert_eq!(quote(&discounted, Mana, Some(&rate())), mana_wei(1_400));
 
-    // The coupon applies to the signed USD amount first, as the contract does
-    // (`amount - floor(amount * ppm / 1e6)`), and only that converts: 7 USD-wei
-    // at $0.30 and 50% off is 4 USD-wei, so 13 MANA-wei; converting first and
-    // discounting after would quote 12 (floor(70 / 3) = 23, then ceil(11.5)).
     let half = TradeCoupon {
         discount_ppm: 500_000,
         ..coupon()

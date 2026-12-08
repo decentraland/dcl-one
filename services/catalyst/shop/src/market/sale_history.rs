@@ -59,7 +59,6 @@ pub struct RepairAttempt {
 }
 
 pub const VERSION: i32 = 1;
-// Positions in the persisted sales publication's epoch and revision arrays.
 pub(super) const INPUTS: [&str; 3] = [INDEXER_NFT, INDEXER_SALES, INDEXER_TRADE_EVENTS];
 
 pub fn required(indexer: &str) -> bool {
@@ -157,8 +156,7 @@ pub async fn pending(pool: &PgPool, ix: &dyn ChainIndex) -> anyhow::Result<Optio
     if !required(ix.indexer()) || ix.chain_id() != ix.net().chain_id() {
         return Ok(None);
     }
-    // An incomplete Bought can also arrive above a repaired prefix when the
-    // collections mirror did not yet name one of that purchase's issuers.
+    // An incomplete Bought can arrive above a repaired prefix when the collections mirror has not yet named one of its issuers.
     Ok(sqlx::query_scalar::<_, Option<i64>>(
         "SELECT least(
            CASE WHEN sale_input_version IS DISTINCT FROM $3 OR sale_covered_rewinds IS DISTINCT FROM reorg_rewinds OR sale_verified_through IS NULL THEN start_block
@@ -216,8 +214,7 @@ fn groups(owner: &Owner) -> Vec<LogGroup> {
     groups
 }
 
-// A provider may narrow the interval repeatedly before the request budget
-// ends. Keep its last upper bound for the next pass, including after restart.
+// A provider may narrow the interval repeatedly; keep its last upper bound for the next pass, including after restart.
 async fn remember_upper(
     pool: &PgPool,
     owner: &Owner,
@@ -245,8 +242,7 @@ async fn remember_upper(
     Ok(())
 }
 
-// Keep every log of an accepted block together, and only as many blocks
-// missing timestamps as the caller can afford to fetch.
+// Keep every log of an accepted block together, and only as many timestampless blocks as the budget can fetch.
 fn trim_for_times(window: &mut chain_walk::Window, from: u64, requests: usize) -> bool {
     let missing: BTreeSet<_> = window
         .logs
@@ -354,7 +350,6 @@ async fn repair_window(
     let groups = groups(owner);
     let store = owner.indexer == INDEXER_SALES && owner.net == ChainNet::Matic;
     let log_cost = chain_walk::requests_for(&groups, *chunk);
-    // Bracket the window and leave room for the issuer filter and block times.
     let overhead = 2 + log_cost + usize::from(store);
     let width = budget
         .saturating_sub(overhead)
@@ -425,8 +420,7 @@ async fn repair_window(
             block_times = times.value;
             by_block.retain(|b, _| u64::try_from(*b).map_or(true, |b| b <= window.reached));
         }
-        // Keep whole blocks. A hot window can name more issuers than fit in
-        // the remaining address chunks. Its suffix belongs to the next pass.
+        // Keep whole blocks: a hot window can name more issuers than fit in the address chunks; the suffix waits for the next pass.
         let max_addresses = budget
             .saturating_sub(used.charge + 2)
             .saturating_mul((*chunk).max(1));
@@ -495,9 +489,7 @@ async fn repair_window(
     }
     let times = source.block_times(&window.logs).await?;
     used.read(times.requests);
-    // Spend only spare RPC budget. The immutable block before the repaired
-    // range is bracketed by the same anchor checks as the logs. On a tight
-    // budget an earlier pending proof can still cover this later window.
+    // Spend only spare RPC budget; the immutable block before the repaired range is bracketed by the same anchor checks as the logs.
     let predecessor = if needs_anchor && from > 0 && budget.saturating_sub(used.charge) > 1 {
         let (hash, requests) = read_predecessor(source, owner, from - 1).await?;
         used.read(requests);
@@ -522,15 +514,13 @@ async fn repair_window(
     }
     validate_window(ix, &window.logs, &times.value)?;
     let mut tx = pool.begin().await?;
-    // Book repair and folding share the cursor-first order. Trade-events
-    // recovery locks its event rows before the cursor.
+    // Book repair and folding share the cursor-first order; trade-events recovery locks its event rows before the cursor.
     let cursor_first = chain_walk::locks_cursor_before_projection_write(owner.indexer);
     if cursor_first {
         owner.check(&mut tx).await?;
     }
     if owner.indexer == INDEXER_NFT {
-        // An NFT write also commits its pending collection discoveries. A
-        // repair of legacy orders only ever enriches the named order rows.
+        // An NFT write also commits its pending collection discoveries; legacy-order repair only enriches the named rows.
         let mut orders = Vec::new();
         for log in &window.logs {
             let time = times
@@ -546,7 +536,6 @@ async fn repair_window(
         ix.write(&mut tx, &window.logs, &times.value).await?;
     }
     if !issuers_read.is_empty() {
-        // Mark only the factory issuers this exact window actually probed.
         let mut blocks = Vec::new();
         let mut indices = Vec::new();
         let mut hashes = Vec::new();

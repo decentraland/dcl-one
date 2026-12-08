@@ -1,9 +1,5 @@
-// The page's Segment events: the screens and clicks mobile reports, with the same names and
-// property shapes, so one dashboard reads both clients. Nothing is sent from here: each event is
-// stamped when it happens and handed to the engine's `/track` command once the engine is up, and
-// the engine posts it with its own events through the first-party proxy, adding the common fields
-// (the session id, the signed-in address, the realm) as it does for its own. Until then the queue
-// waits in prefs, so the sign-in screen's events survive the auth redirect.
+// The page's Segment events, with the same names and shapes as mobile's so one dashboard reads both. Nothing is sent from here: each event is stamped now and handed to the engine's `/track` once it is up.
+// Until then the queue waits in prefs, so sign-in events survive the auth redirect.
 
 import { getPref, PREF, setPref } from './prefs'
 import { queryString } from './queryString'
@@ -13,8 +9,7 @@ export interface QueuedEvent {
   event: string
   properties: Record<string, unknown>
   timestamp: string
-  // Minted here, so a batch re-sent after a failed hand-over keeps its ids and Segment drops the
-  // duplicates; a queue persisted before it had one leaves the engine to mint.
+  // Minted here, so a re-sent batch keeps its ids and Segment drops duplicates.
   messageId?: string
   // Transport-only. The engine cannot assign a wallet to a click made before sign-in.
   preAuth?: true
@@ -22,16 +17,13 @@ export interface QueuedEvent {
 
 export type EngineConsole = (line: string) => Promise<string>
 
-// The app's query params the shell sets: the session to continue after the sign-in redirect,
-// and the landing page's Segment anonymous id (the shell reads the cookie; the app can't).
+// Query params the shell sets: the session to continue after sign-in, and the landing page's Segment anonymous id.
 export const ANALYTICS_SESSION_PARAM = 'analyticsSession'
 export const ANON_USER_ID_PARAM = 'anon_user_id'
 
-// Newest kept when the engine never comes up to drain them; the engine drops what is older than
-// the warehouse reads by each event's own time.
+// Newest kept when the engine never drains them.
 const QUEUE_CAP = 200
 
-// Read before the engine's url sync rewrites the query.
 const entry = new URLSearchParams(location.search)
 const resumedSession = entry.get(ANALYTICS_SESSION_PARAM)
 const session = resumedSession ?? crypto.randomUUID()
@@ -129,7 +121,6 @@ export function pending(): readonly QueuedEvent[] {
   return items()
 }
 
-/** What the engine gets at launch, so its events carry the same session and campaign id. */
 export function launchAnalytics(): { sessionId: string; campaignAnonUserId?: string } {
   return { sessionId: session, ...(campaignAnonUserId == null ? {} : { campaignAnonUserId }) }
 }
@@ -142,13 +133,10 @@ export function sessionId(): string {
 // also adds `gad_*` keys (gad_source, gad_campaignid) and keeps adding new ones
 const CLICK_ID_PARAMS = ['gclid', 'gclsrc', 'gbraid', 'wbraid', 'dclid', '_gl', 'fbclid', 'msclkid', 'ttclid', 'twclid', 'li_fat_id', 'rdt_cid']
 
-/** A campaign's own key: any `utm_*` or `gad_*`, or an ad click id. */
 export function isCampaignParam(name: string): boolean {
   return name.startsWith('utm_') || name.startsWith('gad_') || CLICK_ID_PARAMS.includes(name)
 }
 
-/** A query key read for attribution rather than called out as unknown: a campaign's, or the
- *  landing page's anonymous id. */
 export function isAttributionParam(name: string): boolean {
   return name === ANON_USER_ID_PARAM || isCampaignParam(name)
 }
@@ -185,7 +173,6 @@ export function bootAnalytics(): void {
   if (resumedSession != null && entry.get('native') !== '1') return
   track('App Opened', {
     start_kind: 'cold',
-    // a destination on the link (lib/entryParams.ts entryRealm reads world as a realm)
     trigger: entry.has('realm') || entry.has('world') || entry.has('position') ? 'deeplink' : 'icon',
     prev_session_id: '',
     seconds_since_last_seen: -1
@@ -199,7 +186,6 @@ export function bootAnalytics(): void {
     track('Install Attribution', {
       platform: 'web',
       attribution_source: 'url',
-      // mobile's shape: the load the campaign arrived on
       page_session_id: session,
       referrer: new URLSearchParams(campaign).toString(),
       utm_source: param('utm_source'),

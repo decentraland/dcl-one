@@ -18,23 +18,16 @@ export const isFetchError = (
   error instanceof FetchError &&
   (Array.isArray(type) ? type.includes(error.name) : type === '*' || error.name === type);
 
-/** Check if there's an internet connection */
 function isOnline(): boolean {
   try {
     // navigator object is partially implemented in nodejs runtime/electron,
     // in that case navigator.onLine may be undefined, so we fallback to true.
     return navigator.onLine ?? true;
   } catch (error) {
-    return true; // On Nodejs process navigator is not defined, just rely on timeout...
+    return true;
   }
 }
 
-/**
- * Fetch with timeout and offline handling
- * @param input - Request input
- * @param init - Request init options
- * @param timeoutMs - Timeout in milliseconds (default: 5000)
- */
 export async function fetch(
   input: RequestInfo | URL,
   init?: RequestInit,

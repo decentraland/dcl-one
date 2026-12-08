@@ -28,7 +28,6 @@ impl Replica {
     fn index_peers(&mut self, state: &Snapshot) {
         self.peer_indexes.clear();
         for (index, peer) in state.peers.iter().enumerate() {
-            // Keep the same first-match behavior even for a duplicate input identifier.
             self.peer_indexes
                 .entry(peer.address.clone())
                 .or_insert(index);
@@ -107,7 +106,6 @@ impl Reader {
                                     if let Some(previous) =
                                         replica.peer_indexes.get_mut(&peer.address)
                                     {
-                                        // Shift left without replacing keys; duplicates keep their first match.
                                         *previous = (*previous).min(index);
                                     }
                                 }

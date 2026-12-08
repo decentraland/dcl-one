@@ -14,12 +14,10 @@
   max-width: 1044px;
 }
 
-/* The popup is 4px under the field and FieldSelect adds 6px; 16px stay free under the menu. */
 .menu.menu {
   max-height: calc(100dvh - var(--popover-top, 100dvh) - 22px);
 }
 
-/* The first measure is of an empty box, so the menu opens under the field and its list starts at the top. */
 .menu.menu:not([data-placed]) {
   max-height: 0;
   padding-block: 0;

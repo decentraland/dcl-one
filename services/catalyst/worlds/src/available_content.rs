@@ -49,9 +49,9 @@ pub async fn get(State(blobs): State<Arc<ContentState>>, request: Request) -> Re
     if !cids.iter().all(|cid| is_ipfs_v2(cid)) {
         return bad_request("Invalid cid format.");
     }
-    // Upstream answers `storage.existMultiple`'s map: a repeated cid once, where
-    // it first appears. A denylisted cid is held for no one, so it is
-    // `available: false` (a deploy that uploads it is refused as before).
+    // Upstream answers `storage.existMultiple`'s map: a repeated cid once, at
+    // its first position. A denylisted cid is held for no one, so it is
+    // `available: false` (a deploy uploading it is still refused).
     let mut seen = HashSet::new();
     let cids: Vec<String> = cids
         .into_iter()

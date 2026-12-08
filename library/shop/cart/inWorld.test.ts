@@ -1,12 +1,9 @@
-// The in-world cart model with a fake host: what the core does with no browser behind it. The browser host
-// (library/ui/apps/shop/cartStore.ts) is covered by apps/bevy-explorer/src/play/test/inWorldCart.test.ts.
 import { beforeEach, describe, expect, it } from "vitest";
 import { createInWorldCart, localCartLock, readCartStamp, type CartStorage, type InWorldCartInput } from "./inWorld";
 import { MAX_PURCHASE_UNITS } from "./lines";
 
 const A = "0x" + "a".repeat(40);
 const CONTRACT = "0x" + "c".repeat(40);
-// An operation id as the purchase flow makes them (OPERATION_ID refuses anything else when a record is read).
 const OPERATION = "0f3a9c2e-0001";
 
 function memory(): CartStorage & { data: Map<string, string> } {
@@ -217,13 +214,11 @@ describe("the cart's stamp, which CHECKOUT buys at", () => {
     const kept = stampOf(storage);
     refuse = true;
     await c.add(item("2"));
-    // Shown here, kept to replay, but not what storage holds: its stamp is the old one, and CHECKOUT buys nothing.
     expect(c.getSnapshot()).toHaveLength(2);
     expect(stampOf(storage)).toBe(kept);
     expect(await c.checkoutSnapshot(A)).toBe("unsaved");
     refuse = false;
     expect(await c.checkoutSnapshot(A)).toBe("unsaved");
-    // Written with the next change storage takes: then CHECKOUT reads it, at its new stamp.
     await c.add(item("3"));
     const snapshot = await c.checkoutSnapshot(A);
     expect(snapshot).toMatchObject({ lines: [{ itemId: "1" }, { itemId: "2" }, { itemId: "3" }], stamp: stampOf(storage) });
@@ -244,17 +239,12 @@ describe("the cart's stamp, which CHECKOUT buys at", () => {
   it("buys nothing from a record it reads only in part, stamped or not, and leaves what storage holds as it was", async () => {
     const line = { contract: CONTRACT, itemId: "1", quantity: 2, name: "Item 1", rarity: "epic", creator: A, credits: 10, available: null, addedAt: 1 };
     const broken = [
-      // its only line with no units: nothing the display read shows either
       { v: 2, lines: [{ ...line, quantity: 0 }], applied: [] },
-      // a line with no units beside a valid one, written by an older page (no stamp)
       { v: 2, lines: [line, { ...line, itemId: "2", quantity: 0 }], applied: [] },
-      // the same item twice
       { v: 2, lines: [line, line], applied: [], stamp: "0f3a9c2e-0000-4000-8000-000000000001" },
-      // a taken-out id or a transfer it can't read
       { v: 2, lines: [line], applied: ["not an id"] },
       { v: 2, lines: [line], applied: [], adopted: [{ id: "0f3a9c2e-0002", taken: [{ units: 1 }] }] },
       { v: 2, lines: [line], applied: [], stamp: "not a stamp" },
-      // more taken-out ids, or transfers taken, than a page keeps: reading it to pay never drops the oldest
       { v: 2, lines: [line], applied: Array.from({ length: 101 }, (_, i) => `0f3a9c2e-${String(i).padStart(4, "0")}`) },
       { v: 2, lines: [line], applied: [], adopted: Array.from({ length: 21 }, (_, i) => ({ id: `0f3a9c2e-${String(i).padStart(4, "0")}`, taken: [{ contract: CONTRACT, itemId: "1", units: 1 }] })) }
     ];
@@ -324,14 +314,12 @@ describe("the cart's stamp, which CHECKOUT buys at", () => {
     expect(await cart(counted).checkoutSnapshot(A)).toBe("oneWindow");
     expect(writes).toEqual([]);
     expect(storage.getItem(key)).toBe(raw);
-    // The same cart under a lock across tabs is stamped.
     expect(await cart(counted, { crossTab: true }).checkoutSnapshot(A)).toEqual({ lines: [{ contract: CONTRACT, itemId: "1", quantity: 2 }], stamp: expect.any(String) });
   });
 
   it("refuses an empty cart: there is nothing to buy", async () => {
     const c = cart(memory());
     expect(await c.checkoutSnapshot(A)).toBe("unsaved");
-    // a record that reads whole and holds no line: empty, not unreadable
     const storage = memory();
     storage.setItem(key, JSON.stringify({ v: 2, lines: [], applied: [] }));
     expect(await cart(storage).checkoutSnapshot(A)).toBe("unsaved");

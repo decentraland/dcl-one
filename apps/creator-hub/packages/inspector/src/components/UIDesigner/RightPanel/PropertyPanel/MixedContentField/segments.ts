@@ -6,7 +6,6 @@ export function isSafeBindingExpr(expr: string): boolean {
   return SAFE_BINDING_EXPR.test(expr);
 }
 
-/** Read the editor's direct child nodes into an ordered segment list. */
 export function serializeNodes(root: HTMLElement): CanvasSegment[] {
   const out: CanvasSegment[] = [];
   root.childNodes.forEach(node => {
@@ -22,7 +21,6 @@ export function serializeNodes(root: HTMLElement): CanvasSegment[] {
   return out;
 }
 
-/** Merge adjacent literal segments and drop empty literals, preserving binding order. */
 export function normalizeSegments(segments: CanvasSegment[]): CanvasSegment[] {
   const out: CanvasSegment[] = [];
   for (const seg of segments) {
@@ -41,7 +39,6 @@ export function normalizeSegments(segments: CanvasSegment[]): CanvasSegment[] {
   return out;
 }
 
-/** Seed the editor from storage: existing mixed entry, else whole-field binding, else static literal. */
 export function seedSegments(
   rawValue: unknown,
   mixed: CanvasSegment[] | undefined,

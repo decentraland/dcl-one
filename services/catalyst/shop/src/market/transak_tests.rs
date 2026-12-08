@@ -557,7 +557,6 @@ async fn an_unconfigured_node_names_the_six_settings_on_every_route() {
 #[tokio::test]
 async fn both_mounts_serve_the_routes_and_bind_the_signature_to_the_incoming_path() {
     for mount in ["/shop-api", "/marketplace-api"] {
-        // No database: a request past the signature fails at the token store (502).
         let state = state_without_db_settings(settings(Some(TransakSettings::for_tests(
             "http://127.0.0.1:9",
         ))));
@@ -796,7 +795,6 @@ async fn callers_waiting_on_a_slow_refresh_hold_no_connection() {
     };
     let (url, fake) = fake_transak().await;
     fake.lock().unwrap().refresh_delay = std::time::Duration::from_millis(2500);
-    // Two connections in all, and a caller that cannot get one within a second fails.
     let pool = sqlx::postgres::PgPoolOptions::new()
         .max_connections(2)
         .acquire_timeout(std::time::Duration::from_secs(1))

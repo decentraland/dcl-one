@@ -1,10 +1,5 @@
 import type { Entity } from '@dcl/ecs';
 
-/**
- * Returns the set of entities that should remain visible in the tree for a given
- * search term: every entity whose label contains the term (case insensitive),
- * plus all of its ancestors so matches keep their hierarchy context.
- */
 export function filterEntityTree(
   roots: Entity[],
   getChildren: (entity: Entity) => Entity[],

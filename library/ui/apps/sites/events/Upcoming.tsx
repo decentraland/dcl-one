@@ -5,10 +5,7 @@ import { RailDots, useScrollPages } from './Rail'
 import { useEventsCopy } from './locale'
 import styles from './Upcoming.module.css'
 
-/**
- * Events starting within the day: a four-column grid from desktop; on phones, pages of two cards
- * that scroll sideways with page dots, as source. Renders nothing when there are none.
- */
+/** Events starting within the day: a four-column grid on desktop, two-card pages that scroll sideways on phones. */
 function Upcoming({ cards }: { cards: readonly UpcomingEventCardProps[] }) {
   const { text } = useEventsCopy()
   const titleId = useId()

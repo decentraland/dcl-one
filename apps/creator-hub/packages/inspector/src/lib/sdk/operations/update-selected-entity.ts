@@ -16,7 +16,6 @@ function isAncestorOf(ancestorId: Entity, targetId: Entity, nodes: Node[]): bool
     return true;
   }
 
-  // Recursively check descendants
   return ancestorEntity.children.some((childId: Entity) => isAncestorOf(childId, targetId, nodes));
 }
 
@@ -44,7 +43,6 @@ export function updateSelectedEntity(engine: IEngine) {
     let gizmo = getPreferredGizmo(engine)();
     let deletedSelection = false;
 
-    // clear selection
     const Selection = engine.getComponent(
       EditorComponentNames.Selection,
     ) as EditorComponents['Selection'];
@@ -71,11 +69,9 @@ export function updateSelectedEntity(engine: IEngine) {
       }
     }
 
-    // allow deselecting from a list of selected entities...
     if (multiple && Selection.has(entity)) {
       Selection.deleteFrom(entity);
     } else if (!Selection.has(entity) || deletedSelection) {
-      // then select new entity (preserve preferred gizmo when provided, e.g. after duplicate)
       Selection.createOrReplace(entity, { gizmo: preferredGizmo ?? gizmo });
     }
 

@@ -16,7 +16,6 @@ type ListProps = {
   testId?: string
 }
 
-/** Validator findings, one card each: rule, body shapes, message, measured vs limit, fix and docs. */
 export function FindingsList({ findings, testId = 'findings' }: ListProps) {
   const { t } = useTranslation()
   const rows = useMemo(() => mergeBodyShapeFindings(findings), [findings])
@@ -78,16 +77,12 @@ type ItemFindings = Pick<ValidationItemResult, 'itemId'> & { findings: ShownFind
 
 type GroupedProps = {
   results: ItemFindings[]
-  /** The collection's items, to show names and thumbnails; unknown ids fall back to a short id. */
   items?: Item[]
-  /** Hides the pass/fail label per item (the pre-fee checks have no verdict). */
   showStatus?: boolean
-  /** The validator's own failure text for an unchecked item: committee views only, creators see the status. */
   showErrors?: boolean
   testId?: string
 }
 
-/** Findings grouped by item, with the item's thumbnail, name and (optionally) its pass/fail and visual summary. */
 export function ItemFindingsList({
   results,
   items = [],

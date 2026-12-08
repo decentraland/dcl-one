@@ -1,8 +1,3 @@
-// Shared helpers for the agent config files the Hub writes into a scene folder (Claude Code's
-// `.mcp.json`, Cursor's `.cursor/mcp.json`, Gemini's `.gemini/settings.json`) and for the
-// `.gitignore` rules that keep machine-local files out of a creator's repo; also the `.dclignore`
-// rules that keep editor and agent files out of a deployed scene and the npm overrides a new
-// scene starts with.
 import fs from 'fs';
 import path from 'path';
 
@@ -25,9 +20,6 @@ function serversOf(config: Record<string, unknown>): Record<string, unknown> {
     : {};
 }
 
-// Make sure `<dir>/.gitignore` covers `entry` (as `entry`, `/entry` or `entry/`, or any of
-// `coveredBy`). Idempotent: appends only when nothing already ignores it, and never rewrites
-// what the creator wrote. `comment` goes on its own line above the rule.
 export function ensureGitignored(
   dir: string,
   entry: string,
@@ -48,9 +40,6 @@ export function ensureGitignored(
   fs.writeFileSync(gitignore, `${head}${comment}${entry}\n`);
 }
 
-// Add or replace one server under `mcpServers` in an agent's JSON config, keeping the user's
-// own servers and keys. `mode` applies only when the file is created; an existing file keeps
-// its permissions.
 export function upsertMcpServer(
   file: string,
   name: string,
@@ -71,11 +60,6 @@ export const EDITOR_FILES_DCLIGNORE = ['cursor.config', 'cursorignore'];
 
 const EDITOR_FILES_COMMENT = '# Editor and agent files, never part of the deployed scene';
 
-// Make sure the scene's `.dclignore` keeps `EDITOR_FILES_DCLIGNORE` out of the deploy. Appends
-// only the entries no line already names, and never rewrites what the creator wrote. An `!entry`
-// line is left as written, but it can't bring these files back on an SDK whose defaults list
-// them: the deploy adds its defaults after the scene's lines, and the last match wins. A scene without a `.dclignore` gets one that starts
-// with the deploy's default rules, so the file reads as the whole list.
 export function ensureEditorFilesNotDeployed(dir: string): void {
   const dclignore = path.join(dir, '.dclignore');
   let content: string | null = null;
@@ -102,10 +86,6 @@ export function ensureEditorFilesNotDeployed(dir: string): void {
 // which a publish would show players as the scene's own.
 const TEMPLATE_DESCRIPTION = 'Empty Scene Template';
 
-/**
- * Clears the empty template's description from `scene.json`. Creator Hub clears it when it
- * creates a scene; scenes created before that still carry it.
- */
 export function clearTemplateDescription(dir: string): void {
   const file = path.join(dir, 'scene.json');
   const scene = JSON.parse(fs.readFileSync(file, 'utf8'));
@@ -126,9 +106,6 @@ export const SCENE_DEPENDENCY_OVERRIDES: Record<string, string> = {
 
 const overriddenPackage = (key: string) => key.replace(/^(@?[^@]+)@.*$/, '$1');
 
-// Add `SCENE_DEPENDENCY_OVERRIDES` to the scene's `package.json`, leaving any override the
-// template or creator already set for the same package. A missing or unreadable `package.json`
-// is left as it is.
 export function addDependencyOverrides(dir: string): void {
   const file = path.join(dir, 'package.json');
   if (!fs.existsSync(file)) return;

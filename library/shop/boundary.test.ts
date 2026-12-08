@@ -26,7 +26,6 @@ const all = walk(ROOT);
 const CONFIG = new Set(["README.md", "tsconfig.json", "globals.d.ts"]);
 const isTest = (file: string): boolean => file.endsWith(".test.ts");
 const modules = all.filter((file) => file.endsWith(".ts") && !isTest(file) && !CONFIG.has(file));
-// This file is the checker: its patterns spell out the very forms it looks for.
 const tests = all.filter((file) => isTest(file) && file !== "boundary.test.ts");
 
 // Every way a module can name another: static imports and re-exports (side-effect imports included),

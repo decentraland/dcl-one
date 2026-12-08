@@ -19,7 +19,6 @@ export interface AppState {
 }
 
 export const initialState: AppState = {
-  // dirty engine
   canSave: false,
   preferences: undefined,
   assetsCatalog: undefined,
@@ -62,7 +61,6 @@ export const appState = createSlice({
   },
 });
 
-// Actions
 export const {
   updateCanSave,
   updatePreferences,
@@ -71,7 +69,6 @@ export const {
   upsertThumbnail,
 } = appState.actions;
 
-// Selectors
 export const selectCanSave = (state: RootState): boolean => state.app.canSave;
 export const selectInspectorPreferences = (state: RootState): InspectorPreferences | undefined => {
   return state.app.preferences;
@@ -81,5 +78,4 @@ export const selectThumbnails = (state: RootState) => state.app.thumbnails;
 export const selectThumbnailsLoaded = (state: RootState) => state.app.thumbnailsLoaded;
 export const selectCustomAssets = (state: RootState) => state.app.customAssets;
 
-// Reducer
 export default appState.reducer;

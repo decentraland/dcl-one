@@ -18,7 +18,6 @@ export function UndoRedoArray(maxEntries: number, maxSize: number = ONE_GB_IN_BY
         fileSize += operation.prevValue?.length ?? 0;
       }
     } else if (val?.$case === 'composite') {
-      // Calculate size for file operations in composite
       for (const operation of val.fileOperations) {
         fileSize += operation.newValue?.length ?? 0;
         fileSize += operation.prevValue?.length ?? 0;
@@ -31,20 +30,16 @@ export function UndoRedoArray(maxEntries: number, maxSize: number = ONE_GB_IN_BY
     push(value: UndoRedo) {
       if (valueSize(value) >= maxSize) return undefined;
 
-      // If we reach the max entries, remove the first element and calc size
       while (valueList.length >= maxEntries) {
         const valToRemove = valueList.shift();
         memorySize -= valueSize(valToRemove);
       }
 
-      // Add current value size to the memory
       const currentSize = valueSize(value);
       memorySize += currentSize;
 
-      // add the value to the list.
       valueList.push(value);
 
-      // if we reach the max_size limit, start removing files.
       while (memorySize >= maxSize) {
         for (let index = 0; index <= valueList.length - 1; index++) {
           const size = valueSize(valueList[index]);

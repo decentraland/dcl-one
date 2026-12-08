@@ -6,12 +6,7 @@ import { showToast } from '../../design'
 
 let hearsShell = false
 
-// Signing out in world. The engine keeps its account while a realm is loaded, so the page loads
-// again without the stored sign-in: the engine session, comms and any call end with the old page,
-// and the new one opens on the start screen. Inside the shell, the shell does both: it holds the
-// stored sign-in, and from here a reload would only load the app's iframe again. The place goes
-// from the address bar first, so the new page is the start screen and not a link to that place.
-// The shell answers only when it could not remove the stored sign-in: the player stays in world.
+// Sign out in world: the place leaves the address bar, then the shell removes the stored sign-in and reloads. The player stays in world only if the shell cannot remove it.
 export function signOutOfWorld(): void {
   if (inShell) {
     if (!hearsShell) {

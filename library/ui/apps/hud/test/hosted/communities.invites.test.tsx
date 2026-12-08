@@ -1,7 +1,3 @@
-// Community invites and join requests: the browser's Invites & Requests section
-// and its counter, Accept and Reject on an invited card, the card's Members tab sections (Banned,
-// Join Requests, Invited) for owners and moderators, the Invite to Community submenu, and the
-// notifications that open a community's card.
 import { describe, it, expect, vi, afterEach } from 'vitest'
 import { act, render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
@@ -72,7 +68,6 @@ describe('the browser’s Invites & Requests', () => {
       list: [community({ id: 'c8', name: 'Mine', role: 'owner' })],
       invites: invites({
         invites: [community({ id: 'c3', name: 'Invited', pendingInviteId: 'i3' })],
-        // more requests than were read: the title counts the service's total, as the sidebar does
         requestsReceived: [{ community: community({ id: 'c8', name: 'Mine', role: 'owner' }), requests: [person(1)], total: 140 }],
         requestsSent: [community({ id: 'c2', name: 'Asked', privacy: 'private', pendingRequestId: 'r2' })]
       })
@@ -82,7 +77,6 @@ describe('the browser’s Invites & Requests', () => {
     expect(screen.getByRole('heading', { name: 'Requests Received (140)' })).toBeInTheDocument()
     expect(screen.getByRole('heading', { name: 'Requests Sent (1)' })).toBeInTheDocument()
     expect(screen.getByText('140 Requests Received')).toBeInTheDocument()
-    // the section is read on opening it
     expect(vi.mocked(c.loadInvites)).toHaveBeenCalledTimes(1)
   })
 
@@ -295,10 +289,8 @@ describe('the Invite to Community submenu', () => {
     row.focus()
     await userEvent.keyboard('{Enter}')
     expect(screen.getByRole('menuitem', { name: 'Builders' })).toHaveFocus()
-    // the list is one Tab stop: the arrows move through it
     await userEvent.keyboard('{ArrowDown}')
     expect(screen.getByRole('menuitem', { name: 'Crafters' })).toHaveFocus()
-    // Cancel reaches the HUD through the cancel-layer stack: the submenu is the top layer
     act(() => {
       expect(dispatchCancelLayer()).toBe(true)
     })
@@ -339,7 +331,6 @@ describe('the session’s invites and requests', () => {
     act(() => h.driver.emit(invites({ failed: ['invites'] })))
     expect(await screen.findByText(INVITES_LOAD_ERROR.invites)).toBeInTheDocument()
     expect(h.session().communities.invites?.invites).toEqual([])
-    // the full read sets the counter too
     expect(h.session().communities.pendingCount).toBe(0)
     act(() => h.driver.emit({ kind: 'communityInviteSent', id: 'c8', address: '0xa', ok: true }))
     expect(await screen.findByText(INVITE_SENT)).toBeInTheDocument()
@@ -360,7 +351,6 @@ describe('the session’s invites and requests', () => {
     act(() => h.session().communities.manageRequest('c8', 'rA', 'accepted', '0xa'))
     act(() => h.session().communities.manageRequest('c8', 'rB', 'accepted', '0xb'))
     expect(h.driver.sentOf('manageCommunityRequest')).toHaveLength(2)
-    // A settles, and an unrelated read of the section arrives: B is still held
     act(() => h.driver.emit({ kind: 'communityRequestSettled', id: 'c8', requestId: 'rA' }))
     act(() => h.driver.emit(invites()))
     act(() => h.session().communities.manageRequest('c8', 'rB', 'accepted', '0xb'))

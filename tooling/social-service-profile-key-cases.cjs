@@ -1,7 +1,5 @@
 #!/usr/bin/env node
-// Output fixture: services/catalyst/tests/fixtures/conformance/social/source-contracts/profile-keys.json
-// Actual source adapter/cache-key operations. The injected registry response
-// normalizes known profile lookups; this is not a deployed registry capture.
+// Output fixture: services/catalyst/tests/fixtures/conformance/social/source-contracts/profile-keys.json. Runs the source cache-key operations against an injected registry response; not a deployed capture.
 const { requireNode26, sourceCapture, sha256 } = require('./social-capture-common.cjs')
 requireNode26()
 if (!process.argv[2] || !process.argv[3]) throw Error('Usage: node tooling/social-service-profile-key-cases.cjs <upstream-checkout> <output.json>')

@@ -12,7 +12,6 @@ export function withoutDestination(search: string): string {
   return q.size > 0 ? '?' + queryString(q) : ''
 }
 
-/** Take the place off this page's address bar. */
 export function dropDestination(): void {
   const search = withoutDestination(location.search)
   if (search !== location.search) history.replaceState(null, '', location.pathname + search + location.hash)

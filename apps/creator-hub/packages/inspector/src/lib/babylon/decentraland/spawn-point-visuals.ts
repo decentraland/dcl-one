@@ -31,7 +31,6 @@ const OUT_OF_BOUNDS_HEIGHT = 2.0;
 const OUT_OF_BOUNDS_MIN_HALF_EXTENT = 0.3;
 const CAMERA_TARGET_OOB_HALF_EXTENT = CAMERA_TARGET_CUBE_SIZE / 2 + 0.1;
 
-// GLB asset cache scoped per scene to avoid stale references after scene disposal
 const sceneCaches = new WeakMap<
   Scene,
   { container: AssetContainer | null; promise: Promise<AssetContainer> | null }
@@ -82,8 +81,7 @@ async function loadSpawnPointAvatarGlb(scene: Scene): Promise<AssetContainer> {
         file,
         scene,
         assetContainer => {
-          // Skip processGLTFAssetContainer here because addAllToScene() would make
-          // the original meshes visible at the origin. We only need the container for cloning.
+          // Skip processGLTFAssetContainer: addAllToScene would show the original meshes at the origin.
           cache.container = assetContainer;
           resolve(assetContainer);
         },
@@ -125,7 +123,6 @@ function createMeshInstance(
       if (mesh.material) {
         const clonedMaterial = mesh.material.clone(`${name}_${mesh.material.name}`);
         if (clonedMaterial) {
-          // Store original values so we can restore them when selected
           if (clonedMaterial instanceof PBRMaterial) {
             const spawnMeta: SpawnPointMaterialMetadata = {
               originalAlbedoColor: clonedMaterial.albedoColor.clone(),
@@ -224,10 +221,6 @@ function createFallbackPlaceholder(name: string, scene: Scene, parent: Transform
   return avatarRoot;
 }
 
-/**
- * Creates a ground plane mesh showing the random offset area.
- * The offset extends equally in +/- X and +/- Z, forming a rectangular area.
- */
 export function createOffsetArea(
   name: string,
   scene: Scene,
@@ -244,7 +237,7 @@ export function createOffsetArea(
     scene,
   );
   ground.parent = parent;
-  ground.position.y = 0.01; // Slightly above ground to avoid z-fighting
+  ground.position.y = 0.01;
 
   ground.material = createSpawnPointMaterial(
     `${name}_area_mat`,
@@ -258,11 +251,6 @@ export function createOffsetArea(
   return ground;
 }
 
-/**
- * Creates a small cube representing the camera target position.
- * Parented to a stable node (not the spawn point root) so it stays in place
- * when the user drags the avatar with the gizmo.
- */
 export function createCameraTargetCube(
   name: string,
   scene: Scene,
@@ -338,7 +326,6 @@ export function isCameraTargetMesh(mesh: AbstractMesh): boolean {
 
 export function isSpawnPointMesh(mesh: AbstractMesh): boolean {
   if (mesh.name.startsWith(SPAWN_POINT_PREFIX)) return true;
-  // Child meshes of spawn points are parented under a spawn_point_ node
   let parent = mesh.parent;
   while (parent) {
     if (parent.name.startsWith(SPAWN_POINT_PREFIX)) return true;
@@ -347,7 +334,6 @@ export function isSpawnPointMesh(mesh: AbstractMesh): boolean {
   return false;
 }
 
-/** Creates a wireframe box as a LinesMesh, used for out-of-bounds indicators */
 function createWireframeBox(
   meshName: string,
   scene: Scene,
@@ -360,17 +346,14 @@ function createWireframeBox(
   maxZ: number,
 ): LinesMesh {
   const lines = [
-    // Bottom
     [new Vector3(minX, minY, minZ), new Vector3(maxX, minY, minZ)],
     [new Vector3(maxX, minY, minZ), new Vector3(maxX, minY, maxZ)],
     [new Vector3(maxX, minY, maxZ), new Vector3(minX, minY, maxZ)],
     [new Vector3(minX, minY, maxZ), new Vector3(minX, minY, minZ)],
-    // Top
     [new Vector3(minX, maxY, minZ), new Vector3(maxX, maxY, minZ)],
     [new Vector3(maxX, maxY, minZ), new Vector3(maxX, maxY, maxZ)],
     [new Vector3(maxX, maxY, maxZ), new Vector3(minX, maxY, maxZ)],
     [new Vector3(minX, maxY, maxZ), new Vector3(minX, maxY, minZ)],
-    // Verticals
     [new Vector3(minX, minY, minZ), new Vector3(minX, maxY, minZ)],
     [new Vector3(maxX, minY, minZ), new Vector3(maxX, maxY, minZ)],
     [new Vector3(maxX, minY, maxZ), new Vector3(maxX, maxY, maxZ)],
@@ -385,7 +368,6 @@ function createWireframeBox(
   return mesh;
 }
 
-/** Wireframe cube centered on the parent mesh, shown when camera target exits bounds */
 export function createCameraTargetOutOfBoundsIndicator(
   name: string,
   scene: Scene,
@@ -406,7 +388,6 @@ export function getSpawnPointIndexFromMesh(mesh: AbstractMesh): number | null {
   return null;
 }
 
-/** Wireframe box matching the spawn area footprint, shown when spawn point exits bounds */
 export function createOutOfBoundsIndicator(
   name: string,
   scene: Scene,

@@ -2,11 +2,6 @@ import type { LegalIconName } from "@dcl/one-ui";
 
 import type { LegalKey } from "./types";
 
-/**
- * The sidebar, in source order, with source's labels (English only, as source), and each
- * document's served path segment. It holds no document text, so a page that imports it does not
- * bundle the documents.
- */
 export const LEGAL_SIDEBAR: readonly {
   key: LegalKey;
   slug: string;
@@ -29,7 +24,6 @@ const SLUGS = Object.fromEntries(
   LEGAL_SIDEBAR.map(({ key, slug }) => [key, slug]),
 ) as Record<LegalKey, string>;
 
-// Paths that name a document by neither its slug nor its key.
 export const LEGAL_ALIASES: Readonly<Record<string, LegalKey>> = {
   "content-policy": "content",
 };
@@ -38,7 +32,6 @@ export function isLegalKey(value: string): value is LegalKey {
   return Object.hasOwn(SLUGS, value);
 }
 
-/** The document a path segment names: its slug, an alias or its key. */
 export function resolveLegalKey(segment: string): LegalKey | null {
   const bySlug = LEGAL_SIDEBAR.find(({ slug }) => slug === segment)?.key;
   if (bySlug) return bySlug;
@@ -46,5 +39,4 @@ export function resolveLegalKey(segment: string): LegalKey | null {
   return isLegalKey(segment) ? segment : null;
 }
 
-/** The path a document is served at, e.g. "/rewards-terms". */
 export const legalPath = (key: LegalKey) => `/${SLUGS[key]}`;

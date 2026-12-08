@@ -17,13 +17,9 @@ import {
 
 const locations = BATCH.locations as unknown as LocationMetrics[];
 
-/** A world scene carrying all 26 metrics. */
 const FULL = locations[0];
-/** A world scene carrying 10 of 19 — the common case, not an edge case. */
 const PARTIAL = locations[1];
-/** A Genesis City scene carrying all 17. */
 const GENESIS_CITY = locations[2];
-/** Unauthorized, or no rows in today's export — deliberately indistinguishable. */
 const EMPTY = locations[3];
 
 const { LAST_30_DAYS, LAST_60_DAYS } = MetricsWindow;

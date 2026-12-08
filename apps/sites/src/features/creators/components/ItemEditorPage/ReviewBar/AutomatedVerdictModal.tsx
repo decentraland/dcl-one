@@ -23,13 +23,11 @@ import styles from './AutomatedVerdictModal.module.css'
 
 type Props = {
   verdict: CuratorVerdict
-  /** The creator asked for a curator after the automated review. */
   requestedByCreator?: boolean
   items: Item[]
   onClose: () => void
 }
 
-/** The validator's latest verdict for the curator: failed items open first, the rest folded by outcome. */
 export function AutomatedVerdictModal({ verdict, requestedByCreator = false, items, onClose }: Props) {
   const { t } = useTranslation()
   const intl = useIntl()
@@ -37,7 +35,6 @@ export function AutomatedVerdictModal({ verdict, requestedByCreator = false, ite
   const outcome = verdict.outcome
   const groups = useMemo(() => groupVerdictItems(results), [results])
   const byId = useMemo(() => new Map(items.map(item => [item.id, item])), [items])
-  // A section only helps tell outcomes apart: one item, or items that all share an outcome, are listed as they are.
   const flat =
     results.length === 1 || [groups.failed, groups.unchecked, groups.passed].filter(g => g.length).length === 1
 
@@ -115,7 +112,6 @@ export function AutomatedVerdictModal({ verdict, requestedByCreator = false, ite
 
 type RowProps = { result: ValidationItemResult; item?: Item; defaultOpen: boolean }
 
-/** One item as a box, its outcome as icons at the end of its row. */
 function ItemRow({ result, item, defaultOpen }: RowProps) {
   const { t } = useTranslation()
   const issues = useMemo(() => toCuratorIssues(result.findings, item?.contents), [result.findings, item?.contents])

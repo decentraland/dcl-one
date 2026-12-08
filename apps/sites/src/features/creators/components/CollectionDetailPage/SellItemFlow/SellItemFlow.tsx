@@ -20,16 +20,10 @@ type Props = {
   item: Item
   collection: Collection
   session: Session
-  /** The item was edited after its approval: buyers get the approved version until the changes are approved. */
   hasPendingChanges?: boolean
   onClose: () => void
 }
 
-/**
- * Put an item on sale: enable sales on the collection the first time (one transaction), then sign the
- * item's order. Web3 wallets get a whole-dialog "confirm in your wallet" status with a way out while the
- * prompt is open; custodial (social login) wallets sign silently, so their submit button just spins.
- */
 export function SellItemFlow({ item, collection, session, hasPendingChanges = false, onClose }: Props) {
   const { t } = useTranslation()
   const social = isSocialLogin(session)
@@ -42,7 +36,6 @@ export function SellItemFlow({ item, collection, session, hasPendingChanges = fa
   const [phase, setPhase] = useState<Phase>('confirm')
   const [error, setError] = useState<{ stage: SaleStage; reason: SellFailureReason } | null>(null)
   const [values, setValues] = useState<SellFormValues>(DEFAULT_SELL_VALUES)
-  // Bumped when the creator backs out of a wallet prompt, so that attempt's outcome is ignored.
   const attempt = useRef(0)
 
   const enableStep = useEnableSalesStep({
@@ -60,7 +53,6 @@ export function SellItemFlow({ item, collection, session, hasPendingChanges = fa
 
   function fail(cause: unknown) {
     const failure = toSellItemError(cause).reason
-    // Dismissing the wallet prompt is the creator changing their mind, not a failure to report.
     if (failure === 'rejected') {
       setView('form')
       return
@@ -88,7 +80,6 @@ export function SellItemFlow({ item, collection, session, hasPendingChanges = fa
     setView('form')
   }
 
-  // Until sales are enabled, the Enable Sales step stands in for the form (a failed enable still shows its error).
   if (enableStep.modal && view !== 'error') return enableStep.modal
 
   switch (view) {
@@ -128,7 +119,6 @@ export function SellItemFlow({ item, collection, session, hasPendingChanges = fa
           onCancel={onClose}
           onRetry={() => {
             setError(null)
-            // A failed enable left the Enable Sales step on its dialog, which takes over again.
             setView('form')
           }}
         />

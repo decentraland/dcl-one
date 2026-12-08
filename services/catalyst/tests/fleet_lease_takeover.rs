@@ -45,7 +45,6 @@ async fn start(url: &str) -> Child {
     })
     .await
     .expect("index process startup timeout");
-    // Keep draining, so the process never blocks on a full pipe.
     tokio::spawn(async move { while let Ok(Some(_)) = lines.next_line().await {} });
     child
 }
@@ -129,8 +128,6 @@ async fn two_index_processes_hand_the_fleet_jobs_over_with_a_new_claim() {
     .await;
     let first_session = alone.values().next().unwrap().claimed_by;
 
-    // A second process stands by: for two of its polls, every claim and
-    // every held lock stays the first process's session.
     let mut second = start(&db.url).await;
     for _ in 0..80 {
         let seen = leases(&db.pool).await;
@@ -142,7 +139,6 @@ async fn two_index_processes_hand_the_fleet_jobs_over_with_a_new_claim() {
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
 
-    // The first process dies without releasing anything.
     let before = leases(&db.pool).await;
     first.kill().await.unwrap();
     let taken = settle(
@@ -153,8 +149,6 @@ async fn two_index_processes_hand_the_fleet_jobs_over_with_a_new_claim() {
     .await;
     let second_session = taken.values().next().unwrap().claimed_by;
 
-    // The holder loses only its lease session: it notices, stands by and
-    // claims every lease again on a new session.
     sqlx::query("SELECT pg_terminate_backend($1)")
         .bind(second_session)
         .execute(&db.pool)

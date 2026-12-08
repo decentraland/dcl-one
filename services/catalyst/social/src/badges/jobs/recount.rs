@@ -159,9 +159,6 @@ async fn batch(pass: &Pass, recount: Recount) -> Result<(u64, bool), sqlx::Error
     let limit = pass.batch();
     let after = after.as_deref().unwrap_or("");
     let (candidates, items) = match recount.mirror() {
-        // The catalogue's verdict, the candidates and the creators' items
-        // from one snapshot; the awards re-read each wallet's progress in
-        // `tx`.
         Some(mirror) => {
             let mut snap = catalogue::read_snapshot(&pass.pool).await?;
             if !catalogue_ready(&mut snap, mirror).await? {
@@ -178,7 +175,6 @@ async fn batch(pass: &Pass, recount: Recount) -> Result<(u64, bool), sqlx::Error
             };
             (candidates, items)
         }
-        // Referrals read no catalogue: their candidates come from `tx`.
         None => (
             candidates(&mut tx, recount, limit, after).await?,
             HashMap::new(),

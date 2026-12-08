@@ -2,8 +2,6 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { isCancelKey, isEditableTarget, isSliderTarget, setBindingsSnapshot } from '../lib/bindingLabels'
 import { SLIDER_KEYS } from './sliderKeys'
 
-// A focused text field takes the keys as typing and a focused slider adjusts itself with them; a focused switch,
-// checkbox or radio leaves them to the engine. A slider types nothing, so its cancel key cancels.
 function element(html: string): HTMLElement {
   const host = document.createElement('div')
   host.innerHTML = html
@@ -43,7 +41,7 @@ describe('isSliderTarget', () => {
 })
 
 describe('isCancelKey with a switch or a radio focused', () => {
-  afterEach(() => setBindingsSnapshot([])) // module store leaks across tests
+  afterEach(() => setBindingsSnapshot([]))
 
   it('lets Escape through', () => {
     for (const html of ['<input type="checkbox" role="switch">', '<input type="radio">']) {
@@ -61,7 +59,7 @@ describe('isCancelKey with a switch or a radio focused', () => {
 })
 
 describe('isCancelKey with a slider focused', () => {
-  afterEach(() => setBindingsSnapshot([])) // module store leaks across tests
+  afterEach(() => setBindingsSnapshot([]))
 
   it('lets Escape through, and none of the keys that adjust the slider', () => {
     const slider = element('<input type="range">')
@@ -75,7 +73,6 @@ describe('isCancelKey with a slider focused', () => {
     setBindingsSnapshot([[{ System: 'Cancel' }, ['KeyR']]])
     const slider = element('<input type="range">')
     expect(isCancelKey({ key: 'r', code: 'KeyR', target: slider })).toBe(true)
-    // the rebind moved Cancel off Escape, from a slider too
     expect(isCancelKey({ key: 'Escape', code: 'Escape', target: slider })).toBe(false)
   })
 

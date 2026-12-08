@@ -117,8 +117,6 @@ fn baseline_manifest_integrity() {
     }
 }
 
-// Explicit projections of generated Rust fields make fixture expectations semantic,
-// including absent messages/options, byte arrays and ordered repeated values.
 fn handshake_request_payload(value: &HandshakeRequest) -> serde_json::Value {
     json!({
         "auth_chain": value.auth_chain,
@@ -332,8 +330,6 @@ fn player_state_payload(value: &PlayerState) -> serde_json::Value {
     })
 }
 
-// Compare every occupied field, including presence and oneof membership. Additional
-// unoccupied tags are private allocations, not collisions with the pinned schema.
 #[test]
 fn baseline_occupied_schema_is_unchanged() {
     let m = manifest();

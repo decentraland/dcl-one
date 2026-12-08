@@ -1,7 +1,3 @@
-// A community chat's title bar: the community (its thumbnail and name, which open a one-item menu
-// with View Community, as unity-explorer's title bar does), how many of its members are online
-// (opens the members list), and the conversation menu: Notification Ping, Auto-Translate, View
-// Community, Delete Chat History, Close.
 
 import { createPortal } from 'react-dom'
 import type { CommunityConversation } from '../session/useEngineSession'
@@ -23,9 +19,7 @@ export function CommunityHeader({
   community: CommunityConversation
   showMembers: boolean
   onToggleMembers: () => void
-  /** Delete the stored history of this community's chat. */
   onDelete: () => void
-  /** Close this community's chat (hide its tab). */
   onClose: () => void
 }): React.JSX.Element {
   return (
@@ -64,7 +58,6 @@ function viewCommunity(communityId: string): void {
   openCommunityModal(communityId, () => undefined)
 }
 
-/** The thumbnail and name: a press opens a menu under them with View Community. */
 function CommunityTitle({ community }: { community: CommunityConversation }): React.JSX.Element {
   const { open, at, button, menu, toggle, close } = useAnchoredMenu(underTitle)
   return (

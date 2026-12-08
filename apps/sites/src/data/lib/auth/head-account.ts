@@ -1,28 +1,20 @@
-// The account of the stored session for a script in the document head, which runs before the page's code. It repeats
-// the rules of this folder's readers: `readStorage`, `readOwn` and `getIdentity` (session.ts) and `freshestShared`
-// (single-sign-on.ts). routes/shop/cart-pictures.test.ts checks it against those readers.
+// The stored session's account for a head script, which runs before the page's code. It repeats the rules of this folder's readers (session.ts, single-sign-on.ts); routes/shop/cart-pictures.test.ts checks it against them.
 import { CREATOR_HUB_HOST_KEY } from "@web-core/creator-hub-host";
 
 import { SESSION_STORAGE_KEY, SUSPENDED_WALLET_KEY } from "./session";
 import { SINGLE_SIGN_ON_PREFIX } from "./single-sign-on";
 
 type Keys = {
-  /** This site's own session record. */
   own: string;
-  /** The key prefix of the sessions that decentraland.org's dapps share. */
   shared: string;
   /** The property of the parent window where a host that owns the session waits (`creator-hub-host.ts`). */
   host: string;
-  /** The tab's key that names the account a wallet switch put aside. */
   suspended: string;
 };
 
 type Json = Record<string, unknown>;
 
-/**
- * The lower-case signer that `getIdentity` gives on a page load of a production build, or null for none. False while a
- * host that frames the page owns the session. It uses nothing outside its own body. Blocked storage throws.
- */
+/** The lower-case signer getIdentity gives on a production page load, or null; false while a framing host owns the session. */
 function headAccount(keys: Keys): string | false | null {
   const HEX_KEY = /^0x[0-9a-fA-F]{64}$/;
   const ADDRESS = /^0x[0-9a-fA-F]{40}$/;

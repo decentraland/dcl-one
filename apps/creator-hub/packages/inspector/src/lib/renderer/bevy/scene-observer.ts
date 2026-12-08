@@ -30,7 +30,6 @@ export interface SceneObserverOptions {
   intervalMs?: number;
   /** New entities described per poll; the rest are counted, not described. */
   maxDescribedPerPoll?: number;
-  /** Test seams. */
   setInterval?: (fn: () => void, ms: number) => unknown;
   clearInterval?: (handle: unknown) => void;
   now?: () => number;
@@ -46,7 +45,6 @@ export interface SceneObserver extends RendererActivityTracking {
 type Vec3 = { x: number; y: number; z: number };
 type Rgb = { r: number; g: number; b: number };
 
-/** What the console told us about one entity. */
 export type EntityFacts = {
   parent: number;
   position?: Vec3;

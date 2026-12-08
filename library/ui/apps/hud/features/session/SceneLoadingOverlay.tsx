@@ -1,6 +1,3 @@
-// React scene-asset loading screen — replaces the engine's in-world loading UI.
-// Driven by the bridge scene's getSceneLoadingUIStream relay. Layout follows unity-explorer's
-// SceneLoadingScreenView: a top bar with LOADING N% over a progress line, and a tips carousel.
 
 import { PaginationDots } from '@dcl/one-ui'
 import { useEffect, useState } from 'react'
@@ -67,9 +64,7 @@ function TipAction({ action, snap }: { action: NonNullable<LoadingTip['action']>
 }
 
 function TipsCarousel({ flagged }: { flagged: LoadingTipAudiences | null }): React.JSX.Element {
-  // Chosen once per loading screen: tips the flags list later show from the next one.
   const [tips] = useState(() => tipsFor(launchCount(), flagged))
-  // Each loading screen picks up after the last tip shown.
   const [index, setIndex] = useState(() => (readLastTip() + 1) % tips.length)
   const [shown, setShown] = useState(index)
   const [epoch, setEpoch] = useState(0)
@@ -82,7 +77,6 @@ function TipsCarousel({ flagged }: { flagged: LoadingTipAudiences | null }): Rea
     const t = setInterval(() => setIndex((i) => (i + 1) % count), TIP_ROTATE_MS)
     return () => clearInterval(t)
   }, [epoch, count])
-  // Fade the old tip out, then the new one in.
   useEffect(() => {
     setPref(PREF.loadingLastTip, String(current))
     if (current === shown) return
@@ -133,11 +127,8 @@ export function SceneLoadingOverlay({
   tips = null
 }: {
   scene: SceneLoadingState | null
-  /** 0–100 across every loading stage (session.loadingProgress). */
   progress: number
-  /** A HUD travel is waiting on the engine: name the destination, not the scene being left. */
   travellingTo?: string | null
-  /** The tips the feature flags list (session.loadingTips); null keeps the built-in ones. */
   tips?: LoadingTipAudiences | null
 }): React.JSX.Element {
   const connecting = scene != null && !scene.realmConnected

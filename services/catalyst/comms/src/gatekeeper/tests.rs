@@ -237,7 +237,6 @@ fn extended_land_roles(holder: &str) -> [(&'static str, LandOperators); 5] {
         approved_for_all: _,
     } = LandOperators::default();
     [
-        // Admitted via the LAND document; `is_admin` refuses.
         (
             "LAND owner",
             LandOperators {
@@ -735,7 +734,6 @@ async fn concurrent_create_ban_yields_single_active_ban() {
         .await
         .unwrap();
     assert!(expired.expires_at.is_some());
-    // Rather than wait out its millisecond, the ban moves an hour into the past.
     sqlx::query(
         "UPDATE social.user_bans SET banned_at = banned_at - interval '1 hour', \
          created_at = created_at - interval '1 hour', expires_at = expires_at - interval '1 hour' \
@@ -922,7 +920,6 @@ async fn the_ban_status_route_reports_what_the_ban_matched_on() {
     assert_eq!(own["matchedOn"], "address");
     assert_eq!(own["ban"]["bannedAddress"], s.banned.as_str());
     assert!(own["ban"].get("bannedDeviceId").is_none());
-    // The checksummed form, or upper case when the checksum has no letter to raise.
     let mut mixed = s.banned.checksummed();
     if mixed == s.banned.as_str() {
         mixed = format!("0x{}", s.banned.as_str()[2..].to_ascii_uppercase());
@@ -1822,7 +1819,6 @@ async fn undetermined_world_token_routes_request_retry() {
         assert_eq!(response.headers()["retry-after"], "1");
         let (_, body) = body_json(response).await;
         let reason = "World access could not be decided; retry shortly.";
-        // WCS's world comms handler puts the reason in `error`; the adapter route keeps the label.
         let error = if path.starts_with("/get-comms-adapter") {
             "Service Unavailable"
         } else {
@@ -3023,7 +3019,6 @@ async fn the_livekit_webhook_verifies_always_and_feeds_the_worlds_sink_verified_
         .with_room_event_sink(sink.clone()),
     );
     let app = super::router(state.clone());
-    // The worlds host's copy (`serve` nests it under `/worlds-content-server`).
     let worlds_app =
         axum::Router::new().nest("/worlds-content-server", super::webhook_router(state));
     let worlds_post = |authorization: Option<String>| {
@@ -3391,7 +3386,6 @@ async fn webhook_invalidates_occupancy_and_preserves_access_log_ordering() {
     assert_eq!((first, duplicate), (StatusCode::OK, StatusCode::OK));
     assert_eq!(state.presence.world_participant_count("alice.dcl.eth"), 0);
     assert_eq!(sink.0.lock().as_slice(), &[row("join", "0xabc")]);
-    // Concurrent redelivery of one verified event applies no second access row.
     let jwt = webhook_jwt(&joined, &key, &secret);
     let (a, b) = tokio::join!(
         post_webhook(&app, Some(&jwt), &joined),
@@ -3400,7 +3394,6 @@ async fn webhook_invalidates_occupancy_and_preserves_access_log_ordering() {
     assert_eq!((a, b), (StatusCode::OK, StatusCode::OK));
     assert_eq!(sink.0.lock().as_slice(), &[row("join", "0xabc")]);
 
-    // Server events still reach the access sink without consuming a player's seat.
     for kind in ["participant_joined", "participant_left"] {
         let body = event(kind, "authoritative-server");
         assert_eq!(
@@ -3433,7 +3426,6 @@ async fn webhook_invalidates_occupancy_and_preserves_access_log_ordering() {
             row("leave", "0xabc")
         ]
     );
-    // An unseen join from the same second cannot resurrect a SID that left.
     let stale = serde_json::to_vec(&serde_json::json!({"id": "late-join",
         "createdAt": 1718900000, "event": "participant_joined",
         "room": {"name": room,"sid":"RM_occupancy"}, "participant": {"identity": "0xabc", "sid": "PA_0xabc", "metadata": "{}"}}))
@@ -3501,9 +3493,8 @@ async fn webhook_invalidates_occupancy_and_preserves_access_log_ordering() {
             StatusCode::SERVICE_UNAVAILABLE
         );
     }
-    // SID ordering still gates sink delivery. No webhook alone establishes
-    // a successful complete membership observation.
-    // Positive current-session evidence selects PA_B in either delivery order.
+    // SID ordering still gates sink delivery. No webhook alone proves a complete membership observation;
+    // positive current-session evidence selects PA_B in either order.
     for (case, deliveries) in [
         vec![
             ("join-a", "participant_joined", "PA_A", 100),
@@ -3542,7 +3533,6 @@ async fn webhook_invalidates_occupancy_and_preserves_access_log_ordering() {
         );
         assert_eq!(state.presence.world_participant_count("alice.dcl.eth"), 0);
     }
-    // Exact host exclusion also separates coordinator keys from retained case variants.
     let before = sink.0.lock().len();
     for (index, kind, identity, expected) in [
         (0, "participant_joined", "AUTHORITATIVE-SERVER", 0),
@@ -4026,7 +4016,6 @@ async fn world_mints_answer_404_for_an_unknown_or_blocked_world() {
             let (status, body) = body_json(app.clone().oneshot(request).await.unwrap()).await;
             assert_eq!(status, expected, "{admission:?} {path}: {body}");
             if expected == StatusCode::NOT_FOUND {
-                // `comms-adapter-handler` words its 404 apart from the world mints'.
                 let message = if path.starts_with("/get-comms-adapter") {
                     "World \"alice.dcl.eth\" was not found."
                 } else {
@@ -4134,7 +4123,6 @@ async fn deny_listed_wallet_is_refused_by_every_world_mint_and_private_messages(
             assert_eq!(status, StatusCode::UNAUTHORIZED, "{path}: {body}");
         }
     }
-    // An unlisted wallet still reaches each mint's existing policy and token path.
     for path in [
         "/worlds/alice.dcl.eth/comms",
         "/worlds/alice.dcl.eth/scenes/scene-1/comms",
@@ -4254,7 +4242,6 @@ async fn a_refused_scene_adapter_retry_keeps_the_recorded_banned_device() {
             .unwrap();
     assert_eq!(recorded.as_deref(), Some(device.as_str()));
 
-    // The private-messages token keeps the same rule.
     let other_key = random_key();
     let other = Address::parse(&address_of(&other_key)).unwrap();
     state
@@ -4484,7 +4471,6 @@ async fn participant_resolution_preserves_raw_lookup_misses_and_route_statuses()
         .code,
         404
     );
-    // A store validation failure is an unavailable answer, never an empty room.
     state.scenes = Arc::new(StubScenes {
         room: Err(crate::rooms::ResolveError::NoParcels {
             scene: "broken".to_string(),
@@ -4829,7 +4815,6 @@ async fn webhook_private_join_restart_reconstructs_old_room_after_delete_failure
         "not_connected"
     );
     drop(first);
-    // A fresh coordinator has no in-memory checkpoint or deduplication entry.
     let restarted = state_with(pool.clone(), settings);
     let app = super::router(restarted.clone());
     assert_eq!(
@@ -4871,7 +4856,6 @@ async fn webhook_private_join_restart_reconstructs_old_room_after_delete_failure
 
 #[tokio::test]
 async fn community_voice_join_refuses_a_missing_or_unknown_action_before_any_read() {
-    // Every store read fails: a refusal is the body check, not a later 500.
     let state = lazy_state(Settings::for_tests());
     let join = |action: Option<&str>| {
         let mut body = serde_json::json!({

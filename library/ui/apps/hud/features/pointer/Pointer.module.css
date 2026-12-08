@@ -18,7 +18,7 @@
   border-radius: 50%;
   background: transparent;
   box-shadow: 0 0 2px var(--scrim);
-  /* No --ui-scale here: the crosshair is a fixed-size aiming reticle, constant across viewports. */
+  /* No --ui-scale: a fixed-size aiming reticle, constant across viewports. */
   transition:
     width var(--dur-fast) ease,
     height var(--dur-fast) ease,
@@ -34,14 +34,12 @@
   border-radius: 50%;
   background: var(--text);
 }
-/* Hover state = a filled circle (grey), per the design. */
 .reticleActive {
   width: 18px;
   height: 18px;
   background: color-mix(in srgb, var(--pearl) 45%, transparent);
 }
 
-/* Hover prompt, just below the reticle — black pills with the action's key icon + label. */
 .hints {
   position: absolute;
   top: calc(50% + 24px);
@@ -51,12 +49,10 @@
   flex-wrap: wrap;
   justify-content: center;
   gap: 8px;
-  /* Pin to center, then DPI-scale around that anchor. */
   transform: translateX(-50%) scale(var(--ui-scale));
   transform-origin: top center;
 }
-/* Free-cursor hover: a zero-size anchor at the pointer; each prompt is absolutely placed in a
-   radial slot around it (see HOVER_SLOTS). DPI-scale around the cursor point (top-left origin). */
+/* Free cursor: a zero-size anchor at the pointer; prompts sit in radial slots around it (see HOVER_SLOTS). */
 .hintsRadial {
   position: absolute;
   transform: scale(var(--ui-scale));
@@ -75,7 +71,6 @@
   font-weight: 600;
   white-space: nowrap;
 }
-/* Left-side radial slots: key-cap nearest the cursor, so mirror the row + padding. */
 .hintReverse {
   flex-direction: row-reverse;
   padding: 6px 9px 6px 16px;
@@ -89,7 +84,6 @@
 .mouse {
   flex: none;
 }
-/* Key-cap for keyboard actions (E / F / 1…). */
 .cap {
   display: inline-flex;
   align-items: center;
@@ -105,10 +99,8 @@
   color: var(--text);
 }
 
-/* Proximity tooltip — anchored at the entity's projected screen position. */
 .proxTip {
   position: absolute;
-  /* Pinned at the engine-projected screen point; DPI-scale around that same anchor. */
   transform: translate(-50%, -50%) scale(var(--ui-scale));
   display: flex;
   flex-direction: column;

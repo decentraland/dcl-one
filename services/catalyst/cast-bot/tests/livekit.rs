@@ -190,7 +190,6 @@ async fn the_bot_publishes_slides_and_carries_data_both_ways() {
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
 
-    // A refused token: connect-failed, then the bot exits.
     let mut refused = Bot::start();
     refused
         .send(json!({"type": "init", "url": url, "token": "not-a-token"}))
@@ -205,7 +204,6 @@ async fn the_bot_publishes_slides_and_carries_data_both_ways() {
             .is_ok()
     );
 
-    // No LiveKit there: unavailable, not refused.
     let mut unreachable = Bot::start();
     unreachable
         .send(json!({"type": "init", "url": format!("ws://127.0.0.1:{}", free_port()), "token": token("x", false)}))
@@ -217,7 +215,6 @@ async fn the_bot_publishes_slides_and_carries_data_both_ways() {
         Room::connect(&url, &token("0xViewer", false), RoomOptions::default())
             .await
             .unwrap();
-    // The viewer presents; the bot reads the list as it joins.
     set_room_metadata(port, r#"{"presenters":["0xviewer"]}"#).await;
 
     let mut bot = Bot::start();
@@ -245,7 +242,6 @@ async fn the_bot_publishes_slides_and_carries_data_both_ways() {
             .await["type"],
         "ack"
     );
-    // A frame of the wrong size is refused, and the bot carries on.
     let refused_frame = bot
         .command(json!({"type": "frame", "width": 64, "height": 48, "rgba": "AAAA"}))
         .await;
@@ -299,7 +295,6 @@ async fn the_bot_publishes_slides_and_carries_data_both_ways() {
     assert_eq!(payload, packet);
     assert_eq!(kind, DataPacketKind::Reliable);
 
-    // Only presenters' commands cross: the scene's other traffic stays in the room.
     let command = br#"{"type":"presentation:get-state"}"#;
     for payload in [&b"movement"[..], &command[..]] {
         viewer
@@ -326,7 +321,6 @@ async fn the_bot_publishes_slides_and_carries_data_both_ways() {
         command
     );
 
-    // A room without the viewer among its presenters: its commands stay out too.
     set_room_metadata(port, r#"{"presenters":["0xsomeoneelse"]}"#).await;
     let changed = loop {
         let line = bot.next().await;
@@ -345,7 +339,6 @@ async fn the_bot_publishes_slides_and_carries_data_both_ways() {
         .await
         .unwrap();
 
-    // The viewer leaves: the count drops to zero.
     viewer.close().await.unwrap();
     let count = loop {
         let line = bot.next().await;
@@ -356,7 +349,6 @@ async fn the_bot_publishes_slides_and_carries_data_both_ways() {
     };
     assert_eq!(count, 0);
 
-    // A second bot is no audience: neither bot counts the other.
     let mut other = Bot::start();
     let second = token("presentation-bot:scene-room:access:2", true);
     other

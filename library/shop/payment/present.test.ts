@@ -43,7 +43,6 @@ function show(offer: PurchaseOffer, session: Session, ctx: Parameters<typeof pre
 
 const methods = (offer: PurchaseOffer, session: Session) => show(offer, session).view.options.map((o) => o.method);
 
-
 // The split (Credits and MANA together) follows its rollout (`dapps-shop-credits-mana-split`), off unless a render says
 // on: these tests cover it as it runs once it is offered.
 let undoSplit: () => void = () => {};
@@ -288,17 +287,13 @@ describe("balances decide an option's state, never its method", () => {
     expect(priced.splittable).toBe(true);
     const balances = { creditsBalance: usdCents(327), manaBalance: manaFromWhole(10) };
     const mixed = (o: PurchaseOffer, ctx: Parameters<typeof presentPayment>[2]) => show(o, web3(), ctx).view.options.find((v) => v.method === "mana")!.mixed;
-    // As this file runs (its tests turn it on), the node's mark is enough.
     expect(mixed(priced, balances)).not.toBeNull();
     undoSplit();
-    // The rollout not said, or off for this render: the mark alone offers nothing, and credits stay a top-up.
     expect(mixed(priced, balances)).toBeNull();
     expect(mixed(priced, { ...balances, split: false })).toBeNull();
     expect(show(priced, web3(), balances).view.options[0]!.state.kind).toBe("topUpRequired");
-    // On for this render: offered, and only for this render.
     expect(mixed(priced, { ...balances, split: true })).not.toBeNull();
     expect(mixed(priced, balances)).toBeNull();
-    // On, for an offer the node does not mark (an older node, or its rollout off): nothing.
     expect(mixed({ ...priced, splittable: false }, { ...balances, split: true })).toBeNull();
   });
 

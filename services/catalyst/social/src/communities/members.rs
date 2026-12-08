@@ -342,8 +342,6 @@ pub async fn get_bans(
 ) -> Result<Json<serde_json::Value>, CommError> {
     let (mut rows, total, pagination, signer) =
         bans_listing(&state, &headers, &original, &id_str, "v1", &pairs).await?;
-    // upstream `mapMembersWithProfiles`: the profile fields and the
-    // viewer's `friendshipStatus`
     enrich_with_friendship_status(&state, Some(&signer), &mut rows, true)
         .await
         .map_err(super::http::database_error)?;
@@ -389,8 +387,6 @@ pub async fn get_member_communities(
         )
         .await;
     let pagination = get_pagination_params(&pairs);
-    // upstream queries with the raw address: one that is not a wallet is a
-    // member of nothing (capture `social/member-communities-bad-address`)
     let Ok(member) = Address::parse(&address) else {
         return Ok(Json(
             json!({ "data": Paginated::<serde_json::Value>::new(Vec::new(), 0, &pagination) }),
@@ -761,14 +757,11 @@ pub async fn remove_member(
         }
         tracing::info!(community_id = %uuid, member = %target, "community member left");
         state.member_removed_from_worlds(uuid, &target);
-        // upstream `leaveCommunity` / `kickMember`: OFFLINE to the members
-        // and the wallet that left
         state.member_status_changed(uuid, &target, false).await;
         state
             .evict_from_private_community_voice(uuid, &target)
             .await;
         if target != signer {
-            // upstream `kickMember`: MEMBER_REMOVED to the kicked wallet
             state
                 .notify_community_event(
                     "community_member_removed",
@@ -921,7 +914,6 @@ async fn transfer_ownership(
             .await
     ));
     if &old_owner != signer {
-        // a concurrent transfer moved it after the standing read
         return CommError::not_authorized(format!(
             "The user {signer} doesn't have permission to transfer ownership in community {uuid}"
         ))
@@ -1070,13 +1062,9 @@ pub async fn ban_member(
     state
         .evict_from_private_community_voice(uuid, &target)
         .await;
-    // upstream `banMember`: OFFLINE to the members and the banned wallet,
-    // a member or not
     state.member_status_changed(uuid, &target, false).await;
     if removed {
         state.member_removed_from_worlds(uuid, &target);
-        // upstream `banMember`: only a member is told, under a key stable
-        // per banned wallet so a repeat ban is the same notification
         state
             .notify_community_event(
                 "community_member_banned",

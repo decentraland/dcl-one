@@ -1,7 +1,5 @@
 #!/usr/bin/env node
-// Output fixture: services/catalyst/tests/fixtures/conformance/social/ws-metrics-source-cases.json
-// Regenerate only against the clean, pinned source; no source checkout is a build dependency.
-// Usage: node tooling/social-service-ws-metrics-cases.cjs <source-checkout> <output.json>
+// Output fixture: services/catalyst/tests/fixtures/conformance/social/ws-metrics-source-cases.json. Regenerate only against the clean, pinned source: node <this-file> <source-checkout> <output.json>.
 const { requireNode26, sourceCapture, sha256 } = require('./social-capture-common.cjs')
 requireNode26()
 const fs = require('node:fs')

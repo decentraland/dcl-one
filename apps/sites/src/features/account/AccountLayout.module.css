@@ -1,8 +1,3 @@
-/* The account settings frame, as decentraland.org's account layout: the brand gradient, and from
- * 1024px the menu rail beside the open section. Below 1024px `/account` is the menu alone, edge to
- * edge down to the bottom, and a section is its own screen under a back and close header. The source's
- * radial gradient (#7434B1 -> #481C6C -> #2B1040) has no token; the brand tokens the profile frame
- * uses stand in for it. */
 .root {
   position: relative;
   isolation: isolate;
@@ -10,8 +5,6 @@
   flex-direction: column;
   box-sizing: border-box;
   width: 100%;
-  /* The top bar overlays the page (as on the source), so the frame is one screen tall and its top
-   * padding clears the bar: 24px below it on a section screen, flush for the phone menu. */
   min-height: 100dvh;
   padding-top: calc(var(--site-header-h, 64px) + var(--dcl-space-24));
   padding-bottom: var(--dcl-space-64);
@@ -115,7 +108,6 @@
 }
 
 @media (min-width: 1024px) {
-  /* The source's content starts 59px below its 92px bar; the 60px of spacing tokens stand in for it. */
   .root,
   .root[data-view='menu'] {
     padding-top: calc(var(--site-header-h, 92px) + var(--dcl-space-48) + var(--dcl-space-12));

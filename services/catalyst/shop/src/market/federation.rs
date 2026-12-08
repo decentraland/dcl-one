@@ -339,12 +339,10 @@ async fn preflight<T: TypedMessage + DeserializeOwned>(
         signed_fetch::require_signer(headers, "post", path, PayloadPolicy::V6ThenLegacy, eip1654)
             .await
             .map_err(|e| match e {
-                // The contract-wallet check could not run: unavailable, never a bad chain.
                 signed_fetch::SignedFetchError::CatalystUnavailable(_) => err_json(
                     StatusCode::SERVICE_UNAVAILABLE,
                     "The contract-wallet signature cannot be checked right now".to_string(),
                 ),
-                // The client source spent its contract-wallet checks, before any RPC call.
                 e @ signed_fetch::SignedFetchError::RateLimited => {
                     err_json(StatusCode::TOO_MANY_REQUESTS, e.to_string())
                 }
@@ -513,7 +511,6 @@ pub async fn place_bid(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    // A bid or a resale order is the Marketplace's: refused while its rollout is off (`features`). Cancels stay open.
     if let Err(error) = state.require_marketplace() {
         return error.into_response();
     }
@@ -579,7 +576,6 @@ pub async fn accept_bid(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    // A bid or a resale order is the Marketplace's: refused while its rollout is off (`features`). Cancels stay open.
     if let Err(error) = state.require_marketplace() {
         return error.into_response();
     }
@@ -620,7 +616,6 @@ pub async fn create_order(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    // A bid or a resale order is the Marketplace's: refused while its rollout is off (`features`). Cancels stay open.
     if let Err(error) = state.require_marketplace() {
         return error.into_response();
     }
@@ -707,7 +702,6 @@ pub async fn record_trade(
             Err(r) => return r,
         };
     let m = &signed.message;
-    // Only the order's signer reports its fill; nothing verifies a third party's.
     match lookup(&state.pool, "order", &m.order_signature_hash).await {
         Ok(Some((original, _))) if !original.eq_ignore_ascii_case(&signer) => {
             return err_json(
@@ -903,7 +897,6 @@ pub async fn cached_snapshot(pool: &PgPool) -> Result<MarketSnapshot, sqlx::Erro
     if let Some(snap) = cached() {
         return Ok(snap);
     }
-    // One walk at a time: the requests that waited reuse it.
     let _computing = SNAPSHOT_COMPUTE.lock().await;
     if let Some(snap) = cached() {
         return Ok(snap);

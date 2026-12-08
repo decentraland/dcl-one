@@ -1,4 +1,3 @@
-/** `pnpm run lock:recording-tools`, or `pnpm run check:recording-tools` for `--check`. */
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -38,7 +37,6 @@ function readJson(file) {
   return JSON.parse(fs.readFileSync(file, 'utf8'));
 }
 
-/** The package.json of one platform, as recording/tools.ts builds it for the app's install. */
 export function platformManifest(base, platform, arch) {
   const version = base.dependencies[WHISPER_PKG];
   return {
@@ -50,7 +48,6 @@ export function platformManifest(base, platform, arch) {
   };
 }
 
-/** The problems of every committed lock against the pinned package.json; none when empty. */
 export function checkLocks(base, read = readJson) {
   const problems = [];
   for (const [platform, arch] of PLATFORMS) {
@@ -65,7 +62,6 @@ export function checkLocks(base, read = readJson) {
   return problems;
 }
 
-/** Writes one platform's new lock, or throws and leaves the committed one as it is. */
 export function writeCheckedPlatformLock(
   lockText,
   { manifest, platform, arch, lockFile: file = lockFile(platform, arch), ...options },

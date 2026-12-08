@@ -1,13 +1,12 @@
 import { createPublicClient, http, isHex, type Address, type Hex, type PublicClient } from 'viem';
 
 export const ENS_RECORD_TIMEOUT_MS = 15_000;
-/** Address and contenthash answers are a few hundred bytes; the cap stops a gateway streaming junk. */
 export const ENS_GATEWAY_MAX_RESPONSE_BYTES = 64 * 1024;
 
 type GatewayRequest = { data: Hex; sender: Address; urls: readonly string[] };
 
-/** Only HTTPS DNS hosts are accepted. Redirects cannot bypass this URL policy.
- * This is not DNS-based network isolation: a public hostname can still resolve to a private IP.
+/** Only HTTPS DNS hosts are accepted, and redirects cannot bypass this policy. It is not network
+ * isolation: a public hostname may still resolve to a private IP.
  */
 function gatewayUrl(template: string, sender: Address, data: Hex): URL {
   const url = new URL(template.replace('{sender}', sender.toLowerCase()).replace('{data}', data));
@@ -55,7 +54,6 @@ async function readBoundedText(response: Response): Promise<string> {
   return new TextDecoder().decode(bytes);
 }
 
-/** EIP-3668 GET/POST transport. viem still verifies sender and callback data onchain. */
 export async function requestENSRecord(
   { data, sender, urls }: GatewayRequest,
   signal: AbortSignal,

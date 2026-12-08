@@ -34,7 +34,6 @@ export type { Inconsistency, InconsistencyCode, MixedPayment, OptionState, Payme
 // so no request or page can turn it on for another.
 let splitForTests = false;
 
-/** Tests only: offers the split as if every render's rollout were on. Returns the undo. */
 export function setSplitPaymentForTests(on: boolean): () => void {
   const previous = splitForTests;
   splitForTests = on;
@@ -44,15 +43,8 @@ export function setSplitPaymentForTests(on: boolean): () => void {
 }
 
 export type PaymentContext = {
-  /**
-   * Whether Credits and MANA may pay one line together here (upstream's 'combined' rail: the MANA option's `mixed`): the
-   * `dapps-shop-credits-mana-split` rollout as the render reading it holds the flags (discovery/lib/rolloutFlags.ts).
-   * Offered only with it on AND an offer the node marks `splittable`; absent, it is off.
-   */
   split?: boolean;
-  /** The buyer's spendable credit balance, when known. */
   creditsBalance?: UsdCents | null;
-  /** The connected wallet's MANA on the settlement chain, when known. */
   manaBalance?: ManaWei | null;
   report?: (issue: Inconsistency) => void;
 };
@@ -61,7 +53,6 @@ let reporter: (issue: Inconsistency) => void = (issue) => {
   console.warn(`[shop/payment] ${issue.code} on ${issue.asset}: ${issue.detail}`);
 };
 
-/** Where inconsistent server answers are reported (monitoring); defaults to console.warn. */
 export function setPaymentInconsistencyReporter(next: (issue: Inconsistency) => void): () => void {
   const previous = reporter;
   reporter = next;
@@ -158,11 +149,6 @@ export function presentPayment(offer: PurchaseOffer, session: Session, ctx: Paym
   return { primary, options, guidance, reasons, manaOnly, inconsistencies };
 }
 
-/**
- * The presentation of a line the server has not priced (the quote route is missing or failing): the
- * rule mirror's choices for what the line identifies, each unavailable, so an outage keeps credits
- * first on an eligible line and MANA only (with its reasons and guidance) on a restricted one.
- */
 export function presentUnpriced(rule: Eligibility): PaymentPresentation {
   const manaOnly = !rule.allowed.includes("credits");
   return {
@@ -198,10 +184,6 @@ function optionView(quote: Quote, session: Session, ctx: PaymentContext): Paymen
   return { method: "mana", quote, charge: null, state, mixed: null };
 }
 
-/**
- * Upstream's 'combined' rail, kept inside the MANA option: the whole credits the balance holds, then
- * MANA for the remainder, rounded up. Null when credits alone or MANA alone is the whole story.
- */
 function mixedPayment(priceCents: UsdCents, priceWei: ManaWei, ctx: PaymentContext): MixedPayment | null {
   const leg = splitLeg(ctx.creditsBalance, priceCents);
   if (leg === null) return null;

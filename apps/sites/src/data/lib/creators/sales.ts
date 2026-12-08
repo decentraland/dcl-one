@@ -1,7 +1,3 @@
-// Putting a published item on sale in the Decentraland Shop: enabling sales on the collection (the
-// off-chain marketplace becomes a minter of the collection contract) and signing the item's primary
-// order, priced in credits (USD-pegged MANA) or plain MANA. Ported from the legacy builder's
-// SellCollectionModal + PutForSaleOffchainModal.
 import { Network, TradeAssetType, TradeType, type Trade, type TradeCreation } from '@dcl/schemas'
 import { ContractName, getCollectionContract, getContract } from './chain/contracts'
 import { isAddress, maxUint256, parseEther, toHex, zeroAddress } from 'viem'
@@ -40,20 +36,16 @@ export const MAX_SALE_MANA_WEI = MAX_SALE_PRICE * 10n ** 18n
 // Below 1 MANA the buyer would have to cover the meta-transaction gas themselves, so the legacy builder
 // warned about it; here it is the floor.
 export const MIN_SALE_MANA_WEI = 10n ** 18n
-// MANA prices are typed with at most this many decimals, like the legacy builder's input mask.
 export const MANA_INPUT_DECIMALS = 2
 
-/** A whole-credit price the Shop can list: from 1 up to the catalog's ceiling. */
 export function isValidCredits(credits: number): boolean {
   return Number.isInteger(credits) && credits >= 1 && credits <= Number(MAX_SALE_CREDITS)
 }
 
-/** A MANA price the Shop can list: from the 1 MANA floor up to the catalog's ceiling. */
 export function isValidManaWei(wei: bigint): boolean {
   return wei >= MIN_SALE_MANA_WEI && wei <= MAX_SALE_MANA_WEI
 }
 
-/** Keeps a typed MANA amount to digits and one decimal point with at most two decimals. */
 export function sanitizeManaInput(value: string): string {
   const cleaned = value.replace(/[^\d.]/g, '')
   const dot = cleaned.indexOf('.')
@@ -66,14 +58,12 @@ export function sanitizeManaInput(value: string): string {
   return `${whole}.${decimals}`
 }
 
-/** A typed MANA amount as wei, or null when it is empty or not a plain decimal number. */
 export function parseManaAmount(value: string): bigint | null {
   // viem rounds digits past the 18th instead of refusing them.
   if (!/^(\d+(\.\d{0,18})?|\.\d{1,18})$/.test(value)) return null
   return parseEther(value)
 }
 
-/** The form's currency + typed amount as a price, or null while it is missing or out of bounds. */
 export function toPricedSale(currency: PriceCurrency, amount: string): PricedSale | null {
   if (currency === 'credits') {
     const credits = Number(amount)
@@ -83,7 +73,6 @@ export function toPricedSale(currency: PriceCurrency, amount: string): PricedSal
   return manaWei !== null && isValidManaWei(manaWei) ? { kind: 'mana', manaWei } : null
 }
 
-/** The price a listing was signed with, so a new one can be compared against it. */
 export function listingToSalePrice(listing: ItemListing): SalePrice {
   if (listing.currency === 'credits') return { kind: 'credits', credits: listing.credits }
   return listing.manaWei === 0n ? { kind: 'free' } : { kind: 'mana', manaWei: listing.manaWei }
@@ -115,24 +104,20 @@ function formatUsd(dollars: number): string {
   })
 }
 
-/** Whole US dollars with cents — "$5.00" — for a credits amount. */
 export function formatCreditsAsUsd(credits: number): string {
   return formatUsd((credits * USD_CENTS_PER_CREDIT) / 100)
 }
 
-/** "$5.00" for a MANA amount at `rate` USD wei per whole MANA (see `lib/manaRate`). */
 export function formatManaAsUsd(manaWei: bigint, rate: bigint): string {
   // MANA wei × USD wei per MANA is 1e36 per dollar; rounded to the nearest cent.
   const usdCents = (manaWei * rate + 5n * 10n ** 33n) / 10n ** 34n
   return formatUsd(Number(usdCents) / 100)
 }
 
-/** A 0x address in one case, or mixed case with a valid checksum; callers lowercase it before use. */
 export function isValidAddress(value: string): boolean {
   return isAddress(value) || /^0x[0-9A-F]{40}$/.test(value)
 }
 
-/** Dates are picked in the creator's local time and expire at the end of the chosen day. */
 export function parseExpirationDate(value: string): number | null {
   const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value)
   if (!match) return null
@@ -140,13 +125,11 @@ export function parseExpirationDate(value: string): number | null {
   return Number.isNaN(date.getTime()) ? null : date.getTime()
 }
 
-/** A local date as `YYYY-MM-DD`, the form's date value. */
 export function formatDateValue(date: Date): string {
   const pad = (n: number) => String(n).padStart(2, '0')
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`
 }
 
-/** The earliest date the picker allows: tomorrow. */
 export function minExpirationDate(now = Date.now()): Date {
   return new Date(now + ONE_DAY_MS)
 }
@@ -161,7 +144,6 @@ export function isSalesEnabled(collection: Collection, chainId: number): boolean
   return collection.minters.some(address => address.toLowerCase() === minter)
 }
 
-/** An older off-chain marketplace (V1 or V2) may mint the collection: it was already on sale before the upgrade. */
 export function isSellingOnOlderMarketplace(collection: Collection, chainId: number): boolean {
   const older = new Set(
     [ContractName.OffChainMarketplace, ContractName.OffChainMarketplaceV2].map(name =>
@@ -171,7 +153,6 @@ export function isSellingOnOlderMarketplace(collection: Collection, chainId: num
   return collection.minters.some(address => older.has(address.toLowerCase()))
 }
 
-/** `setMinters([marketplace], [true])` on the collection contract itself. */
 export function buildEnableSalesCall(collection: Collection, chainId: number): ContractCall {
   if (!collection.contractAddress) throw new SellItemError('not_published', 'The collection has no contract yet')
   const contract = getCollectionContract(chainId, collection.contractAddress)
@@ -189,7 +170,6 @@ export type SellFailureReason = 'rejected' | 'wallet' | 'sold_out' | 'not_publis
 
 export class SellItemError extends Error {
   reason: SellFailureReason
-  /** The underlying failure, when this one wraps it. */
   cause?: unknown
 
   constructor(reason: SellFailureReason, message: string = reason, cause?: unknown) {
@@ -209,15 +189,12 @@ export function toSellItemError(error: unknown): SellItemError {
 }
 
 export type SellItemParams = {
-  /** The connected wallet: it signs the order and mints on the buyer's behalf. */
   address: string
   chainId: number
   collection: Collection
   item: Item
   price: SalePrice
-  /** Who receives the payment; ignored for a giveaway, which pays nobody. */
   beneficiary: string
-  /** Unix milliseconds. */
   expiresAt: number
 }
 
@@ -298,7 +275,6 @@ function toReceivedAsset(price: SalePrice, mana: string, beneficiary: string): U
   }
 }
 
-/** The listing the collection page shows for a stored order. */
 export function toListing(itemId: string, tradeId: string, price: SalePrice): ItemListing {
   switch (price.kind) {
     case 'free':
@@ -314,17 +290,14 @@ export function randomSalt(): string {
   return toHex(crypto.getRandomValues(new Uint8Array(32)))
 }
 
-/** The chain reads, wallet signature and server call the sequence needs, so it can run against fakes in tests. */
 export type SellItemDeps = {
   fetchSignatureIndexes: (signer: string, chainId: number) => Promise<SignatureIndexes>
   signTrade: (trade: UnsignedTrade) => Promise<string>
   createTrade: (trade: TradeCreation) => Promise<string>
-  /** The wallet prompt is over; the order is being stored. */
   onSigned?: () => void
   randomSalt?: () => string
 }
 
-/** Reads the marketplace's signature indexes, signs the order, stores it. Answers the listing as the collection page shows it. */
 export async function sellItem(params: SellItemParams, deps: SellItemDeps): Promise<ItemListing> {
   try {
     const indexes = await deps.fetchSignatureIndexes(params.address, params.chainId)
@@ -332,7 +305,6 @@ export async function sellItem(params: SellItemParams, deps: SellItemDeps): Prom
     const signature = await deps.signTrade(trade)
     deps.onSigned?.()
     const tradeId = await deps.createTrade({ ...trade, signature })
-    // The trade id is what lets the row's menu re-price or cancel the listing without a refetch.
     const tradeContract = getOffchainMarketplaceContract(params.chainId).address.toLowerCase()
     return { ...toListing(params.item.tokenId!, tradeId, params.price), tradeContract }
   } catch (error) {
@@ -340,26 +312,20 @@ export async function sellItem(params: SellItemParams, deps: SellItemDeps): Prom
   }
 }
 
-/** `cancelSignature([trade])` on the marketplace the order was signed for: the listing is gone once mined. */
 export function buildCancelListingCall(trade: Trade): ContractCall {
   return { contract: getTradeContract(trade), method: 'cancelSignature', args: [[toOnChainTrade(trade)]] }
 }
 
-/** Which order a listing is: the cached id plus what identifies the item, should the id have gone stale. */
 export type ListingRef = { tradeId: string; contractAddress: string; itemId: string }
 
-/** The chain calls a cancellation needs, so it can run against fakes in tests. */
 export type CancelListingDeps = {
   fetchTrade: (tradeId: string) => Promise<Trade>
-  /** The item's current order id, for when the cached one has been retired by the server. */
   fetchItemTradeId: (contractAddress: string, itemId: string) => Promise<string | null>
   sendTransaction: (call: ContractCall) => Promise<string>
   waitForTransaction: (txHash: string) => Promise<boolean>
-  /** The wallet prompt is over; the cancellation is mining. */
   onSigned?: () => void
 }
 
-/** The listing's live order: the cached id first, then the server's current one when that id is gone. */
 async function resolveOrder(
   ref: ListingRef,
   deps: Pick<CancelListingDeps, 'fetchTrade' | 'fetchItemTradeId'>
@@ -383,7 +349,6 @@ async function cancelOrder(trade: Trade, deps: CancelListingDeps): Promise<void>
   if (!mined) throw new SellItemError('generic', 'The cancel listing transaction reverted')
 }
 
-/** Removes a listing: reads the stored order, cancels its signature on chain and waits for the receipt. */
 export async function removeListing(ref: ListingRef, deps: CancelListingDeps): Promise<void> {
   try {
     await cancelOrder(await resolveOrder(ref, deps), deps)
@@ -392,10 +357,8 @@ export async function removeListing(ref: ListingRef, deps: CancelListingDeps): P
   }
 }
 
-/** What a re-listing keeps from the order it replaces. */
 export type ListingTerms = { beneficiary: string; expiresAt: number }
 
-/** The beneficiary and expiration of a stored order; a giveaway's zero-address payee falls back to the signer. */
 export function getListingTerms(trade: Trade, fallbackBeneficiary: string): ListingTerms {
   const beneficiary = trade.received[0]?.beneficiary
   return {
@@ -415,15 +378,12 @@ const CONFLICT_RETRY_DELAYS_MS = [3000, 3000, 4000, 5000, 6000, 8000, 8000]
 
 export type UpdatePriceDeps = Omit<CancelListingDeps, 'onSigned'> &
   Omit<SellItemDeps, 'onSigned'> & {
-    /** The wallet prompt for that step is over. */
     onSigned?: (step: 'cancel' | 'sign') => void
-    /** The old listing is gone; a failure from here on leaves the item off sale. */
     onCancelled?: (terms: ListingTerms) => void
   }
 
 const sleep = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms))
 
-/** `createTrade` that waits out the indexer on "already an open order", then gives up. */
 export function withConflictRetry(
   createTrade: SellItemDeps['createTrade'],
   wait: (ms: number) => Promise<void> = sleep,
@@ -441,13 +401,8 @@ export function withConflictRetry(
   }
 }
 
-/**
- * An order is immutable, so a new price (or currency) means cancelling the current order (one
- * transaction) and signing a fresh one with the same beneficiary and expiration.
- */
 export async function updatePrice(params: UpdatePriceParams, deps: UpdatePriceDeps): Promise<ItemListing> {
   const { tradeId, price, ...rest } = params
-  // A sold-out item can't be re-listed: refuse before taking the current order down.
   const sales = getItemSales(params.item)
   if (sales && sales.minted >= sales.maxSupply)
     throw new SellItemError('sold_out', `Item "${params.item.id}" is sold out`)
@@ -473,7 +428,6 @@ export async function updatePrice(params: UpdatePriceParams, deps: UpdatePriceDe
   )
 }
 
-/** What `editItemsData` must carry over untouched when only the price changes. */
 export type StoreItemData = { beneficiary: string; metadata: string }
 
 type StoreItemOutputs = readonly [
@@ -486,7 +440,6 @@ type StoreItemOutputs = readonly [
   contentHash: string
 ]
 
-/** The item's current on-chain data, so delisting rewrites nothing but the price. */
 export async function readStoreItem(
   collection: Collection,
   item: Item,
@@ -524,7 +477,6 @@ export type RemoveStoreListingDeps = Omit<CancelListingDeps, 'fetchTrade' | 'fet
   readContract: <T>(contract: ContractData, method: string, args: unknown[]) => Promise<T>
 }
 
-/** Removes a legacy store listing: reads the item on chain, clears its price and waits for the receipt. */
 export async function removeStoreListing(
   collection: Collection,
   item: Item,

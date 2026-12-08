@@ -47,7 +47,6 @@ describe('AppErrorBoundary', () => {
     });
 
     it('should style the fallback with the dark theme', () => {
-      // No provider gives the colour: the theme stylesheets of the app set the token on the page root.
       expect(getComputedStyle(screen.getByText(/reload the window/)).color).toBe(
         'rgba(240, 240, 240, 0.7)',
       );

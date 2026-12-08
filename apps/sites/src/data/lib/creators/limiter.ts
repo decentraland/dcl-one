@@ -1,7 +1,3 @@
-/**
- * Runs at most `max` tasks at once, first come first served. A finished task hands its slot straight to the next one
- * waiting, so a new caller can't slip in between; a waiting task whose signal aborted is dropped without starting.
- */
 export function createLimiter(max: number) {
   let running = 0
   const waiting: Array<() => void> = []

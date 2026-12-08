@@ -85,8 +85,6 @@ export function Deploy(props: Props) {
     !!worldName &&
     names[worldName]?.nftOwnerAddress?.toLowerCase() === wallet.toLowerCase();
 
-  /** True if the project needs to undeploy existing world scenes before deploying the new one.
-   * True when deploying to a single-scene world and there are existing scenes in the world that do not overlap with the project parcels. */
   const needsUndeploy = useMemo(() => {
     const projectParcelsSet = new Set(project.scene.parcels);
     return (
@@ -97,7 +95,6 @@ export function Deploy(props: Props) {
     );
   }, [isWorld, deploymentMetadata?.isMultiScene, worldScenes, project.scene.parcels]);
 
-  /** Publishing empties the world first: the same condition `handlePublish` undeploys on. */
   const willEmptyWorld = needsUndeploy && !!wallet && !!worldName;
 
   // Only the idle view shows the limit. A deployment whose publish server never answered
@@ -114,7 +111,6 @@ export function Deploy(props: Props) {
       : undefined,
   );
 
-  /** True if any of the project parcels overlap with any of the existing world scenes parcels */
   const isReplacingWorldContent: boolean = useMemo(() => {
     if (!isWorld) return false;
     const projectParcels = project.scene.parcels;
@@ -124,7 +120,7 @@ export function Deploy(props: Props) {
 
   const handlePublish = useCallback(async () => {
     setShowWarning(false);
-    updateProjectInfo(project.path, { skipPublishWarning: skipWarning }); // write skip warning flag
+    updateProjectInfo(project.path, { skipPublishWarning: skipWarning });
 
     if (willEmptyWorld && wallet && worldName) {
       setUndeployStatus('pending');
@@ -138,7 +134,7 @@ export function Deploy(props: Props) {
         await dispatch(managementActions.fetchWorldScenes({ worldName }));
       } catch {
         setUndeployStatus('failed');
-        return; // Stop here if undeploy fails
+        return;
       }
     }
 
@@ -198,10 +194,8 @@ export function Deploy(props: Props) {
     return { world, x, y };
   }, [deployment, project, worldName]);
 
-  /** Web link shown and copied for sharing: it opens for people without the desktop client. */
   const shareUrl = useMemo(() => getSceneJumpInUrl(jumpInLocation), [jumpInLocation]);
 
-  /** Jump In opens the installed desktop client, or the web link when there is none. */
   const handleJumpIn = useCallback(async () => {
     const opened = await misc
       .openDeepLink(getSceneJumpInDeeplink(jumpInLocation))
@@ -226,7 +220,6 @@ export function Deploy(props: Props) {
   }, []);
 
   const handleClose = useCallback(() => {
-    // push snackbar notification if deploy is still pending when closing the modal
     if (deployment?.status === 'pending') {
       pushCustom({ type: 'deploy', path: project.path }, { duration: 0, requestId: project.path });
     }
@@ -638,7 +631,6 @@ type SuccessProps = {
   onClose: () => void;
 };
 
-/** The publish result: the share URL, Jump In and, for a World, a link to its Settings tab. */
 export function Success({ info, url, worldName, onClick, onClose }: SuccessProps) {
   return (
     <div

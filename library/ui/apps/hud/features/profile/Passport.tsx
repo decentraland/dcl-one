@@ -1,7 +1,3 @@
-// Smart wrapper for the full-screen passport: resolves a user by address from the profile store, kicks off
-// the rich-profile fetch, and renders the presentational ProfilePassport. Opened as a popup via
-// openPassport() (from the profile card's "View Passport" and the sidebar's own profile), so it lives
-// in the HUD-wide popup layer and reads the session via useSession() like the profile card.
 import { offersInvite, useInviteToCommunityItems } from '../communities/InviteToCommunity'
 import { useEffect, useRef, useState } from 'react'
 import { openPopup, showConfirm } from '../../design'
@@ -34,16 +30,13 @@ export function Passport({
   initialTab
 }: {
   userId: string
-  /** The tab the passport opens on; Overview without it. */
   initialTab?: PassportTab
   onClose: () => void
   onDirtyChange?: (dirty: boolean) => void
-  /** Set when the player closed with "Discard": the name colour is dropped with the form edits. */
   discarded?: { current: boolean }
 }): React.JSX.Element {
   const session = useSession()
   const { requestOwnedNames } = session.profile
-  // Fetch the rich profile (badges/about) on open; render identity-only until it lands.
   useEffect(() => {
     requestPassport(userId)
   }, [userId])
@@ -58,9 +51,7 @@ export function Passport({
       ? session.profile.data
       : { address: userId, name: userId, hasClaimedName: false, isGuest: false })
 
-  // The name colour picked on your own passport: previewed here, deployed once as it closes, as
-  // unity-explorer does (PassportController saves ClaimedNameColor on close). Every close path
-  // (×, Escape, the scrim, Message) unmounts this component, so the save lives in the cleanup.
+  // Name colour: previewed here, saved once on close. Every close path unmounts this, so the save runs in the cleanup.
   const [pickedColor, setPickedColor] = useState<string | null>(null)
   const pickedRef = useRef(pickedColor)
   pickedRef.current = pickedColor
@@ -68,14 +59,10 @@ export function Passport({
   saveNameColorRef.current = session.profile.saveNameColor
   const claimedRef = useRef(stored.hasClaimedName)
   claimedRef.current = stored.hasClaimedName
-  // The colour the profile already shows, so picking it back deploys nothing.
   const shownRef = useRef(userColor(stored.address, stored.name, stored.hasClaimedName, stored.nameColor))
   shownRef.current = userColor(stored.address, stored.name, stored.hasClaimedName, stored.nameColor)
-  // Still this account's own passport: a colour picked before an account switch is not the next one's.
   const ownRef = useRef(isSelf)
   ownRef.current = isSelf
-  // Social butterfly counts other players' passports; one's own is `profile_opened`. Reported
-  // once your profile is known, so your own passport is never taken for someone else's.
   const meKnown = session.profile.data != null
   const reported = useRef<string | null>(null)
   useEffect(() => {
@@ -95,18 +82,15 @@ export function Passport({
   const profile: Profile = pickedColor != null ? { ...stored, nameColor: hexToColor3(pickedColor) } : stored
   const friendUser = { address: userId, name: profile.name, picture: profile.picture }
   const inviteItems = useInviteToCommunityItems(userId, offersInvite(isSelf))
-  // Waits for your own profile, so your own passport never asks.
   const { loadMutuals } = session.friends
   useEffect(() => {
     if (meKnown && !isSelf) loadMutuals(userId)
   }, [meKnown, isSelf, userId, loadMutuals])
 
-  // Only your own passport can be edited, so the claimed-name list is only worth fetching there.
   useEffect(() => {
     if (isSelf) requestOwnedNames()
   }, [isSelf, requestOwnedNames])
 
-  // The look comes with the full profile: the column waits for it, but not for a read that never answers.
   const { look } = stored
   const read = look != null || stored.equippedWearables !== undefined || stored.badges !== undefined
   const [waited, setWaited] = useState(false)
@@ -162,7 +146,6 @@ export function Passport({
       onGift={
         canGift
           ? (a) => {
-              // the picker replaces the passport
               onClose()
               openGiftPicker({ address: a, name: friendUser.name })
             }
@@ -178,7 +161,6 @@ export function Passport({
         loadPhoto: session.gallery.loadPhoto,
         loadWearables: session.gallery.loadWearables,
         onJumpIn: (place) => {
-          // A refused Jump In leaves the passport and its photo open.
           if (travelToPhoto(place, session.map) === 'refused') return false
           onClose()
           return true
@@ -189,13 +171,9 @@ export function Passport({
   )
 }
 
-/** Open a user's full-screen passport as a popup, on `tab` when given. */
 export function openPassport(userId: string, tab?: PassportTab): () => void {
-  // Unsaved edits, kept current by the passport. A stray click on the scrim is refused outright;
-  // a deliberate close — the ×, or the Escape/Cancel action, which the popup layer routes through
-  // the same guard — asks first.
+  // Unsaved edits. A scrim click is refused; a deliberate close (×, Escape, Cancel) asks first.
   const dirty = { current: false }
-  // "Discard" throws away every unsaved change, the picked name colour included.
   const discarded = { current: false }
   return openPopup(
     (close) => (
@@ -212,8 +190,6 @@ export function openPassport(userId: string, tab?: PassportTab): () => void {
     {
       className: styles.scrim,
       backdropClickCloses: () => !dirty.current,
-      // Sync `true` when there is nothing to lose, so an ordinary close stays as immediate as it
-      // was; only an edit in progress opens the dialog.
       confirmClose: () =>
         !dirty.current ||
         showConfirm({

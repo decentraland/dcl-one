@@ -18,10 +18,6 @@ export const NOT_REGISTERED: CreditsStatus = { status: "not_registered", optedOu
 
 type CreditsOptions = { signal?: AbortSignal; mode?: ShopApiMode };
 
-/**
- * The path the node serves `endpoint` at: under `/shop-api`, or its legacy alias in legacy mode. The Shop API's endpoint
- * table owns that mapping; only the path is taken from it, and the caller signs the request.
- */
 export function shopEndpointPath(endpoint: Endpoint, params: Record<string, string>, mode: ShopApiMode = shopApiMode()): string {
   const paths = createShopApi({
     base: "",
@@ -31,7 +27,6 @@ export function shopEndpointPath(endpoint: Endpoint, params: Record<string, stri
   return paths.path(endpoint, params);
 }
 
-/** The credits user routes, for the signed-in account. */
 function creditsPath(endpoint: Endpoint, identity: AuthIdentity, mode: ShopApiMode = shopApiMode()) {
   return shopEndpointPath(endpoint, { address: identity.signer.toLowerCase() }, mode);
 }
@@ -57,10 +52,7 @@ export async function fetchCreditsStatus(
 
 const ALREADY_UNREGISTERED = "User already unregistered";
 
-/**
- * Leaves the credits program. A wallet that was never registered (404) or already left, for
- * example from another tab (400 `User already unregistered`), is already out, so both succeed.
- */
+/** Leaves the credits program. A wallet never registered (404) or already out, such as from another tab (400), is out, so both succeed. */
 export async function optOutOfCredits(identity: AuthIdentity, opts: CreditsOptions = {}): Promise<void> {
   const path = creditsPath(ENDPOINTS.unregisterUser, identity, opts.mode);
   try {
@@ -73,7 +65,6 @@ export async function optOutOfCredits(identity: AuthIdentity, opts: CreditsOptio
 
 const CLAIMED_THIS_WEEK = "Cannot unregister with credits claimed this week";
 
-/** The opt-out's refusal, worded for the page; the server's own text is never shown. */
 export function optOutFailureMessage(error: unknown): string {
   if (error instanceof CatalystError && error.serverMessage && error.message === CLAIMED_THIS_WEEK) {
     return "You can't leave this week because you've already claimed credits. Please try again next week.";

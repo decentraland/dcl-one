@@ -125,7 +125,6 @@ fn models_are_rewritten_staged_and_originals_ignored_unless_named() {
     let out = run(&root, Settings::default(), &FakeEncoder { bloat: false });
     let o = &out.overlay;
 
-    // three distinct textures, one KTX2 each, published beside the model
     assert_eq!(o.added.len(), 3);
     assert!(
         o.added
@@ -143,14 +142,12 @@ fn models_are_rewritten_staged_and_originals_ignored_unless_named() {
         );
     }
 
-    // the creator's files are untouched
     assert_eq!(std::fs::read(root.join("models/a.glb")).unwrap(), glb);
     assert!(root.join("images/wall.png").is_file());
 
     let model = gltf::Model::parse(&std::fs::read(staged_model).unwrap()).unwrap();
     for (i, image) in model.json["images"].as_array().unwrap().iter().enumerate() {
         let uri = image["uri"].as_str().unwrap();
-        // beside the model: no `..` for any client to resolve
         assert!(!uri.contains('/') && uri.ends_with(".ktx2"), "{uri}");
         assert_eq!(image["mimeType"], json!("image/ktx2"));
         assert_eq!(
@@ -161,8 +158,6 @@ fn models_are_rewritten_staged_and_originals_ignored_unless_named() {
     assert_eq!(model.json["bufferViews"].as_array().unwrap().len(), 1);
     assert_eq!(model.bin.as_ref().unwrap().len(), 12);
 
-    // wall.png only feeds the model; ui.png is named by the bundle; logo.png
-    // is named by a model that keeps it
     assert_eq!(o.removed, BTreeSet::from(["images/wall.png".to_string()]));
     assert_eq!(out.summary.kept_originals.len(), 1);
     assert_eq!(out.summary.kept_originals[0].0, "images/ui.png");
@@ -171,7 +166,6 @@ fn models_are_rewritten_staged_and_originals_ignored_unless_named() {
     assert_eq!(out.summary.encoded, 3);
     assert!(out.summary.bytes_after < out.summary.bytes_before);
 
-    // the normal map was encoded as one
     let modes: BTreeSet<&str> = out.manifest["textures"]
         .as_array()
         .unwrap()
@@ -292,7 +286,6 @@ fn a_disabled_overlay_is_not_applied() {
 #[test]
 fn a_quoted_stem_keeps_the_original() {
     let (t, root, _) = scene("textures-stem");
-    // code that appends the extension itself: `${name}.png`
     t.write(
         "bin/index.js",
         "const names = ['wall', \"other\"]; names.map(n => `images/${n}.png`); 'images/ui.png'",
@@ -307,7 +300,6 @@ fn a_quoted_stem_keeps_the_original() {
         .collect();
     assert_eq!(kept, BTreeSet::from(["images/ui.png", "images/wall.png"]));
 
-    // an unquoted or partial stem is not a reference
     assert!(names_image("const x = 'wall'", "images/wall.png"));
     assert!(names_image("load(`wall`)", "images/wall.png"));
     assert!(names_image("{\"src\":\"wall\"}", "images/wall.png"));
@@ -315,7 +307,6 @@ fn a_quoted_stem_keeps_the_original() {
     assert!(!names_image("const wall = 1", "images/wall.png"));
     assert!(!names_image("'wallpaper'", "images/wall.png"));
     assert!(!names_image("''", "images/.png"), "no empty stem");
-    // a folder before the stem, the extension appended
     assert!(names_image("'images/wall' + '.png'", "images/wall.png"));
     assert!(names_image("`${dir}/wall`", "images/wall.png"));
     assert!(!names_image("'images/wallpaper'", "images/wall.png"));
@@ -407,7 +398,6 @@ fn the_ignore_difference_names_both_directions() {
         warning.ends_with("served in the preview: none"),
         "{warning}"
     );
-    // a manifest without the list (or none at all) compares as empty
     assert_eq!(ignore_difference_warning(&json!({}), &none), None);
     assert!(ignored_warning(3).starts_with("3 original image(s) left out of the upload"));
     assert!(ignored_warning(3).contains("--keep-source-textures"));
@@ -439,7 +429,6 @@ fn progress_is_reported_only_while_encoding() {
     assert!(first.iter().all(|p| p.total == 3 && p.failed == 0));
     assert_eq!(first.len(), 4, "one at the start, one per encode");
 
-    // everything cached: nothing to report
     optimize(
         &root,
         &rels,
@@ -484,11 +473,9 @@ fn a_run_with_unchanged_inputs_sends_nothing() {
     assert!(last.bytes_after > 0 && last.bytes_after < last.bytes_before);
     assert!(root.join(STAGE).join(PREVIEW_MANIFEST).is_file());
 
-    // nothing moved: no run, nothing sent
     assert!(!import::import_once(&root, &fake, 2, &send, false));
     assert!(sent.lock().unwrap().is_empty());
 
-    // code changed, every texture cached and the overlay the same: still silent
     std::fs::write(root.join("bin/index.js"), "'images/ui.png'; // edited").unwrap();
     assert!(!import::import_once(&root, &fake, 2, &send, false));
     assert!(sent.lock().unwrap().is_empty());
@@ -587,14 +574,12 @@ fn the_import_encodes_nothing_with_the_setting_off() {
     let rels = crate::deploy::collect_publishable_files(&root).unwrap();
     assert_eq!(publishable(&root, rels.clone()), rels);
 
-    // turned on: the next run encodes and applies it
     enable_in_settings(&root);
     assert!(import::import_once(&root, &fake, 2, &send, false));
     let last = *sent.lock().unwrap().last().unwrap();
     assert!(last.enabled && last.state == import::ImportState::Ready);
     assert!(staged_source(&root, "models/a.glb").is_some());
 
-    // turned off again: the overlay goes and clients are told once
     settings::apply(
         &root,
         Overrides {
@@ -727,12 +712,10 @@ fn a_texture_too_small_to_gain_is_not_retried() {
     let sent: Mutex<Vec<import::ImportStatus>> = Mutex::new(Vec::new());
     let send = |s: import::ImportStatus| sent.lock().unwrap().push(s);
     import::import_once(&root, &encoder, 2, &send, false);
-    // the embedded texture only: the two tiny images never reach the encoder
     assert_eq!(encodes.load(std::sync::atomic::Ordering::Relaxed), 1);
     let last = *sent.lock().unwrap().last().unwrap();
     assert_eq!((last.state, last.failed), (import::ImportState::Ready, 2));
 
-    // a code-only save: nothing retried, nothing sent
     sent.lock().unwrap().clear();
     std::fs::write(root.join("bin/index.js"), "'images/ui.png'; // edited").unwrap();
     assert!(!import::import_once(&root, &encoder, 2, &send, false));
@@ -777,12 +760,10 @@ async fn a_deploy_with_the_setting_off_needs_no_stage() {
         assert!(!root.join(STAGE).exists(), "no stage, no lock file");
         assert_eq!(payload_publishable(&root, rels.clone()), rels);
     }
-    // a stage from an earlier run, the setting now off
     run(&root, Settings::default(), &FAKE);
     let count = |dir: &str| std::fs::read_dir(root.join(STAGE).join(dir)).map_or(0, |d| d.count());
     assert_eq!((count("ktx2"), count("cache")), (3, 3));
     let held = lock_stage(&root).unwrap();
-    // another process holds it: the deploy doesn't wait, and sweeps nothing
     drop(
         stage_for_deploy(&root, Overrides::default(), true)
             .await
@@ -836,7 +817,6 @@ fn a_copy_with_the_same_size_and_time_moves_the_key() {
     let before = file_key(&path).unwrap();
     let modified = std::fs::metadata(&path).unwrap().modified().unwrap();
     let len = usize::try_from(std::fs::metadata(&path).unwrap().len()).unwrap();
-    // the same size, other bytes, renamed over it with the old time
     let other = noise_png(64, 64, 31);
     let mut bytes = other.clone();
     bytes.resize(len, 0);
@@ -872,7 +852,6 @@ fn a_deploy_overlay_leaves_the_preview_alone() {
         },
     );
     let rels = vec!["a.glb".to_string(), "t.png".to_string()];
-    // a deploy with the setting off
     deploys().insert(root.to_path_buf(), None);
     assert_eq!(payload_publishable(root, rels.clone()), rels);
     assert_eq!(payload_source(root, "a.glb"), None);
@@ -881,7 +860,6 @@ fn a_deploy_overlay_leaves_the_preview_alone() {
         staged_source(root, "a.glb"),
         Some(PathBuf::from("/stage/a.glb"))
     );
-    // done: the payload is the preview's again
     deploys().remove(root);
     assert_eq!(payload_publishable(root, rels.clone()), ["a.glb"]);
     registry().remove(root);
@@ -899,7 +877,6 @@ fn an_edited_model_is_served_from_its_source_until_the_next_run() {
     assert!(staged_source(&root, "models/a.glb").is_some());
     assert!(!publishable(&root, rels.clone()).contains(&"images/wall.png".to_string()));
 
-    // re-exported: same bytes, a new modification time
     std::thread::sleep(std::time::Duration::from_millis(20));
     std::fs::write(root.join("models/a.glb"), &glb).unwrap();
     assert_eq!(staged_source(&root, "models/a.glb"), None);

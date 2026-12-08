@@ -15,7 +15,6 @@ export type Facet =
       top: string
       labelKey: string
       icon?: IconName
-      // The label keys of what the category sits under, outermost first, for the row's subline.
       parents: string[]
     }
   | { kind: "rarity"; key: string }
@@ -26,11 +25,6 @@ export function facetId(facet: Facet): string {
   return `${facet.kind}:${facet.key}`
 }
 
-/**
- * The one normalization on both sides of the match: NFC, lower case, no diacritics, trimmed, single
- * spaces. Small and explicit on purpose: it is not the highlighter's folding and it cuts no punctuation,
- * so "t-shirt" and "tshirt" are two aliases, not one rule.
- */
 export function normalizeAlias(text: string): string {
   return text
     .normalize("NFC")
@@ -162,7 +156,6 @@ export const RARITY_ALIASES: Readonly<Record<string, readonly string[]>> = {
   unique: ["unique", "unico", "unica"]
 }
 
-// Every facet the sidebar and the rarity filter can express, keyed the way the URL carries them.
 function categoryFacets(): Map<string, Facet> {
   const out = new Map<string, Facet>()
   for (const top of CATEGORIES) {
@@ -207,7 +200,6 @@ for (const facet of FACETS) {
   }
 }
 
-/** The facets a query names: the whole query, normalized, against the aliases. At most MAX_FACETS. */
 export function facetsFor(query: string): Facet[] {
   const normalized = normalizeAlias(query)
   if (normalized.length < 2) return []
@@ -217,11 +209,6 @@ export function facetsFor(query: string): Facet[] {
   return [...unique.values()].slice(0, MAX_FACETS)
 }
 
-/**
- * The destination, built from nothing but the facet: the filters the sidebar would set and no others,
- * so nothing from the page the reader is on contradicts it. Without a query the grid keeps its own
- * default status (on sale).
- */
 export function facetUrl(facet: Facet): string {
   const params = new URLSearchParams()
   if (facet.kind === "rarity") {

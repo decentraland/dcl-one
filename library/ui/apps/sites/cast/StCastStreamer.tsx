@@ -101,7 +101,6 @@ function CastAvatar({ name = 'Streamer', size = 100 }: { name?: string; size?: n
 }
 
 type ToastAction = { label: string; onClick: () => void }
-/** `onDismiss`: without it the toast has no close button (it goes away on its own). */
 export type Toast = {
   id: string
   title: string
@@ -148,7 +147,6 @@ function CastToast({
   )
 }
 
-/** A device the cast uses; it is a picker (a button with a chevron) only with `onPick`. */
 function DeviceRow({
   glyph,
   label,
@@ -184,7 +182,6 @@ function DeviceRow({
   )
 }
 
-/** A live control. `on === false` draws it switched off; `onDevices` adds its device chevron. */
 function CircleControl({
   glyph,
   label,
@@ -241,31 +238,21 @@ type StCastStreamerProps = {
   onLeave?: () => void
   retryLabel?: string
   leaveLabel?: string
-  /** Live media (local camera or screen share); without it the live view shows the avatar. */
   stage?: ReactNode
-  /** Makes the onboarding name field controlled. */
   onNameChange?: (name: string) => void
-  /** The onboarding JOIN NOW; inert without it. */
   onJoin?: () => void
-  /** The onboarding device rows; each is a picker only with `onPickDevice`. */
   devices?: { mic: string; speaker: string; camera: string }
   onPickDevice?: (kind: 'mic' | 'speaker' | 'camera') => void
-  /** Live: the microphone and camera, drawn off when `false`. */
   micOn?: boolean
   cameraOn?: boolean
   onToggleMic?: () => void
   onToggleCamera?: () => void
-  /** Live: the screen share; `shareBusy` while one is starting. */
   sharing?: boolean
   shareBusy?: boolean
   onToggleShare?: () => void
-  /** Blocks the microphone and camera while a toggle is under way. */
   devicesBusy?: boolean
-  /** Live: LEAVE STREAM. */
   onLeaveStream?: () => void
-  /** Live: mute the Cast's audio in this tab. */
   onToggleTabMute?: () => void
-  /** Live: the chat and people buttons; each is shown only with its handler. */
   onOpenChat?: () => void
   onOpenPeople?: () => void
 }

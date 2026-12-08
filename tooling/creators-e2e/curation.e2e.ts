@@ -13,7 +13,6 @@ afterEach(async () => {
 
 const CREATOR = '0x' + '22'.repeat(20)
 const NOW = new Date().toISOString()
-// On chain, never reviewed and without a review request yet: what the committee sees as new and to review.
 const submitted = collection({
   name: 'Neon Streetwear',
   eth_address: CREATOR,
@@ -23,7 +22,6 @@ const submitted = collection({
   reviewed_at: NOW,
   updated_at: NOW
 })
-// The stored files are the ones on chain, so the approval needs no rescue.
 const items = [0, 1].map(index =>
   publishedItem(submitted, index, {
     is_approved: false,
@@ -70,7 +68,6 @@ describe('curation', () => {
     await clickTestId(page, 'review-action-approve')
     await waitForTestId(page, 'approval-steps', 30_000)
 
-    // Items go to the Catalyst first, then the committee approves the collection on chain.
     await clickTestId(page, 'approval-deploy')
     await waitForTestId(page, 'approval-approve', 60_000)
     expect(app.writes.filter(write => write === 'POST /content/entities')).toHaveLength(items.length)
@@ -97,7 +94,6 @@ describe('curation', () => {
     await waitForTestId(page, 'review-bar', 30_000)
 
     await clickTestId(page, 'review-action-reject')
-    // Nobody is assigned yet, so the curator takes the review before deciding.
     await waitForTestId(page, 'assign-curator-modal')
     await clickTestId(page, 'assign-curator-submit')
     await waitForTestId(page, 'review-reject-confirm')
@@ -126,7 +122,6 @@ describe('curation', () => {
 describe('curation of a collection already approved once', () => {
   const T0 = new Date(Date.now() - 30 * 24 * 60 * 60_000).toISOString()
   const T1 = new Date(Date.now() - 20 * 24 * 60 * 60_000).toISOString()
-  // On the market since its first approval: reviewed after it was created.
   const approvedOnce = (overrides: Parameters<typeof collection>[0] = {}) =>
     collection({
       name: 'Neon Streetwear',
@@ -160,7 +155,6 @@ describe('curation of a collection already approved once', () => {
 
   it('rescues changed items on chain before deploying them', async () => {
     const updated = approvedOnce()
-    // The creator changed both items: their stored files no longer match the hashes on chain.
     const changed = [0, 1].map(index =>
       publishedItem(updated, index, { content_hash: `bafyonchain${index}`, local_content_hash: `bafychanged${index}` })
     )
@@ -176,14 +170,12 @@ describe('curation of a collection already approved once', () => {
     const { page } = app
     await waitForTestId(page, 'review-bar', 30_000)
     await clickTestId(page, 'review-action-approve')
-    // Changed items start with the rescue; the collection is already approved, so no approval follows the deploy.
     await waitForTestId(page, 'approval-step-rescue', 30_000)
 
     await clickTestId(page, 'approval-rescue')
     await waitForTestId(page, 'approval-deploy', 60_000)
     const rescue = app.transactions.find(tx => tx.fn === 'manageCollection')
     expect(String(rescue?.args?.collection).toLowerCase()).toBe(updated.contract_address)
-    // The rescue puts each changed item's current hash on chain, and the indexer reports exactly those hashes.
     const inner = decodeTransaction({ ...rescue!, data: (rescue!.args!.data as string[])[0] })
     expect(inner.fn).toBe('rescueItems')
     const sent = Object.fromEntries(
@@ -242,7 +234,6 @@ describe('curation of a collection already approved once', () => {
     const { page } = app
     await waitForTestId(page, 'review-bar', 30_000)
     await clickTestId(page, 'review-action-enable')
-    // Enabling switches the collection back on as last approved: one approval, nothing redeployed.
     await waitForTestId(page, 'approval-step-approve', 30_000)
     await clickTestId(page, 'approval-approve')
     await waitForTestId(page, 'success-modal-modal', 60_000)

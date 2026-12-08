@@ -1,6 +1,3 @@
-// Turns reviewed drafts into an ordered upload plan and executes it against builder-server.
-// Variants merge into their target (batch drafts client-side, existing items via representation
-// append) so a base item is never uploaded after a variant that depends on it.
 import {
   ALREADY_PUBLISHED_STATUS,
   BuilderServerError,
@@ -22,15 +19,12 @@ import { assertItemSize, type MeasureDeps } from './itemSize'
 import type { Item } from './items'
 
 export type UploadDraft = ItemDraftPayload & {
-  /** When set, this draft is a body-shape variant of another batch draft or an existing item. */
   variantTargetId?: string
 }
 
-/** One PUT+files request; carries every draft id it satisfies so failures map back to drafts. */
 export type UploadOperation = {
   built: BuiltItem
   draftIds: string[]
-  /** True when this operation updates an existing collection item instead of creating one. */
   isExistingItemUpdate: boolean
 }
 
@@ -40,11 +34,9 @@ export type UploadResult = {
   savedDraftIds: string[]
   failedDraftIds: string[]
   failureReason: UploadFailureReason | null
-  /** The node's own words for the failure `failureReason` names, when it refused at one of its bounds. */
   refusal: BoundRefusal | null
 }
 
-/** Drafts whose linked URN an earlier draft of the batch already takes: uploading both would overwrite or fail one. */
 export function findDuplicateUrns(drafts: UploadDraft[]): string[] {
   const seen = new Set<string>()
   return drafts.flatMap(draft => {
@@ -55,11 +47,6 @@ export function findDuplicateUrns(drafts: UploadDraft[]): string[] {
   })
 }
 
-/**
- * Builds the ordered operation list: base items first (batch variants merged into them), then
- * representation appends onto existing collection items. `replaceByUrn` (linked edit in bulk) turns a draft with an
- * existing item's URN into an update of that item; otherwise it stays a new item, which the server refuses.
- */
 export async function planUpload(
   drafts: UploadDraft[],
   existingItems: Item[],
@@ -70,7 +57,6 @@ export async function planUpload(
 
   for (const draft of drafts.filter(candidate => !candidate.variantTargetId)) {
     const built = await buildItem(draft)
-    // A linked item re-uploaded under its own URN replaces the existing item (legacy "edit in bulk").
     const existing = replaceByUrn && draft.urn ? existingItems.find(item => item.urn === draft.urn) : undefined
     const operation: UploadOperation = {
       built: existing
@@ -86,7 +72,6 @@ export async function planUpload(
   for (const draft of drafts.filter(candidate => !!candidate.variantTargetId)) {
     const targetOperation = builtByDraftId.get(draft.variantTargetId!)
     if (targetOperation) {
-      // Variant of another draft in this batch: merge into that item before it uploads.
       targetOperation.built = await addRepresentationToItem(targetOperation.built, draft)
       targetOperation.draftIds.push(draft.id)
       continue
@@ -105,11 +90,6 @@ export async function planUpload(
   return operations
 }
 
-/**
- * The operation a draft will be saved in, built exactly as the upload builds it (thumbnail quantized, image.png
- * rendered, a variant merged into its target), so its size can be shown before saving. Only the drafts that share
- * that operation are built: the draft, the batch draft it is a variant of, and that draft's other variants.
- */
 export async function planDraftUpload(
   draftId: string,
   drafts: UploadDraft[],
@@ -144,20 +124,11 @@ function toFailureReason(error: unknown): UploadFailureReason {
 // Only a collection-level refusal makes the remaining operations pointless.
 const ABORTING_REASONS: UploadFailureReason[] = ['locked', 'published']
 
-/**
- * Re-checks the caps right before the PUT (legacy sagas): the thumbnail's own, then the item's whole size as the
- * catalyst counts it (lib/itemSize). An update onto an existing item counts the stored files it keeps, read by hash.
- */
 async function checkOperationSize(operation: UploadOperation, measure: MeasureDeps): Promise<void> {
   assertThumbnailSize(operation.built.blobs)
   await assertItemSize(operation.built, measure)
 }
 
-/**
- * Uploads the operations sequentially. A locked/published collection aborts the rest (retrying
- * can never succeed); any other failure moves on to the next operation. The reason and the
- * refusal reported are the one failure shown, so its words never describe another operation's.
- */
 export async function executeUpload(
   address: string,
   operations: UploadOperation[],

@@ -1,11 +1,8 @@
 import type { Vec2 } from './mapCoords'
 
 /**
- * The parcel a multi-parcel place's marker is drawn on. It walks the parcels in order, starting
- * on the first, and moves to a parcel when that parcel is nearer the average than the distance
- * last recorded. That distance is the step from the previously chosen parcel to the newly chosen
- * one (from the origin, for the first), not a distance to the average. The result therefore
- * depends on parcel order and is not always the parcel nearest the middle.
+ * The parcel a multi-parcel place's marker sits on. Parcels are walked in order; one is taken when it is nearer the average
+ * than the last recorded step (the distance from the previous choice, the origin for the first). Order matters, so it is not always the nearest to the middle.
  */
 export function parcelsCenter(positions: readonly Vec2[]): Vec2 {
   let cx = 0

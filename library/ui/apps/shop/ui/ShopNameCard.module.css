@@ -1,7 +1,4 @@
-/* ShopNameCard — the design's shop card in its NAMEs variant, at the RESALE NAME grid's 197px: a 203px art
-   (the thumbnail's 14px tuck under the info included), then the info on Transparencies/Black 40. The art's
-   layers sit where the design's Item frame puts them; the flap's insets are its percentages of the art. The
-   ring is the shop card's: 4px off the card, 4px wide, on hover and focus. */
+/* ShopNameCard: the shop card's NAMEs variant at the RESALE NAME grid's 197px: a 203px art (its 14px tuck under the info included), then the info on Transparencies/Black 40. The flap's insets are percentages of the art. The ring is 4px off the card, 4px wide, on hover and focus. */
 .card {
   composes: palette from './ShopNameArt.module.css';
   position: relative;
@@ -148,7 +145,6 @@
   height: 21.653px;
 }
 
-/* The info: 22px down (14 of them under the art's tuck), 11px in, 6px between its lines. */
 .info {
   display: flex;
   flex-direction: column;

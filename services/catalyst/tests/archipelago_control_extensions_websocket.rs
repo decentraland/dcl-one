@@ -1,4 +1,3 @@
-// from: catalyrst/crates/catalyrst-archipelago/tests/control_extensions_websocket.rs
 use std::{sync::Arc, time::Duration};
 
 use alloy::signers::{SignerSync, local::PrivateKeySigner};
@@ -80,7 +79,6 @@ impl Server {
             let candidate = uuid::Uuid::new_v4().to_string();
             sqlx::query("INSERT INTO social.pulse_authority_generation(deployment_audience,epoch,source_incarnation) VALUES('test-realm',nextval('social.archipelago_v4_connection_epoch'),$1::uuid) ON CONFLICT(deployment_audience) DO NOTHING")
                 .bind(candidate).execute(&pool).await.unwrap();
-            // Same-database replica fixtures share the one authoritative source.
             sqlx::query_scalar::<_, String>("SELECT source_incarnation::text FROM social.pulse_authority_generation WHERE deployment_audience='test-realm'")
                 .fetch_one(&pool).await.unwrap()
         } else {
@@ -108,7 +106,6 @@ impl Server {
                 .ok_or(catalyst::comms::gatekeeper::bus::RequestError::NoResponders)?;
             Ok(plan.encode_to_vec())
         }));
-        // An audience with no reachable fence table is the "configured but failed" authority.
         let pool = if available {
             pool
         } else {
@@ -217,8 +214,6 @@ impl Server {
         stamp
     }
 
-    // These transport/SQL fixtures select a native registration explicitly. The real
-    // broker test below covers legacy producer, Pulse election and selected acquisition.
     async fn select_native_owner(
         &self,
         wallet: &PrivateKeySigner,
@@ -738,7 +733,6 @@ async fn configured_legacy_heartbeat_reaches_real_pulse_clustering_over_nats() {
         "Welcome alone changes no room authority"
     );
     legacy_barrier(&mut socket, 17).await;
-    // A second real producer wins by completion, while the first signaling link remains live.
     tokio::time::timeout(Duration::from_secs(15), async {
         loop {
             send(&mut other, &heartbeat).await;
@@ -760,7 +754,6 @@ async fn configured_legacy_heartbeat_reaches_real_pulse_clustering_over_nats() {
         .bind(&address).bind(&device_session).fetch_one(&fixture.pool).await.unwrap();
     assert!(legacy_epoch > initial.1);
     legacy_barrier(&mut socket, 18).await;
-    // A native registration has no /ws, yet must acquire the known selected SQL predecessor.
     let native = format!("{:#x}", PrivateKeySigner::random().address());
     let position = catalyst::comms::pulse::decentraland::common::Vector3 {
         x: 1.0,
@@ -843,8 +836,6 @@ async fn configured_legacy_heartbeat_reaches_real_pulse_clustering_over_nats() {
         "promotion allocates a new candidate epoch"
     );
     socket.close(None).await.unwrap();
-    // The unchanged clients stop after 30 seconds with no island. A wallet that signs in again
-    // inside its last room lease, after its slot retired, gets its island at once.
     let again = PrivateKeySigner::random();
     let lookup = format!("peer.{:#x}.cluster_lookup", again.address());
     let session = format!("{:#x}", again.address()).into_bytes();
@@ -854,7 +845,6 @@ async fn configured_legacy_heartbeat_reaches_real_pulse_clustering_over_nats() {
             .unwrap();
         admit_legacy(&mut socket, &again).await;
         if retires {
-            // The welcome's lookup finds no selection, so the closed session's slot retires.
             let mut retirement = client
                 .subscribe(lookup.replace("cluster_lookup", "selection_retirement"))
                 .await
@@ -889,7 +879,6 @@ async fn configured_legacy_heartbeat_reaches_real_pulse_clustering_over_nats() {
         .await
         .expect("a sign-in inside the wallet's last room lease gets an island in 10 seconds");
         socket.close(None).await.unwrap();
-        // Pulse drops the closed session in its next passes, as it does in service.
         while let Ok(Ok(reply)) = tokio::time::timeout(
             Duration::from_millis(200),
             client.request(lookup.clone(), session.clone().into()),
@@ -1157,8 +1146,6 @@ async fn configured_heartbeats_coalesce_legacy_intents_without_per_heartbeat_own
             .collect::<Vec<_>>()
     };
 
-    // The server runs on this test's thread; capture the old owner snapshot query,
-    // not the independent selected-assignment poll that must remain in place.
     let reads = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let _second = tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default());
     let capture = tracing::subscriber::set_default(
@@ -1211,7 +1198,6 @@ async fn configured_heartbeats_coalesce_legacy_intents_without_per_heartbeat_own
             .any(|(subject, _)| subject == SUBJECT)
     );
 
-    // A different native owner retains priority; it does not revoke authenticated signaling.
     let native_session = "0x1111111111111111111111111111111111111111";
     let next = server
         .select_native_owner(&wallet, native_session, "island-next-native")
@@ -1487,7 +1473,6 @@ async fn configured_replica_signaling_cannot_steal_a_fresh_foreign_room() {
     assert_eq!(current.session, old.session);
     legacy_barrier(&mut first, 4).await;
     legacy_barrier(&mut second, 5).await;
-    // Only the owning coordinator can hand over its exact predecessor after positive selection.
     let next = first_replica
         .select_native_owner(&wallet, &session, "island-replica-current-room")
         .await;
@@ -1826,7 +1811,6 @@ async fn pulse_stamp_rejects_stale_sql_visibility_after_commit_wait_without_chan
             )
             .await;
         let stamp = server.stamp(&owner, "island-stamp-current").await;
-        // The SQL update is dispatched but cannot become visible until this transaction releases.
         let mut held = fixture.pool.begin().await.unwrap();
         sqlx::query("SELECT 1 FROM social.archipelago_v4_assignments WHERE deployment_audience = $1 AND owner_address = $2 AND lane_key = 'realm' FOR UPDATE")
             .bind("test-realm").bind(&owner.address).fetch_one(&mut *held).await.unwrap();
@@ -1911,8 +1895,6 @@ async fn pulse_stamp_rejects_stale_sql_visibility_after_commit_wait_without_chan
                 .unwrap()
                 .clone();
             if change == "source" {
-                // The old publisher has settled and its stale frame was rejected;
-                // its generation SHARE can no longer oppose this fixture cutover.
                 let previous_source = server.source_incarnation.lock().unwrap().clone();
                 let changed = sqlx::query("UPDATE social.pulse_authority_generation SET epoch=nextval('social.archipelago_v4_connection_epoch'),source_incarnation=$1::uuid,updated_at=timezone('UTC',clock_timestamp()) WHERE deployment_audience='test-realm' AND source_incarnation=$2::uuid")
                     .bind(&current.source_incarnation).bind(previous_source).execute(&fixture.pool).await.unwrap();

@@ -22,35 +22,25 @@ export type StackedBarSeries = {
   id: string;
   label: string;
   color: string;
-  /** One value for each date; `null` counts as 0 in the stack and reads "-" in the tooltip. */
   data: Array<number | null>;
 };
 
 export type StackedBarHover = { index: number; date: number; series: StackedBarSeries[] };
 
 export type StackedBarChartProps = {
-  /** Names the chart. The same text is the caption of the data table. */
   'aria-label': string;
-  /** Epoch milliseconds, one for each bar. */
   dates: number[];
-  /** Stacked in this order, the first at the bottom. */
   series: StackedBarSeries[];
   height?: number;
-  /** Fixed width in pixels. Without it the chart takes the width of its container. */
   width?: number;
   margin?: ChartMargin;
-  /** Part of each slot that stays empty (0 to 1). */
   gapRatio?: number;
-  /** Corner radius of the top of each bar. */
   radius?: number;
   yTickCount?: number;
-  /** Which bars take a label on the x axis. Default: every bar. */
   xTickFilter?: (date: number, index: number) => boolean;
   formatX?: (date: number) => string;
   formatY?: (value: number) => string;
-  /** Date text of the tooltip title and of the data table. Default: `formatX`. */
   formatDate?: (date: number) => string;
-  /** Content of the hover tooltip. Default: a table with one row for each series. */
   renderTooltip?: (hover: StackedBarHover) => ReactNode;
   className?: string;
   tooltipClassName?: string;
@@ -61,7 +51,6 @@ const defaultFormatY = (value: number) => String(value);
 
 const round3 = (value: number) => Math.round(value * 1000) / 1000;
 
-/** A rectangle with round corners at the top (or at the bottom for a stack under zero). */
 function stackOutline(
   x: number,
   top: number,
@@ -80,10 +69,6 @@ function stackOutline(
   return `M${n(x)},${n(bottom)}V${n(top + r)}A${r},${r} 0 0 1 ${n(x + r)},${n(top)}H${n(right - r)}A${r},${r} 0 0 1 ${n(right)},${n(top + r)}V${n(bottom)}Z`;
 }
 
-/**
- * One bar for each date, split into a segment for each series. The whole slot of a bar opens one tooltip
- * that lists every series, so the pointer does not have to hit a segment.
- */
 export default function StackedBarChart({
   'aria-label': ariaLabel,
   dates,
@@ -113,7 +98,6 @@ export default function StackedBarChart({
   const right = area.left + area.width;
   const bottom = area.top + area.height;
 
-  // Values over zero stack up and values under zero stack down, each from the zero line.
   const stacks = dates.map((_date, index) => {
     let up = 0;
     let down = 0;

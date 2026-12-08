@@ -8,7 +8,6 @@ import { buildResetItem } from '@/data/lib/creators/itemSync'
 import type { Item } from '@/data/lib/creators/items'
 import { invalidateCollectionItems } from './usePublishCollection'
 
-/** Moves a draft item into another draft collection: the same item save with a new collection id. */
 export function useMoveItem(address: string | undefined) {
   const queryClient = useQueryClient()
   return useMutation({
@@ -16,7 +15,6 @@ export function useMoveItem(address: string | undefined) {
       if (!address) throw new Error('Wallet disconnected')
       return saveItem(address, { ...item, collectionId }, {})
     },
-    // Both collections change, so every collection query is refetched rather than the two by id.
     onSuccess: (_, { item, collectionId }) => {
       track('bd_item_moved', { item_id: item.id, collection_id: collectionId })
       void queryClient.invalidateQueries(privateDomain('collection-items-all'))
@@ -27,10 +25,6 @@ export function useMoveItem(address: string | undefined) {
   })
 }
 
-/**
- * Puts an approved item back to the version deployed on the Catalyst: re-uploads the entity's files
- * and saves its metadata over the builder copy, as the legacy reset-item flow does.
- */
 export function useResetItem(address: string | undefined) {
   const queryClient = useQueryClient()
   return useMutation({

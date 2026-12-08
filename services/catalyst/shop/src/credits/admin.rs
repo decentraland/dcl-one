@@ -209,11 +209,7 @@ async fn signed_admin(
     if admins.iter().all(|list| list.is_empty()) {
         return Err(ApiError::unauthorized(refused));
     }
-    // The shared path rule admits a proxy `x-original-path` that merely ENDS
-    // with the route, and a bare `/credits` is also the tail of every wallet's
-    // own balance route (`/credits/users/{address}/credits`), which an admin
-    // signs routinely. A replayed signature over that path must not open an
-    // admin route, so here the header counts only when it IS the route.
+    // The shared path rule admits a proxy `x-original-path` that only ENDS with the route; a bare `/credits` is also the tail of every wallet's balance route. A replayed signature over such a path must not open an admin route, so the header counts only when it IS the route.
     let headers = exact_original_path(headers, route_path);
     let validator = state.eip1654.as_deref();
     let validator = if !method.eq_ignore_ascii_case("get") {
@@ -325,7 +321,6 @@ pub fn validated_reason(reason: &Option<String>) -> Result<Option<String>, ApiEr
 /// studio is refused rather than granted without one.
 pub fn refuse_studio_name(value: Option<&Value>) -> Result<(), ApiError> {
     match value {
-        // Blank is none, as every other optional field of these routes reads it.
         None | Some(Value::Null) => Ok(()),
         Some(Value::String(name)) if name.trim().is_empty() => Ok(()),
         Some(_) => Err(ApiError::bad_request(

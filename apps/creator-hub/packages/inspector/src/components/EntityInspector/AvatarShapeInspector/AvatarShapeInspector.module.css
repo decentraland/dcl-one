@@ -37,7 +37,6 @@
   font-size: 12px;
 }
 
-/* Field labels: body/xs in Pearl, with the help icon beside them. */
 .fieldLabel {
   display: inline-flex;
   align-items: center;
@@ -172,7 +171,6 @@
   background: var(--gray-0);
 }
 
-/* Wearables and animation: one drop target for Local Assets. */
 .dropZone {
   display: flex;
   flex-direction: column;

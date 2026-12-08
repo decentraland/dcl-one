@@ -58,7 +58,6 @@ vi.mock('../../../hooks/useFeatureFlag', () => ({
   useFeatureFlag: () => ({ enabled: state.autoCuration, isLoading: state.flagLoading })
 }))
 vi.mock('../../../hooks/useItemSync', () => ({ useItemSyncs: () => state.syncs }))
-// Checks exactly the items it is handed, like the real hook, with canned results.
 vi.mock('../../../hooks/useCollectionValidation', () => ({
   useCollectionValidation: (items: Item[], enabled: boolean) => ({
     results: new Map(
@@ -236,7 +235,6 @@ describe('ReviewBar', () => {
   })
 
   function pickReason(code: string) {
-    // The list stays open between picks.
     if (!screen.queryByTestId('reject-reasons-listbox')) fireEvent.click(screen.getByTestId('reject-reasons'))
     fireEvent.click(screen.getByTestId(`reject-reasons-option-${code}`))
   }
@@ -432,7 +430,6 @@ describe('ReviewBar', () => {
   })
 
   it('leads the verdict with the failed items and folds the passed ones', () => {
-    // A run always belongs to a review request.
     state.curation = {
       id: 'r1',
       collectionId: 'c1',
@@ -483,7 +480,6 @@ describe('ReviewBar', () => {
   })
 
   it('lists the items without sections when they all share one outcome', () => {
-    // A run always belongs to a review request.
     state.curation = {
       id: 'r1',
       collectionId: 'c1',
@@ -521,7 +517,6 @@ describe('ReviewBar', () => {
   })
 
   it('opens a lone item, whatever its outcome', () => {
-    // A run always belongs to a review request.
     state.curation = {
       id: 'r1',
       collectionId: 'c1',

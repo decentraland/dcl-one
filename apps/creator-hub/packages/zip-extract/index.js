@@ -1,19 +1,10 @@
 'use strict';
 
-// Unpacks a zip archive with `node:zlib` and no other package. It has the call shape of
-// `extract-zip` (`extract(zipPath, { dir, onEntry })`), so a package that requires `extract-zip`
-// can be pointed at this one.
-//
-// It never makes a link: it skips a link entry and reports it to `onSkip(entry, reason)`, or as a
-// process warning when `onSkip` is not given. It writes below `dir` only: a name that leaves
-// `dir`, and a folder of `dir` that is a link to another place, both stop the extraction.
-// It reads stored and deflated entries, also in zip64 archives. Encrypted and multi-disk archives
-// are refused.
-//
-// It reads only the end record and the central directory into memory. It sends the data of each
-// entry from the archive to the target file in small parts, so the memory use does not grow with
-// the size of an entry. It stops an entry as soon as it is larger than the size it states, and it
-// removes the file of an entry that fails.
+// Unpacks a zip with node:zlib only, with the call shape of extract-zip: extract(zipPath, { dir, onEntry }).
+// Never makes a link: a link entry is skipped and reported to onSkip(entry, reason), or as a warning.
+// Writes only below dir: a name leaving dir, or a link folder inside it, stops the extraction.
+// Reads stored and deflated entries (zip64 too); refuses encrypted and multi-disk archives.
+// Streams each entry in small parts, stops at its stated size and removes a failed file.
 
 const fs = require('node:fs');
 const path = require('node:path');
@@ -30,7 +21,6 @@ const ZIP64_LOCATOR_SIZE = 20;
 const ZIP64_EXTRA = 0x0001;
 const UNICODE_PATH_EXTRA = 0x7075;
 const FLAG_UTF8 = 0x800;
-// The upper half of code page 437, the name encoding of a zip entry without the UTF-8 flag.
 const CP437_HIGH =
   'ÇüéâäàåçêëèïîìÄÅÉæÆôöòûùÿÖÜ¢£¥₧ƒáíóúñÑªº¿⌐¬½¼¡«»░▒▓│┤╡╢╖╕╣║╗╝╜╛┐' +
   '└┴┬├─┼╞╟╚╔╩╦╠═╬╧╨╤╥╙╘╒╓╫╪┘┌█▄▌▐▀αßΓπΣσµτΦΘΩδ∞φε∩≡±≥≤⌠⌡÷≈°∙·√ⁿ²■\u00a0';
@@ -57,7 +47,6 @@ function readUInt64(buffer, at) {
   return Number(value);
 }
 
-// Gives fewer bytes than `length` only at the end of the file.
 async function readAt(handle, length, position) {
   const buffer = Buffer.alloc(length);
   let done = 0;
@@ -133,8 +122,7 @@ async function findDirectory(handle, fileSize) {
   };
 }
 
-// The zip64 field holds, in this order, each size and the offset that its record sets to
-// 0xffffffff.
+// zip64 extra field: the sizes, then the offsets its record sets to 0xffffffff, in this order.
 function zip64Values(directory, from, to, fileName) {
   for (let at = from; at + 4 <= to; at += 4 + directory.readUInt16LE(at + 2)) {
     if (directory.readUInt16LE(at) !== ZIP64_EXTRA) continue;
@@ -228,8 +216,7 @@ function pathParts(fileName, folder) {
   }
   const parts = fileName.split('/').filter(part => part !== '' && part !== '.');
   if (parts.includes('..')) throw new Error(`Entry name "${fileName}" leaves the target folder`);
-  // Windows drops trailing dots and spaces when it opens a name, so a part of dots and spaces only
-  // (`...`, `.. `) means `.` or `..` there.
+  // Windows drops trailing dots and spaces, so a name of only dots and spaces means `.` or `..` there.
   if (parts.some(part => /^[. ]+$/.test(part))) {
     throw new Error(`Invalid entry name "${fileName}": a part has only dots and spaces`);
   }
@@ -241,8 +228,7 @@ function isInside(root, target) {
   return target === root || target.startsWith(root + path.sep);
 }
 
-// A folder that exists already can be a link to another place. Only the nearest existing folder
-// can be one: this module makes the folders below it, and it makes no link.
+// An existing folder may be a link elsewhere; only the nearest existing one can be, and this module makes no links.
 async function makeFolder(root, folder, fileName) {
   let existing = folder;
   while (!fs.existsSync(existing)) existing = path.dirname(existing);

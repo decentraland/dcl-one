@@ -1,6 +1,4 @@
-// The device's preview decision, measuring the link first when it is all that is left to decide: a phone, data
-// saver or a device below the bar has already settled on `lite`, and that visitor does not pay for the download.
-// One probe per page load, shared by every preview on it (as shop@ae3083ac's useMeasuredMbps).
+// The preview's device decision. The link is probed only when it is what is left to decide, and one probe per page load serves every preview on it.
 
 import { measureDownlinkMbps } from "@web-core/connection-speed";
 
@@ -13,10 +11,6 @@ function measuredLink(): Promise<number | null> {
   return link;
 }
 
-/**
- * Calls `decided` with the device's decision: at once when the device alone settles it, after the probe otherwise.
- * Returns the cleanup that drops a decision arriving after the caller is gone.
- */
 export function decidePreviewDevice(decided: (decision: RendererDecision) => void): () => void {
   const first = pickRenderer();
   if (first.reason !== "optimistic-default") {
@@ -32,7 +26,6 @@ export function decidePreviewDevice(decided: (decision: RendererDecision) => voi
   };
 }
 
-/** Forgets the page's probe reading (tests). */
 export function resetMeasuredLinkForTests(): void {
   link = undefined;
 }

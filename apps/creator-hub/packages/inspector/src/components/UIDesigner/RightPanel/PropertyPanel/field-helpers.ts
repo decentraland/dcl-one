@@ -79,7 +79,6 @@ export function isFieldSet(field: FieldConfig, value: Record<string, unknown> | 
   return fieldSetPaths(field).some(p => p in value);
 }
 
-/** Whether a field belongs in its group's `+ Add property` menu. */
 export function isAddableField(
   field: FieldConfig,
   value: Record<string, unknown> | null,
@@ -93,7 +92,6 @@ export function isAddableField(
   );
 }
 
-/** Whether an inline-addable field shows its `+` stub rather than its control. */
 export function isInlineStub(field: FieldConfig, value: Record<string, unknown> | null): boolean {
   return !!field.inlineAdd && !isFieldSet(field, value);
 }
@@ -110,7 +108,6 @@ export function hiddenOnRoot(
   return !isAbsolute(value);
 }
 
-/** Seed patch written when the user ADDS an optional prop — a sensible default plus whatever `addAlso` declares. */
 export function buildAddPatch(field: FieldConfig): Record<string, unknown> {
   return { ...seedPatch(field), ...field.addAlso };
 }

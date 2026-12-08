@@ -84,7 +84,6 @@
   border-radius: var(--shape-borderRadius);
 }
 
-/* A focused, closed select is 5% darker. */
 .cycleSelect.cycleSelect.cycleSelect [role="combobox"]:focus:not([aria-expanded="true"]) {
   background-color: rgba(0, 0, 0, 0.05);
 }
@@ -98,7 +97,6 @@
   color: var(--dcl-silver);
 }
 
-/* The list is 10px under the select, on whole pixels; the Select puts it at 4px. */
 .cycleMenu.cycleMenu {
   left: round(var(--popover-left), 1px);
   top: round(var(--popover-top), 1px);
@@ -207,7 +205,6 @@
   overflow-wrap: break-word;
 }
 
-/* 14px from the anchor (the Tooltip gives 12px), with an arrow 14px wide and 7px high. */
 .tooltip.tooltip:global(.tt__tip--top) {
   margin-top: -2px;
 }
@@ -426,7 +423,6 @@
   background: var(--palette-whiteTransparent-soft);
 }
 
-/* The call to action of the payout dialogs and the empty My Places state. */
 .cta.cta.cta.cta.cta {
   position: relative;
   font-family: var(--font-family);

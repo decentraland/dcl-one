@@ -97,13 +97,11 @@ function glowColor(rarity?: string | null): string {
   return glowEntry(rarity)?.color || rarityColor(rarity);
 }
 
-/** The glow's outer halo as a bare "r g b" triple. */
 export function rarityGlowRgb(rarity?: string | null): string {
   const rgb = parseHex(glowColor(rarity));
   return rgb ? rgb.join(" ") : "160 155 168";
 }
 
-/** The glow's centre: the rarity's hue at a fixed saturation and lightness, as "r g b". */
 export function rarityGlowCoreRgb(rarity?: string | null, lightness = 0.66, saturation?: number): string {
   const rgb = parseHex(glowColor(rarity));
   if (!rgb) return "160 155 168";
@@ -133,7 +131,6 @@ export function rarityGlowCoreRgb(rarity?: string | null, lightness = 0.66, satu
   return sector.map((channel) => Math.round((channel + lift) * 255)).join(" ");
 }
 
-/** Text colour for a tinted rarity chip: the hue, darkened until it reads on the pale fill. */
 export function rarityInk(rarity?: string | null, target = 120): string {
   const color = rarityColor(rarity);
   const rgb = parseHex(color);
@@ -160,7 +157,6 @@ export function rarityDescription(rarity?: string | null): string {
   return max ? t("rarity.supply", { rarity: name, max: max.toLocaleString("en-US") }) : t("rarity.plain", { rarity: name });
 }
 
-/** The media area's background: the rarity's hue gathering toward the edges. */
 export function rarityMedia(rarity?: string | null): string {
   const rgb = parseHex(rarityColor(rarity));
   if (!rgb) return "none";

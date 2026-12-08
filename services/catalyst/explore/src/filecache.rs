@@ -343,8 +343,6 @@ impl FileCache {
                 }
                 match self.evict_file(&path) {
                     Ok(()) => tracing::info!(path = %path.display(), len, "evicted"),
-                    // NotFound also answers a missing `evicted` directory:
-                    // only an entry no longer in the store is freed.
                     Err(e) if e.kind() == std::io::ErrorKind::NotFound && !path.exists() => {}
                     Err(e) => {
                         tracing::warn!(path = %path.display(), error = %e, "eviction failed");
@@ -789,8 +787,6 @@ pub(crate) mod tests {
     async fn a_failed_read_keeps_the_entry_and_discard_drops_it() {
         let dir = tempdir("read-error");
         let store = cache(&dir, u64::MAX);
-        // A directory where the file belongs: the read fails with an error
-        // other than NotFound, as a transient I/O error would.
         let unreadable = store.path("0/k").unwrap();
         std::fs::create_dir_all(&unreadable).unwrap();
         assert!(store.read_hit("0/k").await.is_none());
@@ -838,7 +834,6 @@ pub(crate) mod tests {
     async fn landing_failure_releases_key() {
         let dir = tempdir("land-release");
         let store = cache(&dir, u64::MAX);
-        // A file where the target's parent directory belongs makes landing fail.
         std::fs::write(store.path("blocked").unwrap(), b"file").unwrap();
         let supply = Supply::<String>::new(store, MEM);
         let result = supply
@@ -872,10 +867,8 @@ pub(crate) mod tests {
             _ = &mut get => panic!("fetch finished"),
             _ = entered.notified() => {}
         }
-        // Keep the same mutex observable across cancellation.
         let lock = supply.locks.claim(&key);
         drop(get);
-        // Cancellation releases the mutex even when registry cleanup is broken.
         let mut acquired = Box::pin(lock.lock());
         assert!(futures::poll!(&mut acquired).is_ready());
         drop(acquired);
@@ -916,7 +909,6 @@ pub(crate) mod tests {
                 Served::Miss => panic!("miss"),
             }
         })));
-        // One poll queues all eight gets; the first then fetches until released.
         assert!(futures::poll!(&mut gets).is_pending());
         tokio::select! {
             _ = &mut gets => panic!("the gets finished while the fetch was held"),

@@ -465,7 +465,6 @@ async fn linked_timestamp(
             .iter()
             .map(|number| {
                 crate::http::jsonrpc::request(
-                    // The id only labels the request; replies are matched by number.
                     u64::try_from(*number).unwrap_or_default(),
                     "eth_getBlockByNumber",
                     json!([format!("0x{number:x}"), false]),
@@ -832,7 +831,6 @@ async fn rentals(state: &MarketplaceState, page: Page, mut req: Rentals) -> Resu
         .await?
         .covers(page.block)?;
     old_enough(state, page.block).await?;
-    // A claimed rental has no lessor, so it cannot match the required filter.
     if req.is_claimed == Some(true) {
         return Ok(json!([]));
     }

@@ -42,7 +42,6 @@ describe('passport edit mode', () => {
     expect(screen.getByRole('button', { name: 'Edit profile' })).toBeInTheDocument()
     unmount()
 
-    // Someone else's passport: same profile, isSelf false.
     render(<ProfilePassport profile={profile} editing={editing()} onClose={vi.fn()} />)
     expect(screen.queryByRole('button', { name: 'Edit profile' })).not.toBeInTheDocument()
   })
@@ -52,7 +51,6 @@ describe('passport edit mode', () => {
     render(<ProfilePassport profile={bare} isSelf editing={editing()} onClose={vi.fn()} />)
     expect(screen.getByRole('button', { name: 'Edit profile' })).toBeInTheDocument()
 
-    // Someone else's empty profile says so instead.
     render(<ProfilePassport profile={bare} onClose={vi.fn()} />)
     expect(screen.getByText('This profile has no details to show yet.')).toBeInTheDocument()
   })
@@ -129,8 +127,6 @@ describe('passport edit mode', () => {
   it('sends you to the name editor rather than editing the name inline', async () => {
     const edit = editing()
     renderPassport(edit)
-    // The name is a structural choice (a claimed NAME or a free-text one), so it has its own
-    // popup, reached from the passport itself — not a field among the others.
     await userEvent.click(screen.getByRole('button', { name: 'Edit name' }))
     expect(edit.editName).toHaveBeenCalled()
 
@@ -174,7 +170,6 @@ describe('passport edit mode', () => {
 
     await userEvent.click(screen.getByRole('button', { name: 'CANCEL' }))
     await userEvent.click(await screen.findByRole('button', { name: 'Discard' }))
-    // Back to the passport, with the × restored.
     expect(screen.queryByLabelText('About me')).toBeNull()
     expect(screen.getByRole('button', { name: 'Close' })).toBeTruthy()
     act(() => resetPopups())
@@ -207,7 +202,6 @@ describe('profile edit helpers', () => {
     expect(next.description).toBeUndefined()
     expect(next.links).toBeUndefined()
     expect(next.info).toEqual({ gender: 'Male' })
-    // Untouched fields survive.
     expect(next.name).toBe('Mojito')
   })
 
@@ -262,8 +256,6 @@ describe('clearing a field', () => {
     await openEditor(edit)
     await userEvent.clear(screen.getByLabelText('About me'))
     await userEvent.click(screen.getByRole('button', { name: 'SAVE' }))
-    // Not undefined and not absent: the bridge turns this into `description: ''`, because a null
-    // would remove a key the profile schema requires and the deploy would be rejected.
     expect(edit.save).toHaveBeenCalledWith(expect.objectContaining({ description: '' }))
   })
 })
@@ -296,8 +288,6 @@ describe('opening the editor changes nothing by itself', () => {
   })
 
   it('does not count the stored formatting as an edit', async () => {
-    // Whitespace the profile happens to carry is normalised on BOTH sides of the comparison, so it
-    // is not a change until the user makes one.
     await openEditor(editing(), { ...profile, description: '  gm  ', links: [{ title: ' x ', url: ' https://x.com ' }] })
     expect(screen.getByRole('button', { name: 'SAVE' })).toBeDisabled()
   })
@@ -306,9 +296,8 @@ describe('opening the editor changes nothing by itself', () => {
 describe('edit mode keeps the passport layout still', () => {
   it('keeps a bar where the tabs were, so the avatar does not jump', async () => {
     await openEditor(editing())
-    // The tabs stand down (there is nothing to switch to) but their bar remains, labelled.
     expect(screen.queryByRole('button', { name: 'OVERVIEW' })).toBeNull()
     const bar = screen.getByRole('tab', { name: 'EDIT PROFILE' })
-    expect(bar).toBeDisabled() // the same strip holding the same height, with nothing to switch to
+    expect(bar).toBeDisabled()
   })
 })

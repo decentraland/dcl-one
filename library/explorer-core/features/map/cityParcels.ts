@@ -14,7 +14,6 @@ const CITY_PARCEL_RECTS: ParcelRect[] = [
   { xMin: 151, yMin: 59, xMax: 163, yMax: 150 }
 ]
 
-/** Whether Genesis City has this parcel. */
 export function isCityParcel(p: { x: number; y: number }): boolean {
   return CITY_PARCEL_RECTS.some((r) => p.x >= r.xMin && p.x <= r.xMax && p.y >= r.yMin && p.y <= r.yMax)
 }

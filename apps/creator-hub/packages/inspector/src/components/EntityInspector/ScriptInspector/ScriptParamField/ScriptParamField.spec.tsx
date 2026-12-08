@@ -10,10 +10,6 @@ import type {
 import ImportAsset from '../../../ImportAsset';
 import { ScriptParamField } from './ScriptParamField';
 
-// Container pulls SDK clipboard context we don't need here; a passthrough keeps the test
-// focused on the new object/array editors (field iteration, add/remove, onUpdate bubbling).
-// The real file field needs the asset catalog store and drag and drop; the stub shows what the
-// script field hands it.
 vi.mock('../../../ImportAsset', () => ({
   default: vi.fn((props: { label?: React.ReactNode }) => (
     <div className="ImportAssetStub">{props.label}</div>
@@ -61,7 +57,6 @@ describe('ObjectField', () => {
     expect(screen.getByText('Moderation Control')).toBeTruthy();
     expect(screen.getByText('Is Enabled')).toBeTruthy();
     expect(screen.getByText('Title')).toBeTruthy();
-    // nested object header + its inner field
     expect(screen.getByText('Nested')).toBeTruthy();
     expect(screen.getByText('Count')).toBeTruthy();
   });
@@ -75,7 +70,6 @@ describe('ObjectField', () => {
         onUpdate={onUpdate}
       />,
     );
-    // isEnabled is the only checkbox (nested.count is a number field)
     const checkbox = container.querySelector('input[type="checkbox"]') as HTMLInputElement;
     fireEvent.click(checkbox);
     // Containers emit a `(prev) => next` updater, not the whole value, so concurrent sibling edits
@@ -91,7 +85,6 @@ describe('ObjectField', () => {
 
   it('composes two sibling edits without clobbering (the data-loss regression)', () => {
     const onUpdate = vi.fn();
-    // Two boolean siblings (checkboxes commit immediately, unlike debounced text/number fields).
     const twoBools: ScriptParamObject = {
       type: 'object',
       value: { a: true, b: true },
@@ -105,8 +98,8 @@ describe('ObjectField', () => {
       />,
     );
     const boxes = container.querySelectorAll('input[type="checkbox"]');
-    fireEvent.click(boxes[0]); // a -> false
-    fireEvent.click(boxes[1]); // b -> false
+    fireEvent.click(boxes[0]);
+    fireEvent.click(boxes[1]);
     const u1 = onUpdate.mock.calls[0][0] as (p: unknown) => unknown;
     const u2 = onUpdate.mock.calls[1][0] as (p: unknown) => unknown;
     // Apply both against the SAME starting value (as if both fired before a re-render): composing
@@ -131,7 +124,6 @@ describe('ArrayField', () => {
         onUpdate={vi.fn()}
       />,
     );
-    // labels are the 1-based row indices
     expect(screen.getByText('1')).toBeTruthy();
     expect(screen.getByText('2')).toBeTruthy();
   });
@@ -387,7 +379,6 @@ describe('when a string param is tagged @format image', () => {
   let onUpdate: ReturnType<typeof vi.fn<(update: unknown) => void>>;
   const importAsset = {
     get props() {
-      // React also records calls without props on the mock, so take the last real render.
       const calls = vi.mocked(ImportAsset).mock.calls.filter(([props]) => props?.mode === 'field');
       return calls[calls.length - 1][0] as any;
     },

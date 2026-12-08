@@ -167,7 +167,6 @@ describe('TransformInspector utils', () => {
 
       const result = getScale(oldValue, value, maintainProportion);
 
-      // x doubled (2 -> 4), so y and z should also double (4 -> 8, 6 -> 12)
       expect(result).toEqual({ x: 4, y: 8, z: 12 });
     });
 
@@ -178,7 +177,6 @@ describe('TransformInspector utils', () => {
 
       const result = getScale(oldValue, value, maintainProportion);
 
-      // y doubled (2 -> 4), so x and z should also double
       expect(result).toEqual({ x: 2, y: 4, z: 6 });
     });
 
@@ -189,7 +187,6 @@ describe('TransformInspector utils', () => {
 
       const result = getScale(oldValue, value, maintainProportion);
 
-      // z halved (6 -> 3), so x and y should also halve
       expect(result).toEqual({ x: 1, y: 2, z: 3 });
     });
 
@@ -210,7 +207,6 @@ describe('TransformInspector utils', () => {
 
       const result = getScale(oldValue, value, maintainProportion);
 
-      // x halved, so all should become 0.5
       expect(result).toEqual({ x: 0.5, y: 0.5, z: 0.5 });
     });
 
@@ -221,7 +217,6 @@ describe('TransformInspector utils', () => {
 
       const result = getScale(oldValue, value, maintainProportion);
 
-      // x halved (0.5 -> 0.25), so all should halve
       expect(result).toEqual({ x: 0.25, y: 0.25, z: 0.25 });
     });
 
@@ -232,8 +227,6 @@ describe('TransformInspector utils', () => {
 
       const result = getScale(oldValue, value, maintainProportion);
 
-      // When oldChangedValue is 0, use another axis (y=1) as reference
-      // ratio = 0.5 / 1 = 0.5, so all axes become 0.5
       expect(result).toEqual({ x: 0.5, y: 0.5, z: 0.5 });
     });
 
@@ -244,8 +237,6 @@ describe('TransformInspector utils', () => {
 
       const result = getScale(oldValue, value, maintainProportion);
 
-      // When setting one axis to 0, we don't proportionally scale others to 0
-      // This prevents data loss when typing decimals like "0.5" where "0" is intermediate
       expect(result).toEqual({ x: 0, y: 1, z: 1 });
     });
 
@@ -256,7 +247,6 @@ describe('TransformInspector utils', () => {
 
       const result = getScale(oldValue, value, maintainProportion);
 
-      // x doubled (1 -> 2), so y should double (2 -> 4) and z should double (4 -> 8)
       expect(result).toEqual({ x: 2, y: 4, z: 8 });
     });
 
@@ -267,7 +257,6 @@ describe('TransformInspector utils', () => {
 
       const result = getScale(oldValue, value, maintainProportion);
 
-      // x went negative, ratio is -1
       expect(result).toEqual({ x: -1, y: -1, z: -1 });
     });
 
@@ -278,7 +267,6 @@ describe('TransformInspector utils', () => {
 
       const result = getScale(oldValue, value, maintainProportion);
 
-      // x doubled in magnitude (-2 -> -4), ratio is 2
       expect(result).toEqual({ x: -4, y: 8, z: 12 });
     });
   });

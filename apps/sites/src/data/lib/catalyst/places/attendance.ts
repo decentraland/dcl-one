@@ -5,14 +5,10 @@ import type { AuthIdentity } from "../../auth/types";
 import { postJSON, signedGetJSON } from "../client";
 import { eventsApiPath } from "../typed";
 
-/** A member's attendance to an event: their read and their write. Client-safe: no schema modules. */
-
 export const ATTENDANCE_STALE_MS = 30_000;
 
-/** Whether the member is attending is their own read, so it sits under `["private", account, ...]`. */
 export const attendanceKeys = {
   attending: (account: string, eventId: string) => ["private", account.toLowerCase(), "attendance", eventId] as const,
-  /** Every unfinished event the member attends, read in one signed request. */
   list: (account: string) => ["private", account.toLowerCase(), "attendance", "list"] as const,
 };
 
@@ -31,8 +27,7 @@ const AttendingListEnvelope = z
   .passthrough();
 
 /**
- * The ids of the unfinished events the member attends. `GET /api/events/attending` answers every
- * unfinished, approved event with the member's `attending` flag, so only the flagged ones are kept.
+ * Ids of the unfinished events the member attends: the endpoint answers every one, so only `attending`-flagged ones are kept.
  */
 async function fetchAttendingIds(identity: AuthIdentity, signal?: AbortSignal): Promise<string[]> {
   const raw = await signedGetJSON(eventsApiPath("get", "/api/events/attending"), { identity, signal });
@@ -41,7 +36,6 @@ async function fetchAttendingIds(identity: AuthIdentity, signal?: AbortSignal): 
     .map((event) => event.id);
 }
 
-/** One signed read for a page of events: the member's attending list, under their account. */
 export const attendingListQuery = (identity: AuthIdentity) =>
   queryOptions({
     queryKey: attendanceKeys.list(identity.signer),
@@ -49,7 +43,6 @@ export const attendingListQuery = (identity: AuthIdentity) =>
     queryFn: ({ signal }) => fetchAttendingIds(identity, signal),
   });
 
-/** The identity signs the request and is never cached; the key names only its account. */
 export const attendingQuery = (identity: AuthIdentity, eventId: string) =>
   queryOptions({
     queryKey: attendanceKeys.attending(identity.signer, eventId),
@@ -57,7 +50,6 @@ export const attendingQuery = (identity: AuthIdentity, eventId: string) =>
     queryFn: ({ signal }) => fetchAttending(identity, eventId, signal),
   });
 
-/** The reply is the event's attendee list. */
 export function writeAttendance(
   identity: AuthIdentity,
   eventId: string,

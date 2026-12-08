@@ -26,8 +26,7 @@ function normalizeDegrees(radians: number): number {
   return positive >= 360 ? 0 : positive;
 }
 
-// Babylon's `Quaternion.toEulerAngles` (YXZ), so the degrees read exactly like the
-// Transform inspector's rotation fields — the user and the LLM see the same numbers.
+// Babylon's Quaternion.toEulerAngles (YXZ), so degrees match the Transform inspector's rotation fields.
 export function quaternionToEulerDegrees(q: Quat): Vec3 {
   const { x: qx, y: qy, z: qz, w: qw } = q;
   const zAxisY = qy * qz - qx * qw;
@@ -86,7 +85,6 @@ export function listWithMore(items: string[], max: number): string {
   return items.length > max ? `${shown}, …` : shown;
 }
 
-/** `AddComponentTrigger` → `Add Component Trigger`. */
 export function humanizeIdentifier(identifier: string): string {
   return collapseWhitespace(
     identifier

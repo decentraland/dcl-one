@@ -13,12 +13,8 @@ export function parseLayout(layout?: string): ScriptLayout | undefined {
   }
 }
 
-// Reconciles a stored value against a freshly-parsed param shape: the structure/defaults
-// come from `sourceParam` (current script source), the data from `storedValue` (the user's
-// edits). For containers it recurses — keeping stored keys/elements that still exist,
-// dropping removed keys, adding new keys with the container's declared default. A container
-// of the wrong shape takes the source default. Leaf values are kept if present, with
-// enum/slider validated against the fresh options/range.
+// Reconciles a stored value with a fresh parse: structure and defaults from `sourceParam`, data
+// from `storedValue`. Containers keep stored keys that still exist; leaves are validated against the fresh enum or range.
 function reconcileValue(sourceParam: ScriptParamUnion, storedValue: unknown): unknown {
   switch (sourceParam.type) {
     case 'object': {
@@ -58,28 +54,24 @@ export function mergeLayout(source: ScriptLayout, target: ScriptLayout): ScriptL
   for (const [name, value] of Object.entries(source.params)) {
     const targetParam = target.params[name];
     if (!targetParam || value.type !== targetParam.type) {
-      layout.params[name] = value; // keep source if param not in target or if param types are different
+      layout.params[name] = value;
     } else if (value.type === 'object' && targetParam.type === 'object') {
-      // fresh `fields`/defaults from source; stored values reconciled key-by-key
       layout.params[name] = {
         ...value,
         value: reconcileValue(value, targetParam.value) as Record<string, unknown>,
       };
     } else if (value.type === 'array' && targetParam.type === 'array') {
-      // fresh `item` shape from source; stored rows reconciled element-by-element
       layout.params[name] = {
         ...value,
         value: reconcileValue(value, targetParam.value) as unknown[],
       };
     } else if (value.type === 'slider' && targetParam.type === 'slider') {
-      // min/max/step always come from the fresh parse; keep the stored value clamped to the new range
       const storedValue = typeof targetParam.value === 'number' ? targetParam.value : value.value;
       layout.params[name] = {
         ...value,
         value: Math.min(Math.max(storedValue, value.min), value.max),
       };
     } else if (value.type === 'enum' && targetParam.type === 'enum') {
-      // options always come from the fresh parse; keep the stored choice only if still valid
       const storedValue =
         typeof targetParam.value === 'string' && value.options.includes(targetParam.value)
           ? targetParam.value
@@ -88,8 +80,7 @@ export function mergeLayout(source: ScriptLayout, target: ScriptLayout): ScriptL
     } else if (value.type === 'color' && targetParam.type === 'color') {
       layout.params[name] = { ...value, value: reconcileColor(value, targetParam.value) };
     } else {
-      // editor metadata (tooltip, @enabledIf, @components…) comes from the fresh parse too, so
-      // removing a tag from the script takes effect on refresh
+      // Editor metadata (tooltip, @enabledIf, @components) comes from the fresh parse, so removing a tag takes effect.
       layout.params[name] = { ...value, value: targetParam.value } as ScriptParamUnion;
     }
   }
@@ -102,8 +93,8 @@ export function mergeLayout(source: ScriptLayout, target: ScriptLayout): ScriptL
 }
 
 /**
- * `stored` with each malformed object/list param rebuilt from the script `content`, every other
- * param untouched. Undefined when nothing was repaired, including when `content` doesn't parse.
+ * `stored` with each malformed object or list param rebuilt from `content`; others untouched.
+ * Undefined when nothing was repaired or `content` does not parse.
  */
 export function repairMalformedParams(
   stored: ScriptLayout,

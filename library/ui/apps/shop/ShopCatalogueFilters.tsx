@@ -31,7 +31,6 @@ import { ShopPriceRange } from './ShopPriceRange'
 import { ShopCategoryFilter, ShopRarityFilter, ShopFilterSection } from './ShopCategoryFilter'
 import styles from './ShopCatalogueFilters.module.css'
 
-/** A bold/menu-item with a trailing sm switch (28x18): an on/off filter such as SMART. */
 function SwitchRow({
   icon,
   label,
@@ -42,7 +41,7 @@ function SwitchRow({
 }: {
   icon?: ReactNode
   label: string
-  /** Shows the label in capitals, as the design writes SMART; its accessible name keeps the label as given. */
+  /** Shows the label in capitals; the accessible name keeps it as given. */
   upper?: boolean
   checked: boolean
   onChange: (v: boolean) => void
@@ -69,7 +68,6 @@ function SwitchRow({
 
 type Option<T extends string = string> = readonly [value: T, label: string, icon?: ComponentType<IconProps>]
 
-/** One choice of several, in the Status filter's radios. */
 function RadioGroup<T extends string>({
   label,
   value,
@@ -125,7 +123,6 @@ export function ShopStatusFilter({
   )
 }
 
-/** A section's summary: the picked option, nothing while it shows everything. */
 function optionLabel(options: readonly Option[], value: string | undefined): string {
   return value && value !== 'all' ? (options.find(([v]) => v === value)?.[1] ?? '') : ''
 }
@@ -151,7 +148,6 @@ export type ShopCatalogueFiltersProps = {
   onSmart: (v: boolean) => void
   deals?: boolean
   onDeals?: (v: boolean) => void
-  /** The emote attributes, offered while browsing emotes (the handlers' presence shows them). */
   emotePlayMode?: string
   onEmotePlayMode?: (v: string) => void
   emoteSound?: boolean
@@ -160,12 +156,10 @@ export type ShopCatalogueFiltersProps = {
   onEmoteProps?: (v: boolean) => void
   hideNames?: boolean
   hideStatus?: boolean
-  /** Hides the price range, for a status whose items have no price (Not for sale). */
   hidePrice?: boolean
   collections?: boolean
   onCollections?: () => void
   collectionsTestId?: string
-  /** The Lands row under Shop All, which leads to the LAND page. */
   landsHref?: string
   linkComponent?: ComponentType<ShopCardLinkProps>
 }
@@ -234,8 +228,7 @@ export function ShopCatalogueFilters(props: ShopCatalogueFiltersProps) {
       : status === 'not_for_sale'
         ? t('filter.notForSale')
         : ''
-  // The design's shop-filters: each section a filter-section with its divider; the on/off filters close the panel as
-  // menu items with a switch (On Sale and SMART in the design; Deals and the emote attributes here too).
+  // On/off filters close the panel as menu items with a switch.
   const section = (key: string, node: ReactNode) => (
     <Fragment key={key}>
       {node}
@@ -301,8 +294,7 @@ export function ShopCatalogueFilters(props: ShopCatalogueFiltersProps) {
                   highLabel: t('assets.maxPriceSliderAria'),
                   lowValueText: sliderMin.toLocaleString('en-US'),
                   highValueText: sliderMax.toLocaleString('en-US'),
-                  // A handle that reaches the other one takes its exact price: a typed bound can fall between two
-                  // steps of the slider, and rounding it to a step would filter on a price nobody chose.
+                  // A handle at the other's bound takes its exact typed price, not a rounded slider step.
                   onChange: (handle, position) =>
                     setDrag((d) => {
                       if (handle === 'low') {

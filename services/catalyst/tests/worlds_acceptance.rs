@@ -113,8 +113,6 @@ fn now_ms() -> i64 {
     chrono::Utc::now().timestamp_millis()
 }
 
-// ── wallets and signed fetches ─────────────────────────────────────────────
-
 struct Wallet {
     root: PrivateKeySigner,
     ephemeral: PrivateKeySigner,
@@ -303,7 +301,6 @@ impl Rig {
             ("RUST_LOG", "info".into()),
             ("REALM_NAME", REALM.into()),
             ("WORLDS_WRITES_ENABLED", "true".into()),
-            // Personal worlds only: no DCL NAME holder reader.
             ("IGNORE_BLOCKCHAIN_ACCESS_CHECKS", "true".into()),
             ("WORLDS_PERSONAL_WORLDS_MAX", "5".into()),
             ("CATALYRST_WORLDS_ADMIN_TOKEN", self.admin_token.clone()),
@@ -353,7 +350,6 @@ impl Rig {
             ),
             ("PULSE_ROOM_AUTHORITY_KEY", self.authority_key.clone()),
             ("PULSE_ROOM_AUTHORITY_ALLOW_LOOPBACK_HTTP", "true".into()),
-            // Pulse requires a moderator ban snapshot source.
             ("COMMS_MODERATOR_TOKEN", self.moderator_token.clone()),
             (
                 "PULSE_BANS_URL",
@@ -506,8 +502,6 @@ fn multipart(parts: &[(&str, Option<&str>, &[u8])]) -> (Vec<u8>, String) {
     (body, format!("multipart/form-data; boundary={boundary}"))
 }
 
-// ── the scene host socket ──────────────────────────────────────────────────
-
 type Ws =
     tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
 
@@ -569,8 +563,6 @@ async fn closed(ws: &mut Ws, within: Duration) -> bool {
         }
     }
 }
-
-// ── the Pulse client ───────────────────────────────────────────────────────
 
 struct PulseClient {
     host: Host,
@@ -710,8 +702,6 @@ impl PulseClient {
     }
 }
 
-// ── archipelago's legacy socket ────────────────────────────────────────────
-
 fn archipelago_packet(message: archipelago::client_packet::Message) -> WsMessage {
     WsMessage::Binary(
         archipelago::ClientPacket {
@@ -831,7 +821,6 @@ async fn a_world_is_published_hosted_joined_voiced_revoked_persisted_and_pulsed(
     if broker.is_none() {
         eprintln!("no nats-server binary: the Pulse -> archipelago feed assertions are skipped");
     }
-    // The players request voice credentials without joining a media room.
     let rooms = axum::Router::new().route(
         "/twirp/livekit.RoomService/ListRooms",
         axum::routing::post(|| async { axum::Json(json!({"rooms": []})) }),
@@ -871,8 +860,6 @@ async fn a_world_is_published_hosted_joined_voiced_revoked_persisted_and_pulsed(
         .await
         .unwrap();
 
-    // 1. A test wallet publishes a small SDK7 multiplayer world (its personal
-    //    world, so no NAME authority is needed) through the publish route.
     let owner = Wallet::random();
     let player = Wallet::random();
     let world = format!("{}.dcl.eth", owner.address());
@@ -894,7 +881,6 @@ async fn a_world_is_published_hosted_joined_voiced_revoked_persisted_and_pulsed(
     });
     let entity_bytes = serde_json::to_vec(&entity).unwrap();
     let entity_id = hash_bytes_v1(&entity_bytes);
-    // Upstream's form: the indexed chain fields and each file named by its hash.
     let chain = serde_json::to_value(owner.chain(&entity_id).await).unwrap();
     let chain: Vec<(String, String)> = chain
         .as_array()
@@ -931,7 +917,6 @@ async fn a_world_is_published_hosted_joined_voiced_revoked_persisted_and_pulsed(
     );
     eprintln!("[1] published {world} as {entity_id}");
 
-    // 2. A client fetches /world/{name}/about: the scene URN is the entity.
     let (status, about) = http.get(&format!("/world/{world}/about")).await;
     assert_eq!(status, 200, "{about}");
     let urn = about["configurations"]["scenesUrn"][0]
@@ -948,8 +933,6 @@ async fn a_world_is_published_hosted_joined_voiced_revoked_persisted_and_pulsed(
     assert_eq!(status, 200);
     eprintln!("[2] /world/{world}/about advertises {urn}");
 
-    // 3. The authoritative host starts the scene on first contact and two
-    //    clients join its room; CRDT round-trips through the relay.
     let mut owner_socket = join_scene(&rig, &world, &owner)
         .await
         .expect("the owner joins the host");
@@ -1009,7 +992,6 @@ async fn a_world_is_published_hosted_joined_voiced_revoked_persisted_and_pulsed(
     );
     eprintln!("[3] host loaded {world}:{entity_id}; two sockets relayed CRDT both ways");
 
-    // 4. A voice token for the same room through comms with the worlds policy.
     let adapter_meta =
         json!({ "signer": "dcl:explorer", "realmName": world, "sceneId": world }).to_string();
     let (status, minted) = http
@@ -1038,11 +1020,6 @@ async fn a_world_is_published_hosted_joined_voiced_revoked_persisted_and_pulsed(
     );
     eprintln!("[4] comms minted a LiveKit token for {room}");
 
-    // 5. Revocation: the owner restricts access to an allow-list without the
-    //    player; the mint is refused and the running socket is closed at once
-    //    by the worlds core's revocation hook (the sweep keeps its default
-    //    30 s interval here, so a close within 10 s proves the hook); the
-    //    owner stays.
     let access_meta =
         json!({ "signer": "dcl:explorer", "type": "allow-list", "wallets": [] }).to_string();
     let (status, body) = http
@@ -1114,8 +1091,6 @@ async fn a_world_is_published_hosted_joined_voiced_revoked_persisted_and_pulsed(
         "[5] revocation refused the mint and closed the running socket; the allow-list readmits"
     );
 
-    // 6. Player and world storage values, written by the owner (the scene's
-    //    authority) for the player's scope, survive a kill -9 and restart.
     let storage_meta = json!({ "signer": "dcl:explorer", "realmName": world, "parcel": "0,0", "sceneId": entity_id }).to_string();
     let player_key = format!("/world-storage/players/{}/values/score", player.address());
     let (status, stored) = http
@@ -1187,7 +1162,6 @@ async fn a_world_is_published_hosted_joined_voiced_revoked_persisted_and_pulsed(
         "[6] storage values survived kill -9 + restart; the host reloaded the scene on contact"
     );
 
-    // 7. catalyst pulse in its own process admits legacy signed handshakes.
     let metrics_port = {
         let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         l.local_addr().unwrap().port()
@@ -1211,22 +1185,16 @@ async fn a_world_is_published_hosted_joined_voiced_revoked_persisted_and_pulsed(
     player_pulse.handshake(&player, (40, -20)).await;
     eprintln!("[7] pulse: two legacy clients admitted with signed timestamp authentication");
 
-    // 8. Pulse's cluster feed reaches archipelago over NATS (engine.islands,
-    //    engine.discovery); the same wallet heartbeating into archipelago's
-    //    socket shows on /hot-scenes over a seeded Genesis scene at 40,-20.
     let (deployment,): (i32,) = sqlx::query_as(
         "INSERT INTO content.deployments (deployer_address, version, entity_type, entity_id, entity_metadata, entity_timestamp, entity_pointers, local_timestamp, auth_chain) \
          VALUES ('0x0000000000000000000000000000000000000001', 'v3', 'scene', $1, $2, timezone('UTC', now()), $3, timezone('UTC', now()), '[]'::json) RETURNING id",
     )
     .bind("bafkreiacceptancegenesis")
-    // The content server stores entity metadata wrapped as `{"v": metadata}`.
     .bind(sqlx::types::Json(json!({ "v": { "display": { "title": "genesis plaza stub", "navmapThumbnail": "thumb.png" }, "scene": { "base": "40,-20", "parcels": ["40,-20"] } } })))
     .bind(vec!["40,-20".to_string()])
     .fetch_one(&pool)
     .await
     .unwrap();
-    // The world's own thumbnail file: the node's blob store holds it, so the
-    // content route serves it.
     sqlx::query("INSERT INTO content.content_files (deployment, content_hash, key) VALUES ($1, $2, 'thumb.png')")
         .bind(deployment)
         .bind(&thumb_hash)
@@ -1252,8 +1220,6 @@ async fn a_world_is_published_hosted_joined_voiced_revoked_persisted_and_pulsed(
         },
     )
     .await;
-    // The thumbnail names this node's content, the server the scene was read from,
-    // at a path this node serves.
     let (_, hot) = http.get("/archipelago-ea-stats/hot-scenes").await;
     let scene = hot
         .as_array()
@@ -1284,7 +1250,6 @@ async fn a_world_is_published_hosted_joined_voiced_revoked_persisted_and_pulsed(
     assert_eq!(status, 200);
     assert_eq!(peers["peers"][0]["parcel"], json!([40, -20]), "{peers}");
     if broker.is_some() {
-        // The Pulse sockets stay serviced while the cluster pass publishes.
         let deadline = Instant::now() + Duration::from_secs(20);
         loop {
             player_pulse.pump(Duration::from_millis(200)).await;
@@ -1326,7 +1291,6 @@ async fn a_world_is_published_hosted_joined_voiced_revoked_persisted_and_pulsed(
         );
     }
 
-    // 9. Stop every process this test started.
     pulse.kill_9();
     assert!(!pulse.alive());
     node.kill_9();

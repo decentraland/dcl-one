@@ -51,17 +51,14 @@ const PLAZA = place('plaza', 'Genesis Plaza', ['0,0'])
 const CLUB = place('club', 'Sugar Club', ['-20,60'])
 
 interface Services {
-  /** Places by the parcel they cover. */
   places?: DiscoverPlace[]
   search?: DiscoverPlace[]
   total?: number
   events?: EventData[]
   photos?: number
-  /** Requests the services refuse. */
   fail?: MapRequest['kind'][]
 }
 
-/** Answer the map's requests to the bridge from fixed data, and record them. */
 function serve(services: Services = {}): MapRequest[] {
   const seen: MapRequest[] = []
   const failed = (request: MapRequest): boolean => services.fail?.includes(request.kind) === true
@@ -385,8 +382,6 @@ describe('map place panel', () => {
   it('opens the place under a clicked parcel and jumps in to it, closing the map', async () => {
     serve({ places: [place('p', 'Plaza', ['10,-5'])] })
     const map = renderMap()
-    // 960,505 is the middle of the view, which opens on parcel 0,0: 10 parcels east and 5 south
-    // of it at the opening zoom (7.37 px per parcel)
     fireEvent.click(view(), { clientX: 960 + 9.5 * 7.372, clientY: 505 + 5.5 * 7.372 })
     expect(await within(panel()).findByRole('heading', { name: 'Plaza' })).toBeInTheDocument()
     await userEvent.click(within(panel()).getByRole('button', { name: 'JUMP IN' }))
@@ -563,7 +558,6 @@ describe('map place panel', () => {
     await userEvent.click(await within(panel()).findByRole('button', { name: 'Share' }))
     const menu = within(panel()).getByRole('menu')
     expect(within(menu).getByRole('menuitem', { name: 'Share on X' })).toBeInTheDocument()
-    // the focus stays where the player moved it when something else on the page changes
     const copy = within(menu).getByRole('menuitem', { name: 'Copy Link' })
     copy.focus()
     act(() => mapLayers.set('people', false))
@@ -755,7 +749,6 @@ describe('map navigation', () => {
     await search('club')
     await userEvent.click(await within(panel()).findByRole('button', { name: /Sugar Club/ }))
     await userEvent.click(await within(panel()).findByRole('button', { name: 'start navigation' }))
-    // the route ending elsewhere than in the panel, as on arrival
     act(() => navigation.stop())
     expect(within(panel()).getByRole('button', { name: 'start navigation' })).toBeInTheDocument()
 
@@ -765,7 +758,6 @@ describe('map navigation', () => {
     expect(await within(panel()).findByRole('button', { name: 'exit navigation' })).toBeInTheDocument()
   })
 
-  // a parcel's centre, `metres` along both axes
   const standAt = (metres: number, genesis: boolean): void => {
     const session = fakeSession()
     const minimap = { ...session.minimap, pose: { current: { ...session.minimap.pose.current, x: metres, z: metres } }, satelliteView: genesis ? session.minimap.satelliteView : null }
@@ -815,7 +807,6 @@ describe('map view size', () => {
     const session = fakeSession()
     const closed: MapState = { ...session.map, open: false, teleportToPlace: vi.fn(() => 'sent' as const), changeRealm: vi.fn(() => 'sent' as const), toggle: vi.fn() }
     const rest = { minimap: session.minimap, profile: fakeProfileState(), gallery: session.gallery, onNavigate: vi.fn() }
-    // the page is mounted with the map closed, as the HUD mounts it
     const { rerender } = render(<MapPage map={closed} {...rest} />)
     expect(watched).toEqual([])
     rerender(<MapPage map={{ ...closed, open: true }} {...rest} />)

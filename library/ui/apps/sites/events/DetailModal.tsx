@@ -30,7 +30,6 @@ type EventDetailModalProps = {
   title: string
   image: string | null
   live: boolean
-  /** The start under the title, for an event that is not live. */
   when?: EventCardTime
   creator?: EventCardCreator
   location: Location
@@ -57,7 +56,6 @@ type PlaceDetailModalProps = {
   onClose: () => void
 }
 
-/** Copies the share link; says so for a moment, or shows the link when the clipboard refuses. */
 function CopyLink({ url, responsive = false }: { url: string; responsive?: boolean }) {
   const { text } = useEventsCopy()
   const [state, setState] = useState<'idle' | 'copied' | 'failed'>('idle')
@@ -158,7 +156,6 @@ function JumpInButton({ jumpIn }: { jumpIn: JumpIn }) {
   )
 }
 
-/** The cover with its title and actions over its bottom. The dialog's own hidden title names it. */
 function Hero({
   title,
   image,
@@ -167,7 +164,6 @@ function Hero({
 }: {
   title: string
   image: string | null
-  /** The line above the title: the live badge or the start. */
   kicker?: ReactNode
   children: ReactNode
 }) {
@@ -186,7 +182,6 @@ function Hero({
   )
 }
 
-/** An event's detail: hero with its actions, then what to expect and the schedule. */
 function EventDetailModal(props: EventDetailModalProps) {
   const { text } = useEventsCopy()
   const {
@@ -292,7 +287,6 @@ function EventDetailModal(props: EventDetailModalProps) {
   )
 }
 
-/** A place's detail: hero with Jump In, then about, location and who is there now. */
 function PlaceDetailModal(props: PlaceDetailModalProps) {
   const { text } = useEventsCopy()
   const { creator, location, description, users, jumpIn, shareUrl } = props

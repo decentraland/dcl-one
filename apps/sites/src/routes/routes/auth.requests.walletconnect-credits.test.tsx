@@ -27,8 +27,6 @@ vi.hoisted(() => {
 
 vi.mock("@/data/lib/auth/context", () => ({ useAuth: () => ({ disconnect: vi.fn(async () => {}) }) }));
 
-// The WalletConnect SDK, faked at its edge: the page, its pairing wrapper and web-core's session run as they do in the
-// browser, and the test sees the session proposal and every request that goes out to the phone wallet.
 const sdk = vi.hoisted(() => ({
   init: vi.fn(),
   connect: vi.fn(),
@@ -42,7 +40,6 @@ vi.mock("@walletconnect/sign-client", () => ({ default: { init: sdk.init } }));
 import AuthRequestRoute from "./auth.requests.$id";
 
 const REQUEST_ID = "123e4567-e89b-42d3-a456-426614174000";
-/** The buyer's phone wallet signs the typed data it is asked for. */
 async function buyerSigns({ request }: { request: { params: [string, string] } }): Promise<string> {
   const typedData = JSON.parse(request.params[1]) as Parameters<typeof BUYER_WALLET.signTypedData>[0];
   return BUYER_WALLET.signTypedData(typedData);
@@ -148,7 +145,6 @@ function open(network: Network) {
   return render(<Stub initialEntries={[path]} hydrationData={{ loaderData: { request: loaded } }} />);
 }
 
-/** The buyer's own wallet sign-in on this site: the ledger answers the purchase's charge to it, and a wallet signs. */
 function signInWithWallet() {
   setIdentity({
     signer: BUYER,
@@ -158,11 +154,9 @@ function signInWithWallet() {
   });
 }
 
-/** The phone wallet approves the session it was proposed, for the buyer on the proposed chain. */
 let approve: (chain: string) => void;
 
 beforeEach(() => {
-  // Only the clock: the trade and the credit in the fixtures are valid around NOW_SECONDS.
   vi.useFakeTimers({ toFake: ["Date"] });
   vi.setSystemTime(NOW_SECONDS * 1000);
   localStorage.clear();
@@ -186,7 +180,6 @@ afterEach(() => {
   vi.clearAllMocks();
 });
 
-/** The proposal and the signature request the phone wallet got, and what the app was told. */
 async function phoneSigns(network: Network, calls: Call[]) {
   const chain = `eip155:${network}`;
   await screen.findByRole("img", { name: "WalletConnect pairing code" });
@@ -223,7 +216,6 @@ describe("a credits purchase approved with a phone wallet is signed on the purch
   });
 
   it.each([137, 80002] as const)("on the generic review, when the page couldn't vouch for it, on chain %i", async (network) => {
-    // No session of the buyer's: the ledger isn't asked, so the purchase keeps the generic review.
     const calls = serve(network);
     open(network);
     fireEvent.click(await screen.findByRole("checkbox", { name: /I take full responsibility/ }));

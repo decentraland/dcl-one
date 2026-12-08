@@ -32,13 +32,9 @@ type Props = {
   collectionItems: Item[]
   onUpdate: (id: string, patch: Partial<ItemDraft>) => void
   onOpenThumbnail: () => void
-  /** Smart wearables only: opens the preview video overlay. */
   onOpenVideo: () => void
-  /** Smart wearables only: a picked file replaces the preview video. */
   onVideoChange: (video: File) => void
-  /** Linked collections: no rarity, and the mapping field when the collection has a linked contract. */
   linked?: { contract: LinkedContract | null; updating?: boolean }
-  /** The item this draft will be saved as, measured the catalyst way; null while unknown. */
   size?: ItemSize | null
 }
 
@@ -68,7 +64,6 @@ export function DraftForm({
     () => (isSingleShape ? getVariantTargets(draft, drafts, collectionItems) : []),
     [isSingleShape, draft, drafts, collectionItems]
   )
-  // Edit in bulk: the item this zip's wearable.json names, once the zip has been read.
   const updatedItem = useMemo(
     () =>
       linked?.updating && draft.urnSuffix
@@ -147,7 +142,6 @@ export function DraftForm({
               onChange={value =>
                 onUpdate(draft.id, {
                   bodyShape: value,
-                  // Going back to BOTH clears the variant answer entirely.
                   ...(value === BodyShapeType.BOTH
                     ? { isVariant: false, variantTargetId: null }
                     : { variantTargetId: null })

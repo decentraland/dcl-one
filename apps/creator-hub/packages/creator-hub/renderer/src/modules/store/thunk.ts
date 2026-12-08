@@ -1,10 +1,5 @@
-// IMPORTANT!
-// TLDR: This intermediate file is needed to avoid circular dependencies between the reducers and the store...
-
-// Reason: Since using ".withTypes" requires the store state, this function will be defined after
-// the store is resolved. But the store file calls all the reducers to create the store and also calls
-// all the reducers files. The reducers files define thunks using "createAsyncThunk", so they require the
-// store to be defined, thus the circular dependency error. Using an intermediate file solves this problem.
+// Intermediate file: the reducers' thunks use createAsyncThunk, which needs the store's type, while
+// the store imports those reducers. Defining the thunks here breaks that cycle.
 
 import { createAsyncThunk as formerCreateAsyncThunk } from '@reduxjs/toolkit';
 

@@ -31,8 +31,7 @@ export const WalletField: React.FC<Props> = ({
     [externalOnFocus],
   );
 
-  // Blur and Enter both commit. The consumer reads `event.target.value`, so the synthetic
-  // event carries the trimmed text: a pasted address often brings a trailing space.
+  // Blur and Enter commit the trimmed text, since pasted addresses often carry a trailing space.
   const commit = useCallback(
     (event: React.SyntheticEvent<HTMLInputElement>, raw: string) => {
       const value = raw.trim();

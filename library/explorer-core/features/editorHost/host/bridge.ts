@@ -59,10 +59,8 @@ function request(make: (id: number) => PageToScene): Promise<void> {
   })
 }
 
-/** A realm change that reports how it ended; with a parcel, lands on it. */
 export const bridgeTravel = (realm: string, parcel?: { x: number; y: number }): Promise<void> =>
   request((travelId) => (parcel ? { kind: 'teleport', realm, ...parcel, travelId } : { kind: 'changeRealm', realm, travelId }))
 
-/** Spawn or kill the editor's own scene (EditorSceneRequest). */
 export const bridgeScene = (action: 'spawn' | 'kill', source: string, hash: string): Promise<void> =>
   request((id) => ({ kind: 'editorScene', id, action, source, hash }))

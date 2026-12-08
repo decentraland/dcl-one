@@ -26,7 +26,6 @@ pub(super) async fn create(ctx: &Ctx<'_>) -> Response {
             format!("The user {signer} doesn't have any names"),
         );
     }
-    // The REST create's content check: a signed envelope is not a way around it.
     if let Err(error) = ctx
         .state
         .validate_content(super::super::compliance::Content {
@@ -136,8 +135,6 @@ pub(super) async fn update(ctx: &Ctx<'_>, id: &str) -> Response {
     {
         return *r;
     }
-    // The REST update's content check, gated the same way: only text that
-    // changes beyond case and surrounding whitespace is classified.
     if m.name.is_some() || m.description.is_some() {
         let current: Option<(String, String)> =
             match sqlx::query_as("SELECT name, description FROM social.communities WHERE id = $1")
@@ -740,7 +737,6 @@ pub(super) async fn post(ctx: &Ctx<'_>, id: &str) -> Response {
     {
         return *r;
     }
-    // The logged hash must equal the signed one, and bodies are keyed lowercase.
     if m.content_hash.bytes().any(|c| c.is_ascii_uppercase()) {
         return bad("content_hash must be lowercase");
     }
@@ -1026,7 +1022,6 @@ pub(super) async fn request_status(ctx: &Ctx<'_>, id: &str, request: &str) -> Re
         let mut guard =
             super::super::write_support::acquire_membership(&ctx.state.pool, community).await?;
         let mut tx = guard.begin().await?;
-        // A closed community records nothing, so the envelope stays usable.
         if let Err(refused) = super::super::requests::lock_open_community(&mut tx, community).await
         {
             return Ok(Err(*refused));
@@ -1056,7 +1051,6 @@ pub(super) async fn request_status(ctx: &Ctx<'_>, id: &str, request: &str) -> Re
                     format!("The user {member} is banned from the community {community}"),
                 )));
             }
-            // Settled meanwhile by the client route: the entry is still logged.
             match super::super::requests::transition_request(
                 &mut tx,
                 community,

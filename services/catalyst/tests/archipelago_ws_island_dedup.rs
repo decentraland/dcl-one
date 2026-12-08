@@ -1,4 +1,3 @@
-// from: catalyrst/crates/catalyrst-archipelago/tests/ws_island_dedup.rs
 use crate::gate;
 #[path = "support/nats_broker.rs"]
 mod nats_broker;
@@ -282,7 +281,6 @@ async fn a_later_authentication_completion_replaces_the_same_sessions_socket() {
     })
     .await
     .expect("the replaced socket handler did not finish");
-    // A delayed disconnect still carries the exact link that originally registered it.
     state
         .registry
         .on_peer_disconnected(&address, &device.session(), previous.id);
@@ -722,7 +720,6 @@ async fn an_assignment_backlog_preserves_every_accepted_room_in_order() {
     assert_eq!(recv_island(&mut ws, Duration::from_millis(100)).await, None);
     assert_eq!(state.feed.coalesced_count(), 0);
     assert_eq!(state.feed.socket_assignments_written_count(), 64);
-    // Exhaustion rejected this item before dedup acceptance; it can be sent after release.
     assert_eq!(
         route_island(&state, &address, &session, &island("overflow")),
         Routed::Delivered
@@ -859,7 +856,6 @@ async fn a_non_reading_socket_is_retired_on_write_timeout_or_kick() {
         let mut previous = 0;
         let mut unchanged = 0;
         let mut blocked = false;
-        // Keep the actual TCP socket alive, but stop polling its WebSocket reader.
         for index in 0..1_024 {
             let assignment = IslandChangedMessage {
                 assignment_context: None,
@@ -1003,8 +999,6 @@ async fn an_assigned_socket_recovers_a_lost_move_and_reannounces_after_broker_re
     .await
     .unwrap();
     let mut startup_announcements = 0;
-    // Settled means published, not delivered: the subscription drains until
-    // it is quiet.
     while let Ok(Some(message)) =
         tokio::time::timeout(Duration::from_millis(500), lookups.next()).await
     {
@@ -1022,8 +1016,6 @@ async fn an_assigned_socket_recovers_a_lost_move_and_reannounces_after_broker_re
         "assigned sockets should not use the five-second initial-assignment retry"
     );
 
-    // The source moves, but its edge-triggered assignment is lost. Only a new
-    // current-session announcement can ask the downstream pipeline to recover it.
     assert_eq!(
         next_lookup(&mut lookups).await.payload.as_ref(),
         device.session().as_bytes()
@@ -1099,7 +1091,6 @@ async fn same_room_refreshes_deliver_the_entire_assignment_to_only_the_named_ses
         route_island(&state, &address, &desktop.session(), &assignment);
         assert_eq!(recv_msg(&mut first, Duration::from_millis(50)).await, None);
     }
-    // A second session of the same wallet starts with its own delivery state.
     route_island(&state, &address, &mobile.session(), &assignment);
     assert_eq!(
         recv_msg(&mut second, Duration::from_secs(3)).await,
@@ -1122,8 +1113,6 @@ async fn an_expired_window_delivers_the_identical_assignment_again() {
             Some(server_packet::Message::IslandChanged(assignment.clone()))
         );
         if attempt == 0 {
-            // Deduplication follows wall time; advancing Tokio's monotonic test clock
-            // does not advance that contract. Exact clock jumps have unit coverage.
             tokio::time::sleep(Duration::from_millis(75)).await;
         }
     }
@@ -1249,7 +1238,6 @@ async fn each_device_disconnect_removes_statistics_but_only_last_socket_clears_e
     assert_eq!(active.incarnation, observed.incarnation);
     assert_eq!(active.producer, observed.producer);
     assert_eq!(active.generation, observed.generation);
-    // Replay the wire events through an independently registered Pulse projection.
     let mut pulse =
         catalyst::comms::pulse::statistics::Statistics::with_incarnation(active.incarnation);
     let ProducerReply::Grant(grant) = pulse.control(begin) else {
@@ -1353,7 +1341,6 @@ async fn source_contract_dedup_compares_received_assignment_bytes() {
         .unwrap()
         .unwrap();
     assert_eq!(first, WsMessage::Binary(expected.clone().into()));
-    // Distinct received bytes remain eligible even when their decoded output is equal.
     bytes.extend_from_slice(&[0x98, 0x06, 0x01]);
     link.send(
         catalyst::comms::archipelago::registry::SocketEvent::IslandChanged(bytes.clone(), None),
@@ -1404,7 +1391,6 @@ async fn assignment_fifo_crosses_mailbox_validation_and_physical_writer_in_order
         "physical readiness is still held"
     );
     assert!(writer.admit().await);
-    // A is in the physical writer, B in its queue, C in the mailbox.
     assert_eq!(writer.available(), 61);
     writer.readiness(true, true);
     writer.step().await;

@@ -1,7 +1,6 @@
-// decentraland.org's rollout flags for a page the server did not render: a client navigation into the Shop (its
-// loader runs in the browser) or the native shop. The feature-flags service would tell this document's own Referer that
-// every flag is off, so they come from this server's reading (/internal/feature-flags). Read once per document: a page
-// the server rendered, or an earlier navigation, has already primed them.
+// Rollout flags for a page the server did not render (a client navigation into the Shop, or the native shop).
+// The flags service would report every flag off to this document's Referer, so they come from /internal/feature-flags.
+// Read once per document; a server render or an earlier navigation has already primed them.
 
 import { primeRemoteFlags, remoteFlagsPrimed } from "@dcl/one-ui/apps/shop/remote-flags";
 

@@ -40,7 +40,6 @@ function deferred() {
   return { promise, resolve };
 }
 
-/** A login PTY that exits with `code` on the next tick. */
 function fakeLogin(code = 0) {
   return () => {
     let onExit: (e: { exitCode: number }) => void = () => {};
@@ -53,7 +52,6 @@ function fakeLogin(code = 0) {
   };
 }
 
-/** A login PTY that prints `chunks`, then stays open until killed, recording what is typed. */
 function interactiveLogin(chunks: string[]) {
   const pty = { written: [] as string[], kill: vi.fn() };
   mocks.ptySpawn.mockImplementation(() => {
@@ -71,7 +69,6 @@ function interactiveLogin(chunks: string[]) {
 
 const loginEvents = () => mocks.send.mock.calls.map(([, event]) => event);
 
-/** A logout process that ends with `event` ('exit' with a code, or 'error'). */
 function fakeLogout(event: 'exit' | 'error' | 'hang', code = 0) {
   return () => {
     const child = Object.assign(new EventEmitter(), { kill: vi.fn() });

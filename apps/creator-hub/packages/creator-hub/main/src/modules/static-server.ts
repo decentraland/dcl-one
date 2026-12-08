@@ -11,7 +11,6 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 
 export type StaticHandlerOptions = {
   root: string;
-  /** Sent with every response, errors included. */
   headers?: Record<string, string>;
 };
 
@@ -65,20 +64,11 @@ export function contentType(file: string): string {
   return CONTENT_TYPES[extension] ?? 'application/octet-stream';
 }
 
-/** True when `file` is `root` or a path below it. `<root>-other` is not below `<root>`. */
 export function isInside(root: string, file: string): boolean {
   const relative = path.relative(root, file);
   return relative !== '..' && !relative.startsWith('..' + path.sep) && !path.isAbsolute(relative);
 }
 
-/**
- * Maps a request target to a path below `root`. Returns the status to answer with when the target
- * is malformed (400) or can name nothing that is served (404).
- *
- * The path is decoded once. A segment that starts with a dot is refused, which covers `.`, `..`,
- * their encoded forms and dot files. A browser resolves dot segments before it sends a request,
- * so no page needs them.
- */
 export function resolveTarget(root: string, url: string): Target | 400 | 404 {
   const [, rawPath, search = ''] = /^([^?#]*)(\?[^#]*)?/.exec(url) ?? [];
   if (!rawPath?.startsWith('/')) return 400;
@@ -187,7 +177,6 @@ async function serve(root: string, req: IncomingMessage, res: ServerResponse) {
   res.once('close', () => stream.destroy());
 }
 
-/** Answers GET and HEAD with the files below `root`. It has no directory listing. */
 export function createStaticHandler({ root, headers = {} }: StaticHandlerOptions) {
   const absoluteRoot = path.resolve(root);
 

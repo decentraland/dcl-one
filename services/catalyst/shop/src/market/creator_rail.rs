@@ -51,9 +51,7 @@ pub(super) async fn publish(
         Err(error) => {
             build.rollback().await?;
             tracing::warn!(network = net.db_name(), %error, "creator standings unavailable; continuing source publication");
-            // If another publisher holds this row, its attestation can cover
-            // this commit only if its source markers and witnesses still match.
-            // A missing derived table must not stop the source writer either.
+            // Another publisher's attestation covers this commit only while its markers still match.
             let mut clear = c.begin().await?;
             let result = sqlx::query(
                 "UPDATE shop.creator_rail_publication SET window_start=NULL
@@ -121,8 +119,7 @@ async fn publish_in(c: &mut PgConnection, net: ChainNet, writer: Writer) -> sqlx
             .bind(name)
             .execute(&mut *c)
             .await?;
-            // Each network retires its own previous day. The last to retire it
-            // also removes the combined rows whose contributions are now zero.
+            // The last network to retire a day also removes its zeroed combined rows.
             sqlx::query("WITH retired AS MATERIALIZED (SELECT window_start,creator FROM shop.creator_rail_standing
                     WHERE window_start<$1 AND sales=0 AND items=0 ORDER BY window_start,creator FOR UPDATE SKIP LOCKED)
                  DELETE FROM shop.creator_rail_standing s USING retired r
@@ -228,8 +225,7 @@ pub(super) async fn coverage(c: &mut PgConnection, from: i64) -> sqlx::Result<(b
         .await
 }
 
-// Keep the floors visible to PostgreSQL when it plans a prepared page against
-// the partial index. Both the tally and the indexed page use the same policy.
+// Keep the floors visible to PostgreSQL's planner for the partial index.
 static PAGE_SQL: LazyLock<String> = LazyLock::new(|| {
     format!("SELECT creator,least(volume,{max_volume}::numeric)::text AS volume_wei,
         sales,items,collections FROM shop.creator_rail_standing WHERE window_start=$1 AND sales>={min_sales} AND items>={TOP_CREATORS_MIN_ITEMS}

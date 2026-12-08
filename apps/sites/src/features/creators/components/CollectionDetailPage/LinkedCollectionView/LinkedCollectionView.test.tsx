@@ -129,7 +129,6 @@ function setup({ page, pages = 1, total = page.length, curations = new Map(), un
   vi.mocked(fetchItemCurations).mockResolvedValue(curations)
   vi.mocked(fetchLinkedCollectionItems).mockImplementation(
     async (_address, _collectionId, _page, limit, filter: LinkedItemsQuery = {}) =>
-      // One-row pages are the counts behind the Publish button; the rest is the list itself.
       limit === 1
         ? { results: [], total: filter.synced === false ? unsynced : 0, page: 1, pages: 1, limit: 1 }
         : { results: page, total, page: 1, pages, limit }
@@ -203,7 +202,6 @@ describe('LinkedCollectionView', () => {
       item('3'),
       item('4', { isPublished: true, isApproved: true, catalystContentHash: 'hash-4' })
     ]
-    // Every item has a mapping: only the unfiltered listing (Select all) answers with items.
     vi.mocked(fetchAllLinkedCollectionItems).mockImplementation(async (_address, _id, filter: LinkedItemsQuery = {}) =>
       filter.mappingStatus ? [] : everything
     )
@@ -225,7 +223,6 @@ describe('LinkedCollectionView', () => {
     setup({ page: [published], curations: new Map([['1', approved('1')]]) })
     renderView({ itemCount: 1 })
     await rows()
-    // Both counts behind the button have answered (unpushed changes, items without a mapping).
     await waitFor(() =>
       expect(vi.mocked(fetchLinkedCollectionItems).mock.calls.filter(call => call[3] === 1).length).toBe(2)
     )
@@ -314,7 +311,6 @@ describe('LinkedCollectionView', () => {
     const FROM_KEY = 'linked-collection.relink-from.c1'
     const social = { address: ADDRESS, kind: 'managed' } as unknown as Session
 
-    // A run parked at the wallet prompt: the test decides when and how it ends.
     function parkedRun() {
       let deps!: RelinkDeps
       let finish!: (result: { linked: number }) => void

@@ -1,5 +1,4 @@
-// At most one placement per widget, none overlapping and all inside their grid. Cells are counted
-// columns by rows from the grid's top-left corner.
+// One placement per widget, none overlapping, all inside their grid. Cells count columns by rows from the top-left.
 
 export const LOBBY_CORNERS = ['TopLeft', 'TopRight', 'BottomLeft', 'BottomRight'] as const
 export type LobbyCorner = (typeof LOBBY_CORNERS)[number]
@@ -22,7 +21,6 @@ export const LOBBY_WIDGETS = [
 ] as const
 export type LobbyWidgetId = (typeof LOBBY_WIDGETS)[number]
 
-/** A family with several sizes places one at a time. */
 export const LOBBY_FAMILIES = ['Landing', 'LiveEvents', 'UpcomingEvents', 'FriendsOnline', 'JumpBackIn', 'RecommendedPlaces', 'Communities', 'Gallery', 'GoTo'] as const
 export type LobbyWidgetFamily = (typeof LOBBY_FAMILIES)[number]
 
@@ -34,11 +32,9 @@ export interface Cell {
 export interface LobbyPlacement {
   widget: LobbyWidgetId
   corner: LobbyCorner
-  /** The cell under the widget's top-left corner. */
   cell: Cell
 }
 
-/** Columns by rows. */
 export type GridSizes = Record<LobbyCorner, Cell>
 
 export const LOBBY_GRID_SIZES: GridSizes = {
@@ -80,7 +76,6 @@ const CARD_COUNTS: Record<LobbyWidgetId, number> = {
   GoTo4By1: 1
 }
 
-/** The first size is the one a family takes when none is picked. */
 const VARIANTS: Record<LobbyWidgetFamily, readonly LobbyWidgetId[]> = {
   Landing: ['Landing4By3'],
   LiveEvents: ['LiveEvents3By3'],
@@ -173,7 +168,6 @@ export class LobbyLayout {
     })
   }
 
-  /** Moves the widget if already placed; on failure (outside the grid or overlapping) the layout is unchanged. */
   tryPlace(widget: LobbyWidgetId, corner: LobbyCorner, cell: Cell): boolean {
     if (!this.isFree(corner, cell, widgetSpan(widget), widget)) return false
     this.remove(widget)
@@ -181,7 +175,6 @@ export class LobbyLayout {
     return true
   }
 
-  /** Like tryPlace, but the widgets in its way move as resolvePush decides. */
   tryPlacePushing(widget: LobbyWidgetId, corner: LobbyCorner, cell: Cell): boolean {
     const pushed = this.resolvePush(widget, corner, cell)
     if (pushed == null) return false
@@ -216,12 +209,10 @@ export class LobbyLayout {
   }
 
   /**
-   * Where the grid's widgets end up if the widget takes the cell and whatever it overlaps moves off the side it
-   * covers least, by as many cells as clear it. A side the grid's edge, the placed widget or a widget this
-   * resolution already moved blocks is passed over for the next cheapest. Every moved widget pushes in turn
-   * whatever it lands on, and moves only once. Returns the new placements of the widgets that move (none when the
-   * cell is free), or null when the widget doesn't fit the grid or one in the way has no side left. The layout
-   * itself doesn't change.
+   * Where the grid's widgets end up when the widget takes `cell`: whatever it overlaps moves off the side it covers
+   * least, by as many cells as clear it. Sides blocked by the grid edge or an already-placed or moved widget are
+   * skipped. Returns the moved widgets' new placements (none when the cell is free), or null when the widget doesn't
+   * fit or a pushed widget has no side left. The layout itself is unchanged.
    */
   resolvePush(widget: LobbyWidgetId, corner: LobbyCorner, cell: Cell): LobbyPlacement[] | null {
     const grid = this.grids[corner]
@@ -251,8 +242,7 @@ export class LobbyLayout {
     return pushed.filter((_, i) => moved.has(i))
   }
 
-  /** The free cell closest to the preferred position (fractional and possibly outside the grid): rounded and
-   *  clamped to where the span fits, then searched outwards by Manhattan distance. */
+  /** The free cell nearest the preferred position, rounded and clamped to fit the span, searched by Manhattan distance. */
   findSnapCell(corner: LobbyCorner, span: Cell, preferred: { x: number; y: number }): Cell | null {
     const grid = this.grids[corner]
     const maxX = grid.x - span.x
@@ -273,8 +263,7 @@ export class LobbyLayout {
     return null
   }
 
-  // The cheapest side of the pusher the widget at `index` can move off to: the fewest cells among those where it
-  // fits the grid and overlaps neither the placed widget nor a moved one.
+  // Cheapest side to move the widget at `index` off: fewest cells that keep it in the grid and clear of the placed and moved widgets.
   private pushAway(grid: Cell, placedCell: Cell, placedSpan: Cell, pushed: LobbyPlacement[], moved: Set<number>, index: number, pusherCell: Cell, pusherSpan: Cell): Cell | null {
     const otherCell = pushed[index].cell
     const otherSpan = widgetSpan(pushed[index].widget)

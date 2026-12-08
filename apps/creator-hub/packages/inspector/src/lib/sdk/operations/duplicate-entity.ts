@@ -40,7 +40,6 @@ export function duplicateEntity(engine: IEngine) {
       cloned: Entity;
     };
 
-    // Update nodes locally instead of calling Nodes.createOrReplace for each entity.
     let newNodes = getNodes(engine);
 
     for (const [original, duplicate] of Array.from(entities.entries()).reverse()) {
@@ -72,8 +71,7 @@ export function duplicateEntity(engine: IEngine) {
       }
     }
 
-    // Single atomic update to the Nodes component after all entities are processed
-    // This creates only ONE undo operation for all node changes, instead of one per entity.
+    // One atomic Nodes update after all entities are processed: a single undo step.
     Nodes.createOrReplace(engine.RootEntity, { value: newNodes as Node[] });
 
     updateSelectedEntity(engine)(cloned, true, preferredGizmo);

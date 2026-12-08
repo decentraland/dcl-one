@@ -56,8 +56,6 @@ impl SocialServiceImpl {
                 let Some(actor) = actor.cloned() else {
                     continue;
                 };
-                // The source RPC subscription retrieves a profile for every action.
-                // The raw event remains available to the address-only JSON stream.
                 let Ok(Some(profile)) = ctx.profiles().get_profile_result(&actor).await else {
                     continue;
                 };

@@ -1,7 +1,6 @@
 import { useQueries, useQuery } from '@tanstack/react-query'
 import { peerUrl } from '@/data/lib/creators/catalyst'
 
-// The subset of the Catalyst profile the ui2 Navbar `avatar` prop consumes.
 export type ProfileAvatar = {
   name?: string
   hasClaimedName?: boolean
@@ -12,10 +11,8 @@ export type ProfileAvatar = {
   }
 }
 
-// Returns the first avatar, or null when the wallet has no profile (404) or no avatar in it. Never
-// undefined: react-query rejects a query whose data is undefined ("data is undefined"), which turned
-// every wallet without a profile into an error. The hooks below hand callers undefined for "no
-// profile", the same as "not loaded yet".
+// Returns the first avatar, or null when the wallet has no profile or avatar. Never undefined: react-query rejects an undefined result.
+// The hooks below hand callers undefined for "no profile", the same as "not loaded yet".
 async function fetchProfile(address: string): Promise<ProfileAvatar | null> {
   const res = await fetch(`${peerUrl()}/lambdas/profiles/${address.toLowerCase()}`)
   if (!res.ok) {
@@ -40,7 +37,6 @@ export function useProfile(address?: string) {
   return useQuery({ ...profileQuery(address), select: withoutNull })
 }
 
-/** Profiles of several wallets at once, in the same order; entries stay undefined until each one loads. */
 export function useProfiles(addresses: string[]): (ProfileAvatar | undefined)[] {
   return useQueries({
     queries: addresses.map(profileQuery),

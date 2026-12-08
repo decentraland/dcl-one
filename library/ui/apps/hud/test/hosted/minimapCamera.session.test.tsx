@@ -1,5 +1,3 @@
-// The minimap's Camera style is drawn by the engine behind the page. The session says when that view
-// is up: the map's hole stays shut until then, since it would show the player's own view.
 import { act } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { enterAsGuest, renderSession } from '../harness'
@@ -24,7 +22,6 @@ describe('minimap camera in the session', () => {
 
     act(() => h.driver.emit({ kind: 'minimapReady' }))
     expect(h.session().minimap.cameraReady).toBe(true)
-    // a zoom step or a resize keeps the same camera
     act(() => h.session().minimap.setConfig({ ...config('imposters'), visibleMeters: 128 }))
     act(() => h.session().setEngineViewport('map', { ...RECT, width: 240 }))
     expect(h.session().minimap.cameraReady).toBe(true)

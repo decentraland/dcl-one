@@ -10,10 +10,8 @@ import { renderSettled, fakeSession } from '../harness'
 
 const { native, signOutOfWorld } = vi.hoisted(() => ({ native: { value: false }, signOutOfWorld: vi.fn() }))
 vi.mock('@hud-host', async (original) => ({ ...(await original<object>()), isNativeHud: () => native.value }))
-// the confirmed sign-out loads the page again, which jsdom cannot do
 vi.mock('../../features/gate/signOutOfWorld', async (original) => ({ ...(await original<object>()), signOutOfWorld }))
 
-// the Map button shows the minimap, which reads the map's layers and the place under the player
 vi.mock('@explorer-core/features/map/mapApi', async (original) => ({
   ...await original<typeof import('@explorer-core/features/map/mapApi')>(),
   fetchLiveEvents: vi.fn(async () => []),
@@ -26,7 +24,6 @@ const bar = (): ReturnType<typeof within> => within(screen.getByRole('navigation
 const barButton = (name: string): HTMLElement => bar().getByRole('button', { name })
 const press = (name: string): Promise<void> => userEvent.click(barButton(name))
 const panel = (name: string): HTMLElement | null => screen.queryByRole('dialog', { name })
-/** The rows of a panel by label, without the key hint or the count a row draws after it. */
 const rowsOf = (name: string): string[] =>
   within(screen.getByRole('dialog', { name }))
     .getAllByRole('button')
@@ -39,7 +36,6 @@ beforeEach(() => {
 })
 afterEach(() => vi.restoreAllMocks())
 
-// The navigation bar: its buttons, their art, and the voice state.
 describe('sidebar parity', () => {
   it.each([
     [true, true],
@@ -110,7 +106,6 @@ describe('sidebar parity', () => {
   })
 })
 
-// What the bar opens beside itself: one panel at a time, each a dialog named as its button.
 describe('sidebar panels', () => {
   const PANELS: [string, string[]][] = [
     ['Me', ['Profile', 'Exit']],
@@ -153,9 +148,6 @@ describe('sidebar panels', () => {
       return act(() => resetPopups())
     })
 
-    // A sign-in on the web, a guest's included (the sign-out keeps the guest, as unity-explorer's); the
-    // desktop client cannot end its engine session from the page; a sign-in the scene owns is not the
-    // page's to end.
     it.each([
       ['an account on the web', 'fully_registered', false, true],
       ['a guest on the web', 'guest', false, true],
@@ -198,7 +190,6 @@ describe('sidebar panels', () => {
 
     it('the Cancel action goes to the question before the panel under it', async () => {
       await ask()
-      // the session's Cancel asks the layers opened after the top popup first: the panel is not one
       expect(dispatchCancelLayer(topPopupOrder())).toBe(false)
       expect(panel('Me')).not.toBeNull()
     })
@@ -208,7 +199,6 @@ describe('sidebar panels', () => {
       await userEvent.click(within(question).getByRole('button', { name: 'Sign Out' }))
       expect(signOutOfWorld).toHaveBeenCalledTimes(1)
       expect(panel('Me')).toBeNull()
-      // the HUD's own sign-out would show the start screen over a live engine session
       expect(vi.mocked(session.logout)).not.toHaveBeenCalled()
     })
   })
@@ -285,7 +275,6 @@ describe('sidebar volume', () => {
   it('asks the engine for its settings when pressed', async () => {
     const s = fakeSession()
     await renderSettled(<Sidebar session={s} />)
-    // Nearby Voice asks on mount, for its own volume (useNearbyVoice)
     const asked = vi.mocked(s.settings.load).mock.calls.length
     await press('Volume')
     expect(vi.mocked(s.settings.load)).toHaveBeenCalledTimes(asked + 1)
@@ -369,7 +358,6 @@ describe('sidebar map', () => {
     expect(barButton('Map')).toHaveAttribute('aria-pressed', 'false')
     await press('Discover')
     expect(map()).not.toBeNull()
-    // the Camera panel opens lower down, clear of the minimap
     await press('Camera')
     expect(map()).not.toBeNull()
   })

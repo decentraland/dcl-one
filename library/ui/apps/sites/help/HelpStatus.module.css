@@ -1,7 +1,3 @@
-/*
- * Source: decentraland/sites StatusDropdown (src/components/Support/StatusDropdown.styled.ts), StatusResult and
- * the Status*Icon marks. The popover fill (#280d2be5) has no token: it is the accordion's violet mix at 90%.
- */
 .root {
   position: relative;
   display: flex;
@@ -38,7 +34,6 @@
 .popover {
   position: absolute;
   top: calc(100% + var(--dcl-space-8));
-  /* Opens leftwards from the control's right edge, so it never runs past the viewport. */
   right: 0;
   z-index: 20;
   min-width: 240px;

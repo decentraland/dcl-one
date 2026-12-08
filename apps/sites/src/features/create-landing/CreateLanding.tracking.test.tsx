@@ -14,7 +14,6 @@ import CreateLanding from "./CreateLanding";
 
 vi.hoisted(() => Object.assign(window, { __vite_plugin_react_preamble_installed__: true }));
 
-/** The document's readiness (its first page view), driven by the test. */
 const readiness = vi.hoisted(() => ({ ready: true, pending: [] as Array<() => void> }));
 function becomeReady() {
   readiness.ready = true;
@@ -38,7 +37,6 @@ vi.mock("@/core/lib/telemetry/track", () => ({
   },
 }));
 
-/** Every observed section, and a way to scroll a share of one into view. */
 let observed: Array<{ target: Element; callback: IntersectionObserverCallback; observer: IntersectionObserver; threshold: unknown }>;
 class FakeIntersectionObserver {
   constructor(
@@ -63,7 +61,6 @@ function scrollInto(section: Element, ratio: number) {
   }
 }
 
-/** The first slide's control with this text (each carousel also renders copies of its slides). */
 const slideControl = (text: string) => screen.getAllByText(text)[0]!.closest("a, button") as HTMLElement;
 
 const sectionOf = (name: string | RegExp) => screen.getByRole("heading", { level: 2, name }).closest("section")!;
@@ -91,7 +88,6 @@ function renderLanding({ scenes = [scene], posts = [post] }: { scenes?: HotScene
   );
 }
 
-/** Every event sent, with its properties less the audit timestamps. */
 function sent() {
   return vi.mocked(track).mock.calls.map(([event, props, ctx]) => {
     const { track_called_at: _called, track_delivered_at: _delivered, track_deferred: _deferred, ...rest } = props as Record<string, unknown>;

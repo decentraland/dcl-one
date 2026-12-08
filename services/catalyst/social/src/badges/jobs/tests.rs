@@ -313,11 +313,9 @@ async fn traveler_reads_the_session_back_and_resolves_titles_locally() {
     let a = a.as_str();
     let t0 = now() - ChronoDuration::hours(5);
     let mv = |parcel: &str| json!({"parcel": {"newParcel": parcel, "isEmptyParcel": false}});
-    // an earlier session, separated by more than two hours, does not count
     client_event(&pool, a, "move-to-parcel", Some("s1"), t0, mv("(100, 100)")).await;
     let t1 = t0 + ChronoDuration::hours(3);
     client_event(&pool, a, "move-to-parcel", Some("s1"), t1, mv("101,100")).await;
-    // 90 s in the Market, then an untitled parcel and the Plaza
     client_event(
         &pool,
         a,
@@ -402,7 +400,6 @@ async fn an_imported_document_resumes() {
     client_events::batch(&p).await.unwrap();
     let a = fresh_address();
     let a = a.as_str();
-    // what the TS import writes: the document verbatim, its steps, its tiers
     sqlx::query(
         "INSERT INTO social.user_badge_progress (address, badge_id, steps_done, progress, last_completed_tier_id) \
          VALUES ($1, 'social_butterfly', 1, $2, 'social-butterfly-starter'), \
@@ -465,7 +462,6 @@ async fn a_height_reached_without_a_height_completes_vertical_voyager() {
     let a = fresh_address();
     let a = a.as_str();
     client_event(&pool, a, "vertical-height-reached", None, now(), json!({})).await;
-    // an explicit null is not a missing height
     let b = fresh_address();
     client_event(
         &pool,
@@ -494,7 +490,6 @@ async fn emote_minutes_follow_the_receive_time_not_the_client_clock() {
     let a = fresh_address();
     let a = a.as_str();
     let received = now();
-    // one burst a client stamped a minute apart each
     for back in [2, 1, 0] {
         sqlx::query(
             "INSERT INTO social.client_events (key, source, sub_type, address, session_id, reported_at, received_at, metadata) \
@@ -607,7 +602,6 @@ async fn deployments_start_at_the_head_then_grant_by_entity_type() {
     )
     .await;
     deploy(&pool, "scene", a, &["2,2"], json!({})).await;
-    // history a syncing node stores now: an old entity timestamp
     let b = fresh_address();
     sqlx::query(
         "INSERT INTO content.deployments (deployer_address, version, entity_type, entity_id, entity_metadata, entity_timestamp, entity_pointers, local_timestamp, auth_chain) \
@@ -668,7 +662,6 @@ async fn a_younger_transaction_holding_a_lower_id_is_read_when_it_commits() {
         return;
     };
     let mut p = pass(&pool);
-    // No grace: only the horizon keeps the gap while its writer is open.
     p.settings.gap_grace = std::time::Duration::ZERO;
     deployments::batch(&p).await.unwrap();
     let (a, b) = (fresh_address(), fresh_address());
@@ -677,7 +670,6 @@ async fn a_younger_transaction_holding_a_lower_id_is_read_when_it_commits() {
         .execute(&mut *older)
         .await
         .unwrap();
-    // The younger transaction draws the lower id, the older one commits first.
     let mut younger = pool.begin().await.unwrap();
     deploy(&mut *younger, "scene", b.as_str(), &["4,4"], json!({})).await;
     deploy(&mut *older, "scene", a.as_str(), &["5,5"], json!({})).await;
@@ -742,16 +734,13 @@ async fn a_rolled_back_id_is_a_gap_until_no_transaction_can_hold_it() {
     let (at, _) = cursor(&pool, client_events::SOURCE).await.unwrap();
     let gap = [(at - 1, at - 1)];
     assert_eq!(gaps(&pool, client_events::SOURCE).await, gap);
-    // Every transaction has ended, but the gap is younger than the grace.
     p.pinned_xmin = Some(i64::MAX);
     client_events::batch(&p).await.unwrap();
     assert_eq!(gaps(&pool, client_events::SOURCE).await, gap);
-    // Past the grace, but a transaction that held it may still run.
     p.settings.gap_grace = std::time::Duration::ZERO;
     p.pinned_xmin = Some(0);
     client_events::batch(&p).await.unwrap();
     assert_eq!(gaps(&pool, client_events::SOURCE).await, gap);
-    // Both: re-stamped with this batch's id, for writers still waiting.
     let first: i64 = sqlx::query_scalar("SELECT horizon FROM social.badge_cursor_gaps")
         .fetch_one(&pool)
         .await
@@ -765,11 +754,9 @@ async fn a_rolled_back_id_is_a_gap_until_no_transaction_can_hold_it() {
             .await
             .unwrap();
     assert!(restamped && second > first);
-    // Kept until every transaction open at the re-stamp has ended.
     p.pinned_xmin = Some(second - 1);
     client_events::batch(&p).await.unwrap();
     assert_eq!(gaps(&pool, client_events::SOURCE).await, gap);
-    // Then dropped, the cursor where it was.
     p.pinned_xmin = Some(second);
     assert_eq!(client_events::batch(&p).await.unwrap(), (0, false));
     assert!(gaps(&pool, client_events::SOURCE).await.is_empty());
@@ -804,7 +791,6 @@ async fn a_batch_that_finds_the_cursor_moved_by_another_runner_writes_nothing() 
         .unwrap();
     assert!(head > start);
 
-    // The other runner holds the cursor while it finishes the same rows.
     let mut other = pool.begin().await.unwrap();
     let other_pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
         .fetch_one(&mut *other)
@@ -817,7 +803,6 @@ async fn a_batch_that_finds_the_cursor_moved_by_another_runner_writes_nothing() 
         let p = p.clone();
         async move { client_events::batch(&p).await }
     });
-    // The late batch has read the cursor and the rows and waits on the lock.
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
     loop {
         let waiting: i64 = sqlx::query_scalar(
@@ -969,7 +954,6 @@ async fn sales_count_each_transaction_once_per_category() {
         "past the published block"
     );
     chain_ready(&pool, "sales", 102).await;
-    // A cursor not bound to Polygon, or in quarantine, is not published.
     for (sql, why) in [
         (
             "UPDATE shop.chain_cursor SET chain_id = NULL WHERE indexer = 'sales'",
@@ -1000,7 +984,6 @@ async fn sales_count_each_transaction_once_per_category() {
     );
     assert_eq!(progress(&pool, b, "fashionista").await.unwrap().0, 1);
 
-    // an off-chain listing: the caller buys a wearable
     let seller = fresh_address();
     let tx3 = format!("0x{}", "3".repeat(64));
     sqlx::query(
@@ -1043,7 +1026,6 @@ async fn off_chain_goods_are_credited_to_their_beneficiaries() {
         fresh_address(),
         fresh_address(),
     );
-    // a credits purchase: the CreditsManager calls, each good names its beneficiary
     sqlx::query(
         "INSERT INTO shop.trade_event (network, block_number, log_index, block_time, marketplace_address, kind, caller, hashed_signature, signer, assets, tx_hash) \
          VALUES ('matic', 101, 0, 1700000100, '0xm', 'traded', $1, '0xsig', $2, $3, $4)",
@@ -1152,12 +1134,9 @@ async fn legacy_orders_count_per_transaction_and_resolve_relays() {
     let buyer = fresh_address();
     let b = buyer.as_str();
     let tx1 = format!("0x{}", "a".repeat(64));
-    // two orders in one transaction, then one indexed without its hash
     nft_event(&pool, 101, 0, "order_successful", &c, 1, b, Some(&tx1)).await;
     nft_event(&pool, 101, 1, "order_successful", &other, 1, b, Some(&tx1)).await;
     nft_event(&pool, 102, 3, "order_successful", &c, 1, b, None).await;
-    // a relay buys (the seller's transfer to it precedes the order), then
-    // hands the token to the user in the same block
     let relay = "0xed038688ecf1193f8d9717eb3930f0bf0d745cb4";
     let user = fresh_address();
     let tx2 = format!("0x{}", "b".repeat(64));
@@ -1174,7 +1153,6 @@ async fn legacy_orders_count_per_transaction_and_resolve_relays() {
     )
     .await;
     forward(&pool, 103, 2, &other, 1, relay, user.as_str()).await;
-    // a relay buys and forwards the token only in a later block: nobody counts
     let tx3 = format!("0x{}", "c".repeat(64));
     nft_event(&pool, 104, 0, "transfer", &c, 1, relay, None).await;
     nft_event(&pool, 104, 1, "order_successful", &c, 1, relay, Some(&tx3)).await;
@@ -1208,8 +1186,6 @@ async fn credits_manager_legacy_orders_credit_the_credits_user() {
     sales::batch(&p, Log::Order).await.unwrap();
     let c = contract();
     item(&pool, &c, 1, "wearable_v2", fresh_address().as_str()).await;
-    // useCredits: the order pays the seller and hands the token to the
-    // CreditsManager, which forwards it to the user later in the transaction
     let credits_manager = "0x8b3a40ca1b6f5cafc99d112a4d02e897d1fd8cc5";
     let user = fresh_address();
     let tx = format!("0x{}", "d".repeat(64));
@@ -1226,7 +1202,6 @@ async fn credits_manager_legacy_orders_credit_the_credits_user() {
     )
     .await;
     forward(&pool, 101, 2, &c, 1, credits_manager, user.as_str()).await;
-    // the user hands it on in the same block: the gift earns nothing
     let friend = fresh_address();
     forward(&pool, 101, 3, &c, 1, user.as_str(), friend.as_str()).await;
     chain_ready(&pool, "nft", 101).await;
@@ -1315,7 +1290,6 @@ async fn recounts_bring_progress_up_silently_first_then_notify() {
     recount::run_one(&p, Recount::EmoteCreator).await.unwrap();
     assert_eq!(progress(&pool, cr, "emote_creator").await.unwrap().0, 1);
 
-    // a collection completes open for business with the store already done
     sqlx::query(
         "INSERT INTO social.user_badge_progress (address, badge_id, steps_done, progress) \
          VALUES ($1, 'open_for_business', 1, '{\"steps\": 1, \"store_completed\": true}')",
@@ -1343,7 +1317,6 @@ async fn recounts_bring_progress_up_silently_first_then_notify() {
         ))
     );
 
-    // referrals: the accepted count, not one per event
     let referrer = fresh_address();
     for _ in 0..5 {
         sqlx::query("INSERT INTO social.referral_progress (invited_user, referrer, status, tier_granted) VALUES ($1, $2, 'tier_granted', true)")
@@ -1383,8 +1356,6 @@ async fn a_recount_resumes_past_a_wallet_it_cannot_move() {
     mirror_ready(&pool, "collections").await;
     let stuck = format!("0x{}1", "0".repeat(39));
     let next = format!("0x{}2", "0".repeat(39));
-    // An imported document whose flag is truthy but not `true`: the
-    // evaluator leaves it, so it stays a candidate.
     sqlx::query(
         "INSERT INTO social.user_badge_progress (address, badge_id, steps_done, progress) \
          VALUES ($1, 'open_for_business', 1, '{\"steps\": 1, \"collection_submitted\": 1}')",
@@ -1448,7 +1419,6 @@ async fn a_sale_of_an_unmirrored_item_holds_until_the_item_or_a_later_pass() {
             .unwrap();
         }
     };
-    // item 1 is not mirrored yet; item 2 is, and sold after it
     item(&pool, &c, 2, "wearable_v2", creator.as_str()).await;
     sale(101, 1, format!("0x{}", "a".repeat(64))).await;
     sale(102, 2, format!("0x{}", "b".repeat(64))).await;
@@ -1467,8 +1437,6 @@ async fn a_sale_of_an_unmirrored_item_holds_until_the_item_or_a_later_pass() {
     assert_eq!(progress(&pool, b, "emotionista").await.unwrap().0, 1);
     assert_eq!(progress(&pool, b, "fashionista").await.unwrap().0, 1);
 
-    // an item the mirror never holds: passed once a pass completes an hour
-    // after the sale
     sale(103, 9, format!("0x{}", "c".repeat(64))).await;
     chain_ready(&pool, "sales", 103).await;
     assert_eq!(sales::batch(&p, Log::Sale).await.unwrap(), (0, false));
@@ -1540,7 +1508,6 @@ async fn a_client_event_achieves_one_tier_as_upstreams_find() {
     client_events::batch(&p).await.unwrap();
     let a = fresh_address();
     let a = a.as_str();
-    // imported steps past the starter and bronze targets, no tier held yet
     sqlx::query(
         "INSERT INTO social.user_badge_progress (address, badge_id, steps_done, progress) \
          VALUES ($1, 'walkabout_wanderer', 39999, '{\"steps\": 39999}')",
@@ -1720,8 +1687,6 @@ async fn on_an_owned_polygon_a_sale_waits_for_the_publication_over_its_block() {
         1
     );
 
-    // A refusal longer than ITEM_HOLD_MAX_SECS gives up nothing: the
-    // day-old sale holds until the publication covers it.
     let old = recent - 2 * crate::shared::collections::ITEM_HOLD_MAX_SECS;
     sale(102, old, late.to_string(), format!("0x{}", "b".repeat(64))).await;
     chain_ready(&pool, "sales", 102).await;

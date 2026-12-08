@@ -60,7 +60,6 @@ pub struct PermissionSummaryEntry {
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export, export_to = "worlds/"))]
 pub struct PermissionsResponse {
     pub permissions: WorldPermissionsBlock,
-    // Left out when the name has no holder, as upstream's `undefined`.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub owner: Option<String>,
@@ -100,7 +99,6 @@ pub async fn get_permissions(
         .filter(|_| !denied)
         .map(|w| w.access.clone())
         .unwrap_or_default();
-    // The live holder; 503 while the authority cannot answer, as other owner reads.
     let owner = state.policy.current_owner(&world).await?;
 
     let mut deployment_wallets = Vec::new();
@@ -356,7 +354,6 @@ fn js_string(value: Option<&Value>) -> String {
             Some(f) if n.is_f64() && f.fract() == 0.0 && f.abs() < 1e21 => format!("{f:.0}"),
             _ => n.to_string(),
         },
-        // `Array.prototype.join`: null and undefined elements print empty.
         Some(Value::Array(items)) => items
             .iter()
             .map(|v| match v {
@@ -370,7 +367,6 @@ fn js_string(value: Option<&Value>) -> String {
 }
 
 fn access_from_metadata(meta: &Value, caps: AccessCaps) -> Result<AccessSetting, ApiError> {
-    // Upstream switches with `===`, so only a string can name a type.
     let ty = meta.get("type").and_then(|v| v.as_str()).unwrap_or("");
     Ok(match ty {
         "unrestricted" => AccessSetting::Unrestricted,
@@ -397,7 +393,6 @@ fn access_from_metadata(meta: &Value, caps: AccessCaps) -> Result<AccessSetting,
         "allow-list" => {
             let wallets = metadata_strings(meta, "wallets");
             let communities = metadata_strings(meta, "communities");
-            // Upstream checks the communities cap first.
             if len_i64(communities.len()) > caps.communities {
                 return Err(ApiError::bad_request(format!(
                     "Too many communities. Maximum allowed is {}, but {} were provided.",
@@ -566,7 +561,6 @@ pub async fn delete_permissions_address(
             |_| ApiError::internal("unreachable: removals have no cap"),
         )
         .await?;
-        // Kicks only if nothing else admits it (e.g. a listed community).
         state.revoke_unless_admitted(&world, &address).await;
     }
     Ok(StatusCode::NO_CONTENT)
@@ -644,7 +638,6 @@ fn parcels_body(headers: &HeaderMap, body: &[u8]) -> Result<ParcelSet, ParcelsRe
         .flatten()
         .filter_map(Value::as_str)
         .collect();
-    // The pattern passed; only a coordinate past i32 is left.
     ParcelSet::parse_strict(&raw)
         .map_err(|e| ApiError::bad_request(format!("Invalid parcels: {e}")).into())
 }
@@ -656,7 +649,6 @@ fn parcels_schema_error(body: &Value, keys: &[String]) -> Option<Value> {
     validation::array_property_error(body, keys, "", "parcels", MAX_PARCELS_PER_REQUEST, |item| {
         match item.as_str() {
             None => Some(validation::ItemError::not_a_string()),
-            // `Parcel::parse_strict`'s shape is the pattern (JS `$`: the end only).
             Some(raw) if matches!(Parcel::parse_strict(raw), Err(ParcelError::NotStrict(_))) => {
                 Some(validation::ItemError {
                     keyword: "pattern",
@@ -734,7 +726,6 @@ pub async fn delete_permission_parcels(
         ))
         .into());
     };
-    // Removing the last parcel drops the grant, so the address hears it was revoked.
     let removed: &[String] = if dropped {
         &[address.as_str().to_string()]
     } else {
@@ -1070,7 +1061,6 @@ mod tests {
             .is_ok()
         );
         assert!(parse_community(" ").is_err());
-        // `EthAddress.validate`: no padding, no `0X`.
         for raw in [
             " 0x0000000000000000000000000000000000000001",
             "0X0000000000000000000000000000000000000001",
@@ -1155,7 +1145,6 @@ mod tests {
         };
         let over: Vec<String> = (0..501).map(|_| "a".to_string()).collect();
         let over = json!({ "parcels": over }).to_string();
-        // Each body's answer as AJV 8 gives it for `permissionParcelsSchema`.
         let pattern = r#"must match pattern \"^-?\\d+,-?\\d+$\""#;
         let pattern_params = r#"{"pattern":"^-?\\d+,-?\\d+$"}"#;
         for (body, expected) in [
@@ -1277,7 +1266,6 @@ mod tests {
                 r#"{"ok":false,"message":"Content-Type must be application/json"}"#.to_string()
             )
         );
-        // An unparsable body answers `JSON.parse`'s V8 message.
         for (body, message) in [
             (
                 &b"{"[..],
@@ -1295,7 +1283,6 @@ mod tests {
                 "{body:?}"
             );
         }
-        // AJV passes it (pattern only); only i32 storage refuses it.
         assert!(matches!(
             parcels_body(&json_headers(json), br#"{"parcels":["99999999999,0"]}"#),
             Err(ParcelsRefusal::Api(e)) if e.public_message().starts_with("Invalid parcels:")

@@ -16,11 +16,8 @@ import { REMOTE_FLAG, useRemoteFlagState, useRemoteFlagsAnswer } from "./remote-
 import { remoteFlagOn, remoteFlagVariantIn } from "@shop/discovery/lib/rolloutFlags";
 
 export type ShopCapabilities = {
-  /** Buying and listing resales (MANA only). */
   secondarySales: boolean;
-  /** Creators putting their collections on sale (discount coupons). */
   creatorSales: boolean;
-  /** The creator's store dashboard; `myStoreOnly` narrows it to listed addresses (empty means everyone). */
   myStore: boolean;
   myStoreOnly: string[];
 };
@@ -40,7 +37,6 @@ export function shopCapabilities(): ShopCapabilities {
   return snapshot;
 }
 
-/** The host's declaration (sites from its loader, the Explorer from the native contract). Null restores the defaults. */
 export function setShopCapabilities(next: Partial<ShopCapabilities> | null): void {
   declared = next;
   snapshot = null;
@@ -66,7 +62,6 @@ export function useShopCapabilities(): ShopCapabilities {
   );
 }
 
-/** What this node offers: on for everyone unless the capability lists addresses. */
 export function myStoreAccess(caps: ShopCapabilities, address: string | null): "on" | "off" {
   if (!caps.myStore) return "off";
   if (caps.myStoreOnly.length === 0) return "on";
@@ -75,19 +70,10 @@ export function myStoreAccess(caps: ShopCapabilities, address: string | null): "
 
 export type MyStoreAccess = "pending" | "on" | "off";
 
-/**
- * Upstream's `parseAddressList` (shop@3a322cf9): entries split on commas or whitespace (a dashboard field pasted into
- * by hand), lowercased, only well-formed addresses, each once.
- */
 export function parseAddressList(value: string): string[] {
   return [...new Set(value.split(/[\s,]+/).map((a) => a.toLowerCase().trim()).filter((a) => /^0x[0-9a-f]{40}$/.test(a)))];
 }
 
-/**
- * Upstream's `useMyStoreAccess` (shop@3a322cf9) over this node's capability: My Store opens only while decentraland.org's
- * `shop-my-store` flag is on; a variant naming accounts narrows it to them, decided once the wallet has resolved.
- * "pending" while the flag, or the wallet such a list needs, has not answered yet.
- */
 export function myStoreAccessWith(
   flag: boolean | null,
   variant: string | null,
@@ -105,10 +91,6 @@ export function myStoreAccessWith(
   return myStoreAccess(caps, address);
 }
 
-/**
- * {@link myStoreAccessWith} for the signed-in account, kept current as the flags answer. A host's declared `myStore`
- * (`window.__SHOP_FLAGS__`, discovery/flags.ts) stands for the flag, without the file's address list.
- */
 export function useMyStoreAccess(address: string | null, resolving: boolean): MyStoreAccess {
   const caps = useShopCapabilities();
   const answer = useRemoteFlagsAnswer();
@@ -118,7 +100,6 @@ export function useMyStoreAccess(address: string | null, resolving: boolean): My
 }
 
 export function useMarketplaceAccess(): MarketplaceAccess {
-  // A host (the native shop, a journey) may declare the switch itself; the web3 session is still required.
   const flag = hostOr("marketplaceFeatures", useRemoteFlagState(REMOTE_FLAG.marketplaceFeatures));
   const wallet = useShopWallet();
   const caps = useShopCapabilities();
@@ -126,7 +107,6 @@ export function useMarketplaceAccess(): MarketplaceAccess {
   return marketplaceAccess(flag, { session, resolving: wallet.resolving }, caps.secondarySales);
 }
 
-/** Whether to draw a Marketplace feature now. Fails closed while the answer is pending. */
 export function useMarketplace(): boolean {
   return useMarketplaceAccess() === "on";
 }

@@ -58,16 +58,10 @@ SCRIPT_EXTENSIONS = ('.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs')
 EXTENSIONS = SCRIPT_EXTENSIONS + ('.css',)
 COMPONENT_EXTENSIONS = ('.tsx', '.jsx')
 UI_ROOTS = ('apps/', 'library/ui/', 'rendering/bevy-explorer/source/react-web/')
-# Under apps/ but not web UI: the scene SDK toolchain's scripts, scene templates and fixtures.
 NON_WEB_ROOTS = ('apps/dcl-scene-cli/scripts/', 'apps/dcl-scene-cli/src/templates/', 'apps/dcl-scene-cli/testdata/')
 # Application entry stylesheets (App.css, index.css, main.css directly in an app's src/) are global by design.
 ENTRY_STYLESHEETS = ('app', 'index', 'main')
 ENTRY_DIRECTORY = re.compile(r'^(?:apps/[^/]+/src|rendering/bevy-explorer/source/react-web/src)/[^/]+$')
-# Files that already broke these rules when a whole project was imported (apps/creator-hub,
-# docs/adr/2026-11-09-creator-hub-in-dcl-one.md). They pass only as the files that change adds;
-# any later change to one is checked like every other file. The list is read from the base revision,
-# so nothing can be added to it after the change that created it, and only that change is exempted
-# (imported_paths).
 IMPORTED = 'tooling/ui-standards-imported.txt'
 ZERO_SHA = re.compile(r'^0+$')
 COMMIT_SHA = re.compile(r'^[0-9a-f]{40}$')
@@ -81,10 +75,8 @@ TOKEN = re.compile(
     re.S,
 )
 
-
 def is_ui_source(path):
     return path.endswith(EXTENSIONS) and path.startswith(UI_ROOTS) and not path.startswith(NON_WEB_ROOTS)
-
 
 def tokens(text):
     """Split source into words, punctuation and string literals, dropping comments."""
@@ -97,11 +89,9 @@ def tokens(text):
         result.append((kind, value[1:-1] if kind == 'string' else value))
     return result
 
-
 STATEMENT_WORDS = {'const', 'let', 'var', 'function', 'class', 'return', 'if', 'for', 'while', 'switch',
                    'interface', 'enum', 'default', 'export', 'import', 'await', 'async', 'new'}
 EMOTION_PRAGMA = re.compile(r'@jsxImportSource\s+@emotion/react\b')
-
 
 def import_clause(items, start):
     """Read an import/export clause from items[start:] up to its specifier.
@@ -133,7 +123,6 @@ def import_clause(items, start):
         previous = (kind, value)
     return None
 
-
 def destructured_before(items, index):
     """Names destructured on the left of `= [await] require(...)` / `= await import(...)`."""
     cursor = index - 1
@@ -150,7 +139,6 @@ def destructured_before(items, index):
             names.add(items[cursor][1])
         cursor -= 1
     return names
-
 
 def forbidden_imports(text):
     """Return the module specifiers of the CSS-in-JS imports in source text."""
@@ -187,7 +175,6 @@ def forbidden_imports(text):
             found.append(f'{namespace}.styled')
     return found
 
-
 def mentions_css_in_js(text):
     """Whether added text could belong to a CSS-in-JS import, so the whole file needs a scan."""
     if EMOTION_PRAGMA.search(text):
@@ -195,7 +182,6 @@ def mentions_css_in_js(text):
     return any((kind == 'word' and value == 'styled')
                or (kind == 'string' and (CSS_IN_JS_MODULE.match(value) or MUI_MODULE.match(value)))
                for kind, value in tokens(text))
-
 
 def is_component_stylesheet(path, paths):
     if not path.endswith('.css') or path.endswith('.module.css'):
@@ -206,10 +192,8 @@ def is_component_stylesheet(path, paths):
     normalized = {name.casefold() for name in paths}
     return any(base + extension in normalized for extension in COMPONENT_EXTENSIONS)
 
-
 def is_plain_stylesheet(path):
     return path.endswith('.css') and not path.endswith('.module.css')
-
 
 def added_lines(diff):
     """Return the added lines of a unified diff, skipping the file headers."""
@@ -224,17 +208,13 @@ def added_lines(diff):
             lines.append(line[1:])
     return lines
 
-
 def git(*args):
-    # Decode as UTF-8, not the locale encoding (cp1252 on Windows): Git writes paths as UTF-8. surrogateescape keeps
-    # the bytes of a path or source file that is not valid UTF-8, so the path still opens and the file is still checked.
+    # Decode as UTF-8, not the locale (cp1252 on Windows); surrogateescape keeps non-UTF-8 bytes.
     return subprocess.run(['git', '-c', 'core.quotePath=false', *args], cwd=ROOT, check=True,
                           capture_output=True, encoding='utf-8', errors='surrogateescape').stdout
 
-
 def names(command, *args):
     return {name for name in git(*command, '-z', *args).split('\0') if name}
-
 
 def new_files(diff, base):
     """Paths added since base, plus renames whose old path was not already a plain stylesheet."""
@@ -254,14 +234,12 @@ def new_files(diff, base):
             index += 2
     return result
 
-
 def verify(revision):
     try:
         git('rev-parse', '--verify', '--quiet', '--end-of-options', f'{revision}^{{commit}}')
         return True
     except subprocess.CalledProcessError:
         return False
-
 
 def default_base():
     """The merge base with origin/main, so local runs see committed branch changes as CI does."""
@@ -271,7 +249,6 @@ def default_base():
         print('UI standards: origin/main is not available; checking uncommitted changes only (pass --base)',
               file=sys.stderr)
         return 'HEAD'
-
 
 def resolve_base(base):
     """Resolve the base revision.
@@ -296,12 +273,10 @@ def resolve_base(base):
     print(f'UI standards: base {base!r} is not a reachable commit; comparing with {fallback}', file=sys.stderr)
     return fallback
 
-
 def parse_imported(text):
     if text is None:
         return None
     return frozenset(line.strip() for line in text.splitlines() if line.strip() and not line.startswith('#'))
-
 
 def imported_paths(base_text, current_text):
     """The import list's exempt paths, and the issues a change to the list raises.
@@ -320,7 +295,6 @@ def imported_paths(base_text, current_text):
     if current_paths - base_paths:
         return frozenset(), [f'{IMPORTED}: paths can\'t be added to the import list']
     return frozenset(), []
-
 
 def check(base='HEAD', staged=False):
     """List violations in changes from base to the working tree, or to the index when staged."""
@@ -379,12 +353,10 @@ def check(base='HEAD', staged=False):
             issues.append(f'{name}: new CSS-in-JS imports are not allowed')
     return issues
 
-
 SHARED_IMPORT_ROOTS = ('apps/', 'library/', 'tooling/')
 SHARED_IMPORT_EXTENSIONS = SCRIPT_EXTENSIONS + ('.mts', '.cts')
 SHOP_PREVIEW_ENTRY = '@dcl/one-ui/apps/shop/preview'
 SHARED_UI_DEEP = re.compile(r'^@dcl/one-ui/(?!apps/(?:shop|hud)/)(?!\S*\.css(?:\?\S*)?$)[\w.-]\S*$')
-# Preserve the isolated lazy chunk and mock the exact module that LivePromo loads.
 LAZY_ANIMATED_BACKGROUND = '@dcl/one-ui/components/AnimatedBackground/AnimatedBackground'
 SHARED_IMPORT_KEPT = frozenset(
     (f'apps/sites/src/features/shop/discovery/components/{name}', LAZY_ANIMATED_BACKGROUND)
@@ -398,15 +370,13 @@ SHARED_IMPORT_KEPT = frozenset(
      '@dcl/one-ui/components/Tooltip/Tooltip'),
 }
 
-
 # library/ui files apps/ may import by relative path: Node-only build and Figma review tooling, not UI, which the entry
 # does not export (library/ui/package.json, "Node-only Figma tooling in figma/").
 SHARED_RELATIVE_TOOLING = frozenset({
-    'library/ui/vite-assets.ts',  # build-time asset pruning for hosts of the shared entry
-    'library/ui/figma/review/scripts/capture-browser.mjs',  # the headless browser launcher of the capture tests
+    'library/ui/vite-assets.ts',
+    'library/ui/figma/review/scripts/capture-browser.mjs',
 })
 STYLESHEET_SPECIFIER = re.compile(r'\.css(?:\?\S*)?$')
-
 
 def module_specifiers(text):
     """The string literals in source text that name a module: import/export ... from, side-effect import, import(),
@@ -425,7 +395,6 @@ def module_specifiers(text):
             found.append(value)
     return found
 
-
 def relative_shared_imports(name, text):
     """The relative specifiers in a file's source that reach into library/ui for a module other than a stylesheet or
     the listed tooling."""
@@ -438,12 +407,10 @@ def relative_shared_imports(name, text):
             found.append(specifier)
     return found
 
-
 def deep_shared_imports(text):
     """The @dcl/one-ui/<path> specifiers in source text that name shared code, comments excluded."""
     return [value for kind, value in tokens(text) if kind == 'string' and
             (value == SHOP_PREVIEW_ENTRY or value.startswith(SHOP_PREVIEW_ENTRY + '/') or SHARED_UI_DEEP.match(value))]
-
 
 def shared_import_issues(paths, read):
     """One issue per file in scope that imports shared UI by path instead of from @dcl/one-ui."""
@@ -469,10 +436,8 @@ def shared_import_issues(paths, read):
                 issues.append(f"{name}: import {specifier!r} from '@dcl/one-ui' instead")
     return issues
 
-
 TOKENS_CSS = ROOT / 'library' / 'ui' / 'foundations' / 'spacing' / 'spacing.css'
 SKIPPED_DIRECTORIES = {'node_modules', 'build', 'dist', '.react-router'}
-# The CSS named colours, less the keywords that are not a literal value (transparent, currentColor, inherit).
 NAMED_COLOURS = frozenset("""
 aliceblue antiquewhite aqua aquamarine azure beige bisque black blanchedalmond blue blueviolet brown burlywood
 cadetblue chartreuse chocolate coral cornflowerblue cornsilk crimson cyan darkblue darkcyan darkgoldenrod darkgray
@@ -490,7 +455,6 @@ slateblue slategray slategrey snow springgreen steelblue tan teal thistle tomato
 whitesmoke yellow yellowgreen
 """.split())
 CSS_COMMENT = re.compile(r'/\*.*?\*/', re.S)
-# A declaration: a property (custom properties included) and its value, up to the next ; { or }.
 DECLARATION = re.compile(r'(?<![\w-])((?:--)?[\w-]+)\s*:\s*([^;{}]*)')
 QUOTED_OR_URL = re.compile(r'url\([^)]*\)|"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'')
 VAR_NAME = re.compile(r'var\(\s*--[\w-]+')
@@ -503,19 +467,16 @@ TOKEN_LENGTH = re.compile(r'--dcl-(?:space|radius)-[\w-]+:\s*(\d+(?:\.\d+)?)px')
 COLUMNS = ('colours', 'lengths', 'fonts', 'tokens', 'drift')
 HEADINGS = ('colour literals', 'token px', 'font-family', 'var(--dcl-', 'no token')
 
-
 def token_lengths(css=None):
     """The px values of the --dcl-space-* and --dcl-radius-* tokens, read from the foundations' spacing.css."""
     text = TOKENS_CSS.read_text(encoding='utf-8') if css is None else css
     return {float(value) for value in TOKEN_LENGTH.findall(text)}
-
 
 def colour_literals(value):
     """Count the raw colours in a declaration value: hex, rgb()/hsl() calls and named colours."""
     value = VAR_NAME.sub('var(', QUOTED_OR_URL.sub(' ', value))
     named = sum(1 for word in WORD.findall(value) if word.lower() in NAMED_COLOURS)
     return len(HEX_COLOUR.findall(value)) + len(FUNCTION_COLOUR.findall(value)) + named
-
 
 def stylesheet_report(text, lengths):
     """Per-stylesheet counts: colour literals, token-equal px lengths, font-family declarations, token uses, drift comments."""
@@ -528,7 +489,6 @@ def stylesheet_report(text, lengths):
         counts['colours'] += colour_literals(value)
         counts['lengths'] += sum(1 for px in PX_LENGTH.findall(QUOTED_OR_URL.sub(' ', value)) if float(px) in lengths)
     return counts
-
 
 def stylesheets(paths):
     """Every .css file under the given files and directories, in path order, skipping build output."""
@@ -544,13 +504,11 @@ def stylesheets(paths):
                 result.add(file)
     return sorted(result)
 
-
 def relative(path):
     try:
         return path.relative_to(ROOT).as_posix()
     except ValueError:
         return path.as_posix()
-
 
 def tokens_report(paths, lengths=None):
     """The --tokens report as lines: one per stylesheet, then the totals."""
@@ -564,22 +522,18 @@ def tokens_report(paths, lengths=None):
         lines.append(' '.join([name.ljust(width)] + [str(counts[column]).rjust(15) for column in COLUMNS]))
     return lines
 
-
 FLOOR_FILE = ROOT / 'tooling' / 'ui-token-floor.json'
 PRIMITIVES_CSS = ROOT / 'library' / 'ui' / 'apps' / 'sites' / 'primitives.css'
-# The parity pages, their chrome and the shared components: surfaces that have moved onto library/ui.
 FLOOR_PATHS = ('apps/sites/src/features', 'apps/sites/src/pages', 'library/ui/components', 'library/ui/apps/sites/profile',
                'library/ui/apps/sites/CopyAddress.module.css', 'library/ui/apps/sites/cast',
                'library/ui/apps/sites/social', 'library/ui/apps/sites/invite', 'library/ui/apps/sites/create')
 PROPERTY_DEFINITION = re.compile(r'(?<![\w-])(--[\w-]+)\s*:')
 VAR_USE = re.compile(r'var\(\s*(--[\w-]+)')
 
-
 def primitive_names(css=None):
     """The custom properties library/ui/apps/sites/primitives.css defines."""
     text = PRIMITIVES_CSS.read_text(encoding='utf-8') if css is None else css
     return set(PROPERTY_DEFINITION.findall(CSS_COMMENT.sub(' ', text)))
-
 
 def floor_counts(text, primitives):
     """A stylesheet's var(--dcl- uses and its var() uses of a primitives property."""
@@ -587,17 +541,14 @@ def floor_counts(text, primitives):
     return {'tokens': len(TOKEN_USE.findall(body)),
             'primitives': sum(1 for name in VAR_USE.findall(body) if name in primitives)}
 
-
 def current_floor(primitives=None):
     primitives = primitive_names() if primitives is None else primitives
     return {relative(file): floor_counts(file.read_text(encoding='utf-8', errors='replace'), primitives)
             for file in stylesheets(FLOOR_PATHS)}
 
-
 def recorded_floor(current):
     """The floor to write: every stylesheet that uses a token or a primitives property."""
     return {name: counts for name, counts in current.items() if any(counts.values())}
-
 
 def floor_issues(floor, current):
     """Each stylesheet whose token uses fell below, or whose primitives uses rose above, its floor,
@@ -613,25 +564,19 @@ def floor_issues(floor, current):
                           f"the ceiling is {recorded['primitives']}")
     return issues
 
-
 KIT_FILE = 'tooling/ui-kit-ceiling.json'
-# App-owned component kits that library/ui/components replaces, and whose consumers can already import
-# @dcl/one-ui. The Creator Hub atoms, the Explorer HUD's kit and the inspector's join when the surfaces that
-# build from them can (docs/adr/2026-11-24-library-ui-single-source.md).
+# App-owned kits that library/ui/components replaces (docs/adr/2026-11-24-library-ui-single-source.md).
 KIT_PATHS = ('library/ui/apps/sites/shared',)
 KIT_TEST = re.compile(r'\.(?:test|spec|stories)\.[jt]sx$')
-
 
 def kit_counts(files, paths=KIT_PATHS):
     """The number of component files (.tsx and .jsx, tests and stories aside) among the given paths under each kit."""
     components = [name for name in files if name.endswith(COMPONENT_EXTENSIONS) and not KIT_TEST.search(name)]
     return {kit: sum(1 for name in components if name.startswith(kit + '/')) for kit in paths}
 
-
 def tracked_kit_files(paths=KIT_PATHS):
     """The tracked files under the kits that are in the working tree, so the count is what CI sees."""
     return sorted(name for name in names(('ls-files',), '--', *paths) if (ROOT / name).is_file())
-
 
 def read_kit_ceiling(text):
     """The recorded ceiling, or ValueError when it is not an object of whole, non-negative counts."""
@@ -641,7 +586,6 @@ def read_kit_ceiling(text):
         raise ValueError('expected an object that maps each kit path to a whole number')
     return ceiling
 
-
 def base_kit_ceiling(base):
     """The ceiling the base revision records, or None when it records none."""
     try:
@@ -649,7 +593,6 @@ def base_kit_ceiling(base):
     except subprocess.CalledProcessError:
         return None
     return read_kit_ceiling(text)
-
 
 def kit_issues(ceiling, current):
     """Each kit that grew above its ceiling and each ceiling entry that names no kit. A kit below its
@@ -664,24 +607,20 @@ def kit_issues(ceiling, current):
                           'add shared components to library/ui/components instead')
     return issues
 
-
 def raised_ceilings(limits, values):
     """Each kit whose value is above the limit recorded for it. A kit without a limit is new and passes."""
     return [f'{name}: {value} is above the recorded ceiling of {limits[name]}; a ceiling is never raised'
             for name, value in sorted(values.items()) if name in limits and value > limits[name]]
 
-
 def base_kit_counts(base, paths=KIT_PATHS):
     """The component files each kit holds at the base revision."""
     return kit_counts(git('ls-tree', '-r', '--name-only', '-z', base, '--', *paths).split('\0'), paths)
-
 
 def grown_kits(earlier, before, current):
     """Each kit the base revision already capped that now holds more component files than it did there,
     so a kit cannot grow back into the room a removal left under its ceiling."""
     return [f'{name}: {count} component files, the base revision has {before[name]}; a kit only shrinks'
             for name, count in sorted(current.items()) if name in earlier and count > before.get(name, count)]
-
 
 def kit_ceiling(base, write=False):
     """The issues of the kit ceiling check against the working tree and the base revision. With `write`,
@@ -700,11 +639,9 @@ def kit_ceiling(base, write=False):
         return issues
     if recorded is None:
         raise ValueError(f'{KIT_FILE} is missing')
-    # A kit above its ceiling is reported once, by kit_issues.
     within = {name: count for name, count in current.items() if count <= recorded.get(name, 0)}
     grown = grown_kits(earlier, base_kit_counts(base), within) if earlier else []
     return kit_issues(recorded, current) + raised_ceilings(earlier, recorded) + grown
-
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
@@ -771,7 +708,6 @@ def main():
         return 1
     print('UI standards: checked changed files for CSS-in-JS imports and new component stylesheets')
     return 0
-
 
 if __name__ == '__main__':
     sys.exit(main())

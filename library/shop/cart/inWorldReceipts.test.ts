@@ -1,5 +1,3 @@
-// A mixed checkout's parts leaving the in-world cart through receipts (InWorldCart.applyReceipt): taken out once, on a
-// durable marker kept apart from the cart's record, whatever order, tab, clock or storage failure the deliveries meet.
 import { beforeEach, describe, expect, it } from "vitest";
 import { createInWorldCart, localCartLock, RECEIPT_AUTO_MS, RECEIPT_KEEP_MS, type CartLock, type CartReceipt, type CartStorage, type InWorldCartInput } from "./inWorld";
 
@@ -10,11 +8,9 @@ const T0 = 1_800_000_000_000;
 const RECEIPTS_KEY = `dcl-inworld-shop:cart-receipts:v1:${A}`;
 const CART_KEY = `dcl-inworld-shop:cart:v2:${A}`;
 
-/** Storage whose reads and writes of a key can be made to fail. */
 function memory() {
   const data = new Map<string, string>();
   const failRead = new Set<string>();
-  /** Keys whose next read alone fails. */
   const failReadOnce = new Set<string>();
   const failWrite = new Map<string, number>();
   const storage: CartStorage = {
@@ -44,7 +40,6 @@ const opId = (n: number) => `0f3a9c2e-${String(n).padStart(4, "0")}`;
 const PART = opId(1);
 const receipt = (over: Partial<CartReceipt> = {}): CartReceipt => ({ buyer: A, operation: PART, items: [{ contract: CONTRACT, itemId: "1", quantity: 1 }], boughtAt: T0, auto: true, ...over });
 
-/** One page on the shared storage; `shared`, the lock every page takes (the origin's Web Lock), else its own. */
 const origin = localCartLock();
 function tab(s: ReturnType<typeof memory>, lock: CartLock = origin, crossTab = true) {
   let id = 0;
@@ -54,7 +49,6 @@ function tab(s: ReturnType<typeof memory>, lock: CartLock = origin, crossTab = t
 }
 
 const units = (c: ReturnType<typeof tab>, itemId = "1") => c.getSnapshot().find((l) => l.itemId === itemId)?.quantity ?? 0;
-/** Another tab's 100 cart operations of other items: enough to push any id out of the cart's own rolling record. */
 async function hundredOthers(c: ReturnType<typeof tab>) {
   for (let i = 0; i < 100; i++) {
     await c.add(item("2"));
@@ -83,7 +77,6 @@ describe("a mixed checkout's part leaving the cart through its receipt", () => {
 
   it("keeps the remaining unit after a lost ack, an older page's edit and 100 other operations, delivered by status and event", async () => {
     expect(await c.applyReceipt(receipt())).toBe("applied");
-    // An older page rewrites the cart's record with the fields it knows; the receipts are under their own key.
     await c.setQuantity({ contract: CONTRACT, itemId: "1" }, 1);
     await hundredOthers(tab(s));
     expect(JSON.parse(s.data.get(CART_KEY)!).applied).not.toContain(PART);
@@ -92,7 +85,6 @@ describe("a mixed checkout's part leaving the cart through its receipt", () => {
   });
 
   it("takes nothing out of a unit the buyer adds again after its part took the item out, on a delivery replayed past 100 other operations", async () => {
-    // both units go with a part that bought two
     const two = receipt({ items: [{ contract: CONTRACT, itemId: "1", quantity: 2 }] });
     expect(await c.applyReceipt(two)).toBe("applied");
     expect(units(c)).toBe(0);
@@ -100,7 +92,6 @@ describe("a mixed checkout's part leaving the cart through its receipt", () => {
     expect(JSON.parse(s.data.get(CART_KEY)!).applied).not.toContain(PART);
     await c.add(item("1"));
     expect(units(c)).toBe(1);
-    // the ack was lost: the shell says the receipt again, from this tab and another
     expect(await c.applyReceipt(two)).toBe("already");
     expect(await tab(s).applyReceipt(two)).toBe("already");
     expect(units(c)).toBe(1);
@@ -134,7 +125,6 @@ describe("a mixed checkout's part leaving the cart through its receipt", () => {
   });
 
   it("recovers a start whose cart write stuck: the cart's own record proves it, and it is marked taken out", async () => {
-    // The marker's second write (applied) is refused, as if the page died between the cart's write and it.
     let writes = 0;
     const setItem = s.storage.setItem;
     s.storage.setItem = (key, value) => {
@@ -181,14 +171,12 @@ describe("a mixed checkout's part leaving the cart through its receipt", () => {
   it("keeps a pruned part past its window when the clock is set back: the cutoff never goes down", async () => {
     expect(await c.applyReceipt(receipt())).toBe("applied");
     await hundredOthers(tab(s));
-    // Day 15: another part's write prunes the first one's marker and raises the cutoff past it.
     clock = T0 + 15 * DAY;
     await c.add(item("3"));
     expect(await c.applyReceipt(receipt({ operation: opId(3), items: [{ contract: CONTRACT, itemId: "3", quantity: 1 }], boughtAt: clock }))).toBe("applied");
     const stored = JSON.parse(s.data.get(RECEIPTS_KEY)!);
     expect(stored.markers[PART]).toBeUndefined();
     expect(stored.cutoff).toBeGreaterThanOrEqual(T0);
-    // The clock corrected back to day 6, a suspended tab delivers the first part's original receipt.
     clock = T0 + 6 * DAY;
     expect(await tab(s).applyReceipt(receipt())).toBe("reconcile");
     expect(units(tab(s))).toBe(1);
@@ -211,10 +199,8 @@ describe("a mixed checkout's part leaving the cart through its receipt", () => {
   it("keeps a part being settled by hand from being taken out by a delivery meanwhile, and never after it is resolved", async () => {
     clock = T0 + RECEIPT_AUTO_MS + DAY;
     expect(await c.applyReceipt(receipt())).toBe("reconcile");
-    // The buyer starts editing from the reconciliation row: started is kept before the first change.
     expect(await c.beginReconcile(receipt())).toBe("ready");
     await c.setQuantity({ contract: CONTRACT, itemId: "1" }, 1);
-    // The clock set back into the window, another tab replays the original receipt: nothing more leaves the cart.
     clock = T0 + DAY;
     expect(await tab(s).applyReceipt(receipt())).toBe("reconcile");
     expect(units(tab(s))).toBe(1);
@@ -268,7 +254,6 @@ describe("a mixed checkout's part leaving the cart through its receipt", () => {
     const confirmed = [{ contract: CONTRACT, itemId: "1", quantity: 1 }];
     expect(await c.resolveReceipt(receipt(), confirmed)).toBe("changed");
     expect(units(tab(s))).toBe(2);
-    // Storage takes the edit with the page's next write; then what the buyer confirmed is what storage holds.
     await c.add(item("2"));
     expect(units(tab(s))).toBe(1);
     expect(await c.resolveReceipt(receipt(), [{ contract: CONTRACT, itemId: "1", quantity: 2 }])).toBe("changed");
@@ -356,11 +341,9 @@ describe("a mixed checkout's part leaving the cart through its receipt", () => {
     s.failWrite.set(CART_KEY, 1);
     await c.setQuantity({ contract: CONTRACT, itemId: "1" }, 1);
     expect(units(c)).toBe(1);
-    // Storage refuses again: not edited, and the page keeps its change as it was.
     s.failWrite.set(CART_KEY, 1);
     expect(await c.reconcileEdit(receipt(), { contract: CONTRACT, itemId: "1" }, 1)).toBe("unkept");
     expect([units(c), units(tab(s))]).toEqual([1, 2]);
-    // Storage takes it now: written, and what the buyer confirms is what it holds.
     expect(await c.reconcileEdit(receipt(), { contract: CONTRACT, itemId: "1" }, 1)).toBe("edited");
     expect(units(tab(s))).toBe(1);
     expect(await c.resolveReceipt(receipt(), [{ contract: CONTRACT, itemId: "1", quantity: 1 }])).toBe("resolved");
@@ -383,7 +366,6 @@ describe("a mixed checkout's part leaving the cart through its receipt", () => {
 
   it("retires this page's waiting removal when another tab already removed the line", async () => {
     clock = T0 + RECEIPT_AUTO_MS + DAY;
-    // Another item stays, so taking the line out is a write storage can refuse (an emptied cart's record is removed).
     await c.add(item("9"));
     expect(await c.beginReconcile(receipt())).toBe("ready");
     s.failWrite.set(CART_KEY, 1);

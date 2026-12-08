@@ -453,7 +453,6 @@ pub async fn run_pass(
             Outcome::Failed(_) => summary.failed += 1,
             Outcome::Retry { .. } => summary.retried += 1,
         }
-        // The recipient is PII: the purchase id identifies the receipt.
         match &outcome {
             Outcome::Sent(_) => {
                 tracing::info!(purchase_id = row.purchase_id, "purchase receipt sent")

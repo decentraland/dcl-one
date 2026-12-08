@@ -35,14 +35,12 @@ export function initAssetPacks(
   sdkHelpers?: ISDKHelpers,
   playersHelper?: IPlayersHelper,
 ) {
-  // Avoid creating the same systems if asset-pack is called more than once
   if (initialized) return;
   initialized = true;
 
   const engine = _engine as IEngine;
 
   try {
-    // get engine components
     const components = getEngineComponents(engine);
 
     // Register asset-pack component types pre-seal, the same way the Inspector
@@ -85,12 +83,10 @@ export function initAssetPacks(
       );
     }
 
-    // create core systems
     const inputSystem = createInputSystem(engine);
     const pointerEventsSystem = createPointerEventsSystem(engine, inputSystem);
     const tweenSystem = createTweenSystem(engine);
 
-    // create systems that some components needs (VideoPlayer, etc)
     initComponents(engine);
     engine.addSystem(createActionsSystem(engine, pointerEventsSystem, sdkHelpers, playersHelper));
     engine.addSystem(createTriggersSystem(engine, components, pointerEventsSystem, tweenSystem));

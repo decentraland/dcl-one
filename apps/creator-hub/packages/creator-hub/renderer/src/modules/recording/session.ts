@@ -7,7 +7,6 @@ import { isRecordedAction, type RecordedEvent } from '/shared/types/recording';
 
 let activeSessionId: string | null = null;
 
-// Actions forwarded for the running session, for the live count on the recording card.
 let actionCount = 0;
 const actionCountListeners = new Set<(count: number) => void>();
 
@@ -29,10 +28,6 @@ export function setActiveRecordingSession(sessionId: string | null): void {
 
 let pausedCaptures = 0;
 
-/**
- * Stops recording this window's own events until the returned function is called: the recorder's
- * own dialogs are not part of what the creator was doing.
- */
 export function pauseHubCapture(): () => void {
   pausedCaptures += 1;
   let resumed = false;
@@ -51,7 +46,6 @@ export function forwardRecordedEvents(events: RecordedEvent[]): void {
 
 const MAX_LABEL = 60;
 
-/** A label as a JSON string literal, so its own quotes cannot end the quotation. */
 function quote(text: string): string {
   return JSON.stringify(text);
 }
@@ -60,7 +54,6 @@ function collapse(text: string | null | undefined): string {
   return (text ?? '').replace(/\s+/g, ' ').trim().slice(0, MAX_LABEL);
 }
 
-// A label for what was clicked in the Creator Hub window: the closest element that names itself.
 export function describeHubElement(target: Element): string {
   const named = target.closest(
     '[aria-label], [title], button, a, [role="button"], [role="menuitem"]',
@@ -110,8 +103,6 @@ function shortcutName(e: KeyboardEvent): string | null {
   return [...parts.filter(Boolean), e.key.length === 1 ? e.key.toUpperCase() : e.key].join('+');
 }
 
-// Clicks and shortcuts in the Creator Hub window itself (header buttons, dialogs, the assistant
-// panel). The inspector's iframe records its own; its events never reach this document.
 export function startHubDomRecorder(doc: Document = document): () => void {
   const onClick = (e: MouseEvent) => {
     if (pausedCaptures > 0) return;

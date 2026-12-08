@@ -79,7 +79,7 @@ export function nvmBinDirs(nvmRoot: string): string[] {
       .sort((a, b) => b.localeCompare(a, undefined, { numeric: true }))
       .map(v => path.join(nvmRoot, v, 'bin'));
   } catch {
-    return []; // no nvm here
+    return [];
   }
 }
 
@@ -89,8 +89,6 @@ export function nvmBinDirs(nvmRoot: string): string[] {
 // .zshrc/.bashrc, not the profile. Marker-delimited because an interactive shell may
 // print banners of its own.
 const SHELL_PATH_TIMEOUT_MS = 5_000;
-// Keep only the tail of a child's stderr — enough to surface a real error, bounded so a chatty
-// process can't grow the buffer without limit.
 const MAX_STDERR_BYTES = 8_000;
 const RESULT_EXIT_GRACE_MS = 5_000;
 const OUTPUT_CLOSE_GRACE_MS = 2_000;
@@ -117,7 +115,7 @@ function loadShellDirs(): Promise<void> {
 }
 
 async function runShellProbe(): Promise<void> {
-  if (process.platform === 'win32') return; // GUI apps there inherit the real PATH
+  if (process.platform === 'win32') return;
   const shell = process.env.SHELL ?? '/bin/zsh';
   const out = await new Promise<string>(resolve => {
     let child: ChildProcess;
@@ -142,7 +140,7 @@ async function runShellProbe(): Promise<void> {
     let buf = '';
     const timer = setTimeout(() => {
       try {
-        if (child.pid !== undefined) process.kill(-child.pid, 'SIGKILL'); // the group
+        if (child.pid !== undefined) process.kill(-child.pid, 'SIGKILL');
       } catch {
         child.kill('SIGKILL');
       }
@@ -167,7 +165,7 @@ async function runShellProbe(): Promise<void> {
   shellApiKeys.GOOGLE_API_KEY = /@@GA=(.*?)@@/s.exec(out)?.[1] || undefined;
   const dirs = parseShellPath(out);
   if (dirs.length > 0) {
-    shellDirs = dirs; // no marker: keep what we had, the static list still applies
+    shellDirs = dirs;
     cachedDirs = null;
   }
 }
@@ -225,7 +223,7 @@ function findExecutable(names: string[]): string | null {
     for (const name of candidates) {
       const p = path.join(dir, name);
       try {
-        const real = fs.realpathSync(p); // resolves & proves the target exists
+        const real = fs.realpathSync(p);
         if (fs.statSync(real).isFile()) {
           fs.accessSync(real, fs.constants.X_OK);
           return p; // return the found path (spawn follows the symlink itself)
@@ -240,7 +238,6 @@ function findExecutable(names: string[]): string | null {
 
 const cliVersionCache = new Map<string, string | undefined>();
 
-/** Version reported by `<bin> --version`, probed on the resolved runtime; undefined when unknown. */
 export function getCliVersion(bin: string): string | undefined {
   if (cliVersionCache.has(bin)) return cliVersionCache.get(bin);
   let version: string | undefined;
@@ -413,7 +410,6 @@ export function filterEnvForChild(
   return env;
 }
 
-/** Env for an AI CLI turn: the resolved runtime env, filtered per billing mode, plus the version-manager search dirs. */
 export function childEnv(apiKeyFromEnv: boolean): NodeJS.ProcessEnv {
   const env = filterEnvForChild(getChildEnv(resolveNodeRuntime()), apiKeyFromEnv);
   if (apiKeyFromEnv) {
@@ -442,8 +438,8 @@ interface TurnCtx {
   model?: string;
   projectDir: string;
   resume?: string;
-  attachments: ResolvedAttachment[]; // on-disk paths of the user's attachments for this turn
-  mcp?: SceneMcpInfo; // CH MCP server (scene + gateway tools); each provider wires it its own way
+  attachments: ResolvedAttachment[];
+  mcp?: SceneMcpInfo;
 }
 
 // A built invocation: the argv, plus any text to feed on stdin instead of argv. On Windows,
@@ -533,13 +529,9 @@ function rel(projectDir: string, p: unknown): string {
   }
 }
 
-// Tool-chip detail helpers, shared by all three providers' tool mappers below.
 const str = (v: unknown): string => (typeof v === 'string' ? v.trim() : '');
 const clip = (s: string): string => (s.length > 64 ? s.slice(0, 64) + '…' : s);
 
-// A tool chip's detail, for the CLIs whose tool args differ only in which keys hold the path:
-// the first non-empty scene-relative file path, else the first non-empty fallback field
-// (command/pattern/query/url), clipped.
 function argDetail(
   projectDir: string,
   args: Record<string, unknown>,
@@ -593,8 +585,6 @@ const CURSOR_TOOL_NAMES: Record<string, string> = {
   search: 'Search',
 };
 
-// Turn a cursor `tool_call` object into a [chip-name, detail] pair. Prefers the target file
-// path; falls back to the command/pattern/query for shell and search tools.
 function cursorTool(
   toolCall: Record<string, { args?: Record<string, unknown> }>,
   projectDir: string,
@@ -626,8 +616,6 @@ const GEMINI_TOOL_NAMES: Record<string, string> = {
   google_web_search: 'WebSearch',
 };
 
-// Turn a gemini `tool_use` event's name + parameters into a [chip-name, detail] pair. Gemini's
-// file tools use absolute_path/file_path/path; shell uses command; search uses pattern/query.
 function geminiTool(
   toolName: string,
   parameters: Record<string, unknown> | undefined,
@@ -699,7 +687,7 @@ export const PROVIDERS: Record<AiProvider, ProviderDef> = {
             text?: string;
             name?: string;
             input?: Record<string, unknown>;
-            content?: unknown; // tool_result payload (may hold image blocks)
+            content?: unknown;
           }>;
         };
       };
@@ -799,10 +787,10 @@ export const PROVIDERS: Record<AiProvider, ProviderDef> = {
           message?: string; // an `error` item — codex's terminal failure for the turn
           command?: string;
           changes?: Array<{ path?: string }>;
-          server?: string; // mcp_tool_call: the MCP server name (e.g. "creator-hub")
-          tool?: string; // mcp_tool_call: the tool name
-          query?: string; // web_search
-          result?: { content?: unknown }; // mcp_tool_call: the returned content (may hold images)
+          server?: string;
+          tool?: string;
+          query?: string;
+          result?: { content?: unknown };
         };
       };
       try {
@@ -878,7 +866,7 @@ export const PROVIDERS: Record<AiProvider, ProviderDef> = {
     },
     buildArgs: ctx => {
       const args = [
-        '-p', // non-interactive print mode (required for stream-json)
+        '-p',
         '--output-format',
         'stream-json',
         '-f', // force-allow tool commands (bypassPermissions/danger-full-access equivalent)
@@ -983,7 +971,6 @@ export const PROVIDERS: Record<AiProvider, ProviderDef> = {
       } catch {
         return undefined;
       }
-      // init carries the session id + model.
       if (obj.type === 'init') return obj.session_id;
       // Assistant text arrives as `message` events with role:"assistant" (delta chunks that the
       // renderer concatenates). role:"user" is our own prompt echoed back — ignore it.
@@ -1008,7 +995,6 @@ export const PROVIDERS: Record<AiProvider, ProviderDef> = {
 
 const providersNeedingLogin = new Set<AiProvider>();
 
-/** Forgets that `provider` asked the user to sign in, once the app has signed it in again. */
 export function clearNeedsLogin(provider: AiProvider): void {
   providersNeedingLogin.delete(provider);
 }
@@ -1533,7 +1519,6 @@ export async function aiSend(
   // Text blocks and images shown; with toolCount, they tell a turn that replied from a silent one.
   let textCount = 0;
   let imageCount = 0;
-  // What the CLI reported about the run: the model it actually used, its version, tokens.
   const info: TurnInfo = {};
   void projectIdPromise.then(project_id =>
     track('AI Turn Started', {

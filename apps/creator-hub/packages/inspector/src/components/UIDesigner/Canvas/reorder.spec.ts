@@ -3,7 +3,6 @@ import { describe, expect, it } from 'vitest';
 import { flowFrom, insertionSlot } from './reorder';
 import type { Box, Flow } from './reorder';
 
-// Boxes are viewport px, exactly what getBoundingClientRect hands the canvas.
 const box = (left: number, top: number, width: number, height: number): Box => ({
   left,
   top,
@@ -102,7 +101,6 @@ describe('insertionSlot', () => {
 
   describe('when the row is reversed (source A | B | C renders C | B | A)', () => {
     const REVERSED: Flow = { axis: 'x', reversed: true, wrap: 'nowrap' };
-    // Dragging C, the last in source, which renders leftmost.
     const siblings = [box(200, 0, 100, 20), box(100, 0, 100, 20)];
     const parent = box(0, 0, 300, 20);
 
@@ -125,7 +123,6 @@ describe('insertionSlot', () => {
     const parent = box(0, 0, 200, 40);
 
     it('should count every sibling on an earlier line whole', () => {
-      // Start of line 2: past both of line 1, before C.
       expect(insertionSlot(siblings, at(20, 30), WRAP, parent).index).toBe(2);
     });
 
@@ -145,15 +142,12 @@ describe('insertionSlot', () => {
     });
 
     it('should span only the dragged line, anchored where the drag is', () => {
-      // Slot 2 straddles the wrap (end of line 1 == start of line 2): dragging on
-      // line 2 draws at C's leading edge over line 2's height, not across both.
       expect(insertionSlot(siblings, at(20, 30), WRAP, parent)).toEqual({
         index: 2,
         main: 0,
         crossStart: 20,
         crossEnd: 40,
       });
-      // The same slot reached from line 1 draws at that line's trailing edge.
       expect(insertionSlot(siblings, at(160, 10), WRAP, parent)).toEqual({
         index: 2,
         main: 200,
@@ -194,7 +188,6 @@ describe('insertionSlot', () => {
 
   describe('when the row wraps in reverse (line 1 sits below line 2)', () => {
     const WRAP_REVERSE: Flow = { axis: 'x', reversed: false, wrap: 'wrap-reverse' };
-    // A B on the lower line (first in source), C on the upper one.
     const siblings = [box(0, 20, 100, 20), box(100, 20, 100, 20), box(0, 0, 100, 20)];
     const parent = box(0, 0, 200, 40);
 

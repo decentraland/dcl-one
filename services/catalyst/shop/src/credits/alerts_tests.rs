@@ -57,7 +57,6 @@ async fn a_credit_used_after_its_hold_expired_is_alerted_once() {
     let out = index.run_pass(None, true).await.unwrap();
     assert!(out.consumed == 1 && out.failed == 0, "{out:?}");
     index.run_pass(None, true).await.unwrap();
-    // The feed's line, written in the same settlement, once.
     let settled = alerts_of(&pool, alerts::PURCHASE_SETTLED).await;
     assert_eq!(settled.len(), 1, "{settled:?}");
     let (key, payload, _) = &settled[0];
@@ -104,7 +103,6 @@ async fn a_used_credit_its_wallet_cannot_cover_is_alerted_once() {
 
     let out = index.run_pass(None, true).await.unwrap();
     assert!(out.consumed == 0 && out.failed == 1, "{out:?}");
-    // The reconciler's full fold retries the debit, and fails it again.
     let contract: String =
         sqlx::query_scalar("SELECT contract FROM credits.usages WHERE salt = $1")
             .bind(&pledge)
@@ -207,8 +205,6 @@ async fn an_expired_credit_the_shop_submitted_is_alerted() {
     let (wallet, other) = (scratch_wallet().address, scratch_wallet().address);
     let earlier = now() - chrono::Duration::minutes(10);
     let later = now() + chrono::Duration::minutes(10);
-    // Without the index nothing has read the chain past any expiry: the
-    // sweep releases no pledge and alerts nothing.
     let unindexed = salt();
     authorization(&pool, &unindexed, &wallet, 500, "authorized", earlier).await;
     submit(&pool, &unindexed, &salt()).await;
@@ -220,7 +216,6 @@ async fn an_expired_credit_the_shop_submitted_is_alerted() {
             .await
             .is_empty()
     );
-    // With it, the sweep expires what the index read past.
     sqlx::query(
         "INSERT INTO credits.usage_index_cursor (chain_id, contract, last_block, folded_block, folded_block_time) \
          VALUES (137, $1, 100, 100, $2)",
@@ -389,8 +384,6 @@ async fn a_wallet_whose_purchases_of_one_item_keep_expiring_is_alerted() {
     attempt(&pool, &wallet, &contract, 8, "authorized", minutes(5)).await;
     attempt(&pool, &other, &contract, 7, "expired", minutes(10)).await;
     attempt(&pool, &other, &contract, 7, "authorized", minutes(5)).await;
-    // A long TTL and a late sweep: all three attempts are older than half an
-    // hour when swept, yet created within 25 minutes of one another.
     let publisher = scratch_wallet().address;
     let collection = format!("0x{}", "c".repeat(40));
     publication_attempt(&pool, &publisher, &collection, "expired", minutes(20)).await;
@@ -658,7 +651,6 @@ async fn a_redirect_is_not_followed() {
         .lock()
         .unwrap()
         .push(("location", url.replace("/hook", "/elsewhere")));
-    // Serve's client follows two redirects; the post must not.
     let follows = Outbound::new(crate::http::HttpClientCfg::serve(4))
         .unwrap()
         .allowing_private_hosts();
@@ -821,8 +813,6 @@ async fn sustained_slack_rate_limiting_expires_only_the_purchase_held_for_two_da
     queue_one(&db.pool).await;
     let t0 = now().with_nanosecond(0).unwrap() + chrono::Duration::hours(1);
     let cutoff = t0 + chrono::Duration::days(2);
-    // A second single alert comes due first on the cutoff pass and gets the 429.
-    // The two old purchases then share one held message.
     sqlx::query(
         "INSERT INTO credits.alerts (kind, dedupe_key, payload, created_at, next_attempt_at, last_error) \
          VALUES ($1, '0xdef', jsonb_build_object('salt', '0xdef'), $3, $3, NULL), \
@@ -847,8 +837,6 @@ async fn sustained_slack_rate_limiting_expires_only_the_purchase_held_for_two_da
             }
         );
     }
-    // The first posted alert gives up under the normal 24-hour rule. The
-    // second posted alert and s2 retry, and s1 reaches its hold ceiling.
     assert_eq!(
         delivery.run_pass(&credits, cutoff).await.unwrap(),
         PassOutcome {

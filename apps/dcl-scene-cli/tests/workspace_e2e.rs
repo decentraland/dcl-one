@@ -268,8 +268,7 @@ async fn two_member_workspace_builds_serves_and_reloads_per_member() {
     assert!(b_chunk.is_file(), "scene-b has no bin/scene.js");
     let a_before = mtime(&a_chunk);
     let b_before = mtime(&b_chunk);
-    // The handshake is the subscription (the preview subscribes before it
-    // answers), and every member's watcher is armed before the server serves.
+    // The handshake is the subscription, and every member's watcher is armed before the server serves.
     let b_src = root.join("scene-b/src/index.ts");
     std::fs::write(
         &b_src,
@@ -295,9 +294,7 @@ async fn two_member_workspace_builds_serves_and_reloads_per_member() {
     );
     let mut scene_of_frame = first;
 
-    // scene-a's watcher handles its batches in order, so its answer to a model
-    // dropped in after scene-b rebuilt comes after anything the scene-b edit
-    // made it do. A model save reloads the model alone, never the scene.
+    // scene-a handles its batches in order, so its answer to a model dropped in after scene-b rebuilt comes after scene-b's effects. A model save reloads the model alone.
     std::fs::write(root.join("scene-a/settled.glb"), b"glTF").unwrap();
     let a_rebuilt = dcl_scene_cli::live_reload::update_scene_frame(&id_a);
     tokio::time::timeout(Duration::from_secs(45), async {

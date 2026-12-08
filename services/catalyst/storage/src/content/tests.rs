@@ -1101,8 +1101,6 @@ async fn moderation_budget_recovers_a_saturated_pool_and_a_dropped_locked_query(
     }).await.unwrap();
     reading.abort();
     let _ = reading.await;
-    // The lock is still held. PostgreSQL's statement budget must finish the
-    // dropped read and queued rollback, allowing this same one-slot pool back.
     tokio::time::timeout(
         std::time::Duration::from_secs(4),
         sqlx::query("SELECT 1").execute(&reader),
@@ -1245,8 +1243,6 @@ fn link_or_copy_never_replaces_an_existing_file() {
         "no copy over an existing file"
     );
 
-    // The copy a store without hard links takes: a fresh name gets the bytes, a taken one is
-    // refused and keeps its own.
     let fresh = dir.join("fresh");
     copy_new(&src, &fresh).unwrap();
     assert_eq!(std::fs::read(&fresh).unwrap(), b"mine");
@@ -1268,7 +1264,6 @@ fn only_errors_a_link_cannot_overcome_fall_back_to_a_copy() {
         libc::EOPNOTSUPP,
         libc::ENOSYS,
         libc::EMLINK,
-        // The Linux kernel's internal ENOTSUPP, which an NFS client can leak.
         524,
     ] {
         assert!(link_unsupported(&os(code)), "{code}");

@@ -130,8 +130,6 @@ async fn user_counts_validate_gallery_query_before_touching_the_database() {
         let (status, _) = get(&state, &format!("/api/users/anyone?{query}")).await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "query {query}");
     }
-    // Valid pagination remains ignored by the count endpoint; reaching the closed
-    // database produces its regular user lookup error rather than a query error.
     let (status, body) = get(&state, "/api/users/anyone?offset=3&limit=0&compact=true").await;
     assert_eq!(status, StatusCode::NOT_FOUND);
     assert_eq!(
@@ -196,8 +194,6 @@ async fn world_resolution_failure_is_bad_gateway_for_single_and_batch_reads() {
         assert_eq!(status, StatusCode::BAD_GATEWAY);
         assert_eq!(body, expected);
     }
-    // Image-query failures have the source's 404 messages, independent of the
-    // 502 used for world-name resolution. The .eth suffix is case-sensitive.
     for id in [Uuid::new_v4().to_string(), "unavailable.ETH".to_owned()] {
         let (status, body) = json_request(
             &state,
@@ -252,11 +248,8 @@ async fn cached_empty_worlds_skip_image_queries_for_single_and_batch_reads() {
         .await;
         assert_eq!(status, StatusCode::OK);
         assert_eq!(body, empty);
-        // The second pass must use the cached successful empty lookup.
         state.db.pool().close().await;
     }
-    // Only the exact world name was cached. A case variant still needs its
-    // own lookup even though both queries use the same lowercase catalogue key.
     let variant = format!("{}.eth", world.trim_end_matches(".eth").to_uppercase());
     let (status, body) = json_request(
         &state,
@@ -417,7 +410,6 @@ async fn read_pages_keep_counts_when_empty_and_reject_offsets_outside_sql_range(
         );
     }
     for offset in ["9223372036854775808", "18446744073709551615"] {
-        // Past the `bigint` range the offset is refused before any read.
         for path in [
             format!("/api/users/{owner}/images"),
             format!("/api/places/{place}/images"),

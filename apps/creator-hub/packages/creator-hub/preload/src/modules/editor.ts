@@ -36,9 +36,7 @@ export async function startInspector() {
 }
 
 /**
- * Start the headless Bevy realm server for a project (the sdk-commands content +
- * data-layer the embedded Bevy editor engine loads from). Returns the realm URL
- * and its data-layer WS URL, which the inspector iframe is configured with.
+ * Starts the headless Bevy realm server for a project; returns its realm URL and data-layer WS URL for the inspector iframe.
  */
 export async function startBevyRealm(path: string) {
   return invoke('bevyRealm.start', path);
@@ -49,17 +47,12 @@ export async function killBevyRealm(path: string) {
 }
 
 /**
- * Get a serving Bevy realm for a project: the running one when it is healthy, a new one
- * when it stopped or lost its Multiplayer Server. Starts main's restart count over.
+ * Returns the project's serving Bevy realm: the running one when healthy, otherwise a new one.
  */
 export async function ensureBevyRealm(path: string) {
   return invoke('bevyRealm.ensure', path);
 }
 
-/**
- * Subscribe to the Bevy realm bundler's build events (a rebuild trigger naming its file,
- * or the bundle landing). Events for every running realm arrive; filter by `path`.
- */
 export function onBevyRealmBuildEvent(callback: (event: BevyRealmBuildEvent) => void): () => void {
   const handler = (_event: IpcRendererEvent, event: BevyRealmBuildEvent) => callback(event);
   ipcRenderer.on(BEVY_REALM_BUILD_EVENT, handler);
@@ -68,7 +61,6 @@ export function onBevyRealmBuildEvent(callback: (event: BevyRealmBuildEvent) => 
   };
 }
 
-/** Subscribe to main's restarts of the Bevy realm of every project; filter by `path`. */
 export function onBevyRealmSupervision(
   callback: (event: BevyRealmSupervisionEvent) => void,
 ): () => void {
@@ -79,10 +71,6 @@ export function onBevyRealmSupervision(
   };
 }
 
-/**
- * Start (or reuse) a filesystem watcher over the project's assets/ tree, so files dropped
- * in from outside the editor auto-refresh the inspector catalog. Idempotent per path.
- */
 export async function startProjectWatcher(path: string) {
   return invoke('projectWatcher.start', path);
 }
@@ -91,10 +79,6 @@ export async function stopProjectWatcher(path: string) {
   return invoke('projectWatcher.stop', path);
 }
 
-/**
- * Subscribe to out-of-editor asset changes (a file added/changed/removed in a watched
- * project's assets/ tree). Events for every watched project arrive; filter by `path`.
- */
 export function onProjectAssetsChanged(
   callback: (event: ProjectAssetsChangedEvent) => void,
 ): () => void {
@@ -105,10 +89,6 @@ export function onProjectAssetsChanged(
   };
 }
 
-/**
- * Subscribe to the editor's scene saves landing on disk in a watched project. Events for
- * every watched project arrive; filter by `path`.
- */
 export function onProjectSceneSaved(callback: (event: ProjectSceneSavedEvent) => void): () => void {
   const handler = (_event: IpcRendererEvent, event: ProjectSceneSavedEvent) => callback(event);
   ipcRenderer.on(PROJECT_SCENE_SAVED_EVENT, handler);
@@ -123,7 +103,6 @@ export async function attachSceneDebugger(
   path: string,
   cb: (data: string | string[]) => void,
 ): Promise<{ cleanup: () => void }> {
-  // Clean up any previous debugger for this path (handles React StrictMode double-mount)
   activeDebuggers.get(path)?.();
 
   const { eventName, backlog } = await invoke('inspector.attachSceneDebugger', path);
@@ -131,9 +110,7 @@ export async function attachSceneDebugger(
   const handler = (_: IpcRendererEvent, data: string) => cb(data);
   ipcRenderer.on(eventName, handler);
 
-  // Replay the backlog now that the listener is registered. Main returns it (instead of
-  // pushing it on the channel before we subscribe) precisely so re-attaching after a scene
-  // reload repaints the console with the running preview's output instead of leaving it empty.
+  // Replays the backlog after the listener is registered, so a re-attached console repaints the running output.
   if (backlog.length > 0) cb(backlog);
 
   const cleanup = () => {

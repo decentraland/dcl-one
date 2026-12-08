@@ -92,10 +92,7 @@ async fn relay(
     let body = body.map_err(|e| NotSent(ApiError::MalformedBody(e.body_text())))?;
     let tx = parse_send_transaction_request(&body).map_err(NotSent)?;
     let named = named_request(headers).map_err(NotSent)?;
-    // A later post of a request already relayed is answered from its claim before anything reads
-    // the chain's current state: once the first call is mined its nonce is spent, so the same
-    // signed call, or another signature over that nonce, would read as a refused signature.
-    // A claim this node cannot read leaves the request's fate unknown: never `not_sent`.
+    // A later post of an already-relayed request is answered from its claim before the chain's state is read: the first call's nonce is spent, so a replay would read as a refused signature. A claim this node cannot read leaves the fate unknown, never `not_sent`.
     if let Some(request_id) = named.as_deref()
         && let Recovered::Answer(answer) = recovered(state, request_id, &tx, ClaimRead::Current)
             .await
@@ -104,10 +101,7 @@ async fn relay(
         return answer;
     }
 
-    // A named post that fails the checks of the chain's current state may have lost to another
-    // device that claimed and sent the request meanwhile (spending the nonce, changing what gas
-    // or the guard see): it is answered from that claim, not `not_sent`, when it is the same
-    // reviewed call by the same sender.
+    // A named post that fails the chain's current checks may have lost to another device that claimed and sent it meanwhile: it is answered from that claim, not `not_sent`, when it is the same reviewed call by the same sender.
     let (sender, verified) = match state
         .transaction
         .check_data(&state.settings, &state.contracts, &tx)
@@ -433,7 +427,6 @@ async fn claim_request(
         },
     )
     .await
-    // Another post's claim may stand: the request's fate is unknown to this one.
     .map_err(|e| Failure::MaybeSent(ApiError::Database(e)))?;
     match claimed {
         Claim::Taken { kept_until, .. } => Ok(Claimed::Taken(RequestClaim {
@@ -812,9 +805,7 @@ async fn forward_upstream(
         }
     };
 
-    // An approval request's call the upstream reports relayed, with a valid hash: its quota
-    // confirmation, the claim and the app's outcome commit together, retried as a local send's
-    // are ([`settle_named_sent`]).
+    // A relayed approval-request call with a valid hash: its quota confirmation, claim and app outcome commit together, retried like a local send's ([`settle_named_sent`]).
     if let (Some(claim), Some(hash)) = (
         claim,
         forwarded

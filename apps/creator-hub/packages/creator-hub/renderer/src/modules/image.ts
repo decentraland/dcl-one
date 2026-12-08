@@ -1,18 +1,14 @@
 export function imageToDataUri(img: HTMLImageElement, width: number, height: number) {
-  // create an off-screen canvas
   const canvas: HTMLCanvasElement = document.createElement('canvas');
   const ctx: CanvasRenderingContext2D | null = canvas.getContext('2d');
 
   if (!ctx) return null;
 
-  // set its dimension to target size
   canvas.width = width;
   canvas.height = height;
 
-  // draw source image into the off-screen canvas:
   ctx.drawImage(img, 0, 0, width, height);
 
-  // encode image to data-uri with base64 version of compressed image
   return canvas.toDataURL();
 }
 
@@ -48,7 +44,6 @@ const THUMBNAIL_WIDTH_STEP = 16;
 
 export type CropRect = { x: number; y: number; width: number; height: number };
 
-/** Largest centred rectangle of the given aspect ratio that fits inside the source. */
 export function getCoverCrop(sourceWidth: number, sourceHeight: number, aspect: number): CropRect {
   if (sourceWidth / sourceHeight > aspect) {
     const width = Math.round(sourceHeight * aspect);
@@ -72,7 +67,6 @@ export function getThumbnailSize(cropWidth: number): { width: number; height: nu
   return { width, height: (width / 16) * 9 };
 }
 
-/** Centre-crops a captured image to 16:9 and scales it to thumbnail size. */
 export function cropImageToThumbnail(image: string) {
   return new Promise<string | null>(resolve => {
     const img = new Image();

@@ -22,11 +22,6 @@ describe("the price filter scale", () => {
     expect(sliderPosToPrice(PRICE_SLIDER_STEPS / 2)).toBe(PRICE_SLIDER_KNEE)
   })
 
-  /**
-   * The thumb is controlled: every drag turns a position into a price and straight back into a position.
-   * If any position does not survive that trip the thumb snaps back under the cursor and reads as stuck,
-   * which is exactly what a magnitude-based rounding step did here.
-   */
   it("should return every single position unchanged through a price", () => {
     for (let pos = 0; pos <= PRICE_SLIDER_STEPS; pos++) {
       expect(priceToSliderPos(sliderPosToPrice(pos))).toBe(pos)

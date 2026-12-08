@@ -1,7 +1,6 @@
 .cover { margin: 0; display: flex; flex-direction: column; align-items: flex-start; gap: 8px; }
 .coverImage { object-fit: cover; max-width: 100%; }
 
-/* Pinned to the viewport while the form scrolls, as the production editor's fixed page background. */
 .authoring[data-editor] {
   box-sizing: border-box;
   min-height: 100vh;
@@ -12,7 +11,6 @@
   background-attachment: fixed;
 }
 
-/* The editor's failed-read notice, with its retry under it. */
 .loadState {
   display: flex;
   flex-direction: column;
@@ -126,7 +124,6 @@
   clip-path: inset(50%);
 }
 
-/* Placement only: the wizard's fields share a wrapping row, each as tall as its own content; the library draws each field. */
 .field { flex: 1 1 180px; align-self: flex-start; }
 
 .authoring .fields { gap: var(--dcl-space-16); }
@@ -142,13 +139,11 @@
   gap: var(--dcl-space-12);
 }
 
-/* Placement only: the library Switch draws the toggle. */
 .authoring .repeatField {
   grid-column: 1 / -1;
   justify-self: start;
 }
 
-/* The featured-asset search reads as one more field of the form, not a boxed group. */
 .authoring .picker { padding: 0; border: 0; }
 .authoring .picker > legend {
   position: absolute;
@@ -187,10 +182,8 @@
 }
 
 .reviewBar svg { flex: none; }
-/* Placement only: the library Button draws the action. */
 .delete { margin-inline-end: auto; }
 
-/* The sign-in gate's button keeps its own width inside the column of controls. */
 .signIn { align-self: flex-start; }
 
 .coverField,

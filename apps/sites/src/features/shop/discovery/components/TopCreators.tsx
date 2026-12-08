@@ -31,9 +31,7 @@ function tr(key: string, fallback: string): string {
 
 export async function loadTopCreators(signal?: AbortSignal): Promise<TopCreator[]> {
   const ranked = await fetchShopTopCreators(CANDIDATES, DAYS, shopReads(signal));
-  // Only the creators whose profile the ranking does not carry are asked for.
   const missing = ranked.filter((c) => !c.profile).map((c) => c.id);
-  // A failed name read costs those cards their names, never the rail.
   const raw: Awaited<ReturnType<typeof fetchCommunityProfiles>> = missing.length
     ? await fetchCommunityProfiles(missing, { signal }).catch((error: unknown) => {
         if (signal?.aborted) throw error;

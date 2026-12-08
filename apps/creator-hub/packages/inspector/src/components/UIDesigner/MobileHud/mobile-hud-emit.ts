@@ -1,8 +1,5 @@
 /**
- * Emit and parse the scene's `src/mobile-hud.ts` module — a `TouchScreenControls`
- * setup call, the code-as-source form of a {@link MobileHudConfig}. Lives outside
- * `src/ui/` so the root scanner never treats it as a GUI. See `mobile-hud-store.ts`
- * for the lazy write / auto-clean persistence.
+ * Emits and parses the scene's `src/mobile-hud.ts`, the code form of a {@link MobileHudConfig}.
  *
  * @module
  */

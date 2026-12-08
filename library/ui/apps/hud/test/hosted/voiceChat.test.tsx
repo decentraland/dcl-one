@@ -85,7 +85,6 @@ describe('voice call panel', () => {
       localSpeaker: true,
       participants: [participant(PEER, 'Mojito', { isSpeaker: true, isSpeaking: true })]
     })
-    // the live region is the call's state; the talking line beside it is not re-announced
     expect(screen.getByRole('status')).toHaveTextContent(/^Ongoing Call$/)
     expect(screen.getByRole('dialog', { name: 'Voice call' })).toHaveTextContent('Mojito talking')
     const mic = screen.getByRole('button', { name: 'Mute microphone' })
@@ -153,7 +152,6 @@ describe('community stream panel', () => {
 
   it('a moderator sees the raised hands, approves one and can end the stream', async () => {
     const s = renderPanel(inStream({ localRole: 'owner', localSpeaker: true, micEnabled: false }))
-    // the raised hands live in the People view, reached from the footer
     expect(screen.getByRole('button', { name: 'People' })).toHaveTextContent('1')
     await userEvent.click(screen.getByRole('button', { name: 'People' }))
     await userEvent.click(screen.getByRole('button', { name: 'Approve Sharknado' }))
@@ -213,7 +211,7 @@ describe('community stream panel', () => {
 
   it('the listeners search narrows the list and the panel collapses', async () => {
     renderPanel(inStream({ localRole: 'user' }))
-    expect(screen.queryByText('Pravus')).toBeNull() // the speakers grid only
+    expect(screen.queryByText('Pravus')).toBeNull()
     await userEvent.click(screen.getByRole('button', { name: 'People' }))
     expect(screen.getByText('Pravus')).toBeInTheDocument()
     await userEvent.type(screen.getByRole('textbox', { name: 'Search listeners' }), 'shark')
@@ -296,7 +294,6 @@ describe('the call gate', () => {
     expect(callGate(null, { state: 'connected', online: true }, false).reason).toBe('Voice chat is not available.')
     expect(callGate(idle, { state: 'connected', online: true }, false)).toEqual({ allowed: true })
     expect(callGate(idle, { state: 'connected', online: false }, false).reason).toBe('This user is offline.')
-    // the local user's own chat link, not the partner's
     expect(callGate(idle, { state: 'notConnected', online: true }, false).reason).toBe('You are not connected to chat.')
     expect(callGate(idle, { state: 'privateMessagesBlocked', online: true }, false).reason).toMatch(/friends/)
     expect(callGate(idle, { state: 'privateMessagesBlockedByOwnUser', online: true }, false).reason).toMatch(/privacy/)

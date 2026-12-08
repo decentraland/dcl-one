@@ -10,7 +10,6 @@ import {
 } from '../src/index.ts'
 import { CHUNK_SIZE_BYTES, hashV1WithLayout } from '../src/layout.ts'
 
-// Byte i is i % 251. The hashes are the ones the hashing packages on npm (1.2.0 and 3.0.4) return.
 const patterned = [
   {
     size: 0,
@@ -39,8 +38,6 @@ const patterned = [
   }
 ]
 
-// `chunkCount` chunks of `chunkSize` bytes, each zero but for its index in the first four bytes.
-// The expected hashes are from ipfs-unixfs-importer 15.4.0 (CIDv1, raw leaves, fixed-size chunker, balanced layout).
 async function* indexedChunks(chunkCount: number, chunkSize: number): AsyncGenerator<Uint8Array> {
   for (let i = 0; i < chunkCount; i++) {
     const chunk = new Uint8Array(chunkSize)
@@ -114,7 +111,6 @@ describe('hashV0 and hashV1', () => {
   })
 
   it('hashV0 gives one hash to a long stream and to its bytes', async () => {
-    // 17 MiB: the stream is longer than hashV0 collects, so it is hashed as it arrives
     const bytes = new Uint8Array(17 * 1024 * 1024)
     for (let i = 0; i < bytes.length; i += 4099) bytes[i] = i % 253
     async function* stream(): AsyncGenerator<Uint8Array> {
@@ -148,7 +144,6 @@ describe('hashV0 and hashV1', () => {
   })
 })
 
-// The values are the ones the hashing packages on npm (1.1.3, 1.2.0 and 3.0.4) return, except where a comment names a version.
 describe('edge inputs', () => {
   const entry = (file: string, hash: string) => ({ file, hash })
   const textOf = (data: Uint8Array): string => new TextDecoder().decode(data)
@@ -164,7 +159,6 @@ describe('edge inputs', () => {
         'bafkreighpc42msfbv3tdfn5ve5mulevzlklu5zr3ej2qz32g7m6lirykp4'
       ],
       [
-        // with a byte order mark
         Buffer.from('\ufeff' + text, 'utf8'),
         'QmdadNftWojwr9P3PArUn4uKuMDj1Yup6XSZWpZhBHrAmn',
         'bafkreihcopwpmbhpdln26jzq3fcwpjw2vjwzlw24ngt23zs4wo5z5pa6ke'
@@ -180,13 +174,11 @@ describe('edge inputs', () => {
         'bafkreig27vtmbomjmxtirpq7yeuufqe7anionpqgquaxypzdj2l5blojfy'
       ],
       [
-        // one composed character
         Buffer.from('\u00e9'),
         'QmTMrVHaBRekBe3N7kLRWZVDjVeTXJ1qE4zf9WjvpVArRq',
         'bafkreicktfkx4qbtynjz3yxlmvdsaf6k2x4vk732ays2bhy4h5xcxju4jq'
       ],
       [
-        // the same character as a letter and a combining accent
         Buffer.from('e\u0301'),
         'QmbCWueApqAD9gfBidPjSmSRwGCWVTHWSiar7Kawei8VQ9',
         'bafkreif7cj3hwdzkk2zbsadvxlubnh3fny6orvrvpvfp6gcly3d6ushz6y'
@@ -246,7 +238,6 @@ describe('edge inputs', () => {
     }
   })
 
-  // The packages on npm give such a stream a hash, and not the same one in each version.
   it('reject a stream part that is not a Uint8Array', async () => {
     for (const part of ['text', [1, 2], new ArrayBuffer(2), new Uint16Array(2), 5, null, undefined]) {
       async function* stream(): AsyncGenerator<Uint8Array> {

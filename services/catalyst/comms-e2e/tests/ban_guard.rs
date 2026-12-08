@@ -58,7 +58,6 @@ fn ctx_for(gatekeeper: std::net::SocketAddr) -> Ctx {
         "api = \"http://{gatekeeper}\"\npulse_enet = \"127.0.0.1:9\"\nmoderator_token_env = \"CE2E_BAN_GUARD_TEST_TOKEN\"\n"
     );
     let mut stack = Stack::parse(&text).unwrap();
-    // the token is given, not read from the environment; the stand-in does not check it
     stack.give_secret("CE2E_BAN_GUARD_TEST_TOKEN", "a-moderator-token");
     Ctx::new(
         Arc::new(stack),
@@ -81,7 +80,6 @@ async fn a_ban_lifted_on_the_normal_path_is_lifted_once() {
     assert_eq!(seen.bans.load(Ordering::SeqCst), 1);
     guard.lift().await.unwrap();
     assert_eq!(seen.unbans.load(Ordering::SeqCst), 1);
-    // nothing is left for the guard to do when it is gone
     assert_eq!(seen.unbans.load(Ordering::SeqCst), 1);
 }
 
@@ -113,13 +111,11 @@ async fn a_future_dropped_by_a_deadline_still_lifts_the_ban() {
     };
     let outcome = tokio::time::timeout(Duration::from_millis(300), body).await;
     assert!(outcome.is_err(), "the deadline must have ended it");
-    // the request is complete when the future is gone, not some time later
     assert_eq!(seen.unbans.load(Ordering::SeqCst), 1, "the ban stayed");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_ban_that_is_already_gone_is_not_an_error_to_lift() {
-    // an unban that finds nothing (404) is fine
     let (address, seen) = stand_in(404).await;
     let ctx = ctx_for(address);
     let gatekeeper = Gatekeeper::new(&ctx).unwrap();

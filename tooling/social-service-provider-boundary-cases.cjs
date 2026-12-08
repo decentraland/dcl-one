@@ -1,8 +1,5 @@
 #!/usr/bin/env node
-// Output fixture: services/catalyst/tests/fixtures/conformance/social/provider-boundary-source-cases.json
-// Execute pinned provider factories/SDKs with controlled fetch streams and timers.
-// No provider endpoint is contacted. The stream probe covers SDK timer scope;
-// A separate child exercises native Node body inactivity over local HTTP.
+// Output fixture: services/catalyst/tests/fixtures/conformance/social/provider-boundary-source-cases.json. Runs pinned provider factories and SDKs with controlled fetch streams and timers; no provider is contacted. A child checks native Node body inactivity over local HTTP.
 const { requireNode26, sourceCapture, sha256 } = require('./social-capture-common.cjs')
 requireNode26()
 if (!process.argv[2] || !process.argv[3]) throw Error('Usage: node tooling/social-service-provider-boundary-cases.cjs <upstream-checkout> <output.json>')
@@ -43,8 +40,7 @@ async function main() {
     else if (omitted) delete values[omitted]
     const configured = createRecordConfigComponent(values)
     try {
-      // Execute the actual factories in their source initialization order; no
-      // event is sent and unrelated initComponents dependencies are excluded.
+      // Runs the factories in their source initialization order; no event is sent and unrelated initComponents dependencies are excluded.
       await createAnalyticsComponent({ config: configured, logs, fetcher: { fetch() { throw Error('bootstrap must not fetch') } } })
       await createAIComplianceComponent({ ...dependencies('fixture'), config: configured })
       createSlackComponent({ logs }, { token: await configured.requireString('SLACK_BOT_TOKEN') })
@@ -75,7 +71,6 @@ async function main() {
     const pending = component.validateCommunityContent({ name: 'Fixture' }).then(value => { completed = true; return value })
     await turn()
     const before = { completed, signal_aborted: signal.aborted, timer_ms: abortTimer.delay, timer_cleared: abortTimer.cleared }
-    // Cross the SDK's nominal deadline after headers while body is pending.
     abortTimer.fire()
     await turn()
     const after = { completed, signal_aborted: signal.aborted }
@@ -172,14 +167,12 @@ async function nativeMain() {
     await Promise.race([headers, pending.then(() => { throw Error('Native body request completed before headers') })])
     await turn()
     if (!ticker || !sdkTimer.cleared) throw Error('Expected native fast timer and cleared SDK header timer')
-    // Initialize the native fast-timer state, then allow 239.5 seconds of
-    // inactivity. A body byte resets that timer before its 300-second limit.
+    // Initializes the native fast-timer state, then allows 239.5 s of inactivity; a body byte resets the timer before its 300 s limit.
     ticker.fire()
     for (let n = 0; n < 480; n++) ticker.fire()
     await turn()
     const before_progress = { completed, elapsed_tick_ms: 481 * 499 }
     response.write('x')
-    // A local I/O turn delivers the byte and refreshes the real parser timer.
     await new Promise(resolve => realSetTimeout(resolve, 20))
     for (let n = 0; n < 480; n++) ticker.fire()
     await turn()
@@ -189,7 +182,6 @@ async function nativeMain() {
     for (let n = 0; n < 480; n++) ticker.fire()
     await turn()
     const after_sdk_deadline = { completed, elapsed_tick_ms: 1441 * 499 }
-    // No further body bytes: cross 300 seconds since the refresh.
     for (let n = 0; n < 123; n++) ticker.fire()
     let watchdog
     const result = await Promise.race([pending, new Promise((_resolve, reject) => { watchdog = realSetTimeout(() => reject(Error('native body inactivity probe stalled')), 2000) })]).finally(() => realClearTimeout(watchdog))

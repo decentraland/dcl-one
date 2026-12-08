@@ -159,9 +159,7 @@ async fn upstream_allow(req: Request, next: Next) -> Response {
 }
 
 fn upstream_allow_value(allow: &str) -> String {
-    // koa-router registers `get` as HEAD then GET, and lists the matched
-    // routes in registration order; every upstream content route is HEAD,
-    // GET or POST. dcl-one's own write routes follow.
+    // koa-router registers `get` as HEAD then GET; every upstream content route is HEAD, GET or POST.
     const ORDER: [&str; 6] = ["HEAD", "GET", "POST", "PUT", "DELETE", "PATCH"];
     let methods: Vec<&str> = allow
         .split(',')

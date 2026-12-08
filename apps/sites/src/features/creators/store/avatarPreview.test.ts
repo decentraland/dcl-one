@@ -48,7 +48,6 @@ describe('avatar preview store', () => {
     dress({ id: 'shirt', type: ItemType.WEARABLE, category: 'upper_body' })
     toggleDressed({ id: 'hat2', type: ItemType.WEARABLE, category: 'hat' })
     expect(useAvatarPreview.getState().dressedItemIds).toEqual(['shirt', 'hat2'])
-    // Unknown categories never push anything out.
     dress({ id: 'mystery', type: ItemType.WEARABLE })
     dress({ id: 'mystery2', type: ItemType.WEARABLE })
     expect(useAvatarPreview.getState().dressedItemIds).toEqual(['shirt', 'hat2', 'mystery', 'mystery2'])

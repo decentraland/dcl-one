@@ -56,8 +56,6 @@
     place-items: center;
     width: 18.535px;
     height: 18.535px;
-    /* The browser's own button padding, which upstream keeps: the 20px icon overflows the box, so it sets where the
-     cross sits. */
     padding: 1px 6px;
     border: 0;
     background: none;
@@ -73,7 +71,6 @@
     height: 20px;
   }
 
-  /* The item: its artwork on its rarity's tile, flush with the card's left edge. */
   .asset {
     display: flex;
     align-items: stretch;
@@ -176,7 +173,6 @@
   .row[data-selected='true'] {
     background: var(--pms-glass);
   }
-  /* The picked rail's ring: the flare gradient on a 3px border, masked to the border box. */
   .row[data-selected='true']::after {
     border: 3px solid transparent;
     background: var(--pms-flare) border-box;
@@ -245,7 +241,6 @@
     display: block;
     object-fit: contain;
   }
-  /* The MANA mark, white on the dark surface. */
   .manaArt,
   .manaMini,
   .manaPriceIco {
@@ -328,7 +323,6 @@
     color: var(--pms-gray4);
   }
 
-  /* What to read before confirming, tinted like the dialog's own warning. */
   .notice {
     display: flex;
     align-items: flex-start;
@@ -369,7 +363,6 @@
     cursor: default;
   }
 
-  /* Read out, not drawn: a row's reason upstream does not show. */
   .srOnly {
     position: absolute;
     width: 1px;

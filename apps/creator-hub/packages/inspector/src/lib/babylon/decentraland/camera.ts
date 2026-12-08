@@ -60,11 +60,7 @@ export class CameraManager {
     scene.activeCamera = this.camera;
     scene.activeCamera.attachControl(inputSource, true);
 
-    // There is a bug when holding RMB and moving out of the window
-    // that prevents Babylon to release the button event
-    // Seems to only occur under specific conditions (OSX + Chromium based browsers)
-    // https://forum.babylonjs.com/t/camera-sticks-to-pointerdown-when-going-out-of-the-screen/20395
-    //
+    // Babylon can keep RMB pointerdown after release outside the window (OSX + Chromium): https://forum.babylonjs.com/t/camera-sticks-to-pointerdown-when-going-out-of-the-screen/20395
     window.addEventListener('mouseout', () => this.reattachControl());
     inputSource.addEventListener('mouseout', () => this.reattachControl());
   }
@@ -96,7 +92,6 @@ export class CameraManager {
   }
 
   centerViewOnEntity(entity: EcsEntity) {
-    // get a bounding sphere from bounding box
     const { min, max } = entity.getHierarchyBoundingVectors();
     let center: BABYLON.Vector3;
     let radius: number;
@@ -152,7 +147,7 @@ export class CameraManager {
     const mouseInput = camera.inputs.attached.mouse as BABYLON.FreeCameraMouseInput;
     camera.target = center;
 
-    mouseInput.buttons = [RIGHT_BUTTON]; // move camera with right mouse button only
+    mouseInput.buttons = [RIGHT_BUTTON];
 
     camera.inertia = 0;
     camera.speed = this.speeds[this.speedIndex];
@@ -186,9 +181,9 @@ export class CameraManager {
       }
 
       if (isAltKeyDown) {
-        mouseInput.buttons = [LEFT_BUTTON, RIGHT_BUTTON]; // move camera with left/right mouse buttons
+        mouseInput.buttons = [LEFT_BUTTON, RIGHT_BUTTON];
       } else {
-        mouseInput.buttons = [RIGHT_BUTTON]; // move camera with right mouse button only
+        mouseInput.buttons = [RIGHT_BUTTON];
         if (oldAltKeyState) {
           // reattach control to avoid camera sticking to the pointer bug...
           this.reattachControl();

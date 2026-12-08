@@ -58,7 +58,6 @@ use crate::shared::identity::{
     Address, AuthorityNotEstablished, COMMUNITY_MEMBERSHIP_SQL, PermissionDecision,
 };
 
-// The access vocabulary `Policy` returns and reads lives in `comms::access`.
 pub use crate::comms::access::{
     Access, AccessGrant, AccessType, Ban, LandOperators, SceneRef, WorldAdmission, world_blocked,
 };
@@ -185,7 +184,6 @@ impl PersonalWorldsPolicy {
         }
         Ok(Self {
             max_worlds,
-            // At most the cap, an `i64`.
             max_size_bytes: crate::shared::casts::saturating_i64(max_size_bytes),
         })
     }
@@ -392,7 +390,6 @@ fn names_unavailable(e: &NamesError) -> AuthorityNotEstablished {
             tracing::warn!(error = %fault, "DCL NAME read hit a transient fault; refused as retryable");
             reader_unavailable(NAMES_NOT_CURRENT, NAMES_READ_INTERRUPTED)
         }
-        // Not transient: refused like any undetermined owner, not retried.
         NamesError::Ambiguous(_) => reader_unavailable(NAMES_AMBIGUOUS, &e.to_string()),
         NamesError::Failed(_) => reader_unavailable("DCL NAME source", &e.to_string()),
     }
@@ -879,7 +876,6 @@ impl Policy {
         let Some(conn) = conn else {
             return self.live_name_owner(world).await;
         };
-        // Personal and ENS worlds read no database.
         if self.personal_worlds.owner_of(world).is_some() || world.is_ens_world() {
             return self.live_name_owner(world).await;
         }
@@ -950,7 +946,6 @@ impl Policy {
             }
             .boxed();
         }
-        // A label no NAME can have is never looked up.
         let Some(label) = dcl_label(world).map(str::to_string) else {
             return ready(Ok(None));
         };
@@ -1009,17 +1004,13 @@ impl Policy {
             if self.publication_stands(observed).await {
                 return entry;
             }
-            // A re-read joined from another admission is served only as the
-            // memo serves one: while the publication it was read under
-            // stands (a newer one may have come while it was in flight). A
-            // joined failure is read again rather than spread, as the shop's
-            // joined reads are: the leader's fault or timeout does not deny a
-            // joiner that has time of its own left. A source that fails fast
-            // is then read once per joiner too, each read bounded and its
-            // fault filed for the callers after; a lookup is never aborted,
-            // so those reads outlive callers that gave up on them. The
-            // re-read runs under its leader's deadline, which cancels it
-            // before it files anything when the leader runs out of time.
+            // A re-read joined from another admission is served only while the
+            // publication it was read under stands. A joined failure is read
+            // again rather than spread: the leader's fault or timeout does not
+            // deny a joiner with time left. A fast-failing source is read once
+            // per joiner, each read bounded; a lookup is never aborted. The re-
+            // read runs under its leader's deadline, which cancels it before
+            // filing anything when the leader runs out of time.
             self.admission_refreshes
                 .run_accepting(
                     (key.clone(), observed),
@@ -1597,7 +1588,6 @@ impl Policy {
         prior: Option<AccessGrant>,
         now: NaiveDateTime,
     ) -> Result<Access, AuthorityNotEstablished> {
-        // A world scene's stable keys are read below; this is its entity-id alias.
         let alias = scene.map(crate::comms::access::SceneBanKey::scene);
         if let Some(ban) = self
             .is_banned(actor, alias.as_ref(), device_id, now)
@@ -1620,7 +1610,6 @@ impl Policy {
                     .as_str()
                     .to_owned(),
             );
-            // The lobby also observes a legacy ban on the active deployment.
             if scene.is_none() {
                 keys.push(selected.scene_id.as_str().to_owned());
             }
@@ -2145,7 +2134,6 @@ mod tests {
             .unwrap(),
             Some(Ban::Platform)
         );
-        // Raw provider failure cannot override the definite blocked-wallet result.
         let p = p.with_ban_status(Arc::new(StubBanStatus(Err(
             AuthorityNotEstablished::store_unavailable(
                 "social.user_bans",
@@ -2275,7 +2263,6 @@ mod tests {
                 .http_status(),
             403
         );
-        // A NAME nobody holds: refused, not undetermined.
         let unknown = world_name();
         assert_eq!(
             p.is_owner(&unknown, &stranger)
@@ -2793,7 +2780,6 @@ mod tests {
         let p = Arc::new(p);
         let (open, listed, stranger) = (ens_world(), ens_world(), wallet());
         seed_world(&p, &open, None, AccessType::Unrestricted, None).await;
-        // The stored owner's refusal is the one that waits on the authority.
         seed_world(&p, &listed, Some(&stranger), AccessType::AllowList, None).await;
         ens.hang.store(true, Ordering::Relaxed);
         assert_eq!(
@@ -3146,8 +3132,6 @@ mod tests {
                 .http_status(),
             403
         );
-        // The held fold's refusal was not kept: admission reads the
-        // published B at once.
         assert_eq!(p.world_owner(&world).await.unwrap(), Some(b.clone()));
     }
 
@@ -3209,7 +3193,6 @@ mod tests {
             let (p, world) = (p.clone(), world.clone());
             async move { p.world_owner(&world).await }
         });
-        // The waiter joins the leader's slot before the leader finishes.
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
         *indexed.pause.lock().unwrap() = None;
         pause.notify_waiters();
@@ -3413,7 +3396,6 @@ mod tests {
             p.world_owner(&world).await
         };
         let ((), taking_over) = tokio::join!(first, taking_over);
-        // The first caller's lookup, left to finish on its own.
         pause.notify_waiters();
         assert!(taking_over.is_err(), "out of time");
         indexed.read_ms.store(0, SeqCst);
@@ -3486,8 +3468,6 @@ mod tests {
             &["0,0", "0,1"],
         )
         .await;
-        // Deploying onto 0,0 overlaps bafyBig, whose footprint reaches 1,1:
-        // the grant does not cover 1,1.
         assert_eq!(
             p.can_deploy(&world, &deployer, &parcels(&["0,0"]))
                 .await
@@ -3520,7 +3500,6 @@ mod tests {
                 .await
                 .unwrap()
         );
-        // Widen the grant: now the overlapping scene is exactly what may be replaced.
         grant(&p, &world, Permission::Deployment, &deployer, &["1,1"]).await;
         assert_eq!(
             p.can_deploy(&world, &deployer, &parcels(&["0,0"]))
@@ -3528,7 +3507,6 @@ mod tests {
                 .unwrap(),
             Deploy::Scoped(vec![SceneId::parse("bafyBig").unwrap()])
         );
-        // A free parcel needs only itself.
         assert_eq!(
             p.can_deploy(&world, &deployer, &parcels(&["0,1"]))
                 .await
@@ -3542,7 +3520,6 @@ mod tests {
                 .http_status(),
             403
         );
-        // A world-wide grant covers anything.
         let wide = wallet();
         grant(&p, &world, Permission::Deployment, &wide, &[]).await;
         assert_eq!(
@@ -3556,7 +3533,6 @@ mod tests {
                 .await
                 .unwrap()
         );
-        // Streaming is its own grant.
         assert_eq!(
             p.can_stream(&world, &wide, None)
                 .await
@@ -3613,7 +3589,6 @@ mod tests {
                 .unwrap(),
             Access::Allowed(AccessGrant::SharedSecret)
         );
-        // A scene ban outranks the secret; a platform ban outranks the scene ban.
         sqlx::query("INSERT INTO social.scene_bans (place_id, banned_address, banned_by) VALUES ($1, $2, $3)")
             .bind(scene.as_str())
             .bind(&visitor)
@@ -3676,7 +3651,6 @@ mod tests {
                 .unwrap(),
             Access::Banned(Ban::Blocked)
         );
-        // The owner is banned too when blocked: bans come first.
         sqlx::query("INSERT INTO worlds.blocked_wallets (wallet) VALUES ($1)")
             .bind(&owner)
             .execute(p.pool())
@@ -3781,7 +3755,6 @@ mod tests {
                 .unwrap(),
             BTreeSet::from([community])
         );
-        // A banned, suspended or deleted community admits nobody.
         sqlx::query("INSERT INTO social.community_bans (community_id, banned_address, banned_by) VALUES ($1, $2, 'mod')")
             .bind(community)
             .bind(&member)
@@ -3837,7 +3810,6 @@ mod tests {
         );
         assert!(p.is_owner(&mine, &me).await.is_allowed());
         assert_eq!(p.world_size_cap(&mine), 1024);
-        // A personal world this realm only mirrors does not count against its cap.
         let mirrored = WorldName::personal(&wallet());
         seed_world(&p, &mirrored, None, AccessType::Unrestricted, None).await;
         sqlx::query(
@@ -3854,7 +3826,6 @@ mod tests {
             Deploy::Owner,
             "a mirrored copy is not hosted here"
         );
-        // Someone else's personal world fills the realm; mine, once deployed, stays admitted.
         seed_world(
             &p,
             &WorldName::personal(&other),
@@ -3879,7 +3850,6 @@ mod tests {
             p.can_deploy(&mine, &me, &parcels(&["0,0"])).await.unwrap(),
             Deploy::Owner
         );
-        // Disabled: a personal name is nobody's.
         let off = Policy::new(p.pool().clone(), PersonalWorldsPolicy::disabled(), None);
         let err = off
             .can_deploy(&WorldName::personal(&wallet()), &me, &parcels(&["0,0"]))
@@ -3970,7 +3940,6 @@ mod tests {
             p.world_grantees(&world, &parcels(&["3,3"])).await.unwrap(),
             BTreeSet::from([streamer, deployer])
         );
-        // An owner change writes no grant: the admin stays.
         sqlx::query("UPDATE worlds.worlds SET owner = $2 WHERE name = $1")
             .bind(world.key())
             .bind(&nobody)

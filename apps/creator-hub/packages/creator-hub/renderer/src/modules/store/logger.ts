@@ -4,7 +4,6 @@ type Action = { type?: unknown; meta?: { arg?: { options?: { secret?: unknown } 
 
 const HEADER_STYLE = 'color: gray; font-weight: lighter;';
 
-/** Hides a World access password from a logged action, leaving the dispatched one untouched. */
 export function redactSecret<T extends Action>(action: T): T {
   const arg = action.meta?.arg;
   if (arg?.options?.secret === undefined) return action;
@@ -19,10 +18,6 @@ function formatTime(time: Date): string {
   return `${pad(time.getHours(), 2)}:${pad(time.getMinutes(), 2)}:${pad(time.getSeconds(), 2)}.${pad(time.getMilliseconds(), 3)}`;
 }
 
-/**
- * Prints each action to the console as a group: the state before it, the action, the error
- * of a reducer or of a later middleware if there is one, and the state after it.
- */
 export const logger: Middleware = store => next => action => {
   const time = new Date();
   const prevState = store.getState();

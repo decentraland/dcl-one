@@ -22,10 +22,6 @@ interface Props {
   assetName: string;
   incompatibleComponents: IncompatibleComponent[];
   onClose: () => void;
-  /**
-   * Updates the scene's SDK, resolving to whether it now satisfies the asset. Offered as a button
-   * when the scene's SDK is the only thing in the way. Absent when no host can run the update.
-   */
   onUpdateSdk?: () => Promise<boolean>;
 }
 
@@ -41,7 +37,6 @@ const IncompatibleAssetModal: React.FC<Props> = ({
   const needsDependencyUpdate = incompatibleComponents.some(
     c => !isScriptParam(c) && !isSdkTooOld(c),
   );
-  // Updating the SDK doesn't help while something else also blocks the asset.
   const canUpdateSdk = !!onUpdateSdk && incompatibleComponents.every(isSdkTooOld);
   const updating = sdkUpdate === 'updating';
 

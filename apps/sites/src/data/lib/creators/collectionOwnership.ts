@@ -19,12 +19,10 @@ export function getNewOwnerError(collection: Collection, address: string, chainI
   return null
 }
 
-/** Whether the typed confirmation is the collection's name; surrounding spaces and case don't count. */
 export function matchesCollectionName(collection: Collection, typed: string): boolean {
   return typed.trim().toLowerCase() === collection.name.trim().toLowerCase()
 }
 
-/** `transferCreatorship(address)` on the collection contract itself; the on-chain creator is the UI's owner. */
 export function buildTransferOwnershipCall(collection: Collection, newOwner: string, chainId: number): ContractCall {
   if (!collection.contractAddress) throw new SellItemError('not_published', 'The collection has no contract yet')
   const contract = getCollectionContract(chainId, collection.contractAddress)
@@ -39,11 +37,7 @@ const OWNER_SYNC_DELAY_MS = 5000
 const OWNER_SYNC_WINDOW_MS = 20 * 60 * 1000
 const OWNER_SYNC_RETRIES = OWNER_SYNC_WINDOW_MS / OWNER_SYNC_DELAY_MS
 
-/**
- * Asks the node for the collection's owner until it reports the new one, for at most the node's lag bound on the
- * chain copy (three mirror passes plus the lag of whatever fills that copy). A failed request is retried as well, except a
- * refusal (4xx), which no amount of waiting fixes.
- */
+/** Asks the node for the owner until it reports the new one, for at most its lag bound on the chain copy. A failed request is retried, except a 4xx refusal, which waiting cannot fix. */
 export async function waitForOwnerSync(
   collectionId: string,
   newOwner: string,

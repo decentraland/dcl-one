@@ -432,8 +432,7 @@ pub fn single_entrypoints(root: &Path, pattern: &str) -> Result<Vec<PathBuf>> {
             TrySteps::one("example: --single 'src/**/*.ts'"),
         )
     };
-    // The leading slash anchors the pattern at the project folder: without
-    // it a pattern with no slash would match at any depth.
+    // The leading slash anchors the pattern at the project folder; without it a slash-less pattern matches at any depth.
     let mut globs = ignore::overrides::OverrideBuilder::new(root);
     globs
         .add(&format!("/{}", pattern.trim_start_matches("./")))
@@ -710,9 +709,7 @@ async fn type_check_with(
         args.extend(extra.iter().map(|s| s.to_string()));
         args
     };
-    // A tsconfig TypeScript 6.x is known to deprecate options of gets the
-    // flag at once: the run that only fails to say so costs as much as the
-    // check itself.
+    // A tsconfig option that TypeScript 6.x deprecates gets the flag at once: a run that only fails late costs as much as the check.
     let known = crate::check_stamp::known_deprecations(project, &compiler);
     let first = match &known {
         Some(_) => args(&crate::typescript::IGNORE_DEPRECATIONS_6),

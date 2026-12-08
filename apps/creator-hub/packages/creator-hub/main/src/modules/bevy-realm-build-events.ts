@@ -9,7 +9,6 @@ import type { SceneBuildEvent } from '/shared/types/ipc';
 const REBUILD_LINE = /File (.+) changed, rebuilding/;
 const BUNDLE_SAVED_LINE = /Bundle saved/;
 
-/** Parse one complete stdout line (ANSI already stripped) into build events. */
 export function parseSceneBuildEvents(line: string): SceneBuildEvent[] {
   const rebuild = REBUILD_LINE.exec(line);
   if (rebuild) return [{ kind: 'rebuild', file: rebuild[1].trim() }];

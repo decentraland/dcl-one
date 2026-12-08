@@ -115,11 +115,7 @@ const THUMBNAIL_ASPECT_RATIO = THUMBNAIL_RECOMMENDED_WIDTH / THUMBNAIL_RECOMMEND
 // whole pixels (1000x563 is as close as it gets), so allow a 1% deviation.
 const THUMBNAIL_ASPECT_TOLERANCE = 0.01;
 
-/**
- * Fraction of the thumbnail's width hidden on EACH side wherever the platform
- * shows the square crop (the central 1080x1080 of a 1920x1080 image). Sizes
- * other than 16:9 get stretched to 16:9 first, so the fraction holds for them too.
- */
+/** Fraction of the thumbnail width hidden on each side of the square crop; other sizes are stretched to 16:9 first. */
 export const THUMBNAIL_SAFE_AREA_INSET =
   (THUMBNAIL_RECOMMENDED_WIDTH - THUMBNAIL_RECOMMENDED_HEIGHT) / (2 * THUMBNAIL_RECOMMENDED_WIDTH);
 
@@ -173,11 +169,7 @@ export async function validateThumbnailFile(blob: Blob): Promise<ValidationError
   };
 }
 
-/**
- * Checks an existing scene file before it is set as the thumbnail. A file that
- * cannot be read is a broken reference rather than a bad image, so it is let
- * through and the preview reports it instead.
- */
+/** Checks a scene file before it becomes the thumbnail. An unreadable file passes, so the preview reports it. */
 export async function validateThumbnailPath(path: string): Promise<ValidationError> {
   if (!path) return undefined;
   const dataLayer = getDataLayerInterface();

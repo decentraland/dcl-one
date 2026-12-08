@@ -45,7 +45,6 @@ END",
 };
 
 const ALL: [&SqlFunction; 2] = [&STAMP, &REFUND];
-// Function-local settings restore the caller's values, including explicit transactions.
 const SETTINGS: &str = "SET lock_timeout = '500ms'";
 
 impl SqlFunction {
@@ -157,7 +156,6 @@ mod tests {
         let functions = installed(&pool).await.unwrap();
         let statement = format!("SELECT social.{}($1)", functions.stamp);
         let mut writer = pool.begin().await.unwrap();
-        // Non-key update is the lock taken by access writers before this PR.
         sqlx::query("UPDATE worlds.worlds SET access_type='shared-secret',access_secret_hash='changed' WHERE name=$1")
             .bind(&world)
             .execute(&mut *writer)
@@ -309,8 +307,6 @@ mod tests {
         })
         .catch_unwind()
         .await;
-        // Force only this private database's sessions closed, including a pool
-        // dropped during a failed connection, schema setup or assertion.
         let cleanup = sqlx::query(sqlx::AssertSqlSafe(format!(
             "DROP DATABASE \"{name}\" WITH (FORCE)"
         )))

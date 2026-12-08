@@ -87,8 +87,6 @@ pub(super) const SOCIAL_EMOTE_PROPS: [&str; 3] =
 
 const MAX_SOCIAL_EMOTE_OUTCOMES: usize = 3;
 
-// The primitives.
-
 fn child(p: &str, key: &str) -> String {
     format!("{p}.{key}")
 }
@@ -282,8 +280,6 @@ fn colored(v: &Value, p: &str) -> Check {
     required(obj(v, p)?, "color", p, color)
 }
 
-// The shared enums, pinned in `dcl-schemas/enums.json`.
-
 const WEARABLE_CATEGORIES: &[&str] = &[
     "eyebrows",
     "eyes",
@@ -360,8 +356,6 @@ fn force_render(v: &Value, p: &str) -> Check {
     each(array(v, p)?, p, |x, p| one_of(x, WEARABLE_CATEGORIES, p))
 }
 
-// Profile.
-
 fn profile(v: &Value) -> Check {
     let m = obj(v, ROOT)?;
     required(m, "avatars", ROOT, |v, p| each(array(v, p)?, p, avatar))
@@ -436,8 +430,6 @@ fn avatar_body(v: &Value, p: &str) -> Check {
     })
 }
 
-// Outfits.
-
 fn outfits(v: &Value) -> Check {
     let m = obj(v, ROOT)?;
     required(m, "outfits", ROOT, |v, p| {
@@ -461,8 +453,6 @@ fn outfits(v: &Value) -> Check {
     })
 }
 
-// Store.
-
 fn store(v: &Value) -> Check {
     let m = obj(v, ROOT)?;
     required(m, "id", ROOT, str_check)?;
@@ -484,8 +474,6 @@ fn store(v: &Value) -> Check {
         })
     })
 }
-
-// Scene.
 
 fn scene(v: &Value) -> Check {
     let m = obj(v, ROOT)?;
@@ -617,7 +605,6 @@ fn world_configuration(v: &Value, p: &str) -> Check {
     nullable(m, "skyboxConfig", p, |v, p| {
         let m = obj(v, p)?;
         nullable(m, "fixedTime", p, num_check)?;
-        // `null` matches all three length branches of the oneOf, so it fails.
         optional(m, "textures", p, |v, p| {
             let fits =
                 strings(v, p).is_ok() && v.as_array().is_some_and(|a| [0, 1, 6].contains(&a.len()));
@@ -652,8 +639,6 @@ fn media_hostnames(m: &Obj) -> Check {
         (false, Some(v)) => max_items(array(v, &p)?, 0, &p),
     }
 }
-
-// Items.
 
 fn i18n(v: &Value, p: &str) -> Check {
     let a = array(v, p)?;
@@ -747,8 +732,6 @@ fn is_third_party(m: &Obj) -> bool {
                     .all(|k| k.as_str().is_some_and(|k| m.contains_key(k)))
             })
 }
-
-// Linked-wearable mappings.
 
 const CONTRACT_NETWORKS: &[&str] = &[
     "mainnet",

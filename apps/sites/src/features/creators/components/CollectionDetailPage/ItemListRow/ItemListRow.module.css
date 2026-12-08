@@ -1,7 +1,3 @@
-/* Shared by the header and the rows so they stay aligned: every track depends on the row width alone, never on its
-   content, so each row resolves the same widths. The name gets twice the room of the other fields; the pill columns
-   keep a floor so their nowrap pills never spill into the next cell. Layered so the row's and the header's own
-   display, gap and alignment win. */
 @layer foundations {
   .columns {
     display: grid;
@@ -42,7 +38,6 @@
   border-radius: var(--dcl-radius-md);
   background: var(--dcl-transparencies-black-40);
 
-  /* Inset shadows, not borders, so flagged rows stay aligned with the header's columns. */
   &[data-validation="errors"] {
     box-shadow: inset 3px 0 0 var(--dcl-system-red-dark-1);
     background: var(--color-error-surface);
@@ -60,7 +55,6 @@
   }
 }
 
-/* Transparent in the table so name and fields stay grid children; a wrapping row beside the thumbnail in the card. */
 .content {
   display: contents;
 
@@ -99,7 +93,6 @@
   align-items: center;
   gap: 8px;
 
-  /* The rename button's padding and hidden pencil already space the badge. */
   &:has(> button) {
     gap: 0;
   }
@@ -112,7 +105,6 @@
   text-overflow: ellipsis;
 }
 
-/* The whole name is the edit trigger; it keeps the text's ellipsis and sits flush with the column. */
 .nameButton {
   display: inline-flex;
   align-items: center;
@@ -269,7 +261,6 @@
   }
 }
 
-/* Reads as plain text at rest; a glass pill with a pencil once hovered or focused. */
 .priceButton {
   display: inline-flex;
   align-items: center;
@@ -360,7 +351,6 @@
   @media (max-width: 900px) {
     justify-content: flex-start;
 
-    /* The table grid needs the "—" to keep columns aligned; the wrapped card does not. */
     &[data-empty] {
       display: none;
     }
@@ -374,8 +364,6 @@
   white-space: nowrap;
 }
 
-/* The price a buyer pays and the one it replaces, as the Shop's cards draw them: the price in plain ink (the tag
-   already says "on sale" in red), the old one struck through in grey. */
 .salePrice {
   display: inline-flex;
   align-items: center;

@@ -62,13 +62,10 @@ type Props = {
 type Dialog = 'assign' | 'reject' | 'disable' | 'verdict' | 'activity' | null
 
 const DECISIONS = [ReviewAction.APPROVE, ReviewAction.ENABLE, ReviewAction.REJECT]
-// The constructive actions, as in the legacy panel; Reject and Disable stay dark.
 const PRIMARY = new Set([ReviewAction.APPROVE, ReviewAction.ENABLE, ReviewAction.DEPLOY_MISSING])
-// Only a pending request has content waiting on the committee's decision.
 const VALIDATED_STATES = [CurationState.TO_REVIEW]
 const NO_ITEMS: Item[] = []
 
-/** The curator's toolbar over the read-only editor: the collection's review state and the committee's actions. */
 export function ReviewBar({ session, collection, items, onSelectItem }: Props) {
   const { t } = useTranslation()
   const intl = useIntl()
@@ -81,15 +78,12 @@ export function ReviewBar({ session, collection, items, onSelectItem }: Props) {
   const { events } = eventsQuery
   const autoCurationFlag = useFeatureFlag(FeatureFlag.AUTO_CURATION_REVIEW_FLOW)
   const autoCuration = autoCurationFlag.enabled
-  // Only a server that answered without a timeline (a 404) refuses the rejection fields: anywhere else the
-  // reason form is the rejection, and it waits for the flag and the timeline's first answer.
   const timelineMissing = eventsQuery.isSuccess && !eventsQuery.isAvailable
   const withReasons = autoCuration && !timelineMissing
   const reasonsPending = autoCurationFlag.isLoading || (withReasons && eventsQuery.isPending)
   const reject = useRejectCuration(address)
   const [dialog, setDialog] = useState<Dialog>(null)
   const [approval, setApproval] = useState<ApprovalMode | null>(null)
-  // The curator about to decide is assigned first, so the request always names who curated the collection.
   const [takeOver, setTakeOver] = useState<ReviewAction | null>(null)
   const [forumVerdict, setForumVerdict] = useState(false)
   const self = address.toLowerCase()
@@ -107,7 +101,6 @@ export function ReviewBar({ session, collection, items, onSelectItem }: Props) {
   const creatorReplied = useMemo(() => !!events && getAwaitedReply(events) === 'curator', [events])
   const actions = collection.isPublished ? getReviewActions(collection, curation, hasMissingEntities) : []
   const assignee = curation?.assignee ?? null
-  // A first-review rejection opens the request itself, so its creation time only means something while pending.
   const [timeKey, time] = !curation
     ? ['created', collection.createdAt]
     : curation.status === 'pending'
@@ -115,13 +108,11 @@ export function ReviewBar({ session, collection, items, onSelectItem }: Props) {
       : [curation.status, curation.updatedAt]
   const canAssign = canEditAssignee(collection, curation)
   const isLoading = collection.isPublished && curationQuery.isLoading
-  // Without the request, Reject and Assign would open a new one instead of updating it.
   const isCurationError = collection.isPublished && curationQuery.isError && !curationQuery.data
 
   const showActions = !isLoading && !isCurationError && actions.length > 0
 
   const validates = collection.isPublished && !isLoading && !isCurationError && VALIDATED_STATES.includes(state)
-  // An item the Catalyst couldn't compare is checked anyway rather than left out.
   const validationItems = useMemo(
     () =>
       validates
@@ -150,7 +141,6 @@ export function ReviewBar({ session, collection, items, onSelectItem }: Props) {
     [validationItems, validation.results, onSelectItem]
   )
   const validationIssues = useMemo(() => validationResults.flatMap(result => result.issues), [validationResults])
-  // Approved items read as loading until the Catalyst answers: which of them changed isn't known yet.
   const isResolvingItems = useMemo(
     () =>
       validates &&
@@ -164,7 +154,6 @@ export function ReviewBar({ session, collection, items, onSelectItem }: Props) {
     validationItems.length > 0 || isResolvingItems ? validationIssues : undefined,
     validation.isValidating || isResolvingItems
   )
-  // One result per collection opened (the bar is keyed by collection), cached checks included.
   const startedAt = useRef(Date.now())
   const reported = useRef(false)
   useEffect(() => {
@@ -180,8 +169,6 @@ export function ReviewBar({ session, collection, items, onSelectItem }: Props) {
   }, [validationStatus, collection.id, validationItems.length, validationIssues, validationResults.length])
 
   function onAction(action: ReviewAction) {
-    // Enable never opens a request (it only switches the collection back on): with none, there is nothing to take
-    // over; with one, taking it over only records who enabled it.
     const nothingToTake = action === ReviewAction.ENABLE && !curation
     if (DECISIONS.includes(action) && curation?.assignee !== self && !nothingToTake) return setTakeOver(action)
     runAction(action)
@@ -390,7 +377,6 @@ export function ReviewBar({ session, collection, items, onSelectItem }: Props) {
           collection={collection}
           onClose={closeDialog}
           onDisabled={() => {
-            // With the timeline the creator reads the decision in the app; the forum is no longer where it goes.
             if (collection.forumLink && !withReasons) setForumVerdict(true)
           }}
         />

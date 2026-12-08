@@ -1,4 +1,3 @@
-// The prefetch cache's ordering: an answer only lands while its read is still current.
 
 import { act, render, renderHook, screen, waitFor } from '@testing-library/react'
 import { createElement, useLayoutEffect } from 'react'
@@ -117,7 +116,6 @@ describe("useShopQuery's fetching state", () => {
 
 describe("useInfiniteShopQuery's later pages", () => {
   it("keeps a page asked for as the first page lands, before the commit's effects run", async () => {
-    // a layout effect runs at the first page's commit, before its passive effects: the gap a click can land in
     function Grid() {
       const grid = useInfiniteShopQuery<string>(['grid'], async (skip) => ({
         items: [`item ${skip + 1}`],

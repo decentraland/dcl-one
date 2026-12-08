@@ -59,7 +59,6 @@ export function ProfileMemberActionControls({
     </Button>
   )
 
-  /** Whether this friendship write is the one in progress; no second write starts meanwhile. */
   const running = (run: FriendshipAction) => pendingAction === run
   const cta = (status: FriendCTAStatus, run: FriendshipAction, name?: string) => (
     <FriendCTA
@@ -171,7 +170,7 @@ export function ProfileMemberActionControls({
           )}
         </CopyFeedback>
       </div>
-      {/* The status region stays mounted, so a screen reader hears each result. An alert is announced when it appears, and stays until it is closed. */}
+      {/* Status region stays mounted so each result is announced; an alert stays until closed. */}
       <Toast onClose={onDismissNotice}>{notice?.kind === 'status' ? notice.text : null}</Toast>
       {notice?.kind === 'error' ? (
         <Toast role="alert" variant="error" duration={0} closeButton onClose={onDismissNotice}>

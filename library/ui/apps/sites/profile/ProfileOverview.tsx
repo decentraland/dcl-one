@@ -29,7 +29,6 @@ const INFO_ICONS: Record<string, ReactNode> = {
   favorite_hobby: <ProfileHobbies size={20} />
 }
 
-/** A second safety net for any caller: only http(s) links are rendered. */
 function isHttpUrl(url: string): boolean {
   try {
     const parsed = new URL(url)
@@ -39,7 +38,6 @@ function isHttpUrl(url: string): boolean {
   }
 }
 
-/** The avatar's full-body snapshot, as the source shows when its 3D preview cannot load. */
 export function AvatarBody({ imageUrl, name }: { imageUrl?: string; name: string }) {
   const { broken, ref, onError } = useBrokenImage(imageUrl)
   return (
@@ -113,7 +111,6 @@ export function ProfileOverview({
             badges={badges}
             loading={badgesLoading}
             emptyText="No badges yet. Jump in world and start collecting badges!"
-            // A failed background re-read keeps the badges already shown.
             errorText={badgesError ? 'Badges are unavailable right now.' : undefined}
           />
         </div>

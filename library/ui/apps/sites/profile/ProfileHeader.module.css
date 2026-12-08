@@ -1,5 +1,4 @@
-/* The profile header: the shared avatar picture, name and address, the owner's calls to action. The
- * design system has no profile header, so its layout is drawn here. */
+/* Profile header: avatar, name, address and the owner's calls to action; drawn here, as the design system has none. */
 .root {
   display: flex;
   flex-direction: column;

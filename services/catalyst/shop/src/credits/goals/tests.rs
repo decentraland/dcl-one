@@ -322,8 +322,6 @@ async fn completion_rolls_back_without_signer_and_late_commits_are_not_skipped()
     assert_eq!(process_batch(&signed, 100).await.unwrap(), 1);
     late.commit().await.unwrap();
     assert!(older < newer);
-    // The late commit sits behind the cursor; the next reconcile round, five
-    // minutes after the last one, picks it up.
     assert_eq!(process_batch(&signed, 100).await.unwrap(), 0);
     signed
         .goal_scan_reconcile_at_ms
@@ -787,7 +785,6 @@ async fn season_cap_and_expired_grants_use_exact_wei_and_signed_expiry() {
         .await
         .unwrap();
     let id = photo(&db.pool, OWNER).await;
-    // The season and week come from the photo's time, not the processing time.
     sqlx::query("UPDATE camera_reel.photo_events SET created_at=$2 WHERE id=$1")
         .bind(id)
         .bind((now - TimeDelta::days(20)).and_utc())
@@ -840,7 +837,6 @@ async fn captcha_requires_solve_time_and_blocks_three_failures_for_a_day() {
         return;
     };
     use chrono::Timelike;
-    // Deliberately retain sub-microsecond precision that PostgreSQL drops.
     let now = super::super::store::now()
         .with_nanosecond(123_456_789)
         .unwrap();
@@ -862,8 +858,6 @@ async fn captcha_requires_solve_time_and_blocks_three_failures_for_a_day() {
                 .unwrap(),
             Challenge::Ready(_)
         ));
-        // Both operands are exactly representable: a random decimal plus 3.0
-        // can subtract to 2.999999999999993 in IEEE-754 arithmetic.
         sqlx::query("UPDATE credits.captcha_challenges SET answer_x=50 WHERE address=$1 AND consumed_at IS NULL").bind(OWNER).execute(&db.pool).await.unwrap();
         assert_eq!(
             captcha::solve(&db.pool, OWNER, 53.0, now + TimeDelta::seconds(offset + 2))
@@ -984,7 +978,6 @@ async fn feature_flags_use_the_credits_referer_and_not_the_social_mirror() {
         .await,
         1
     );
-    // An observed disabled Credits-context response is terminal even without Explorer.
     state.goal_flags.set_documents(
         Some(json!({"flags":{"dapps-credits-server":false},"variants":{}})),
         None,
@@ -1022,8 +1015,6 @@ async fn retryable_events_do_not_starve_later_photos() {
     };
     seed(&db.pool, 1, "1000000000000000000", "1000000000000000000000").await;
     let missing = fixture_state(db.pool.clone(), false);
-    // Signing failures remain unreceipted; another wallet still gets its terminal
-    // eligibility decision beyond a full failing batch, and a restart retries all.
     for _ in 0..3 {
         photo(&db.pool, OWNER).await;
     }
@@ -1225,8 +1216,6 @@ async fn signed_http_progress_claim_credits_and_native_aliases_keep_source_units
     assert_eq!(body["isBlockedForClaiming"], true);
     assert_eq!(body["reason"]["linkedAddresses"], json!([OTHER]));
     assert_eq!(body["usd"], json!({"balanceCents":120,"credits":12}));
-    // A paid wallet can leave the seasonal program without losing its USD
-    // balance. Exercise both aliases through the entire mounted Shop tree.
     let paid_wallet = scratch_wallet();
     let paid_address = &paid_wallet.address;
     seed_wallet(&db.pool, paid_address, "0", "12").await;
@@ -1299,8 +1288,6 @@ async fn fixed_scan_round_retries_recovered_events_under_continuous_arrivals() {
         .await
         .unwrap();
 
-    // There is always a committed event above the previous pass's scan hint.
-    // Wrapping only when that suffix is empty would never retry `failed`.
     for _ in 0..5 {
         photo(&db.pool, OTHER).await;
         process_batch(&state, 1).await.unwrap();
@@ -1351,7 +1338,6 @@ async fn explorer_override_cannot_enable_an_unavailable_allowlist() {
         0
     );
 
-    // Explicitly disabling the allowlist needs no missing payload.
     sqlx::query("UPDATE explore_api.feature_flags_local SET value=false WHERE app='explorer'")
         .execute(&db.pool)
         .await
@@ -1362,7 +1348,6 @@ async fn explorer_override_cannot_enable_an_unavailable_allowlist() {
             .unwrap()
     );
 
-    // A successful fetch with no payload is an observed open gate in source.
     sqlx::query("UPDATE explore_api.feature_flags_local SET value=true WHERE app='explorer'")
         .execute(&db.pool)
         .await
@@ -1384,7 +1369,6 @@ async fn explorer_override_cannot_enable_an_unavailable_allowlist() {
         1
     );
 
-    // An observed empty string likewise means no gate, not an empty allowlist.
     state.goal_flags.set_documents(
         None,
         Some(json!({
@@ -1399,7 +1383,6 @@ async fn explorer_override_cannot_enable_an_unavailable_allowlist() {
             .unwrap()
     );
 
-    // Nonempty invalid entries parse to an empty list, which permits nobody.
     state.goal_flags.set_documents(None, Some(json!({
         "flags": {"explorer-alfa-marketplace-credits": true},
         "variants": {"explorer-alfa-marketplace-credits": {"payload": {"value": "not-a-wallet"}}}
@@ -1461,8 +1444,6 @@ async fn backlog_diagnostic_failure_does_not_fail_committed_processing_or_retry_
         1
     );
 
-    // With nothing new to process the pass leaves the receipts alone; the
-    // oldest-age query needs them and times out behind this lock.
     let mut blocker = db.pool.begin().await.unwrap();
     sqlx::query("LOCK TABLE credits.photo_goal_receipts IN ACCESS EXCLUSIVE MODE")
         .execute(&mut *blocker)

@@ -1,6 +1,3 @@
-// The Events page's and the lobby's data: their requests to the bridge (signed reads of the events
-// service, the reminder on an event, the places events are held at) and their answers, kept in one
-// store.
 
 import { useCallback, useEffect, useMemo, useReducer, useRef } from 'react'
 import { showToast } from '../../design/Toast'
@@ -10,8 +7,6 @@ import { nextRequestId } from '@explorer-core/engine/requestIds'
 import { calendarRange, dayRange, startOfDay, sameDay } from './eventFormat'
 import { emptyEventsStore, eventsReducer, placeIds, type EventsQuery, type EventsStore } from './eventsStore'
 
-/** How long a request waits for the bridge's answer before it counts as failed. An answer that
- *  arrives later still applies, unless a newer request took its place. */
 export const EVENTS_REPLY_TIMEOUT_MS = 10_000
 export const HIGHLIGHTED_EVENTS_LIMIT = 10
 
@@ -24,11 +19,8 @@ export interface EventsData {
   loadCalendar: (startDay: Date, days: number, withHighlighted: boolean) => void
   loadDay: (day: Date) => void
   loadLobby: () => void
-  /** Set or clear the user's reminder; the store changes when the service confirms. */
   setAttending: (event: EventData, attending: boolean) => void
-  /** Drops what the Events page read; the lobby's list stays. */
   clear: () => void
-  /** Drops everything, the lobby's list and requests in flight included. */
   resetAll: () => void
 }
 
@@ -48,7 +40,6 @@ export function useEventsData(driverRef: React.RefObject<LoginDriver | null>, on
 
   const fail = useCallback((query: EventsQuery): void => {
     dispatch({ type: 'failed', query })
-    // the banner is optional: without it the calendar shows one more day
     if (query === 'range' || query === 'day') showToast(LOAD_ERROR, { tone: 'error' })
     else if (query === 'live') showToast(LIVE_LOAD_ERROR, { tone: 'error' })
   }, [])
@@ -95,7 +86,6 @@ export function useEventsData(driverRef: React.RefObject<LoginDriver | null>, on
     const sent = reminderTimers.current.get(eventId)
     let event: EventData
     if (sent == null) {
-      // the answer to a reminder that timed out: its error has shown, a success still applies
       const late = reminderLate.current.get(eventId)
       reminderLate.current.delete(eventId)
       if (late == null || failed) return
@@ -151,7 +141,6 @@ export function useEventsData(driverRef: React.RefObject<LoginDriver | null>, on
         if (pending?.timer != null) clearTimeout(pending.timer)
         if (pending != null) pending.timer = null
         if (msg.failed === true) {
-          // a request that already ran out of time has shown its error
           if (!timedOut) fail(query)
           return
         }
@@ -161,7 +150,6 @@ export function useEventsData(driverRef: React.RefObject<LoginDriver | null>, on
       } else if (msg.kind === 'eventAttending') {
         settleReminder(msg.eventId, msg.attending, msg.failed === true)
       } else if (msg.kind === 'eventPlaces') {
-        // optional: without a place the detail names the event's scene
         if (msg.failed !== true) dispatch({ type: 'places', places: msg.places })
       }
     },

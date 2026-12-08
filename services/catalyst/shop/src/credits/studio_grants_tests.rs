@@ -243,8 +243,6 @@ async fn an_operator_grants_out_of_the_studio_budget() {
     assert_eq!(v["grants"][0]["grantedBy"], operator.address.as_str());
     assert_eq!(v["grantLimits"]["maxGrantCents"], 5000);
 
-    // A wallet that does not act for the studio is told it does not exist,
-    // for every route and even with a key that granted.
     let (status, v) = call(&app, &stranger, "get", &path, &[], None).await;
     assert_eq!(
         (status, v["code"].clone()),
@@ -259,10 +257,6 @@ async fn an_operator_grants_out_of_the_studio_budget() {
     let (status, _) = grant(&app, &operator, missing, &player.address, 1, "grant-0002").await;
     assert_eq!(status, StatusCode::NOT_FOUND);
 
-    // The gifts: the studio's, an admin grant with no studio, and a migrated
-    // studio grant (an entry naming an imported ledger row). A purchase, which
-    // the node writes with an audit row like a grant, and a migrated row no
-    // entry names are not gifts.
     state
         .credits
         .admin_grant_credits(super::admin_store::GrantRequest {
@@ -317,7 +311,6 @@ async fn an_operator_grants_out_of_the_studio_budget() {
     assert_eq!(gifts["items"][1]["id"], credit_id.as_str());
     assert_eq!(gifts["items"][1]["credits"], 30);
     assert!(gifts["items"][1]["createdAt"].as_i64().unwrap() > 0);
-    // The signature covers the path; the page is the query.
     let headers = signed_headers(&player, "get", &orders).await;
     let paged = format!("{orders}?giftsLimit=1&giftsOffset=1");
     let (status, _, v) = send(&app, "GET", &paged, headers, None).await;
@@ -408,7 +401,6 @@ async fn a_refused_studio_grant_writes_nothing() {
     let (status, v) = grant(&app, &operator, &studio, &player.address, 31, "key-00004").await;
     assert_eq!(status, StatusCode::CONFLICT);
     refused(status, &v, "STUDIO_BUDGET_EXCEEDED");
-    // The flag is judged last: an empty budget is told first.
     let (status, v) = grant(&app, &operator, &studio, &flagged.address, 31, "key-00005").await;
     refused(status, &v, "STUDIO_BUDGET_EXCEEDED");
     let (status, v) = grant(&app, &operator, &studio, &flagged.address, 1, "key-00006").await;
@@ -433,7 +425,6 @@ async fn a_refused_studio_grant_writes_nothing() {
     refused(status, &v, "STUDIO_PAUSED");
     let (status, v) = grant(&app, &operator, &studio, &flagged.address, 1, "key-00008").await;
     refused(status, &v, "STUDIO_PAUSED");
-    // A paused studio stays visible to its operators.
     let (_, v) = call(
         &app,
         &operator,
@@ -446,7 +437,6 @@ async fn a_refused_studio_grant_writes_nothing() {
     assert_eq!(v["studios"][0]["status"], "paused");
     assert_eq!(v["studios"][0]["balanceCents"], 300);
 
-    // No ceiling configured refuses every new grant.
     let unset = super::tests::app(grant_state(db.pool.clone(), None));
     let (status, v) = grant(&unset, &operator, &studio, &player.address, 1, "key-00009").await;
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
@@ -483,7 +473,6 @@ async fn a_studio_grant_replays_after_the_studio_changes() {
     assert_eq!(status, StatusCode::CREATED, "{first}");
     let after_grant = written(&db.pool).await;
 
-    // A budget change's key is not a grant's, and the reverse.
     let (status, v) = budget(&app, &studio, 5, "same-key-1").await;
     assert_eq!(
         (status, v["code"].clone()),
@@ -525,7 +514,6 @@ async fn a_studio_grant_replays_after_the_studio_changes() {
     assert_eq!(again["replayed"], true);
     assert_eq!(again["creditId"], first["creditId"]);
     assert_eq!(again["balanceCents"], 250, "the balance as it stands");
-    // Another request under the same key is refused.
     let (status, v) = grant(
         &unset,
         &operator,
@@ -635,7 +623,6 @@ async fn grant_behind(
         );
         tokio::spawn(async move { grant(&app, &operator, &studio, &recipient, 1, &key).await })
     };
-    // The grant has passed its first checks and waits for the row.
     let mut waited = false;
     for _ in 0..200 {
         let waiting: bool = sqlx::query_scalar(
@@ -790,7 +777,6 @@ async fn an_admin_grant_refuses_a_studio_name() {
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{v}");
-    // Blank is none, as for every optional field of the admin routes.
     for blank in ["", "  "] {
         let (status, _, v) = send(
             &app,
@@ -827,9 +813,6 @@ async fn an_operator_is_paced() {
         let (status, _) = grant(&app, &stranger, &studio, &player.address, 1, "pace-key-01").await;
         assert_eq!(status, StatusCode::NOT_FOUND, "a stranger is never counted");
     }
-    // The bucket refills continuously (one grant a second at these settings),
-    // so the first refusal comes after at least the window's grants, a few
-    // more when the requests are slow; it must come within a bound.
     let mut allowed = 0;
     let refused = loop {
         let (status, v) = grant(&app, &operator, &studio, &player.address, 1, "pace-key-01").await;
@@ -846,7 +829,6 @@ async fn an_operator_is_paced() {
         assert!(allowed <= 3 * limit, "never paced after {allowed} attempts");
     };
     assert!(allowed >= limit, "paced after {allowed} of {limit}");
-    // The wait is the next grant's refill, not the whole window.
     let wait = refused["retryAfterSeconds"].as_u64().unwrap();
     assert!((1..=2).contains(&wait), "wait {wait}");
     let (status, v) = grant(&app, &other, &studio, &player.address, 1, "pace-key-02").await;
@@ -983,20 +965,17 @@ async fn a_grant_signature_is_bound_to_its_route_and_body() {
         Box::leak(json!({ "bodySha256": hash }).to_string().into_boxed_str())
     };
 
-    // Each mount, signed over the path it serves.
     let (status, v) = grant(&app, &operator, &studio, &player.address, 1, "bound-key-01").await;
     assert_eq!(status, StatusCode::CREATED, "{v}");
     let body = grant_body(&player.address, 1, "bound-key-02");
     let headers = signed_headers(&operator, "post", &shop_mount).await;
     let (status, _, v) = send(&canonical, "POST", &shop_mount, headers, Some(body)).await;
     assert_eq!(status, StatusCode::CREATED, "the /shop-api mount: {v}");
-    // The credits host's own path, as its proxy forwards it.
     let body = grant_body(&player.address, 1, "bound-key-03");
     let mut proxied = signed_headers(&operator, "post", &local).await;
     proxied.insert("x-original-path", local.parse().unwrap());
     let (status, _, v) = send(&app, "POST", &credits_mount, proxied, Some(body)).await;
     assert_eq!(status, StatusCode::CREATED, "the credits host's path: {v}");
-    // A body the signature commits to.
     let body = grant_body(&player.address, 1, "bound-key-04");
     let headers = signed_headers_with(&operator, "post", &credits_mount, bound(sha(&body))).await;
     let (status, _, v) = send(&app, "POST", &credits_mount, headers, Some(body)).await;
@@ -1058,8 +1037,6 @@ async fn a_removed_operator_learns_nothing_from_a_replay() {
         "DELETE FROM credits.studio_operators WHERE studio_id = '{studio}'::uuid AND address = '{}'",
         operator.address
     );
-    // Removed before the retry: the early read refuses the key's grant and a
-    // key conflict alike.
     sqlx::raw_sql(sqlx::AssertSqlSafe(removed.clone()))
         .execute(&pool)
         .await
@@ -1093,9 +1070,6 @@ async fn a_removed_operator_learns_nothing_from_a_replay() {
         (StatusCode::NOT_FOUND, json!("STUDIO_NOT_FOUND")),
         "{v}"
     );
-    // Removed while the grant waits for the lock, with its key taken in the
-    // same commit: the write judges the operator before the key, so it does
-    // not tell the key's conflict either.
     add_operator(&app, &studio, &operator.address).await;
     let taken_and_removed = format!(
         "INSERT INTO credits.studio_budget_entries (studio_id, usd_cents, kind, note, idempotency_key, request_hash, created_by) \
@@ -1277,7 +1251,6 @@ async fn a_first_release_grant_is_replayed_to_its_own_operator() {
     add_operator(&app, &studio, &second.address).await;
     let (status, made) = grant(&app, &first, &studio, &player.address, 2, "legacy-key-1").await;
     assert_eq!(status, StatusCode::CREATED, "{made}");
-    // As the first release stored it.
     let legacy =
         super::studio_grants::legacy_grant_request_hash(&player.address, 20, "Event winner", None);
     let rewritten = sqlx::query(

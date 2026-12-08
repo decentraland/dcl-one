@@ -190,7 +190,6 @@ pub async fn project_in(
     .fetch_one(&mut *conn)
     .await?;
     let out = match (net, through) {
-        // Ethereum's closed v1 catalogue has a fold of its own.
         (ChainNet::Ethereum, through) => {
             super::collections_v1::project_in(&mut *conn, through, upto).await?
         }
@@ -357,8 +356,6 @@ async fn replay(
             .or_default()
             .push(e);
     }
-    // Every collection's events begin at its creation: the mints are read
-    // from the oldest one's block on.
     let since = events
         .values()
         .filter_map(|es| es.iter().find(|e| e.kind == KIND_PROXY_CREATED))
@@ -468,8 +465,6 @@ async fn replay(
         match collections_fold::fold(contract, es, seeds.get(contract), minted, upto) {
             Ok(rows) => out.rows.push(rows),
             Err(Pending::Seed) => out.waiting += 1,
-            // Events of a collection whose creation is past `upto` or was
-            // never walked: nothing to project.
             Err(Pending::NotCreated) => {}
         }
     }
@@ -501,8 +496,6 @@ async fn advance(
         let e = event_of(row);
         fresh.entry(e.contract_address.clone()).or_default().push(e);
     }
-    // Walked collections without a row: created since, or still waiting
-    // for their creation read.
     let unprojected: BTreeSet<String> = sqlx::query_scalar(
         "SELECT e.contract_address FROM shop.collection_event e \
          WHERE e.network = $1 AND e.kind = 'proxy_created' AND e.block_number <= $2 \
@@ -1032,14 +1025,12 @@ mod tests {
                 .unwrap();
             held
         };
-        // Held past every retry: the hand-back fails and changes nothing.
         let held = claim().await;
         let err = hand_back(&pool, NET).await.unwrap_err();
         assert!(fence_held(&err), "{err:#}");
         assert_eq!(marker(&pool).await, (true, Some(97_895_000)));
         assert_eq!(matic_rows(&pool).await, vec![CREATED.to_string()]);
         held.commit().await.unwrap();
-        // Released while it retries: the hand-back goes through.
         let held = claim().await;
         let release = async {
             tokio::time::sleep(std::time::Duration::from_millis(250)).await;
@@ -1220,7 +1211,6 @@ mod tests {
             (1, 1),
             "one collection pending: not complete"
         );
-        // A row written before reads were proven (no hash): not taken.
         sqlx::query(
             "INSERT INTO shop.collection_seed (network, contract_address, name, symbol, creator, is_approved, is_editable, read_block) \
              VALUES ('matic', $1, 'Legacy', 'L', '0x23be90335e79d3245615985d91f69814f98a0fab', true, true, 97700000)",
@@ -1303,7 +1293,6 @@ mod tests {
             .await
             .unwrap();
         assert!(approved(&pool).await);
-        // The branch past 97,720,000, the approval at 97,732,808 with it, is gone.
         rewind_to(&pool, 97_720_000).await;
         assert_eq!(seeds(&pool).await, 0);
         let new_branch = Seed {

@@ -1,7 +1,3 @@
-/* A notification category, as decentraland.org's notification accordion: a translucent black panel
- * with a soft white glow on hover, the category icon and name, and the types once opened. The design
- * system has no accordion yet. The source's header hover (white at 4%) has no token; the 10% hover
- * token stands in for it. */
 .root {
   overflow: hidden;
   box-sizing: border-box;

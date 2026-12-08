@@ -23,7 +23,6 @@ import { dappsFlagsAnswer, hasCachedDappsFlags, type DappsFlags, type DappsFlags
 import { serverShopApiMode } from "./mode";
 import { defaultShopSeo, type PrimedQuery, type ShopPageData, type ShopSeo } from "./pages";
 
-/** How long one server read may hold the document before the page falls back to its own fetch. */
 export const SHOP_SSR_READ_MS = 1_500;
 
 let shared: { key: string; client: ShopClient } | null = null;
@@ -34,7 +33,6 @@ function shopTarget(env: BaseEnv) {
   return { base, mode, key: JSON.stringify([base, mode]) };
 }
 
-/** The server's unsigned client for CATALYST_URL, rebuilt when the base or the mode changes. */
 export function serverShopClient(env: BaseEnv = processEnv(), fetchImpl?: typeof fetch): ShopClient {
   const { base, mode, key } = shopTarget(env);
   if (fetchImpl || !shared || shared.key !== key) {
@@ -51,9 +49,7 @@ export type ShopLoadInput = {
   client?: ShopClient;
   now?: () => number;
   env?: BaseEnv;
-  /** decentraland.org's rollout flags; read from the service when absent, none for an injected (test) client. */
   flags?: DappsFlags;
-  /** Their variants' payloads, with `flags`; none when absent. */
   flagVariants?: DappsFlagVariants;
 };
 
@@ -81,7 +77,6 @@ const sharedReads = new Map<string, Shared>();
 
 type ReadCtx = { request: Request; now: () => number; shareTarget: string | null; creatorSales: boolean };
 
-/** Newest last, so the oldest entry goes first when the map is full. */
 function remember(key: string, entry: Shared, trackMiss: boolean): void {
   sharedReads.delete(key);
   sharedReads.set(key, entry);
@@ -159,10 +154,6 @@ async function itemPage(ctx: ReadCtx, client: ShopClient, params: ShopLoadInput[
 
   const opts = { client, creatorSales: () => ctx.creatorSales };
   const itemCtx = sharedIf(ctx, ITEM_ID.test(itemId ?? ""));
-  /**
-   * One of the item's public facts, shared across documents under its page key; it keeps the time it was read. A
-   * fact whose null decides a 404 (`missIsFinal` off) is read again after its share instead of served stale.
-   */
   const shared = async <T>(key: readonly unknown[], read: (signal: AbortSignal) => Promise<T>, missIsFinal = true) => {
     const answer = await settle(publicRead(itemCtx, JSON.stringify(key), read, SHOP_SSR_STALE_MS, missIsFinal));
     return answer.ok ? { ok: true as const, key, ...answer.value } : answer;
@@ -172,9 +163,7 @@ async function itemPage(ctx: ReadCtx, client: ShopClient, params: ShopLoadInput[
     // session with the rollout on) is still pending, so a resale is never server-rendered as the item's price.
     token ? Promise.resolve(null) : shared(itemListingKey(contract, itemId!, "primary"), (signal) => fetchPrimaryListingForItem(contract, itemId!, { ...opts, signal })),
     itemId ? shared(["item-meta", contract, itemId], (signal) => fetchItemMeta(contract, itemId, { ...opts, signal }), false) : Promise.resolve(null),
-    // Shared with the collection page under the same key, so with the same rule for a null.
     shared(["collection-meta", contract], (signal) => fetchCollection(contract, { ...opts, signal }), false),
-    // The owner changes with every transfer: read for this document only.
     token ? settle(fetchTokenById(contract, tokenId!, { ...opts, signal: deadline(request) })) : Promise.resolve(null),
   ]);
 
@@ -235,7 +224,6 @@ async function overviewPage(ctx: ReadCtx, client: ShopClient, env: BaseEnv): Pro
     settle(publicRead(ctx, "overview-trending|primary", (signal) => readTrending("primary", { client, creatorSales: () => ctx.creatorSales, signal }))),
     ctx.creatorSales ? settle(publicRead(ctx, "overview-deals", (signal) => readDeals({ client, creatorSales: () => ctx.creatorSales, signal }))) : Promise.resolve(null),
   ]);
-  // Under the page's own keys (overviewRails.ts), so the page and a link's prefetch find them.
   const queries: PrimedQuery[] = [];
   if (listings.ok) queries.push([RAIL_KEYS.listings, listings.value.value, listings.value.at]);
   if (trending.ok) queries.push([RAIL_KEYS.trending("primary"), trending.value.value, trending.value.at]);
@@ -243,7 +231,6 @@ async function overviewPage(ctx: ReadCtx, client: ShopClient, env: BaseEnv): Pro
   return { queries, seo, status: 200 };
 }
 
-/** The grid's first page under the URL's filters, so the cards (the page's largest paint) arrive with the document. */
 async function itemsPage(ctx: ReadCtx, client: ShopClient, env: BaseEnv): Promise<Collected> {
   const url = new URL(ctx.request.url);
   const seo = defaultShopSeo("items", publicPageUrl(ctx.request, url.pathname, env));
@@ -256,7 +243,6 @@ async function itemsPage(ctx: ReadCtx, client: ShopClient, env: BaseEnv): Promis
   return { queries: page.ok ? [[key, page.value.value, page.value.at]] : [], seo, status: 200 };
 }
 
-/** Statuses whose response has no body (a Response built with one throws). */
 const NULL_BODY: ReadonlySet<number> = new Set([101, 204, 205, 304]);
 
 /**
@@ -272,7 +258,6 @@ export function readBodyThenWait(fetchImpl: typeof fetch, ready: Promise<unknown
   };
 }
 
-/** The SSR data for one /shop page: its head, its primed public reads and the HTTP status. */
 export async function loadShopPage(page: ShopPageId, input: ShopLoadInput): Promise<ShopPageLoad> {
   const env = input.env ?? processEnv();
   const { request, params } = input;

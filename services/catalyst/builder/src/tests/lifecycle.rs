@@ -2282,7 +2282,6 @@ async fn an_acceptance_waiting_for_the_warehouse_keeps_every_batch_it_covers() {
 /// leaves the merged acceptance waiting for its own delivery.
 #[tokio::test]
 async fn a_delivery_that_predates_a_merge_leaves_the_merged_acceptance_waiting() {
-    // claim_due selects the oldest eligible acceptance across all collections.
     let Some(pool) = own_pool(6).await else {
         return;
     };
@@ -2307,8 +2306,6 @@ async fn a_delivery_that_predates_a_merge_leaves_the_merged_acceptance_waiting()
             .0,
         200
     );
-    // A replica running the older acceptance upsert changes the body while leaving
-    // the new worker's reservation in place.
     sqlx::query("UPDATE builder.terms_acceptances SET forward_claim=$2 WHERE id=$1")
         .bind(row)
         .bind(stale)

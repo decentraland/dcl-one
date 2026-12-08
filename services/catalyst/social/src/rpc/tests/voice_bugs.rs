@@ -294,7 +294,6 @@ async fn an_old_accepted_call_does_not_arm_the_sweep() {
     let _turn = VOICE_TABLE.lock().await;
     let (caller, callee) = (addr("vb5a"), addr("vb5b"));
     let call = rig.accepted_call(&caller, &callee).await;
-    // Older than any other row the shared scratch database can hold.
     backdate(&rig.db, call, 10 * YEAR_MS).await;
     let next = rig.db.private_voice_next_expiry_ms(EXPIRATION_MS).await;
     rig.ctx
@@ -558,8 +557,6 @@ async fn issuing_media_credentials_preserves_pending_and_prior_media_until_join(
                 .unwrap();
         }
     }
-    // The actual join, not the earlier credential issuance, displaces the
-    // user's previously connected media room through the existing lifecycle.
     gatekeeper::voice::handle_private_participant_joined(&rig.runtime, &a, second)
         .await
         .unwrap();

@@ -32,7 +32,6 @@ impl Scene {
             "init: {}",
             String::from_utf8_lossy(&out.stderr)
         );
-        // The checker is given the real path, as a spawned tsc's cwd is.
         Scene(dir.canonicalize().unwrap())
     }
 
@@ -107,14 +106,12 @@ async fn the_checker_reports_what_a_spawned_tsc_reports_after_every_edit() {
     let (code, out) = compare("a type error", &extra).await;
     assert!(code != 0 && out.contains("error TS2322"), "{out}");
 
-    // Same size, and possibly the same clock tick, as the save before.
     scene.write(
         "src/index.ts",
         &format!("{source}\nexport const n: number = 123\n"),
     );
     assert_eq!(compare("fixed in place", &extra).await, (0, String::new()));
 
-    // More report than a pipe holds at once.
     let many: String = (0..2500)
         .map(|i| format!("export const wrong{i}: number = 'a'\n"))
         .collect();
@@ -155,8 +152,6 @@ async fn the_checker_reports_what_a_spawned_tsc_reports_after_every_edit() {
     let (_, out) = compare("an implicit any", &extra).await;
     assert!(out.contains("error TS7006"), "{out}");
 
-    // tsconfig edits: a looser one, a deprecated option (reported, then
-    // silenced by the flag a build adds), a broken one, the original.
     let loose = tsconfig.replacen(
         "\"compilerOptions\": {",
         "\"compilerOptions\": {\n    \"noImplicitAny\": false,",

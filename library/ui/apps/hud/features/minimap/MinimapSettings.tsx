@@ -37,13 +37,8 @@ export function MinimapSettings({
   onRotation: (r: MinimapRotation) => void
   style: MinimapStyle
   onStyle: (s: MinimapStyle) => void
-  /** True outside Genesis City, where only the Camera style can render anything. */
   hideStyle: boolean
-  /** Set as Home: on where the player stands in their home; turning it off takes the home back,
-   *  as the place panel's Home button does. Absent where the place has no link (a preview, a
-   *  local realm). */
   home?: { on: boolean; onSet: () => void; onClear: () => void }
-  /** Copy the link to the place the player stands in; absent where the place has none. */
   onCopyLink?: () => void
   onReloadScene: () => void
   /** Opened from the keyboard: the menu's first row takes the focus. */

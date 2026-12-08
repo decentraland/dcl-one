@@ -13,7 +13,6 @@ type CreatorHubStep = { title: string; text: ReactNode; image: string };
 
 const APP = <strong>Decentraland Creator Hub</strong>;
 
-/** The three install steps of the Creator Hub download-success page, per system. */
 export const CREATOR_HUB_STEPS: Record<CreatorHubOs, readonly CreatorHubStep[]> = {
   macos: [
     {

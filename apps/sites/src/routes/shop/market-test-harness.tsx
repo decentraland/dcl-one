@@ -26,9 +26,6 @@ export type Who = "signedOut" | "web2" | "web3";
 export type Mounted = { shop: FakeShop; wallet: FakeWallet; host: ShopWalletHost; client: QueryClient; router: ReturnType<typeof createMemoryRouter> };
 
 export function mountShop(opts: { path: string; who: Who; routes?: FakeRoute[]; wallet?: FakeWallet; host?: Partial<ShopWalletHost>; marketplace?: boolean | null }): Mounted & ReturnType<typeof render> {
-  // These are the Marketplace's pages: its rollout is on unless a test says otherwise (market/access.tsx still
-  // asks for a web3 session).
-  // `null` declares nothing: the page asks the flags service (a test stubs it).
   if (opts.marketplace !== null) onTestFinished(marketplaceOn(opts.marketplace ?? true));
   const wallet = opts.wallet ?? fakeWallet();
   const shop = fakeShop(opts.routes ?? [], { signer: opts.who === "signedOut" ? null : wallet.address });
@@ -54,7 +51,6 @@ export function mountShop(opts: { path: string; who: Who; routes?: FakeRoute[]; 
   return { ...view, shop, wallet, host, client, router };
 }
 
-/** For stories: the same providers around a single element, with a fixed session. */
 export function StoryShell({ who, wallet, children, host }: { who: Who; wallet?: FakeWallet; children: ReactNode; host?: Partial<ShopWalletHost> }) {
   const w = wallet ?? fakeWallet();
   const shellHost: ShopWalletHost = {

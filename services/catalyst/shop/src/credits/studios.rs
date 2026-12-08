@@ -125,14 +125,12 @@ fn describe_grant_cents(cents: i64) -> String {
 impl StudioError {
     fn status_code_message(&self) -> (StatusCode, &'static str, String) {
         match self {
-            // `into_response` answers a refusal as the gate answers it.
             Self::Refused(_) => (
                 StatusCode::UNAUTHORIZED,
                 "UNAUTHORIZED",
                 "Unauthorized".into(),
             ),
             Self::Invalid(message) => (StatusCode::BAD_REQUEST, "INVALID_REQUEST", message.clone()),
-            // A wallet that does not act for a studio is told it does not exist.
             Self::NotFound => (
                 StatusCode::NOT_FOUND,
                 "STUDIO_NOT_FOUND",
@@ -746,9 +744,7 @@ impl Credits {
         let adds_budget = req.usd_cents > 0;
         let request_hash = budget_request_hash(req.kind, req.usd_cents, req.note);
         let mut tx = self.pool.begin().await?;
-        // Each statement must see what the previous lock holder committed, so
-        // the level is pinned rather than inherited from the session default:
-        // under REPEATABLE READ a waiter's snapshot could predate it.
+        // Each statement must see the previous lock holder's commit, so the level is pinned, not inherited: under REPEATABLE READ a waiter's snapshot could predate it.
         sqlx::query("SET TRANSACTION ISOLATION LEVEL READ COMMITTED")
             .execute(&mut *tx)
             .await?;

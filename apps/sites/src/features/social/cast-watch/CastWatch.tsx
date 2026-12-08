@@ -16,13 +16,10 @@ const ICON_CHAT = 1;
 
 type WatcherState = "onboarding" | "joining" | "live" | "waiting";
 
-/** Why a real join did not go live: the watcher page shows it in place of the stream. */
 export type WatchRefusal = { kind: "waiting" | "error"; title: string; message: string };
 
-/** A join's outcome: connected to `roomId`, or refused. */
 export type WatchJoin = { roomId: string; refused?: undefined } | { refused: WatchRefusal; roomId?: undefined };
 
-/** A real LiveKit session behind the watcher page; the story page leaves it out. */
 export type WatchLive = {
   join: () => Promise<WatchJoin>;
   chooseScene?: {
@@ -32,9 +29,7 @@ export type WatchLive = {
   leave: () => void;
   stage: (muted: boolean) => ReactNode;
   participantCount: number;
-  /** Calls `onLost` when the room goes away while watching; answers the unsubscribe. */
   bindLost: (onLost: (why: WatchRefusal) => void) => () => void;
-  /** The browser blocks playback until a click (Safari). */
   audioBlocked: boolean;
   enableAudio: () => void;
 };

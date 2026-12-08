@@ -31,7 +31,6 @@ async function claim(): Promise<SubmissionClaim> {
   return claimed;
 }
 
-/** Storage that refuses any record holding the hash: the claim fits, the settled record doesn't. */
 function refuseTheHash() {
   const setItem = Storage.prototype.setItem;
   return vi.spyOn(Storage.prototype, "setItem").mockImplementation(function (this: Storage, name: string, value: string) {
@@ -40,7 +39,6 @@ function refuseTheHash() {
   });
 }
 
-/** The auth API's answers to the outcome, in order; it keeps refusing once they run out. */
 function authApi(...answers: boolean[]) {
   return vi.fn(async () => answers.shift() ?? false);
 }
@@ -69,13 +67,11 @@ describe("a relayed request's owner", () => {
     owner.subscribe((view) => views.push(view));
     owner.settle(SENT);
     await vi.waitFor(() => expect(owner.view().delivery).toBe("failed"));
-    // Shown: nothing is retried on its own, and the lock stays.
     await new Promise((done) => setTimeout(done, 40));
     expect(deliver).toHaveBeenCalledTimes(1);
     expect(locks.isHeld(LOCK)).toBe(true);
     expect(readRelayedSubmission(REQUEST)).toMatchObject({ outcome: null, delivered: false });
 
-    // The reader tells the app again.
     owner.deliver();
     await vi.waitFor(() => expect(owner.view().delivery).toBe("delivered"));
     await vi.waitFor(() => expect(locks.isHeld(LOCK)).toBe(false));
@@ -88,7 +84,6 @@ describe("a relayed request's owner", () => {
     refuseTheHash();
     const deliver = authApi(false, true);
     const owner = ownSubmission(REQUEST, await claim(), SENDER, deliver, RETRIES);
-    // The page that claimed it is left while the call is with the relayer.
     owner.subscribe(() => {})();
     owner.settle(SENT);
     await vi.waitFor(() => expect(owner.view().delivery).toBe("delivered"));
@@ -106,7 +101,6 @@ describe("a relayed request's owner", () => {
       deliver = authApi();
       owner = ownSubmission(REQUEST, await claim(), SENDER, deliver, RETRIES);
       owner.settle(SENT);
-      // The refusal lands without a turn of the timers, so the first retry isn't due yet.
       for (let turn = 0; turn < 100 && owner.view().delivery !== "failed"; turn += 1) await Promise.resolve();
       expect(owner.view().delivery).toBe("failed");
     });
@@ -138,7 +132,6 @@ describe("a relayed request's owner", () => {
     await vi.waitFor(() => expect(locks.isHeld(LOCK)).toBe(false));
     expect(deliver).toHaveBeenCalledTimes(1 + RETRIES.length);
     expect(submissionOwner(REQUEST)).toBeNull();
-    // What is left is the claim record without an outcome: the next page to take the lock calls it unknown.
     expect(readRelayedSubmission(REQUEST)).toMatchObject({ outcome: null, delivered: false });
   });
 
@@ -159,7 +152,6 @@ describe("a relayed request's owner", () => {
       expect(views.at(-1)?.abandoned).toBe(why);
       expect(owner.view().settlement).toBeNull();
       await vi.waitFor(() => expect(locks.isHeld(LOCK)).toBe(false));
-      // Once let go, nothing more is recorded or told.
       owner.settle({ outcome: { result: "0x" }, ending: "sent" });
       expect(owner.view().settlement).toBeNull();
       expect(readRelayedSubmission(REQUEST)).toBeNull();

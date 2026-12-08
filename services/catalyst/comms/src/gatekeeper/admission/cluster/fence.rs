@@ -582,7 +582,6 @@ impl AssignmentFence for PgAssignmentFence {
             };
             let mut remaining = self.selected.lock().len();
             while remaining > 0 && targets.len() < phase_limit {
-                // Copy only a bounded page; no map/desired lock spans a yield or SQL await.
                 let page: Vec<_> = {
                     let slots = self.selected.lock();
                     let start = cursor
@@ -1141,7 +1140,6 @@ impl PgAssignmentFence {
             .await
             .map_err(|_| FenceError::Unavailable)?;
         let mut tx = lease.tx;
-        // These server limits bound backend work after a cancelled waiter.
         sqlx::query("SET LOCAL statement_timeout='2000ms'")
             .execute(&mut *tx)
             .await
@@ -1355,7 +1353,6 @@ impl PgAssignmentFence {
                 let desired = slot.desired.lock();
                 (desired.epoch, desired.source.clone(), desired.generation)
             };
-            // Unregistered historical UUIDs provide no supersession evidence.
             if !old_epoch.is_some_and(|epoch| epoch < binding.epoch) {
                 continue;
             }
@@ -1461,7 +1458,6 @@ impl PgAssignmentFence {
 }
 
 struct PgRealmLease {
-    // Read only by the unfenced test store.
     #[cfg(any(test, feature = "test-support"))]
     generation_required: bool,
     selected: Option<SelectedLease>,
@@ -1480,9 +1476,8 @@ struct PgRealmLease {
 
 impl PgAssignmentFence {
     async fn lock(&self, wallet: &str, session: &str) -> Result<Box<PgRealmLease>, FenceError> {
-        // Read an optimistic immutable owner snapshot in a short transaction.
-        // The persistent wallet key always precedes the assignment row lock;
-        // no ownership transaction survives into a broker or SFU await.
+        // Read an optimistic immutable owner snapshot in a short transaction; the persistent wallet key
+        // precedes the assignment row lock. No ownership transaction survives into a broker or SFU await.
         let safety = self.safety_store();
         let lease = safety
             .lock(wallet)
@@ -2134,7 +2129,6 @@ mod tests {
         let mut foreign = attempt.clone();
         foreign.token += 1;
         assert!(!attempt.same_fact(&foreign));
-        // A retired slot's owned row waits inside the selected bound for the wallet's next slot.
         let pool = sqlx::postgres::PgPoolOptions::new()
             .connect_lazy("postgres://fixture@127.0.0.1:1/unused")
             .unwrap();
@@ -2145,7 +2139,6 @@ mod tests {
         let slot = fence.selected_slot("b", "second").unwrap();
         let owned = slot.state.lock().await.owned.clone();
         assert!(owned.unwrap().same_fact(&row));
-        // A live slot is never refused for a kept row: the kept row gives its place.
         let slot = fence.selected_slot("d", "second").unwrap();
         assert!(slot.state.lock().await.owned.is_none());
         assert!(fence.retired.lock().is_empty());

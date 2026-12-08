@@ -353,7 +353,6 @@ mod tests {
                 "timed out waiting for {label} at Tokio time {:?}",
                 Instant::now()
             );
-            // Keep paused time from auto-advancing while the reactor handles TCP.
             tokio::task::yield_now().await;
         }
     }
@@ -363,10 +362,6 @@ mod tests {
         let barrier = tokio::time::sleep_until(logical_deadline);
         tokio::pin!(barrier);
         assert!(futures::poll!(barrier.as_mut()).is_pending());
-        // Sleep deadlines round up to a millisecond tick. Crossing that full
-        // resolution reaches the effective tick even when the clock is frozen
-        // at a nanosecond deadline between ticks. Await the registered barrier
-        // so advancing the clock is not mistaken for processing its timers.
         let after_tick = logical_deadline + std::time::Duration::from_millis(1);
         tokio::time::advance(after_tick.duration_since(Instant::now())).await;
         barrier.await;
@@ -391,7 +386,6 @@ mod tests {
     ) {
         let mut settings = crate::archipelago::Settings::for_tests();
         settings.server.max_sockets = 1;
-        // The socket never sends its challenge request; keep it open across the idle probes.
         settings.auth.handshake_timeout_ms = 600_000;
         settings.auth.challenge_request_timeout_ms = 600_000;
         let state = crate::archipelago::test_support::state_over(
@@ -455,8 +449,6 @@ mod tests {
 
     async fn partial_idle_scenario(read_ahead: bool) {
         let (port, state, mut signals, task) = mounted_listener().await;
-        // Prevent automatic clock jumps during OS readiness waits. Timer
-        // processing is synchronized separately by a registered Sleep barrier.
         let clock_guard = tokio::spawn(async {
             loop {
                 tokio::task::yield_now().await;
@@ -491,7 +483,6 @@ mod tests {
             .await;
             probe += std::time::Duration::from_secs(72);
         }
-        // No complete frame exists. The reader must still drive the raw seam.
         assert_before_probe(&tcp, probe).await;
         assert!(!signal.state.lock().terminal);
         advance_timer(probe).await;
@@ -508,8 +499,6 @@ mod tests {
             ("positive raw partial mask read", &[0x84, 1, 2][..]),
             ("positive raw partial payload read", &[3, 4, 8][..]),
         ] {
-            // The first fragment arrives in probe grace; the second arrives
-            // immediately before the new first-stage deadline.
             let arrival = probe + std::time::Duration::from_secs(15);
             tokio::time::advance(arrival.duration_since(Instant::now())).await;
             let before = signal.state.lock().generation;
@@ -519,7 +508,6 @@ mod tests {
                 + std::time::Duration::from_secs(
                     (arrival.duration_since(epoch).as_secs() / 4 + 19) * 4,
                 );
-            // Cross the old grace boundary after observing the actual lower read.
             tokio::time::advance(std::time::Duration::from_secs(2)).await;
             assert!(!signal.state.lock().terminal);
             assert_eq!(state.sockets.available_permits(), 0);
@@ -710,18 +698,14 @@ mod tests {
             let mut prefix = [0; 2];
             client.read_exact(&mut prefix).await.unwrap();
             assert_eq!(prefix, [0x82, 6]);
-            // Queue incoming Ping/Close while the application suffix is held.
             client.write_all(&[opcode, 0x80, 1, 2, 3, 4]).await.unwrap();
             let incoming = socket.next().await.unwrap().unwrap();
             assert!(matches!(
                 incoming,
                 axum::extract::ws::Message::Ping(_) | axum::extract::ws::Message::Close(_)
             ));
-            // The real reader has now queued its automatic Pong/Close behind
-            // the application suffix. Retirement must fence its next flush.
             signal.retire();
             allowance.store(usize::MAX, Ordering::SeqCst);
-            // Poll Axum's parser and its queued automatic control response.
             assert!(socket.next().await.unwrap().is_err());
             assert!(SinkExt::flush(&mut socket).await.is_err());
             let mut bytes = [0; 16];
@@ -790,8 +774,6 @@ mod tests {
                 .await;
                 assert_eq!(state.feed.socket_write_timeout_count(), 1);
             } else {
-                // Close must retire the raw gate before recv returns, while the
-                // writer may still be waiting for its cancellation poll.
                 assert!(signal.state.lock().terminal);
             }
             allowance.store(usize::MAX, Ordering::SeqCst);

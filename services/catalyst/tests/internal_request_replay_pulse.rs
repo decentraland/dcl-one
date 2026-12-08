@@ -195,7 +195,6 @@ async fn pulse_signed_bytes_race_restart_and_configuration_changes_keep_one_nonc
             .status(),
         StatusCode::UNAUTHORIZED
     );
-    // Each configuration dimension changes alone, so no accidental domain reset is hidden.
     let changed_key = app(&p3, "replay-pulse", [10; 32], policy.clone());
     assert_eq!(
         call(&changed_key, &body, [1; 16], &source, &[10; 32])
@@ -265,7 +264,6 @@ impl LatencyProxy {
                                 let size=usize::try_from(u32::from_be_bytes(header[1..].try_into().unwrap())).unwrap();assert!((4..=256*1024).contains(&size));
                                 let mut body=vec![0;size-4];if sr.read_exact(&mut body).await.is_err(){return;}
                                 batch.extend_from_slice(&header);batch.extend_from_slice(&body);
-                                // Authentication challenges need a client reply before ReadyForQuery.
                                 if header[0]==b'R' || header[0]==b'Z' {
                                     if header[0]==b'Z'&&!rtt.is_zero(){tokio::time::sleep(rtt).await;}
                                     if cw.write_all(&batch).await.is_err(){return;}batch.clear();
@@ -433,8 +431,6 @@ async fn pulse_replay_load_envelope() {
     generation(&db.pool, "replay-load", &source).await;
     let baseline_sql = std::env::var("REPLAY_LOAD_BASELINE_SQL").ok();
     if let Some(path) = &baseline_sql {
-        // Explicit opt-in experiment input; install the pinned baseline function
-        // under this binary's call name in this disposable database only.
         let sql = std::fs::read_to_string(path).unwrap();
         sqlx::raw_sql(sqlx::AssertSqlSafe(sql))
             .execute(&db.pool)
@@ -447,8 +443,6 @@ async fn pulse_replay_load_envelope() {
         sqlx::query("UPDATE social.internal_request_shard SET nonce_count=1024 WHERE scope='pulse-room-authority-v1'").execute(&db.pool).await.unwrap();
     }
     if commit_delay_ms > 0 {
-        // Hold the real admission lock through a deferred commit trigger. This
-        // models added commit service time, not measured WAL/replica latency.
         let sql = format!(
             "CREATE FUNCTION social.replay_commit_delay() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN PERFORM pg_sleep({commit_delay_ms}::double precision/1000); RETURN NULL; END $$; CREATE CONSTRAINT TRIGGER replay_commit_delay AFTER INSERT ON social.internal_request_nonce DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION social.replay_commit_delay()"
         );
@@ -503,7 +497,6 @@ async fn pulse_replay_load_envelope() {
     let results = Arc::new(tokio::sync::Mutex::new(LoadResults::default()));
     let permits = Arc::new(tokio::sync::Semaphore::new(128));
     let start = Instant::now() + Duration::from_millis(100);
-    // Give the last ramped join two seconds to finish before the measured window.
     let measure_start = start + Duration::from_secs(warmup + 2);
     let stop = measure_start + Duration::from_secs(seconds);
     let captured_app = application.clone();
@@ -548,8 +541,6 @@ async fn pulse_replay_load_envelope() {
         }
         (refused, other)
     });
-    // Unrelated shared-pool traffic: 100 read-only statements/s. Sampling uses the
-    // independent observer pool and cannot contend for the measured pool's slots.
     let background_pool = proxy.pool.clone();
     let background = tokio::spawn(async move {
         let mut completed = 0usize;

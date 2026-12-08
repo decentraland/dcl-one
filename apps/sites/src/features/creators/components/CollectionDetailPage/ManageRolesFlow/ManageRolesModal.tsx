@@ -14,23 +14,18 @@ import styles from './ManageRolesModal.module.css'
 
 type Props = {
   kind: RoleKind
-  /** The signed-in owner's address, lowercased: offered as "You" so they can keep a role after a transfer. */
   self: string
-  /** The draft list, lowercased. */
   addresses: string[]
   friends: Friend[] | undefined
   isLoadingFriends: boolean
-  /** A submit is in flight (custodial wallet, no prompt to wait for): the button spins. */
   busy: boolean
   canSave: boolean
   onAdd: (address: string) => void
-  /** Drops an address from the draft; nothing changes on-chain until the list is saved. */
   onRemove: (address: string) => void
   onSubmit: () => void
   onClose: () => void
 }
 
-/** The role's address list: one chip per holder, a picker row to add another, SAVE CHANGES once the list differs. */
 export function ManageRolesModal({
   kind,
   self,

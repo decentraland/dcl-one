@@ -33,7 +33,6 @@ export function PublishToLand(props: Props) {
   const [initialPlacement, setInitialPlacement] = useState<Coordinate | null>(null);
   const [didAutoPlace, setDidAutoPlace] = useState(false);
   const [isChecking, setIsChecking] = useState(false);
-  /** Scene waiting for the user to confirm a deployment that breaks its Place continuity. */
   const [pendingScene, setPendingScene] = useState<SceneParcels | null>(null);
   const [isPublishing, setIsPublishing] = useState(false);
   // The lookup can take up to a minute; closing the modal meanwhile must not publish.
@@ -47,7 +46,6 @@ export function PublishToLand(props: Props) {
 
   if (!project) return null;
 
-  // Memoize the project parcels centered around the hover position
   const projectParcels = useMemo(() => calculateParcels(project, hover), [project, hover]);
 
   const placedParcels = useMemo(
@@ -58,13 +56,11 @@ export function PublishToLand(props: Props) {
   const publish = useCallback(
     async (scene: SceneParcels) => {
       setIsPublishing(true);
-      // Cannot deploy to a LAND with a world configuration
       const sceneUpdates = { scene, worldConfiguration: undefined };
       // Disk first: under Bevy the store update below reloads the editor at the new base, and
       // the reloaded editor reads scene.json, so it must already hold the pick.
       await updateSceneJson(project.path, sceneUpdates);
       updateProject({ ...project, ...sceneUpdates, updatedAt: Date.now() });
-      // The deploy step reports a failed publish from the store (publishError).
       publishScene({ target: CONTENT_SERVER, sceneUpdates })?.catch(() => undefined);
       props.onStep('deploy');
     },
@@ -94,7 +90,6 @@ export function PublishToLand(props: Props) {
         scene,
       );
     } catch (error) {
-      // Not being able to tell must not block publishing.
       console.error('Could not check the Place continuity of the deployment', error);
     } finally {
       if (isMountedRef.current) setIsChecking(false);
@@ -170,7 +165,6 @@ export function PublishToLand(props: Props) {
     [tiles, landTiles],
   );
 
-  // One array per change of a layer, so the map paints again only then.
   const layers = useMemo(
     () => [ownedLayer, strokeLayer, highlightLayer],
     [ownedLayer, strokeLayer, highlightLayer],
@@ -188,16 +182,13 @@ export function PublishToLand(props: Props) {
     setPlacement(null);
   }, []);
 
-  // set initial placement
   useEffect(() => {
     if (!initialPlacement) {
       const { base, parcels } = project.scene;
-      // use the base parcel if it's a valid coord
       if (base in landTiles && parcels.every(parcel => parcel in landTiles)) {
         const [x, y] = parseCoords(base);
         setInitialPlacement({ x, y });
       } else {
-        // if the base parcel in the scene.json is not valid (ie. it is 0,0) then select the first coord of the available tiles as the initial placement
         const available = Object.keys(landTiles);
         if (available.length > 0) {
           const [x, y] = parseCoords(available[0]);
@@ -207,7 +198,6 @@ export function PublishToLand(props: Props) {
     }
   }, [initialPlacement, setInitialPlacement, project, landTiles]);
 
-  // use initial placement if possible
   useEffect(() => {
     if (didAutoPlace) return;
     if (!placement && initialPlacement) {

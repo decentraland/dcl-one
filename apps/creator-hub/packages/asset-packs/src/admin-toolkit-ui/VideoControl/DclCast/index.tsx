@@ -18,7 +18,6 @@ let showcase: { engine: IEngine; timer: ReturnType<typeof setInterval> } | undef
 let showcaseGen = 0;
 let openingShowcase = false;
 
-// A stream list read that is still pending after this time is given up.
 export const STREAM_READ_DEADLINE_MS = 5000;
 
 /**
@@ -47,7 +46,6 @@ function readStreams(engine: IEngine): Promise<FlattenedTrack[] | undefined> {
   });
 }
 
-/** Cancels any pending showcase fetch and stops the active showcase polling timer. */
 export function abortShowcase(): void {
   showcaseGen += 1;
   openingShowcase = false;

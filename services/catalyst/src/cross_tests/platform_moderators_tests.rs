@@ -226,7 +226,6 @@ async fn two_processes_fetch_the_dapps_document_once_per_interval_and_both_hold_
     let leases = LeaseSettings {
         namespace: format!("test-{}", uuid::Uuid::new_v4().simple()),
         poll: Duration::from_millis(100),
-        // Beyond the test: no lease statement times out on a loaded runner.
         keepalive: Duration::from_secs(300),
     };
     const FETCH_EVERY: Duration = Duration::from_millis(400);
@@ -246,7 +245,6 @@ async fn two_processes_fetch_the_dapps_document_once_per_interval_and_both_hold_
         assert!(!communities.flags.is_sourced(), "no document is stored yet");
         processes.push((communities, Jobs::with_leases(pool.clone(), leases.clone())));
     }
-    // Both processes have read the empty store before either fetcher can fill it.
     for (communities, jobs) in &processes {
         communities.spawn_flags_jobs_every(
             jobs,
@@ -271,8 +269,6 @@ async fn two_processes_fetch_the_dapps_document_once_per_interval_and_both_hold_
                 .enabled("dapps", "platform_user_moderators")
         );
     }
-    // Wait for completed passes, whose duration includes database and HTTP work.
-    // A loaded runner can spend longer than FETCH_EVERY in a single pass.
     while !processes.iter().any(|(_, jobs)| {
         jobs.report().iter().any(|job| {
             job.name == "social-dapps-flags" && job.passes >= 3 && job.last_error.is_none()
@@ -310,8 +306,6 @@ async fn two_processes_fetch_the_dapps_document_once_per_interval_and_both_hold_
         .count();
     assert_eq!(standing_by, 1, "one process fetches, the other stands by");
 
-    // The holder stops; the other process takes the lease and fetches at once
-    // rather than a whole interval later.
     let holder = processes
         .iter()
         .position(|(_, jobs)| {

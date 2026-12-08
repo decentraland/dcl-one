@@ -4,10 +4,8 @@ import { PARCEL_SIZE } from '../../utils/scene';
 import { CameraManager } from '../decentraland/camera';
 import type { InspectorPreferences } from '../../logic/preferences/types';
 
-// if NODE_ENV == development
 require('@babylonjs/inspector');
 
-// Camera settings
 const CAMERA_SPEEDS = [...Array(40).keys()]
   .map((_, i) => {
     return (i + 1) * 0.5;
@@ -34,9 +32,6 @@ export function setupEngine(
   canvas: HTMLCanvasElement,
   preferences: InspectorPreferences,
 ) {
-  /**
-   * This is the main scene of the engine.
-   */
   const scene = new BABYLON.Scene(engine);
   const audioEngine = BABYLON.Engine.audioEngine;
   const effectLayers: BABYLON.EffectLayer[] = [];
@@ -62,13 +57,11 @@ export function setupEngine(
   scene.clearColor = BABYLON.Color3.FromInts(31, 29, 35).toColor4(1);
   scene.collisionsEnabled = true;
 
-  scene.autoClear = false; // Color buffer
-  scene.autoClearDepthAndStencil = false; // Depth and stencil
+  scene.autoClear = false;
+  scene.autoClearDepthAndStencil = false;
   scene.setRenderingAutoClearDepthStencil(0, false);
   scene.setRenderingAutoClearDepthStencil(1, true, true, false);
 
-  // scene.gravity = new BABYLON.Vector3(0, playerConfigurations.gravity, 0)
-  // scene.enablePhysics(scene.gravity, new BABYLON.OimoJSPlugin(2))
   scene.audioEnabled = true;
   scene.headphone = true;
   scene.fogEnabled = false;
@@ -98,7 +91,6 @@ export function setupEngine(
     } as any;
   });
 
-  // Set bounding box color = yellow warning
   scene.getBoundingBoxRenderer().frontColor = BABYLON.Color3.Yellow();
   scene.getBoundingBoxRenderer().backColor = BABYLON.Color3.Yellow();
 
@@ -142,7 +134,6 @@ export function setupEngine(
     scene.render();
   }
 
-  // Register a render loop to repeatedly render the scene
   engine.runRenderLoop(update);
 
   return {
@@ -162,14 +153,12 @@ function reposition(
 ) {
   const cameraPosition = camera.getGlobalPosition();
 
-  // set the ground at 0 always and round position towards PARCEL_SIZE
   envHelper.ground!.position.set(
     Math.floor(cameraPosition.x / PARCEL_SIZE) * PARCEL_SIZE - cameraPosition.x,
     -cameraPosition.y,
     Math.floor(cameraPosition.z / PARCEL_SIZE) * PARCEL_SIZE - cameraPosition.z,
   );
 
-  // make the skybox follow the camera target
   envHelper.skybox!.position.set(cameraPosition.x, cameraPosition.y, cameraPosition.z);
   envHelper.rootMesh.position.set(cameraPosition.x, cameraPosition.y, cameraPosition.z);
 

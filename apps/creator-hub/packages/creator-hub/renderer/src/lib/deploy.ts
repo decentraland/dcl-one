@@ -23,7 +23,6 @@ export type Status = (typeof STATUS_VALUES)[number];
 
 export type DeploymentStatus = Status | 'cancelled';
 
-/** Phases of the sdk-commands local deploy resource (`/api/deploy`). */
 export type DeployPhase =
   | 'awaiting-signature'
   | 'undeploying'
@@ -82,7 +81,6 @@ export type ErrorName =
   | 'REGISTRY_UNREACHABLE';
 
 export class DeploymentError extends ErrorBase<ErrorName> {
-  /** The Sentry event that reported this failure, linked from the user's issue report. */
   eventId?: string;
 
   constructor(

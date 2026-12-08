@@ -438,7 +438,6 @@ impl Invoker {
                 let status = response.status().as_u16();
                 let kind = error_type(&response);
                 if matches!(status, 401 | 403) {
-                    // The credentials may have been rotated or revoked.
                     self.credentials.clear().await;
                 }
                 let text = match http::read_body_capped(response, ANSWER_BODY_CAP).await {
@@ -666,7 +665,6 @@ mod tests {
              SignedHeaders=content-type;host;x-amz-date;x-amz-invocation-type, \
              Signature=e22535384ee720c6159860adc9c496757c3fd0d8935ad8c7ccc167126658ec27"
         );
-        // A session token is signed too.
         headers.push(("x-amz-security-token", "session-token-example"));
         let got = authorization(
             &example_credentials(),
@@ -805,12 +803,10 @@ mod tests {
 
     #[tokio::test]
     async fn a_refused_connection_is_retried_and_a_lost_answer_is_uncertain() {
-        // Nothing listens on port 1: the request never reached anything.
         assert!(matches!(
             invoker("http://127.0.0.1:1").invoke("{}".into()).await,
             Outcome::Retry(_)
         ));
-        // A server that closes the connection after it was made: the event may be queued.
         let origin = fake::Fake::hang_up().await;
         assert!(matches!(
             invoker(&origin).invoke("{}".into()).await,
@@ -887,7 +883,6 @@ mod tests {
             endpoint.authorization.lock().as_slice(),
             [Some("token-example".to_string())]
         );
-        // No token file, no header; an unreadable file is an error that names no token.
         fetch_container(&client, &endpoint.url, None).await.unwrap();
         assert_eq!(endpoint.authorization.lock()[1], None);
         let error = fetch_container(&client, &endpoint.url, Some("/nonexistent/token"))
@@ -1039,7 +1034,6 @@ mod tests {
             panic!("a container source");
         };
         assert!(cached.lock().await.is_none());
-        // Static credentials have nothing to forget.
         let fixed = CredentialSource::Static(example_credentials());
         fixed.clear().await;
         assert!(matches!(fixed, CredentialSource::Static(_)));

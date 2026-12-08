@@ -1,4 +1,3 @@
-/* The tier cards use 150px columns along the reward journey. */
 .root {
   display: flex;
   flex-direction: column;
@@ -207,16 +206,12 @@
   font-size: var(--dcl-font-size-body-sm);
 }
 
-/* Positioned, so the lane's visually hidden labels (absolutely positioned) scroll with the lane
- * inside this box. With a containing block further up they are laid out past the page's edge and
- * the whole page scrolls sideways. */
 .scroller {
   position: relative;
   overflow-x: auto;
   padding-bottom: var(--dcl-space-8);
 }
 
-/* As wide as its nine columns, so the track's fill is a share of the same width. */
 .lane {
   display: flex;
   flex-direction: column;

@@ -70,9 +70,7 @@ async fn read_body(
         let Some(chunk) = stream.next().await else {
             break;
         };
-        // A body error names the URL; a configured upstream's path can carry
-        // a gateway key (TRADE_RPC_URLS, ETH_RPC_URL), so it is stripped as
-        // `SendError` strips it from a transport error.
+        // A body error's URL can carry a gateway key (TRADE_RPC_URLS, ETH_RPC_URL), so strip it as `SendError` does.
         let chunk = chunk.map_err(|e| e.without_url())?;
         let bytes_read = buf.len().saturating_add(chunk.len());
         if bytes_read > max_bytes {

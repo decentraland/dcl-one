@@ -19,12 +19,10 @@ export const isEmail = (value: string) =>
 
 const DISCORD_USERNAME_PATTERN = /^(?!.*\.\.)[a-z0-9_.]{2,32}$/;
 
-/** Strips a leading `@` and lowercases, as Discord stores usernames. */
 export const normalizeDiscordUsername = (value: string) => value.replace(/^@/, '').toLowerCase();
 
 export const isDiscordUsername = (value: string) => DISCORD_USERNAME_PATTERN.test(value);
 
-/** Reads a typed contact as an email when it holds `@` past its first character, otherwise as a Discord username. */
 export function parseContact(input: string): FeedbackContact | undefined {
   const value = input.trim();
   if (!value) return undefined;
@@ -36,7 +34,6 @@ export function parseContact(input: string): FeedbackContact | undefined {
 export const isValidContact = ({ method, value }: FeedbackContact) =>
   method === 'email' ? isEmail(value) : isDiscordUsername(value);
 
-/** Where every "Create Event" entry points: What's On's new-hangout page. */
 export const CREATE_EVENT_URL = config.get('CREATE_EVENT_URL');
 
 /**

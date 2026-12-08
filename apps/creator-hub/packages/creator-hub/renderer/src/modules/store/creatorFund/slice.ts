@@ -36,20 +36,16 @@ import { createAsyncThunk as createAppAsyncThunk } from '/@/modules/store/thunk'
 import { cyclePayout, type PayoutRow } from './payouts';
 import { formatCycleLabel } from './utils';
 
-/** A failed response, kept whole so the UI can render its status and body. */
 export type CreatorFundFailure = Extract<CreatorFundResponse<unknown>, { ok: false }>;
 
-/** `lastSettled` is how the latest answer ended, kept while a refetch runs, so a reader can keep showing it. */
 export type Resource<T> = Async<{
   data: T | null;
   failure: CreatorFundFailure | null;
   lastSettled?: 'succeeded' | 'failed';
 }>;
 
-/** A Payouts setup step: verify the email, then add the payout wallet. */
 export type PayoutSetupStep = 'verify_email' | 'add_wallet';
 
-/** The analytics export for my places, keyed by place id. */
 export type PlaceMetrics = { exported_at: string; byPlaceId: Record<string, LocationMetrics> };
 
 const NOT_ENROLLED = 'not enrolled';
@@ -63,7 +59,6 @@ const settle = <T>(
   rejectWithValue: (failure: CreatorFundFailure) => unknown,
 ) => (response.ok ? response.data : (rejectWithValue(response) as never));
 
-/** `GET /enrollment`, called on every visit to EARN; only the service's not-enrolled 404 resolves to `null`. */
 export const fetchEnrollment = createAsyncThunk(
   'creatorFund/fetchEnrollment',
   async (_: void, { rejectWithValue }) => {
@@ -75,20 +70,17 @@ export const fetchEnrollment = createAsyncThunk(
   },
 );
 
-/** `PUT /enrollment`: joins, or re-accepts newer terms. The answer becomes the enrollment. */
 export const saveEnrollment = createAsyncThunk(
   'creatorFund/saveEnrollment',
   async (enrollment: EnrollmentRequest, { rejectWithValue }) =>
     settle(await api.putEnrollment(enrollment), rejectWithValue),
 );
 
-/** `GET /terms`. */
 export const fetchTerms = createAsyncThunk(
   'creatorFund/fetchTerms',
   async (_: void, { rejectWithValue }) => settle(await api.getTerms(), rejectWithValue),
 );
 
-/** `GET /eligibility`. */
 export const fetchEligibility = createAsyncThunk(
   'creatorFund/fetchEligibility',
   async (_: void, { rejectWithValue }) => settle(await api.getEligibility(), rejectWithValue),
@@ -96,7 +88,6 @@ export const fetchEligibility = createAsyncThunk(
 
 const cyclesInFlight = new WeakMap<() => unknown, ReturnType<typeof api.getCycles>>();
 
-/** `GET /cycles`; a fetch while one is in flight shares its answer. */
 export const fetchCycles = createAsyncThunk(
   'creatorFund/fetchCycles',
   async (_: void, { getState, rejectWithValue }) => {
@@ -109,24 +100,18 @@ export const fetchCycles = createAsyncThunk(
   },
 );
 
-/** `GET /cycles/{id}/leaderboard` for a closed cycle, filed under that cycle. */
 export const fetchLeaderboard = createAsyncThunk(
   'creatorFund/fetchLeaderboard',
   async (cycle: number, { rejectWithValue }) =>
     settle(await api.getLeaderboard(cycle), rejectWithValue),
 );
 
-/** `GET /places?cycle=`: the user's places for a cycle, no paging; with no cycle the service picks one. */
 export const fetchPlaces = createAsyncThunk(
   'creatorFund/fetchPlaces',
   async (cycle: number | undefined, { rejectWithValue }) =>
     settle(await api.getPlaces(cycle), rejectWithValue),
 );
 
-/**
- * Whether one of the user's places is in the program, in the view `GET /places` gives with no cycle.
- * The service asks the same before it sends an email code, so it gates the Payouts tab's steps.
- */
 export const fetchHasActivePlace = createAsyncThunk(
   'creatorFund/fetchHasActivePlace',
   async (_: void, { rejectWithValue }) => {
@@ -141,7 +126,6 @@ const locationOf = (place: CreatorFundPlace): MetricLocation => {
   return place.world && place.world_name ? { world: place.world_name, x, y } : { x, y };
 };
 
-/** The analytics API's (`METRICS_API_URL`) 30-day metrics for my places, read positionally into place ids. */
 export const fetchPlaceMetrics = createAsyncThunk(
   'creatorFund/fetchPlaceMetrics',
   async (places: CreatorFundPlace[]): Promise<PlaceMetrics> => {
@@ -155,7 +139,6 @@ export const fetchPlaceMetrics = createAsyncThunk(
   },
 );
 
-/** The number of scenes a World holds, from the Worlds content server; asked once per World. */
 export const fetchWorldSceneCount = createAppAsyncThunk(
   'creatorFund/fetchWorldSceneCount',
   async (worldName: string) =>
@@ -165,13 +148,11 @@ export const fetchWorldSceneCount = createAppAsyncThunk(
   },
 );
 
-/** `GET /news`. */
 export const fetchNews = createAsyncThunk(
   'creatorFund/fetchNews',
   async (_: void, { rejectWithValue }) => settle(await api.getNews(), rejectWithValue),
 );
 
-/** `GET /banner`; `null` data when there is none, or when the service has no banner route. */
 export const fetchBanner = createAsyncThunk(
   'creatorFund/fetchBanner',
   async (_: void, { rejectWithValue }) => {
@@ -184,7 +165,6 @@ export const fetchBanner = createAsyncThunk(
 const payoutOf = (cycle: Cycle, places: MyPlaces) =>
   cyclePayout(places.cycle ?? cycle, places.places);
 
-/** Each closed cycle's payout row, newest first; rejects only when the cycles fail. */
 export const fetchPayouts = createAsyncThunk(
   'creatorFund/fetchPayouts',
   async (_: void, { dispatch, getState, rejectWithValue }) => {
@@ -206,14 +186,12 @@ export const fetchPayouts = createAsyncThunk(
   },
 );
 
-/** `GET /places?cycle=` for one closed cycle whose places failed: its payout, or `null` with none. */
 export const fetchCyclePayout = createAsyncThunk(
   'creatorFund/fetchCyclePayout',
   async (cycle: Cycle, { rejectWithValue }) =>
     payoutOf(cycle, settle(await api.getPlaces(cycle.id), rejectWithValue)),
 );
 
-/** `GET /payout-wallet`; a 404 resolves to `null` (no wallet yet). */
 export const fetchPayoutWallet = createAsyncThunk(
   'creatorFund/fetchPayoutWallet',
   async (_: void, { rejectWithValue }) => {
@@ -223,21 +201,18 @@ export const fetchPayoutWallet = createAsyncThunk(
   },
 );
 
-/** `PUT /payout-wallet`: adds or changes it. The answer becomes the wallet. */
 export const savePayoutWallet = createAsyncThunk(
   'creatorFund/savePayoutWallet',
   async (wallet: PayoutWalletRequest, { rejectWithValue }) =>
     settle(await api.putPayoutWallet(wallet), rejectWithValue),
 );
 
-/** `POST /enrollment/email-verification`: sends a code to the enrollment's email. */
 export const sendEmailVerification = createAsyncThunk(
   'creatorFund/sendEmailVerification',
   async (_: void, { rejectWithValue }) =>
     settle(await api.postEmailVerification(), rejectWithValue),
 );
 
-/** `PUT /enrollment/email-verification`: confirms a code. The answer becomes the enrollment. */
 export const confirmEmailVerification = createAsyncThunk(
   'creatorFund/confirmEmailVerification',
   async (verification: EmailVerificationRequest, { rejectWithValue }) =>
@@ -264,9 +239,7 @@ type Resources = {
 };
 
 export type CreatorFundState = Resources & {
-  /** The latest request per resource; an answer to any older one is dropped. */
   latestRequestIds: Partial<Record<keyof Resources, string>>;
-  /** Scenes per World name, for the multi-scene place label. */
   worldSceneCounts: Record<string, number>;
   worldScenesRequested: Record<string, true>;
 };
@@ -398,7 +371,6 @@ const getEnrollment = (state: AppState) => state.creatorFund.enrollment.data;
 const getTerms = (state: AppState) => state.creatorFund.terms.data;
 const getCycles = (state: AppState) => state.creatorFund.cycles.data;
 
-/** An active enrollment on a terms version other than the current one. */
 const needsReaccept = createSelector(
   [getEnrollment, getTerms],
   (enrollment, terms) =>
@@ -408,43 +380,36 @@ const needsReaccept = createSelector(
     enrollment.terms_version !== terms.version,
 );
 
-/** The cycles from the program start on, newest first; the API promises no order. */
 const getSortedCycles = createSelector([getCycles, getCreatorFundStart], (cycles, start) =>
   (cycles?.cycles ?? [])
     .filter(cycle => start === null || Date.parse(cycle.start_at) >= start)
     .sort((a, b) => b.start_at.localeCompare(a.start_at)),
 );
 
-/** The newest closed cycle; `null` before any cycle closes. */
 const getLatestClosedCycle = createSelector(
   getSortedCycles,
   cycles => cycles.find(cycle => cycle.status === 'closed') ?? null,
 );
 
-/** The closed cycles whose leaderboard is published, newest first; the first is the leaderboard's default. */
 const getLeaderboardCycles = createSelector(getSortedCycles, cycles =>
   cycles.filter(cycle => cycle.status === 'closed' && cycle.leaderboard_published_at),
 );
 
-/** The first cycle, the one that starts earliest; `null` while none is listed. */
 const getFirstCycle = createSelector(
   getSortedCycles,
   (cycles): Cycle | null => cycles.at(-1) ?? null,
 );
 
-/** My Places' cycles: the running one first, then the closed ones newest first; never an upcoming one. */
 const getMyPlacesCycles = createSelector(getSortedCycles, cycles => [
   ...cycles.filter(cycle => cycle.status === 'running'),
   ...cycles.filter(cycle => cycle.status === 'closed'),
 ]);
 
-/** My Places' default: the running cycle, else the latest closed one, else none. */
 const getDefaultPlacesCycle = createSelector(
   getMyPlacesCycles,
   (cycles): Cycle | null => cycles[0] ?? null,
 );
 
-/** A cycle's label in the app's locale, or `null` for an unknown id. */
 const getCycleLabel = createSelector(
   [getCycles, (state: AppState) => state.translation.locale, (_: AppState, id: number) => id],
   (cycles, locale, id) => {
@@ -453,16 +418,11 @@ const getCycleLabel = createSelector(
   },
 );
 
-/** No place of the creator's is in the program, so both Payouts setup steps lock; a failed read is not a known no. */
 const isPayoutSetupLocked = (state: AppState) => state.creatorFund.hasActivePlace.data === false;
 
 const lastAnswer = (resource: Resource<unknown>) =>
   resource.status === 'loading' ? resource.lastSettled : resource.status;
 
-/**
- * The Payouts setup step the enrolled creator can take now, from the last settled answers, so a
- * refetch never hides it; `null` when none is pending or both are locked.
- */
 const getPayoutSetupStep = (state: AppState): PayoutSetupStep | null => {
   const { enrollment, payoutWallet, hasActivePlace } = state.creatorFund;
   if (state.featureFlags.flags[FeatureFlag.CREATOR_FUND_PAYOUT] !== true) return null;
@@ -475,7 +435,6 @@ const getPayoutSetupStep = (state: AppState): PayoutSetupStep | null => {
     : null;
 };
 
-/** A Payouts setup step the enrolled creator can take now: verify the email, then add the payout wallet. */
 const isPayoutSetupPending = (state: AppState) => getPayoutSetupStep(state) !== null;
 
 export const selectors = {

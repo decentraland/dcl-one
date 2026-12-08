@@ -7,8 +7,6 @@ import { ai } from '#preload';
 type Rpc = ReturnType<typeof initRpc>;
 type SceneClient = Rpc['scene'];
 
-// Routes a scene-mutation op (from main's MCP server) to the inspector SceneRpc client. One
-// entry per SceneRpc method; add a line here + the matching client method + MCP tool.
 export const SCENE_OP_HANDLERS: Record<
   string,
   (scene: SceneClient, params: Record<string, unknown>) => Promise<unknown>
@@ -42,10 +40,8 @@ export const SCENE_OP_HANDLERS: Record<
 };
 
 /**
- * Answers main's scene ops while the editor is open: runs each on the live inspector and
- * replies with the result. Always listening, whatever the AI assistant setting: agents
- * outside the Hub send ops too, and gating this on the assistant left their writes
- * unanswered until main timed them out (#1718 QA). Main serializes the ops.
+ * Answers main's scene ops on the live inspector, whatever the AI assistant setting, since outside
+ * agents send ops too. Main serializes the ops.
  */
 export function useSceneOpBridge(rpcRef: MutableRefObject<Rpc | undefined>) {
   useEffect(() => {

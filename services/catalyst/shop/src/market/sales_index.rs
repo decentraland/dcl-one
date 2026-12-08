@@ -173,7 +173,6 @@ fn decode_sale(
 ) -> Result<Option<SaleEvent>, DecodeError> {
     let store = index.polygon.map(|venues| venues.store);
     let (block, index) = chain_walk::log_position(log);
-    // A missing index (`log_position`'s `i64::MAX`) reads -1.
     let index = i32::try_from(index).unwrap_or(-1);
     let err = |what: &'static str, why: String| DecodeError {
         block,
@@ -301,7 +300,6 @@ pub(super) fn bought_at(
     let (block, index) = chain_walk::log_position(log);
     let err = |why: String| DecodeError {
         block,
-        // A missing index (`log_position`'s `i64::MAX`) reads -1.
         index: i32::try_from(index).unwrap_or(-1),
         what: "Bought",
         why,
@@ -631,7 +629,6 @@ impl ChainIndex for SalesIndex {
                     topics: json!([[TOPIC_ISSUE]]),
                 });
             }
-            // The store's Bought prices the mints of its transaction.
             groups.push(LogGroup {
                 addresses: vec![venues.store.to_string()],
                 topics: json!([[TOPIC_BOUGHT]]),

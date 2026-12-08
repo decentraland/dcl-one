@@ -283,10 +283,7 @@ pub async fn apply_with(
     };
     let id = row.id.clone();
     let at = Utc::now().trunc_subsecs(3);
-    // `updatePlace` (`Place/model.ts:928-935`): a genesis place takes a
-    // highlight or rating while enabled, a world-backed place row while
-    // enabled or disabled by `opt_out`; a disable has no predicate, nor do
-    // the worlds routes (`World/model.ts`).
+    // `updatePlace` (`Place/model.ts:928-935`): a genesis place takes a highlight or rating while enabled; a world-backed row while enabled or disabled by `opt_out`. A disable has no predicate, nor do the worlds routes.
     let written = match (decision, &target) {
         (Decision::Disabled { .. }, _) | (_, Target::World(_)) => true,
         (Decision::Highlighted(_) | Decision::Rating(_), Target::Place(_)) => {
@@ -340,8 +337,6 @@ pub async fn apply_with(
         }
     }
     if let Decision::Rating(r) = decision {
-        // `PlaceContentRatingModel.create` beside the update, whatever the
-        // update matched (`updateRating.ts:58-68`, `updateWorldRating.ts:66-80`).
         sqlx::query(
             "INSERT INTO explore.place_content_ratings (id, entity_id, entity_type, original_rating, update_rating, moderator, comment, created_at) \
              VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
@@ -357,13 +352,9 @@ pub async fn apply_with(
         .execute(&mut *tx)
         .await?;
     }
-    // A retired world-scene identity takes the decision without a notice.
     if let Some(base) = ctx.notify.filter(|_| row.active) {
         let notice = match decision {
-            // `notifyDisablePlaces` on a disable (`updateDisabled.ts:69-71`).
             Decision::Disabled { disabled: true, .. } => Some(("disabled", disabled_message(&row))),
-            // `notifyUpgradingRating` on a stricter rating of a rated row
-            // (`updateRating.ts:71-79`, `updateWorldRating.ts:82-88`).
             Decision::Rating(r) => row
                 .content_rating
                 .as_deref()
@@ -496,10 +487,7 @@ mod tests {
             Decision::rating(" T ").unwrap(),
             Decision::Rating("T".into())
         );
-        // `Place/schemas.ts:343` accepts `PR`; the stored code is `RP`
-        // (gatsby `SceneContentRating.RATING_PENDING`); fixture
-        // places.put_rating.invalid_enum shows upstream refusing `RP`, which
-        // is accepted on purpose as the stored code.
+        // `Place/schemas.ts:343` accepts `PR`; the stored code is `RP` (gatsby `SceneContentRating.RATING_PENDING`), which upstream refuses and this node accepts on purpose.
         assert_eq!(
             Decision::rating("PR").unwrap(),
             Decision::Rating("RP".into())
@@ -699,8 +687,6 @@ mod tests {
             "disabled_at is persisted at the decision's instant"
         );
 
-        // `updatePlace` on a disabled place matches nothing: the rating is
-        // not recorded, the audit row is (fixture places.put_rating.disabled_place_silent).
         let rated = apply_with(
             &pool,
             Target::Place(&id),
@@ -745,7 +731,6 @@ mod tests {
             )]
         );
 
-        // Re-enabled, the rating lands and the audit grows.
         apply(
             &pool,
             Target::Place(&id),
@@ -908,7 +893,6 @@ mod tests {
             asset_base: "https://example.org/events".into(),
             public_base: Some("https://example.org".into()),
         };
-        // Rewrites the activation singleton: its own database.
         let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
             return;
         };
@@ -943,8 +927,6 @@ mod tests {
             notify: Some("https://decentraland.org/places"),
             highlighted_image: None,
         };
-        // No notice without the webhook, none for a highlight, a re-enable or
-        // a rating that is not an upgrade.
         apply_with(
             &pool,
             Target::Place(&id),
@@ -995,7 +977,6 @@ mod tests {
         };
         assert!(queued(pool.clone(), id.clone()).await.is_empty());
 
-        // An upgrade (T -> A) and a disable.
         let upgraded = apply_with(
             &pool,
             Target::Place(&id),
@@ -1018,7 +999,6 @@ mod tests {
         )
         .await
         .unwrap();
-        // A downgrade (A -> T) on the now disabled row: audit, no notice.
         apply_with(
             &pool,
             Target::Place(&id),
@@ -1038,7 +1018,6 @@ mod tests {
 
         let client = crate::http::Outbound::for_tests();
         let now = upgraded.at.naive_utc() + chrono::Duration::seconds(1);
-        // First pass: the upgrade's first attempt fails (503), the disable lands.
         assert_eq!(
             run_once(&pool, &client, &to(Some(&endpoint)), &links, now)
                 .await
@@ -1052,7 +1031,6 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec![("rating_upgraded", false, 1), ("disabled", true, 1)]
         );
-        // Not due yet: backoff holds it a minute.
         assert_eq!(
             run_once(
                 &pool,
@@ -1105,8 +1083,6 @@ mod tests {
                     == json!("Previous rating: T - New rating: A"))
         );
 
-        // Exhaustion is durable and distinct from completion; no endpoint
-        // posts nothing; cleanup drops only aged terminal rows.
         sqlx::query("UPDATE explore.moderation_hooks SET completed_at = NULL, attempts = 5, next_attempt_at = $2 WHERE channel = 'places' AND subject = $1 AND kind = 'rating_upgraded'")
             .bind(&id)
             .bind(now)
@@ -1152,7 +1128,6 @@ mod tests {
             2,
             "retention keeps rows under thirty days"
         );
-        // An outbox live for fifty days: a forty-day-old retry is inside its boundary.
         sqlx::query(
             "UPDATE explore.moderation_hook_activation SET activated_at = $1 - interval '50 days'",
         )

@@ -312,7 +312,6 @@ test("an initial-load failure is recovered by the next outfit swap on the same s
   container.remove();
 });
 
-/** Pointers whose part files stall until their request aborts; a pointer only these tests resolve. */
 function stallFiles(pointers: string[]) {
   const stalled: string[] = [];
   const entities = globalThis.fetch;
@@ -329,7 +328,6 @@ function stallFiles(pointers: string[]) {
   return stalled;
 }
 
-/** `AbortSignal.timeout` on the (fakeable) timers, so a test that runs the clock out runs these out too. */
 function timeoutsOnTheClock() {
   vi.spyOn(AbortSignal, "timeout").mockImplementation((ms: number) => {
     const controller = new AbortController();
@@ -338,7 +336,6 @@ function timeoutsOnTheClock() {
   });
 }
 
-/** Object URLs the scene makes from its held copies: jsdom has none. */
 function heldObjectUrls() {
   let made = 0;
   const jsdomUrls = { createObjectURL: URL.createObjectURL, revokeObjectURL: URL.revokeObjectURL };
@@ -369,7 +366,6 @@ test("a slow model still downloading after the wait is neither cut nor read agai
 
   const { container, scene, onStatus, mountedParts } = mount([SLOW]);
   await vi.waitFor(() => expect(request).toBeDefined());
-  // Past the wait: the model is still on its way, and its download goes on.
   await vi.advanceTimersByTimeAsync(12_000);
   expect(request!.signal!.aborted).toBe(false);
   expect(loads).not.toContain(contentUrl(SLOW));
@@ -394,7 +390,6 @@ test("a model that stalls until the parts' timeout is not read again: no loader 
   await vi.waitFor(() => expect(stalled).toHaveLength(1));
   await vi.advanceTimersByTimeAsync(19_000);
   expect(loads).not.toContain(contentUrl(SLOW));
-  // The parts' timeout ends the download and the part together: nothing reads the model again.
   await vi.advanceTimersByTimeAsync(1_000);
   await vi.waitFor(() => expect(onStatus).toHaveBeenLastCalledWith("ready"));
   expect(mountedParts()).toEqual([partName(BODY)]);
@@ -408,7 +403,6 @@ test("a model that stalls until the parts' timeout is not read again: no loader 
 test("a listed file that stalls holds its part no longer than the wait: the loader gets it if the model uses it", async () => {
   heldObjectUrls();
   timeoutsOnTheClock();
-  // A pointer no other test resolved: resolved entities are cached for the module's life.
   const HAT = "urn:decentraland:matic:collections-v2:0xhat:11";
   const hat = {
     pointers: [HAT],
@@ -441,7 +435,6 @@ test("a listed file that stalls holds its part no longer than the wait: the load
   expect(mountedParts()).toEqual([partName(BODY), partName(HAT)]);
   const hatLoader = loadManagers.get(contentUrl(HAT));
   expect(hatLoader?.resolveURL(contentUrl(HAT))).toMatch(/^blob:held\//);
-  // The stalled file has no held copy: the loader would read it from the peer.
   expect(hatLoader?.resolveURL(`${window.location.origin}/content/contents/unused.png`)).toBe(`${window.location.origin}/content/contents/h_${HAT}_unused`);
 
   scene.dispose();
@@ -450,7 +443,6 @@ test("a listed file that stalls holds its part no longer than the wait: the load
 
 test("a facial texture whose download failed early and whose own read outlasts the bound costs only that feature, and is freed", async () => {
   vi.spyOn(console, "warn").mockImplementation(() => {});
-  // Pointers no other test resolved: resolved entities are cached for the module's life.
   const FACE_BODY = "urn:decentraland:off-chain:base-avatars:basemale_face";
   const EYES = "urn:decentraland:matic:collections-v2:0xeyes:1";
   const eyes = {
@@ -459,7 +451,6 @@ test("a facial texture whose download failed early and whose own read outlasts t
     metadata: { data: { category: "eyes", representations: [{ bodyShapes: [FACE_BODY], mainFile: "eyes.png", contents: ["eyes.png", "eyes_mask.png"] }] } },
   };
   const body = { ...entityFor(FACE_BODY), metadata: { data: { category: "body_shape", representations: [{ bodyShapes: [FACE_BODY], mainFile: "model.glb" }] } } };
-  // The eyes' downloads fail at once, with the wave still running: the loader reads them itself.
   const failed: string[] = [];
   globalThis.fetch = vi.fn(async (url: string | URL | Request, init?: RequestInit) => {
     const path = String(url);
@@ -471,11 +462,9 @@ test("a facial texture whose download failed early and whose own read outlasts t
     const asked = (JSON.parse(String(init?.body ?? "{}")) as { pointers?: string[] }).pointers ?? [];
     return { ok: true, json: async () => asked.map((p) => (p === EYES ? eyes : p === FACE_BODY ? body : entityFor(p))) } as Response;
   }) as unknown as typeof fetch;
-  // The loader's own reads of the eyes answer only after the feature's bound.
   const lateTextures: ((t: THREE.Texture) => void)[] = [];
   vi.spyOn(THREE.TextureLoader.prototype, "loadAsync").mockImplementation(() => new Promise<THREE.Texture>((resolve) => lateTextures.push(resolve)));
 
-  // The feature's bound is a timer: faked from the start, so the test runs it out.
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   const container = document.createElement("div");
   const onStatus = vi.fn();
@@ -489,7 +478,6 @@ test("a facial texture whose download failed early and whose own read outlasts t
   const group = renderer.lastScene?.getObjectByName("avatar");
   expect((group?.children ?? []).map((c) => c.name)).toEqual([partName(FACE_BODY)]);
 
-  // The textures arrive after the feature gave up: nothing shows them, so they are freed.
   const late = [new THREE.Texture(), new THREE.Texture()];
   const freed = late.map((t) => vi.spyOn(t, "dispose"));
   lateTextures.shift()!(late[0]!);
@@ -602,8 +590,6 @@ test("legacy body shapes in the wearable list never mount an overlapping body", 
 });
 
 test("with requireWearables, a body alone is empty: wearables this network cannot resolve leave nothing to show", async () => {
-  // Only the body resolves, as for a promo's mainnet items on a testnet node. The item is one no other test resolved:
-  // resolved entities are cached for the module's life.
   const UNRESOLVED = "urn:decentraland:matic:collections-v2:0xnotonthisnetwork:0";
   globalThis.fetch = vi.fn(async (_url: string | URL | Request, init?: RequestInit) => {
     const body = JSON.parse(String(init?.body ?? "{}")) as { pointers?: string[] };
@@ -635,7 +621,6 @@ test("with requireWearables, a resolved wearable is ready", async () => {
 test("an emote item among the urns drives the motion over the named emote, and brings its props", async () => {
   const { scene, onStatus, renderer } = mount([HAT1, EMOTE], "fashion");
   await vi.waitFor(() => expect(onStatus).toHaveBeenLastCalledWith("ready"), { timeout: 10_000 });
-  // Its ADR-74 representation's main file, from the content server like a wearable's.
   expect(loads).toContain(contentUrl(EMOTE));
   expect(loads.some((url) => url.includes("fashion"))).toBe(false);
   renderer.loop!();
@@ -676,13 +661,11 @@ test("a later named emote wins over an emote item still being looked up", async 
   autoResolve = true;
   for (const url of [...deferred.keys()]) resolveLoad(url);
   await Promise.all([slow, quick]);
-  // The item's file was never played: the call that came later claimed the motion first.
   expect(loads.filter((url) => url === contentUrl(EMOTE))).toHaveLength(0);
   scene.dispose();
 });
 
 test("every file of the parts downloads once, all when the entities arrive, and the loaders read the held copies", async () => {
-  // Pointers no other test resolved: resolved entities are cached for the module's life.
   const HELD_BODY = "urn:decentraland:off-chain:base-avatars:basemale_held";
   const HAT8 = "urn:decentraland:matic:collections-v2:0xhat:8";
   const EYES = "urn:decentraland:matic:collections-v2:0xeyes:0";
@@ -730,7 +713,6 @@ test("every file of the parts downloads once, all when the entities arrive, and 
     expect(loads).toContain(contentUrl(HAT8));
   }, { timeout: 10_000 });
 
-  // Before any GLB has parsed, every listed file is on its way, the shared texture once and no thumbnail.
   expect(downloads.sort()).toEqual(
     [`h_${HELD_BODY}`, `h_${HAT8}`, "h_shared", `h_${EYES}_eyes.png`, `h_${EYES}_eyes_mask.png`].sort(),
   );
@@ -741,7 +723,6 @@ test("every file of the parts downloads once, all when the entities arrive, and 
 
   for (const url of [...deferred.keys()]) resolveLoad(url);
   await vi.waitFor(() => expect(onStatus).toHaveBeenLastCalledWith("ready"), { timeout: 10_000 });
-  // The facial feature's texture and mask come from the held copies too.
   expect(textureUrls).toHaveLength(2);
   expect(textureUrls.every((url) => url.startsWith("blob:held/"))).toBe(true);
   expect(revokeObjectURL.mock.calls.map(([url]) => url).sort()).toEqual(createObjectURL.mock.results.map((r) => r.value).sort());

@@ -1,7 +1,5 @@
-// The profiles this browser has already resolved (address → name and face), kept across reloads so a known
-// creator's name paints at once instead of flipping from an address to the name when the profile request lands.
-// The request still runs in the background and refreshes what is kept. Bounded and short-lived: a week, at most
-// MAX entries, newest kept; anything unreadable is treated as empty, and a face is only ever an http(s) URL.
+// Profiles this browser already resolved, kept across reloads so a known name paints at once; the request still refreshes them.
+// Bounded: a week, MAX entries. Unreadable storage reads as empty; faces are http(s) only.
 
 import type { MemberProfile as CreatorProfile } from "./memberProfiles";
 
@@ -35,14 +33,12 @@ function load(): Map<string, Entry> {
   return memory;
 }
 
-/** Keeps the newest MAX in memory as in storage. */
 function trim(map: Map<string, Entry>): void {
   if (map.size <= MAX) return;
   const oldest = [...map.entries()].sort((a, b) => a[1].at - b[1].at).slice(0, map.size - MAX);
   for (const [address] of oldest) map.delete(address);
 }
 
-/** Writes what is kept now, instead of on the next tick. */
 export function flushProfileCache(): void {
   if (saveTimer !== null) clearTimeout(saveTimer);
   saveTimer = null;

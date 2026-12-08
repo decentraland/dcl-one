@@ -1,8 +1,3 @@
-/* The lane of reactions on screen: scaled as the HUD is, taking no pointer. It is on the chat's
-   layer and comes next after the chat, so it is over the chat and under a panel opened over it
-   (Notifications). A reaction is four boxes with one movement each, so each runs on the
-   compositor: the rise (the lift nearly balances the drag from the start, so it is steady), the
-   drift (eased out as the kick is spent), the sway, and the glyph's size and fade. */
 .lane {
   position: fixed;
   left: 0;
@@ -26,7 +21,6 @@
   display: block;
   animation: sway var(--sway-period) var(--ease-inout) var(--sway-at) infinite alternate;
 }
-/* A square of the reaction's size about its point. */
 .glyph {
   display: block;
   width: var(--size);
@@ -57,8 +51,6 @@
     transform: translateX(var(--sway));
   }
 }
-/* It pops in, breathes, swells once near the end and shrinks to nothing; it has faded in by a
-   tenth of its life and fades out over the last. */
 @keyframes swell {
   0% {
     transform: scale(0.07);
@@ -107,7 +99,6 @@
   }
 }
 
-/* Still, where it started: it only fades in and out. */
 @media (prefers-reduced-motion: reduce) {
   .particle,
   .drift,

@@ -28,8 +28,6 @@ async function png8(size = 32): Promise<Buffer> {
     .toBuffer();
 }
 
-// 8-bit RGBA of the decoded image, so a lossless colour-TYPE change (RGBA -> RGB on a fully
-// opaque image) does not read as pixel loss.
 async function pixels(buffer: Buffer): Promise<Buffer> {
   return sharp(buffer).ensureAlpha().toColourspace('srgb').raw({ depth: 'uchar' }).toBuffer();
 }
@@ -44,9 +42,7 @@ describe('compressImage', () => {
       const { data } = await compressImage(input, 'baseColor', 'image/png', options());
 
       expect(data.length).toBeLessThan(input.length);
-      // Guards the one-word mistake: adding `effort` to sharp's png() options silently turns on
-      // `palette: true`, which quantises to 256 colours. It reads as a ~40% extra win on the
-      // scales and changes every pixel of a texture.
+      // Guards a one-word mistake: `effort` in sharp's png() options turns on `palette: true` (256 colours), changing every pixel.
       expect(Buffer.compare(await pixels(data), await pixels(input))).toBe(0);
     });
   });
@@ -78,8 +74,6 @@ describe('compressImage', () => {
         options(),
       );
 
-      // Identity, not just the same length: re-encoding its own output gains nothing, so the
-      // bytes handed in must come straight back for `noGain` to keep the file in place.
       expect(Buffer.compare(data, alreadyOptimal)).toBe(0);
       expect(transformed).toBe(false);
       expect((await sharp(data).metadata()).depth).toBe('uchar');
@@ -102,8 +96,6 @@ describe('compressImage', () => {
       const meta = await sharp(data).metadata();
       expect(meta.height).toBe(16);
       expect(meta.width).toBe(16);
-      // The pipeline must not weigh a resize on bytes alone: a smaller image that does not
-      // compress smaller is still the size that was asked for.
       expect(transformed).toBe(true);
     });
   });

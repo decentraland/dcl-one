@@ -2,8 +2,6 @@ import { describe, it, expect } from 'vitest'
 import { act } from '@testing-library/react'
 import { renderSession, enterAsGuest } from '../harness'
 
-// DOMAIN: direct messages — DM tabs are HUD state fed by wallet-channel chat lines, per-tab state
-// streams, and stored history; sends go to the channel shown.
 const BOB = '0x2b6d2d8cd70b5e9548e87f871d4642e0d6387cd7'
 
 describe('dm domain', () => {
@@ -65,7 +63,6 @@ describe('dm domain', () => {
     })
     const msgs = h.session().chat.messages
     expect(msgs.map((m) => m.message)).toEqual(['old', 'live'])
-    // the row it already showed keeps its id; only the added row is new
     expect(msgs.map((m) => m.id)).toEqual([0, 1])
   })
 
@@ -128,12 +125,10 @@ describe('dm domain', () => {
     const h = renderSession()
     await enterAsGuest(h)
     expect(h.session().chat.open).toBe(true)
-    // idle on Nearby: a Nearby line is visible, a DM is not
     h.driver.emit({ kind: 'chat', chat: { sender: '0x1', message: 'seen', channel: 'Nearby', messageId: '' } })
     expect(h.session().chat.unread).toBe(0)
     h.driver.emit({ kind: 'chat', chat: { sender: BOB, message: 'hidden', channel: BOB, messageId: '' } })
     expect(h.session().chat.unread).toBe(1)
-    // active: the rail shows the tab's count, so the sidebar's clears and nothing more counts
     act(() => h.session().chat.setActive(true))
     expect(h.session().chat.unread).toBe(0)
     h.driver.emit({ kind: 'chat', chat: { sender: BOB, message: 'on the rail', channel: BOB, messageId: '' } })
@@ -166,7 +161,7 @@ describe('dm domain', () => {
   it('openConversation opens chat on the tab; closing it unwatches and returns to Nearby', async () => {
     const h = renderSession()
     await enterAsGuest(h)
-    act(() => h.session().chat.toggle()) // close chat first
+    act(() => h.session().chat.toggle())
     expect(h.session().chat.open).toBe(false)
     act(() => h.session().chat.openConversation(BOB.toUpperCase()))
     expect(h.session().chat.open).toBe(true)
@@ -187,7 +182,6 @@ describe('dm domain', () => {
     act(() => h.session().chat.deleteHistory(BOB))
     expect(h.driver.last('dmDelete')).toEqual({ kind: 'dmDelete', address: BOB })
     expect(h.session().chat.messages).toEqual([])
-    // re-read behind the delete, so an answer already queued cannot bring the rows back
     expect(h.driver.sentOf('dmHistory').length).toBe(reads + 1)
   })
 
@@ -202,7 +196,6 @@ describe('dm domain', () => {
     expect(h.session().chat.messages).toEqual([])
     expect(h.driver.sentOf('dmDelete')).toEqual([])
     expect(h.driver.sentOf('dmHistory')).toEqual([])
-    // the DM tab is untouched, and Nearby fills again from the next line
     expect(h.session().chat.conversations.map((c) => c.address)).toEqual([BOB])
     h.driver.emit({ kind: 'chat', chat: { sender: '0x1', message: 'two', channel: 'Nearby', messageId: 'm2' } })
     expect(h.session().chat.nearby.map((m) => m.message)).toEqual(['two'])

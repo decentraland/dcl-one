@@ -24,7 +24,6 @@ export type ModelStats = {
 type Props = {
   source: PreviewSource;
   onStats: (stats: ModelStats | undefined) => void;
-  /** The file turned out to be an avatar animation, now playing on the avatar. */
   onEmote: () => void;
   onDuration?: (seconds: number) => void;
   onFailed: () => void;
@@ -70,24 +69,20 @@ export function ModelViewer({ source, onStats, onEmote, onDuration, onFailed }: 
   const onFailedRef = useRef(onFailed);
   onFailedRef.current = onFailed;
 
-  // One engine for the lifetime of the viewer; models are swapped in and out of its scene.
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
     let engine: Engine;
     try {
-      // Each selection mounts a fresh viewer. Without an explicit context loss the old contexts
-      // wait for GC, and once the browser's live-context cap is hit it drops the OLDEST one: the
-      // editor's own viewport.
+      // Each selection mounts a fresh viewer; the old contexts must be released, or the browser's
+      // live-context cap drops the editor's own viewport.
       engine = new Engine(canvas, true, {
         preserveDrawingBuffer: false,
         stencil: false,
         loseContextOnDispose: true,
       });
     } catch (error) {
-      // `new Engine` throws when the browser refuses a WebGL context (a blocked or crashed GPU
-      // process). Thrown out of the effect it would unmount the whole inspector; reported, the
-      // pane falls back to the thumbnail.
+      // A refused WebGL context must not escape the effect, or it unmounts the inspector.
       console.error('Could not start the model preview:', error);
       onFailedRef.current();
       return;
@@ -148,9 +143,7 @@ export function ModelViewer({ source, onStats, onEmote, onDuration, onFailed }: 
         clearTimeout(giveUp);
         if (isEmoteContainer(container)) {
           container.dispose();
-          // The canvas unmounts in favour of the avatar; nothing is left to draw.
           engineRef.current?.stopRenderLoop();
-          // The avatar viewer takes a file; catalog emotes arrive as plain bytes.
           setEmoteFile(source.file ?? new File([bytes!], `${source.name}.${source.extension}`));
           setLoading(false);
           onEmote();

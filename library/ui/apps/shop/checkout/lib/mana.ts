@@ -14,14 +14,12 @@ import { ASSET_TYPE, type SignedTrade } from "../purchase/encoding";
 
 const PPM = 1_000_000n;
 
-/** An address's MANA in wei on one chain (the settlement chain by default). */
 export async function readManaBalanceWei(address: string, chainId: number = settlementChainId(), reader: ChainReader = shopChainReader()): Promise<bigint> {
   return readBalance(address, chainId, reader);
 }
 
 /**
- * MANA on both chains, for display. A failed chain reads as 0 for that chain only, and is reported, so
- * one dead RPC does not blank the other balance.
+ * MANA on both chains, for display; a failed chain reads as 0 without blanking the other.
  */
 export async function readManaBalancesWei(
   address: string,
@@ -45,8 +43,7 @@ export function discountedManaWei(listWei: bigint, coupon?: { discount: number }
 }
 
 /**
- * What a trade costs in MANA right now: the signed amount for a MANA trade, or the USD-pegged amount
- * at that trade's own marketplace oracle, flooring (the chain recomputes it at settlement).
+ * The trade's MANA cost now: its signed amount, or the USD-pegged amount at its own oracle, floored.
  */
 export async function readTradeManaPriceWei(trade: SignedTrade, reader: ChainReader = shopChainReader()): Promise<bigint> {
   const price = trade.received[0];
