@@ -430,9 +430,12 @@ fn renderer_command(bin: &Path) -> Command {
 #[allow(unsafe_code, reason = "pre_exec hook that sets the child's core limit")]
 fn disable_core_dumps(cmd: &mut Command) {
     // SAFETY: the hook runs in the forked child before exec, where only
-    // async-signal-safe calls are allowed. It calls setrlimit, which is one,
-    // with a limit on its own stack, allocates nothing (an OS error carries
-    // only its code) and touches no state shared with the parent.
+    // async-signal-safe calls are allowed. It calls setrlimit, with a limit
+    // on its own stack. setrlimit is not on POSIX's async-signal-safe list,
+    // but on glibc, musl and Darwin it is a plain syscall wrapper that takes
+    // no locks and allocates nothing. The hook allocates nothing either (an
+    // OS error carries only its code) and touches no state shared with the
+    // parent.
     unsafe {
         cmd.pre_exec(|| {
             let none = libc::rlimit {
@@ -533,11 +536,10 @@ fn tail_of(stderr: &[u8], stdout: &[u8]) -> String {
     String::from_utf8_lossy(&src[start..]).trim().to_string()
 }
 
-#[cfg(test)]
-mod peer_base_tests {
-    use super::{peer_base_of, whole_png};
-
-    #[cfg(unix)]
+#[cfg(all(test, unix))]
+mod render_command_tests {
+    // On a host whose hard core limit is already 0 (common on Linux CI), this
+    // test passes even without `disable_core_dumps`.
     #[tokio::test]
     async fn the_renderer_runs_with_no_core_dumps() {
         let output = super::renderer_command(std::path::Path::new("sh"))
@@ -548,6 +550,11 @@ mod peer_base_tests {
         assert!(output.status.success());
         assert_eq!(String::from_utf8_lossy(&output.stdout), "0\n0\n");
     }
+}
+
+#[cfg(test)]
+mod peer_base_tests {
+    use super::{peer_base_of, whole_png};
 
     // A directory handle to set its time on: Unix only.
     #[cfg(unix)]
