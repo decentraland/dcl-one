@@ -112,22 +112,28 @@
   color: var(--text-dim);
 }
 
-/* Requests show their date until the row's controls are revealed. */
+/* Requests show their date until the row's controls are revealed; it runs 5.5px into the row's end padding. */
 .date {
   display: block;
   inline-size: 55px;
+  margin-inline-end: -5.5px;
   font-size: var(--type-12);
   font-weight: var(--fw-regular);
   color: var(--ink-85);
 }
+/* FriendEntry ends its controls 14px from the row's edge; the panel keeps a friend's 13px in and the others 16px. */
 .actions,
 .hoverActions {
   display: flex;
   align-items: center;
   gap: 6px;
 }
+.actions {
+  margin-inline-end: 2px;
+}
 .hoverActions {
   gap: 16px;
+  margin-inline-end: -1px;
 }
 .blockedActions {
   gap: 8px;
@@ -136,34 +142,6 @@
   min-width: 74px;
   font-size: var(--type-12);
   font-weight: var(--fw-regular);
-}
-.menuBtn {
-  margin-left: -1px;
-}
-.hoverActions {
-  right: 13px;
-  gap: 16px;
-}
-.blockedActions {
-  gap: 8px;
-}
-.unblock {
-  min-width: 74px;
-  font-size: var(--type-12);
-  font-weight: var(--fw-regular);
-}
-.row:hover .date,
-.row:focus-within .date,
-.rowMenuOpen .date {
-  visibility: hidden;
-}
-.row:hover .actions,
-.row:hover .hoverActions,
-.row:focus-within .actions,
-.row:focus-within .hoverActions,
-.rowMenuOpen .actions,
-.rowMenuOpen .hoverActions {
-  display: flex;
 }
 .menuBtn {
   display: flex;

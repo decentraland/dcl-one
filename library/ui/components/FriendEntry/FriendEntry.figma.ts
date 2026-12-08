@@ -1,7 +1,9 @@
-// url=<DCL_FIGMA_FILE>?node-id=8711-17639
+// url=<DCL_FIGMA_FILE>?node-id=16321-172
 // source=components/FriendEntry/FriendEntry.tsx
 // component=FriendEntry
 // contract=1
+// The host composes each row type from its own actions and aside, and the row draws hover itself.
+// states=type,state
 import figma from 'figma'
 
 export default {
