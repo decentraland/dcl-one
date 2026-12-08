@@ -290,13 +290,6 @@
     box-shadow: inset 0 0 0 1.5px var(--dcl-neutrals-snow);
   }
 
-  /* Not in Figma, whose focused and filled fields look the same: a ring, so a keyboard user sees which field a filled
-     one is. */
-  .semi:has(.semiInput:focus-visible) {
-    outline: 2px solid var(--dcl-neutrals-snow);
-    outline-offset: 2px;
-  }
-
   /* Forced colours drop the shadow that draws the field's edge, so an outline draws it. */
   @media (forced-colors: active) {
     .semi {

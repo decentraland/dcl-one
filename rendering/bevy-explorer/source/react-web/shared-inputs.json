@@ -20458,7 +20458,7 @@
     },
     {
       "path": "library/ui/components/SearchBar/SearchBar.module.css",
-      "sha256": "d7485574d3629a5d909e53def87bef43ddca7558a3e0d4918c59a63ad968d2de"
+      "sha256": "1332f24bbca26d401e9e115841e56552c7385cf04bb8842987f6288eaa8ef12c"
     },
     {
       "path": "library/ui/components/SearchBar/SearchBar.tsx",

@@ -128,15 +128,21 @@ describe("when the semi-transparent SearchBar takes Figma's sizes", () => {
     }
   )
 
-  it('should ring a filled field that takes focus, which its stroke alone does not tell apart', async () => {
-    const ring = () =>
+  it('should draw a focused field exactly as a filled one, with no ring: focus only means typing goes there', async () => {
+    const look = () =>
       evaluate<string>(`(() => {
         const box = document.querySelector('[aria-label="Search md"]').closest('label').parentElement
         const style = getComputedStyle(box)
-        return style.outlineStyle === 'none' ? 'none' : style.outlineStyle + ' ' + style.outlineWidth
+        return [style.boxShadow, style.outlineStyle, style.borderTopWidth].join(' | ')
       })()`)
-    expect(await ring()).toBe('none')
+    const filled = await look()
     await evaluate(`document.querySelector('[aria-label="Search md"]').focus()`)
-    expect(await ring()).toBe('solid 2px')
+    expect(
+      await evaluate<boolean>(
+        `document.querySelector('[aria-label="Search md"]').matches(':focus-visible')`
+      )
+    ).toBe(true)
+    expect(await look()).toBe(filled)
+    expect(filled).toMatch(/1\.5px inset \| none \| 0px$/)
   })
 })
