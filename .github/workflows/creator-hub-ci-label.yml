@@ -24,13 +24,14 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           HEAD: ${{ github.event.pull_request.head.sha }}
+          BRANCH: ${{ github.event.pull_request.head.ref }}
           PR: ${{ github.event.pull_request.number }}
         run: |
           if [ "$(gh pr view "$PR" --json headRefOid --jq .headRefOid)" != "$HEAD" ]; then
             echo "::notice::$HEAD is no longer the head of this pull request; a push takes the label off, so add it again."
             exit 0
           fi
-          read -r id status < <(gh run list --workflow creator-hub-ci.yml --event pull_request --commit "$HEAD" \
+          read -r id status < <(gh run list --workflow creator-hub-ci.yml --event pull_request --branch "$BRANCH" --commit "$HEAD" \
             --limit 1 --json databaseId,status --jq '.[0] | "\(.databaseId) \(.status)"')
           if [ -z "${id:-}" ] || [ "$id" = null ]; then
             echo "::notice::No Creator Hub / CI run for $HEAD yet; it reads the label when it starts."

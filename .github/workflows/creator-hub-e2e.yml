@@ -27,7 +27,7 @@ permissions:
 
 concurrency:
   group: creator-hub-e2e-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 defaults:
   run:

@@ -241,7 +241,8 @@ at all. The live step reads the repository secrets `CREATOR_HUB_E2E_PRIVATE_KEY`
 `main` and pull requests share that wallet, world and LAND, so every live job deploys one at a time
 (concurrency group `creator-hub-e2e-live`). The group holds only that job, its packaging and the
 deploys, while the `@offline` job runs beside it; a third job waiting on the group cancels the
-pending one, which a re-run recovers. `test:e2e:ci:live` caps Playwright with a 40-min
+pending one, which a re-run recovers. A newer push cancels a branch's e2e run, never `main`'s, so
+two quick merges cannot stop a deploy midway. `test:e2e:ci:live` caps Playwright with a 40-min
 `--global-timeout` inside the job's 50 min, so a hung deploy ends as a failed run with its report,
 and the diagnostics upload runs on a failure or a cancellation. `"live": false` in `e2e-selection.json` turns the live job off
 on every run while the `.zone` testnet is down, and its deploy paths then require only `@offline`.
