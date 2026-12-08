@@ -338,7 +338,7 @@ enum ExploreCommand {
     /// transaction holds ACCESS SHARE locks on the tables it reads until it
     /// ends: do not run it beside `catalyst schema migrate`.
     /// Prints one JSON report: the totals (derived, mirrored, matched on the
-    /// id of the place a deployment starts, on the base parcel, by a shared
+    /// id of the place a deployment creates, on the base parcel, by a shared
     /// parcel, on one side only) and, per compared field, the differing rows,
     /// how many of them follow the legacy rule for that field, how many
     /// differ as expected (an owner or a creator that is the deployment's

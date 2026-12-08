@@ -174,7 +174,7 @@ const FIELDS: [Field; 13] = [
 const NOT_COMPARED: [(&str, &str); 5] = [
     (
         "id",
-        "the derive pass gives a place its id when it writes the row, so the id of a derived place is not known here; a mirrored row whose id is the UUIDv5 of a derived place's entity id (the id of the place that deployment created) is matched on it, in matched_by_id",
+        "the derive pass decides a place's id when it writes the row and the id is not evaluated here: a derived id in only_derived is the base parcel id derive() computes, which the pass may replace; a mirrored row whose id is the UUIDv5 of a derived place's entity id (the id of the place that deployment created) is matched on it, in matched_by_id",
     ),
     (
         "likes, dislikes, favorites, like_rate, like_score, user_visits",
